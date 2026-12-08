@@ -18,16 +18,18 @@
  * M-CAN (via com.lge.car.micom /Can SetCANMicomRecv), sequence fully mimics
  * the WiCAN "i-precondition" firmware (L1Z3/wicant-i-precondition):
  *   0x0C7  TX  BMU control start/stop burst (3+3 frames, 40 ms apart)
- *   0x4E8  TX  cluster distance/flag countdown display (WiCAN layout)
+ *   0x4ED  TX  nav-precondition status override while requested (5 Hz)
+ *   0x4E8  TX  optional cluster distance/flag countdown display
  *   0x4CC  TX  cluster icon request, data[0] = 0x02
  *   0x4A2  TX  charge door open (factory TmsRemoteApp frames: all-FF, then DF)
  *   0x4A2  TX  charge door close (factory TmsRemoteApp frames: all-FF, then EF)
  *
- * M-CAN receive frames (0x036 gear, 0x038 READY, 0x152 temperature, 0x2AD
- * precondition state, 0x2AE utility, 0x3AA charge door) are not always
- * visible on can0.  The QML page reads those from AppPHEVModel /
- * AppNModeModel instead.  The daemon still decodes them if they appear
- * (bench tests, other variants).
+ * M-CAN status frames (0x036 gear, 0x038 READY, 0x152 temperature, 0x2AD
+ * precondition state, 0x25D battery conditioning, 0x2AE utility, 0x326
+ * charge connector, 0x3AA charge door) are not reliably broadcast on can0.
+ * The daemon polls cached copies with AskCANMMCANMicomReq so its state ages
+ * are bounded; the QML still reads READY/gear from AppPHEVModel /
+ * AppNModeModel.  It decodes the frames when they appear.
  *
  * Logging: daemon.log/status.json live in /rw_data/battery.  The live console
  * reads GET /logs, and --dump-logs / POST /logs/dump writes a timestamped
@@ -64,13 +66,14 @@
 #include <time.h>
 #include <unistd.h>
 
-#define BATTERY_DAEMON_VERSION "2026-11-15.1"
+#define BATTERY_DAEMON_VERSION "2026-12-08.2"
 
 #define IFACE_DEFAULT "can0"
 #define HTTP_PORT 8088
 #define STATUS_PATH "/rw_data/battery/status.json"
 
 #define ID_BMU 0x0C7
+#define ID_NAV 0x4ED            /* nav preconditioning status override */
 #define ID_CLUSTER 0x4E8        /* cluster distance/flag display */
 #define ID_CLUSTER_ICON 0x4CC   /* cluster icon request, data[0] = 0x02 */
 #define ID_BATT_COND 0x25D
@@ -114,9 +117,17 @@
 #define START_PHASE2 3
 #define STOP_PHASE1 3
 #define STOP_PHASE2 3
+#define MODE_ENABLE_PHASE1 3
+#define MODE_ENABLE_PHASE2 3
 #define BURST_TICKS (START_PHASE1 + START_PHASE2)
+#define MODE_ENABLE_TICKS (MODE_ENABLE_PHASE1 + MODE_ENABLE_PHASE2)
 #define BURST_INTERVAL_MS 40          /* WiCAN: one frame per 40 ms tick */
-#define START_RETRY_MS 10000
+#define MODE_CONFIRM_TIMEOUT_MS 2000  /* WiCAN conditioning-mode fallback */
+#define MODE_SETTLE_MS 3000           /* WiCAN post-enable settle */
+#define NAV_INTERVAL_MS 200           /* WiCAN 0x4ED injection period */
+#define CACHE_POLL_INTERVAL_MS 300    /* micom cached-frame refresh period */
+#define CACHE_CHILD_TIMEOUT_MS 2000   /* kill a hung cached-frame child */
+#define START_RETRY_MS 70000          /* wait the full countdown before retrying */
 #define STARTED_TIMEOUT_MS 70000      /* WiCAN started timeout (Ioniq 5) */
 #define STOP_RETRY_MS 10000
 #define MAX_RETRIES 4
@@ -127,6 +138,7 @@
 
 typedef enum {
     ST_IDLE = 0,
+    ST_ENABLING,
     ST_STARTING,
     ST_PREPARING,
     ST_ACTIVE,
@@ -134,7 +146,12 @@ typedef enum {
     ST_TIMEOUT
 } state_t;
 
-typedef enum { BURST_NONE = 0, BURST_START, BURST_STOP } burst_t;
+typedef enum {
+    BURST_NONE = 0,
+    BURST_MODE_ENABLE,
+    BURST_START,
+    BURST_STOP
+} burst_t;
 
 static volatile sig_atomic_t g_stop = 0;
 static int g_can_fd = -1;
@@ -183,9 +200,28 @@ static bool g_utility = false;
 static bool g_factory_nav = false;
 static int64_t g_factory_nav_ms = 0;
 
-/* Manual "cluster display test" toggle (independent of preheat). */
+/* Manual "Show preheat countdown" toggle: idle-only standalone test. */
 static bool g_dash_override = false;
 static int64_t g_display_next_ms = 0;
+
+/* WiCAN MITM-equivalent: 0x4ED is the head unit's nav-preconditioning
+ * status.  While a preheat request is active we inject the override frame
+ * with data[5..7] = 10 A0 00, because the head unit's own frame says "no
+ * nav preconditioning" and the BMS refuses the 0x0C7 start otherwise. */
+static bool g_nav_override = false;
+static int64_t g_nav_next_ms = 0;
+
+/* Conditioning-mode enable/settle.  The car reports 0x25D = 1 when the
+ * latched mode is off; a start command sent in that state is refused. */
+static int64_t g_mode_wait_ms = 0;
+static int64_t g_mode_confirmed_ms = 0;
+
+/* One cached-frame request at a time: the micom replays the requested
+ * frame onto the virtual CAN interface, and the normal RX path consumes it. */
+static pid_t g_cache_pid = -1;
+static int64_t g_cache_next_ms = 0;
+static int64_t g_cache_started_ms = 0;
+static unsigned g_cache_idx = 0;
 
 /* Cleanup stop: start retries exhausted -> one stop burst, no stop retries
  * (the WiCAN "retries exhausted in once mode" path). */
@@ -478,7 +514,8 @@ static int send_micom_frame(uint16_t can_id, const uint8_t data[8])
              data[4], data[5], data[6], data[7]);
     snprintf(g_last_send_cmd, sizeof(g_last_send_cmd), "%03X",
              can_id);
-    if (can_id != ID_CLUSTER && can_id != ID_CLUSTER_ICON) {
+    if (can_id != ID_CLUSTER && can_id != ID_CLUSTER_ICON &&
+        can_id != ID_NAV) {
         fprintf(stderr, "battery_daemon: tx %s\n", g_last_tx);
         fflush(stderr);
     }
@@ -516,6 +553,51 @@ static void send_cluster_display(uint16_t distance_int, uint8_t tenths,
 
     uint8_t c[8] = {0x02, 0, 0, 0, 0, 0, 0, 0};
     send_micom_frame(ID_CLUSTER_ICON, c);
+}
+
+/* The WiCAN firmware rewrites the head unit's 0x4ED nav frame to
+ * 00 00 00 00 00 10 A0 00 while preconditioning is requested.  The head
+ * unit's own frame says "no nav preconditioning"; without this override the
+ * BMS ignores the 0x0C7 start burst even when the car is READY and cold. */
+static void send_nav_override(void)
+{
+    uint8_t d[8] = {0, 0, 0, 0, 0, 0x10, 0xA0, 0x00};
+    send_micom_frame(ID_NAV, d);
+}
+
+/* Ask the micom to replay its cached copy of an M-CAN frame.  The reply is
+ * pushed onto can0, so the normal RX path updates the state.  This is what
+ * makes 0x2AD/0x25D/0x326/0x036 visible on a car where they are not
+ * broadcast periodically on the virtual interface. */
+static void request_cached_frame(uint16_t can_id)
+{
+    if (!g_micom_bin[0] || access(g_micom_bin, X_OK) != 0)
+        return;
+
+    char arg[96];
+    int n = snprintf(arg, sizeof(arg),
+                     "array:byte:0x%02x,0x%02x,0x08,0,0,0,0,0,0,0,0",
+                     (can_id >> 8) & 0xFF, can_id & 0xFF);
+    if (n < 0 || (size_t)n >= sizeof(arg))
+        return;
+
+    pid_t pid = fork();
+    if (pid < 0)
+        return;
+    if (pid == 0) {
+        int fd = open("/dev/null", O_WRONLY);
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            if (fd > STDERR_FILENO) close(fd);
+        }
+        execl(g_micom_bin, "CANService",
+              "--system", "--type=method_call", "--print-reply",
+              "--reply-timeout=300", "--dest=com.lge.car.micom", "/Can",
+              "com.lge.car.micom.can.AskCANMMCANMicomReq", arg, (char *)NULL);
+        _exit(127);
+    }
+    g_cache_pid = pid;
 }
 
 /* ---------------- charge door ---------------- */
@@ -629,6 +711,12 @@ static void reap_children(void)
              * kills a recycled one, and never treat its exit as a command
              * result. */
             g_mon_pid = -1;
+            continue;
+        }
+        if (p == g_cache_pid) {
+            /* Cached-state probes are read-only and must not affect the
+             * micom send-health counters. */
+            g_cache_pid = -1;
             continue;
         }
         uint16_t door_cmd = 0;
@@ -952,7 +1040,21 @@ static void enter_idle(const char *msg)
     g_state = ST_IDLE;
     g_burst = BURST_NONE;
     g_retries = 0;
+    g_nav_override = false;
+    g_mode_wait_ms = 0;
+    g_mode_confirmed_ms = 0;
     set_message(msg);
+}
+
+static void start_mode_enable(void)
+{
+    g_burst = BURST_MODE_ENABLE;
+    g_burst_tick = 0;
+    g_burst_next_ms = now_ms();
+    g_attempt_ms = now_ms();
+    g_mode_wait_ms = 0;
+    g_mode_confirmed_ms = 0;
+    g_state = ST_ENABLING;
 }
 
 static void start_burst(void)
@@ -961,6 +1063,8 @@ static void start_burst(void)
     g_burst_tick = 0;
     g_burst_next_ms = now_ms();
     g_attempt_ms = now_ms();
+    g_mode_wait_ms = 0;
+    g_mode_confirmed_ms = 0;
     g_state = ST_STARTING;
 }
 
@@ -975,7 +1079,8 @@ static void stop_burst(void)
 
 static int request_start(void)
 {
-    if (precond_active() || g_state == ST_STARTING) {
+    if (precond_active() || g_state == ST_STARTING ||
+        g_state == ST_ENABLING) {
         return 0;
     }
     if (g_state == ST_STOPPING) {
@@ -989,8 +1094,18 @@ static int request_start(void)
     }
     g_retries = 0;
     g_timeout_origin = false;
-    start_burst();
-    set_message("starting");
+    g_nav_override = true;
+    g_nav_next_ms = 0;
+    if (g_batt_cond_known && g_batt_cond == 1) {
+        /* The latched conditioning mode is off.  The BMS refuses a start
+         * burst in that state, so enable the mode first and let
+         * tick_state() wait for 0x25D and the settle period. */
+        start_mode_enable();
+        set_message("enabling conditioning");
+    } else {
+        start_burst();
+        set_message("starting");
+    }
     fprintf(stderr, "battery_daemon: start request\n");
     fflush(stderr);
     return 0;
@@ -1006,6 +1121,9 @@ static int request_stop(void)
     g_retries = 0;
     g_stop_cleanup = false;
     g_timeout_origin = false;
+    g_nav_override = false;
+    g_mode_wait_ms = 0;
+    g_mode_confirmed_ms = 0;
     stop_burst();
     set_message("stopping");
     fprintf(stderr, "battery_daemon: stop request\n");
@@ -1017,7 +1135,10 @@ static void tick_burst(int64_t now)
 {
     if (g_burst == BURST_NONE || now < g_burst_next_ms) return;
 
-    if (g_burst == BURST_START) {
+    if (g_burst == BURST_MODE_ENABLE) {
+        if (g_burst_tick < MODE_ENABLE_PHASE1) send_bmu(0xF0, 0x07);
+        else send_bmu(0xE0, 0x07);
+    } else if (g_burst == BURST_START) {
         if (g_burst_tick < START_PHASE1) send_bmu(0x40, 0x03);
         else send_bmu(0xE0, 0x07);
     } else {
@@ -1027,10 +1148,15 @@ static void tick_burst(int64_t now)
 
     g_burst_tick++;
     g_burst_next_ms = now + BURST_INTERVAL_MS;
-    if (g_burst_tick >= BURST_TICKS) {
+    int ticks = (g_burst == BURST_MODE_ENABLE) ? MODE_ENABLE_TICKS
+                                               : BURST_TICKS;
+    if (g_burst_tick >= ticks) {
         g_burst = BURST_NONE;
         g_attempt_ms = now;
-        if (g_state == ST_STARTING) {
+        if (g_state == ST_ENABLING) {
+            g_mode_wait_ms = now;
+            set_message("enabling conditioning");
+        } else if (g_state == ST_STARTING) {
             /* wait for 0x2AD */
         } else if (g_state == ST_STOPPING) {
             if (g_precond_raw == 0x01) enter_idle("idle");
@@ -1042,8 +1168,10 @@ static void tick_state(int64_t now)
 {
     /* Follow the BMS if it reports a newer state than we tracked. This also
      * recovers from a local timeout when the car eventually starts heating. */
-    if (g_state != ST_IDLE && g_state != ST_STOPPING) {
-        if (g_precond_raw == 0x15 && g_state != ST_ACTIVE) {
+    if (g_state != ST_IDLE && g_state != ST_STOPPING &&
+        g_state != ST_ENABLING) {
+        if ((g_precond_raw == 0x15 || g_precond_raw == 0x10) &&
+            g_state != ST_ACTIVE) {
             g_state = ST_ACTIVE;
             set_message("active");
         } else if (g_precond_raw == 0x05 &&
@@ -1071,7 +1199,7 @@ static void tick_state(int64_t now)
     /* A timeout-origin idle keeps watching the BMS: the heater can engage
      * after the unconfirmed window.  Normal idle does not. */
     if (g_state == ST_IDLE && g_timeout_origin) {
-        if (g_precond_raw == 0x15) {
+        if (g_precond_raw == 0x15 || g_precond_raw == 0x10) {
             g_timeout_origin = false;
             g_state = ST_ACTIVE;
             set_message("active");
@@ -1082,7 +1210,23 @@ static void tick_state(int64_t now)
         }
     }
 
-    if (g_state == ST_STARTING) {
+    if (g_state == ST_ENABLING) {
+        if (g_burst == BURST_NONE) {
+            if (g_batt_cond_known && g_batt_cond == 2) {
+                if (g_mode_confirmed_ms == 0)
+                    g_mode_confirmed_ms = now;
+                if (now - g_mode_confirmed_ms >= MODE_SETTLE_MS) {
+                    start_burst();
+                    set_message("starting");
+                }
+            } else if (now - g_mode_wait_ms >= MODE_CONFIRM_TIMEOUT_MS) {
+                /* The car did not report the mode (or ignored the enable).
+                 * Fall back to the start burst exactly like WiCAN. */
+                start_burst();
+                set_message("starting");
+            }
+        }
+    } else if (g_state == ST_STARTING) {
         if (!g_precond_known) {
             /* WiCAN: without status frames there is nothing to confirm.
              * Do NOT assume the heater started: report an unconfirmed
@@ -1095,6 +1239,9 @@ static void tick_state(int64_t now)
         } else if (g_precond_raw == 0x05) {
             g_state = ST_PREPARING;
             set_message("preparing");
+        } else if (g_precond_raw == 0x10) {
+            g_state = ST_ACTIVE;
+            set_message("active");
         } else if (g_precond_raw == 0x15) {
             g_state = ST_ACTIVE;
             set_message("active");
@@ -1114,7 +1261,7 @@ static void tick_state(int64_t now)
             }
         }
     } else if (g_state == ST_PREPARING) {
-        if (g_precond_raw == 0x15) {
+        if (g_precond_raw == 0x15 || g_precond_raw == 0x10) {
             g_state = ST_ACTIVE;
             set_message("active");
         } else if (now - g_attempt_ms > g_started_timeout_ms) {
@@ -1175,7 +1322,8 @@ static void tick_display(int64_t now)
     /* If the head unit streams its own 0x4E8 (route display), back off. */
     if (g_factory_nav && now - g_factory_nav_ms < 3000) return;
 
-    if (g_state == ST_STARTING || g_state == ST_PREPARING) {
+    if (g_dash_override &&
+        (g_state == ST_STARTING || g_state == ST_PREPARING)) {
         /* Start-phase countdown: seconds remaining of the started timeout,
          * retry count in the tenths digit (WiCAN starting_display_fwd). */
         int64_t elapsed = now - g_attempt_ms;
@@ -1192,7 +1340,7 @@ static void tick_display(int64_t now)
         }
         send_cluster_display((uint16_t)remain, (uint8_t)(g_retries % 10),
                              unit, flag);
-    } else if (g_state == ST_STOPPING && g_precond_known &&
+    } else if (g_dash_override && g_state == ST_STOPPING && g_precond_known &&
                g_retries < MAX_RETRIES) {
         /* Stop-phase retry countdown (WiCAN stopping_display_fwd). */
         int64_t elapsed = now - g_attempt_ms;
@@ -1202,14 +1350,39 @@ static void tick_display(int64_t now)
         send_cluster_display((uint16_t)remain, (uint8_t)(g_retries % 10),
                              (g_retries == 0) ? DIST_UNIT_FT : DIST_UNIT_MI,
                              FLAG_NONE);
-    } else if (g_dash_override) {
-        /* Manual toggle: standalone start-style display, independent of
-         * preheat state. */
+    } else if (g_dash_override && g_state == ST_IDLE) {
+        /* Manual standalone countdown test, idle only.  It must not paint
+         * over the head unit's destination display while heating is active. */
         uint8_t unit = g_precond_known ? DIST_UNIT_YD : DIST_UNIT_M;
         uint8_t flag = g_precond_known ? FLAG_BLUE_1 : FLAG_BLUE_4;
         send_cluster_display((uint16_t)(g_started_timeout_ms / 1000), 0,
                              unit, flag);
     }
+}
+
+static void tick_nav_override(int64_t now)
+{
+    if (!g_nav_override || now < g_nav_next_ms) return;
+    g_nav_next_ms = now + NAV_INTERVAL_MS;
+    send_nav_override();
+}
+
+static void tick_cache(int64_t now)
+{
+    static const uint16_t ids[] = {
+        ID_PRECOND, ID_BATT_COND, ID_SOC, ID_CHARGE, ID_GEAR
+    };
+    if (now < g_cache_next_ms) return;
+    g_cache_next_ms = now + CACHE_POLL_INTERVAL_MS;
+    if (g_cache_pid > 0) {
+        if (now - g_cache_started_ms > CACHE_CHILD_TIMEOUT_MS) {
+            kill(g_cache_pid, SIGTERM);
+            g_cache_pid = -1;
+        }
+        return;
+    }
+    request_cached_frame(ids[g_cache_idx++ % (sizeof(ids) / sizeof(ids[0]))]);
+    g_cache_started_ms = now;
 }
 
 /* ---------------- RX ---------------- */
@@ -1346,6 +1519,7 @@ static void json_escape(char *dst, size_t dstsz, const char *src)
 static const char *state_name(void)
 {
     switch (g_state) {
+    case ST_ENABLING: return "starting";
     case ST_STARTING: return "starting";
     case ST_PREPARING: return "preparing";
     case ST_ACTIVE: return "active";
@@ -1368,7 +1542,8 @@ static size_t build_status(char *buf, size_t sz)
     }
     int blocked = blocked_reason()[0] ? 1 : 0;
     bool precond_confirmed = g_precond_known &&
-                             (g_precond_raw == 0x05 || g_precond_raw == 0x15);
+                             (g_precond_raw == 0x05 || g_precond_raw == 0x10 ||
+                              g_precond_raw == 0x15);
     const char *door_reason = door_block_reason();
     bool park_fresh = g_park_known && now_ms() - g_gear_ms <= DOOR_SIGNAL_STALE_MS;
     bool cable_fresh = g_cable_known && now_ms() - g_cable_ms <= DOOR_SIGNAL_STALE_MS;
@@ -1406,6 +1581,8 @@ static size_t build_status(char *buf, size_t sz)
         "\"batt_raw\":\"%s\","
         "\"temp_source\":\"%s\","
         "\"batt_b2\":%d,\"batt_b4\":%d,\"batt_age_ms\":%lld,"
+        "\"precond_age_ms\":%lld,\"batt_cond_age_ms\":%lld,"
+        "\"cable_age_ms\":%lld,\"gear_age_ms\":%lld,"
         "\"temp_byte\":%d,"
         "\"soc_pct\":%.1f,\"soc_valid\":%s,"
         "\"ready\":%s,\"utility\":%s,\"blocked\":%s,\"blocked_reason\":\"%s\","
@@ -1435,6 +1612,10 @@ static size_t build_status(char *buf, size_t sz)
         g_temp_source,
         g_temp_b2, g_temp_b4,
         (long long)(g_batt_valid ? now_ms() - g_batt_ms : -1),
+        (long long)(g_precond_known ? now_ms() - g_last_rx_precond_ms : -1),
+        (long long)(g_batt_cond_known ? now_ms() - g_batt_cond_ms : -1),
+        (long long)(g_cable_known ? now_ms() - g_cable_ms : -1),
+        (long long)(g_park_known ? now_ms() - g_gear_ms : -1),
         g_temp_byte,
         g_soc_raw / 2.0, g_soc_valid ? "true" : "false",
         g_ready ? "true" : "false", g_utility ? "true" : "false",
@@ -2512,9 +2693,12 @@ int main(int argc, char **argv)
                 if (read(g_can_fd, &f, sizeof(f)) == (ssize_t)sizeof(f)) handle_frame(&f);
             }
             reap_children();
-            tick_burst(now_ms());
-            tick_state(now_ms());
-            tick_chargedoor(now_ms());
+            int64_t tick_now = now_ms();
+            tick_burst(tick_now);
+            tick_state(tick_now);
+            tick_chargedoor(tick_now);
+            tick_nav_override(tick_now);
+            tick_cache(tick_now);
         }
         char buf[3072];
         build_status(buf, sizeof(buf));
@@ -2584,6 +2768,8 @@ int main(int argc, char **argv)
         tick_burst(now);
         tick_state(now);
         tick_display(now);
+        tick_nav_override(now);
+        tick_cache(now);
         tick_chargedoor(now);
 
         if (now - last_status_write > 1000) {

@@ -4,9 +4,10 @@
 """Host-side bench test for battery_daemon on vcan0.
 
 Covers the I-CAN reads (0x2FC temperature/SoC, 0x326 cable), the micom
-commands (0x0C7 preheat, 0x4ED dash, 0x4A2 charge door), the charge-door
-gear-gate-disabled door, optimistic feedback, the session-bus Home/Star monitor,
-and the bus sniffer.
+commands (0x0C7 preheat, 0x4ED nav override, 0x4E8/0x4CC opt-in cluster
+display, 0x4A2 charge door), cached-frame polling, 0x2AD 0x10 active,
+conditioning-mode enable/settle, the charge-door gear-gate-disabled door,
+optimistic feedback, the session-bus Home/Star monitor, and the bus sniffer.
 """
 import glob
 import json
@@ -152,6 +153,7 @@ def main():
         [DAEMON, "--iface", IFACE, "--port", str(PORT),
          "--status-file", "/tmp/battery_status.json",
          "--micom-send", stub,
+         "--micom-bin", stub,
          "--temp-hold-ms", "1000",
          "--session-bus-file", bus_file],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
@@ -164,6 +166,22 @@ def main():
                 time.sleep(0.05)
         else:
             raise AssertionError("daemon did not start")
+
+        # ---- cached-frame polling -----------------------------------
+        # The daemon asks the micom for 0x2AD/0x25D/0x2FC/0x326/0x036
+        # because they are not reliably broadcast on can0.
+        deadline = time.time() + 3.0
+        cache_lines = []
+        while time.time() < deadline:
+            cache_lines = [l for l in read_log(dbus_log).splitlines()
+                           if "AskCANMMCANMicomReq" in l]
+            if (any("0x02,0xad" in l for l in cache_lines)
+                    and any("0x02,0xfc" in l for l in cache_lines)):
+                break
+            time.sleep(0.1)
+        assert any("0x02,0xad" in l for l in cache_lines), cache_lines
+        assert any("0x02,0xfc" in l for l in cache_lines), cache_lines
+        print("cached-frame polling ok")
 
         # ---- live log endpoint + manual USB dump ----------------------
         with open("/tmp/daemon.log", "w") as f:
@@ -217,8 +235,18 @@ def main():
         assert st["ver"], st
         log = read_log(dbus_log)
         new = [l for l in log[len(before):].splitlines() if "0x04,0xe8,0x08" in l]
-        assert new, "no cluster display frames during start"
-        print("no-0x2AD start burst + cluster display ok")
+        assert not new, "automatic cluster countdown should be off by default"
+        r = http("/dash/on", "POST")
+        assert r["ok"] is True, r
+        time.sleep(0.4)
+        log = read_log(dbus_log)
+        new = [l for l in log[len(before):].splitlines() if "0x04,0xe8,0x08" in l]
+        assert new, "no cluster display frames after /dash/on"
+        http("/dash/off", "POST")
+        new = [l for l in log[len(before):].splitlines() if "0x04,0xed,0x08" in l]
+        assert new, "no 0x4ED nav override during start"
+        assert any("0x10,0xa0,0x00" in l for l in new), new
+        print("no-0x2AD start burst + opt-in cluster display ok")
         before = read_log(dbus_log)
         r = http("/stop", "POST")
         assert r["ok"] is True, r
@@ -295,26 +323,23 @@ def main():
         send(s, 0x2AD, [0, 0x05, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
         st = wait_state("preparing")
         assert st["precond_confirmed"] is True, st
-        send(s, 0x2AD, [0, 0x15, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
-        wait_state("active")
-        print("state machine ok: preparing -> active")
+        # This car reports 0x10 while the heater is running; it must count
+        # as active/confirmed, not as an unknown state.
+        send(s, 0x2AD, [0, 0x10, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
+        st = wait_state("active")
+        assert st["precond_raw"] == 0x10 and st["precond_confirmed"] is True, st
+        print("state machine ok: preparing -> active (0x10)")
 
-        # ---- cluster display via micom 0x4E8 + 0x4CC -----------------
-        # Manual toggle while ACTIVE: unit YD, flag BLUE_1, countdown 70 s.
+        # ---- countdown must not run while active --------------------
         before = read_log(dbus_log)
         r = http("/dash/on", "POST")
         assert r["ok"] is True, r
         time.sleep(0.6)
         log = read_log(dbus_log)
         new = [l for l in log[len(before):].splitlines() if "0x04,0xe8,0x08" in l]
-        # A start-display frame may still be in flight from the PREPARING
-        # phase just before the toggle; the manual line (countdown 70 s,
-        # unit YD, flag BLUE_1) must appear somewhere in the window.
-        assert any("0x04,0x00,0x00,0x00,0x46,0x00,0x01,0x00" in l for l in new), new
-        new = [l for l in log[len(before):].splitlines() if "0x04,0xcc,0x08" in l]
-        assert any("0x02,0x00,0x00,0x00,0x00,0x00,0x00,0x00" in l for l in new), new
-        print("cluster display ok:", read_log(dbus_log).splitlines()[-2:])
+        assert not new, ("countdown painted while active", new)
         http("/dash/off", "POST")
+        print("countdown stops in active ok")
 
         # ---- stop via micom 0x0C7 ------------------------------------
         before = read_log(dbus_log)
@@ -326,7 +351,13 @@ def main():
         assert len([l for l in new if "0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00" in l]) >= 3, new
         send(s, 0x2AD, [0, 0x01, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
         wait_state("idle")
-        print("stop micom burst ok")
+        time.sleep(0.6)
+        mark = len(read_log(dbus_log))
+        time.sleep(0.6)
+        new = [l for l in read_log(dbus_log)[mark:].splitlines()
+               if "0x04,0xed,0x08" in l]
+        assert not new, ("0x4ED override continued after stop", new)
+        print("stop micom burst ok; 0x4ED stops after /stop")
 
         # ---- BMS 0x00 means "off": stop must not grind ----------------
         # Regression: raw 0x00 matched no transition, so ST_STOPPING ran
@@ -344,9 +375,9 @@ def main():
         assert len([l for l in new if "0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00" in l]) == 3, new
         print("stop with BMS 0x00 (off) exits promptly ok")
 
-        # ---- spoofed nav frame is independent of preheat state ---------
-        # The 0x4ED nav-precondition frame must flow from /dash/on while
-        # idle, so it can be tested (and present) before a preheat start.
+        # ---- cluster display is a standalone idle test ----------------
+        # The 0x4E8/0x4CC countdown is opt-in and idle-only; it must not
+        # paint over the head unit's destination display while heating.
         before = read_log(dbus_log)
         r = http("/dash/on", "POST")
         assert r["ok"] is True and r["dash"] is True, r
@@ -607,6 +638,8 @@ def main():
                 time.sleep(0.1)
             assert len([l for l in burst_lines if "0x40,0x03" in l]) == 3, burst_lines
             assert len([l for l in burst_lines if "0xe0,0x07" in l]) == 3, burst_lines
+            # start display is opt-in: enable it for this assertion
+            http2("/dash/on", "POST")
             # start display: no status -> unit M, flag BLUE_4, countdown 1 s
             deadline = time.time() + 3.0
             disp = []
@@ -692,6 +725,31 @@ def main():
         assert st["gear_b3"] == 1 and st["gear_b4"] == 0, st
         assert st["gear_raw"] == "11 22 33 05 50 00 00 00", st
         print("0x25D batt_cond + 0x036 raw gear decodes ok")
+
+        # ---- conditioning-mode enable + settle ---------------------
+        http("/stop", "POST")
+        wait_state("idle", timeout=8)
+        send(s, 0x2FC, [0x0A, 0, 7, 8, 0, 0, 0x90, 0x9D])
+        send(s, 0x25D, [0, 0, 0x11, 0, 0, 0x40, 0, 0])
+        time.sleep(0.1)
+        before = read_log(dbus_log)
+        r = http("/start", "POST")
+        assert r["ok"] is True, r
+        time.sleep(0.7)
+        log = read_log(dbus_log)
+        new = [l for l in log[len(before):].splitlines()
+               if "0x00,0xc7,0x08" in l]
+        assert any("0xf0,0x07" in l for l in new), new
+        send(s, 0x25D, [0, 0, 0x11, 0, 0, 0x80, 0, 0])
+        time.sleep(3.4)
+        log = read_log(dbus_log)
+        new = [l for l in log[len(before):].splitlines()
+               if "0x00,0xc7,0x08" in l]
+        assert any("0x40,0x03" in l for l in new), new
+        http("/stop", "POST")
+        send(s, 0x2AD, [0, 0x00, 0, 0, 0, 0, 0, 0])
+        wait_state("idle", timeout=8)
+        print("conditioning-mode enable + settle ok")
 
         # ---- bus sniffer --------------------------------------------
         proc = subprocess.Popen(

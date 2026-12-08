@@ -3,6 +3,7 @@
 #include <QtQuickTest/quicktest.h>
 #include <QQmlEngine>
 #include <QQmlContext>
+#include <QVariant>
 #include <qqml.h>
 
 class Model : public QObject {
@@ -43,7 +44,7 @@ public:
 
 class Phev : public QObject {
     Q_OBJECT
-    Q_PROPERTY(bool vcuEvReady MEMBER ready CONSTANT)
+    Q_PROPERTY(QVariant vcuEvReady MEMBER ready NOTIFY readyChanged)
     Q_PROPERTY(int utilityMode MEMBER utility CONSTANT)
     Q_PROPERTY(double batLevel MEMBER level CONSTANT)
     Q_PROPERTY(int heatBatteryPercent MEMBER heat NOTIFY heatPercentChanged)
@@ -51,7 +52,7 @@ class Phev : public QObject {
     Q_PROPERTY(int pwrInstantBattery MEMBER batteryW NOTIFY instantPowerChanged)
     Q_PROPERTY(int batteryConditionMode MEMBER cond CONSTANT)
 public:
-    bool ready = true;
+    QVariant ready = true;
     int utility = 0;
     double level = 78.5;
     int heat = -1;
@@ -59,6 +60,11 @@ public:
     int batteryW = -1;
     int cond = 0;
 
+    Q_INVOKABLE void setReady(QVariant value)
+    {
+        ready = value;
+        emit readyChanged();
+    }
     Q_INVOKABLE void setInstantPower(int heat, int battery)
     {
         heatW = heat;
@@ -71,6 +77,7 @@ public:
         emit heatPercentChanged();
     }
 signals:
+    void readyChanged();
     void instantPowerChanged();
     void heatPercentChanged();
 };

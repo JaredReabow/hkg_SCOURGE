@@ -5,7 +5,7 @@ TARGET: Ioniq 5 Gen5W_L (Linux), firmware 260128 (EU), theme
 them flashes firmware, touches the updater, the bootloader, or partitions. **Status is marked per feature — these are research-quality
 packages under active development, not finished products.**
 
-## Status matrix (2026-11, refreshed)
+## Status matrix (2026-12, refreshed)
 
 | Package | Feature | Status |
 |---|---|---|
@@ -15,8 +15,8 @@ packages under active development, not finished products.**
 | Tweaks | Hyundai OTA block (vendor `setOFFlineMode`, keeps USB updates) | WIP — off by default |
 | Tweaks | **Reboot app** — fourth tile + stock Yes/No modal; clean `systemctl reboot` with a micom `SetETCCPUWDTReset` fallback after 20 s; update guard; driving allowed with a nav/media/camera warning; SMACK `_` hard gate | WIP — host-tested; VM/car pending |
 | Battery | Tile + full-screen overlay (temp, SoC, heater state and battery-care instant power) | WIP — almost working; installer retries a failed copy after unlinking the destination and verifies the running daemon matches the payload (`daemon_fresh`; force-restarts a stale one) |
-| Battery | Preheat engage — full WiCAN sequence mimicry: `0x0C7` burst at 40 ms pacing + `0x4E8`/`0x4CC` cluster countdown; blocked at ≥ 21 °C min-cell temp; a no-status start is reported `requested_unconfirmed` after the 70 s timeout (never assumed active; `precond_confirmed` in `/status`); exhausted retries end with a cleanup stop burst | WIP — safety-interlocked |
-| Battery | Cluster preheat countdown (WiCAN `0x4E8`+`0x4CC` layout) + standalone "Cluster display test" toggle | WIP — replaces the earlier synthetic `0x4ED` |
+| Battery | Preheat engage — full WiCAN sequence mimicry: conditioning-mode enable/settle, `0x4ED` nav override at 5 Hz, `0x0C7` burst at 40 ms pacing + optional `0x4E8`/`0x4CC` cluster countdown; blocked at ≥ 21 °C min-cell temp; a no-status start is reported `requested_unconfirmed` after the 70 s timeout (never assumed active; `precond_confirmed` in `/status`); exhausted retries end with a cleanup stop burst | WIP — preheat car-validated 2026-12-08 in READY/gear 5 (0x2AD 0x10, 18 → 21 °C); Park and opt-in cluster countdown not car-validated |
+| Battery | Cluster preheat countdown (WiCAN `0x4E8`+`0x4CC` layout) + “Show preheat countdown” toggle; off by default to avoid destination flicker | WIP — opt-in host-validated; car countdown test pending |
 | Battery | Charge door open/close with the factory `0x4A2` arm frames (all-FF then `DF` open, `EF` close; `0x4C5` is not a door command; per-child status tracking; gear/Park gate disabled while `0x036` is unreliable; observed-cable veto, unknown cable advisory) | WIP — frames dbus-1.8-validated in the VM |
 | Battery | Micom sender whitelist workaround: the vendor service only accepts CAN sends from `AppHomeScreen`/`TmsRemoteApp`/`micommanager_userspace`/`CANService`; the installer copies the vendor `dbus-send` to `CANService` and a wrapper keeps it alive for the `/proc/<pid>/exe` check. Documented in `packages/battery/docs/MICOM_WHITELIST.md` | WIP — decompiled check and VM message validated; on-car `--micom-check`/`--micom-test` pending |
 | Battery | `0x2FC` min-cell temp: byte2 (Gen3High) default, byte4 (Gen2) via `--temp-byte 4`, transient-zero hold; `0x152` fallback removed; `batt_b2`/`batt_b4`/`batt_age_ms` in `/status` and footer | WIP — host-tested; on-car byte selection pending |

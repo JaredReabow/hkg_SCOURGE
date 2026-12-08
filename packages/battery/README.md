@@ -16,12 +16,14 @@ updater, bootloader and partitions are untouched.
 - State of charge
 - Battery heater state (Off / Preparing / Active / Requested) and battery-care
   instantaneous power (kW)
-- An **Engage battery preheater** toggle
-- A **Show battery preheat on dash** toggle, enabled while preheating
+- An **Engage battery preheater** toggle; Start is blocked until the car is
+  in READY
+- A **Show preheat countdown** toggle, off by default to avoid destination
+  flicker
 - An **Open/Close charge door** toggle, enabled whenever no charging cable is
   observed.  Gear/Park is advisory only for now (`0x036` is unreliable).
-- Advisory notes for SoC < 20%, utility mode, vehicle-not-ready, start
-  timeout, and vehicle-initiated stop
+- Advisory notes for SoC < 20 %, utility mode, start timeout, and
+  vehicle-initiated stop
 - Preheat is blocked when the minimum battery temperature is above 21 °C
 
 ## Bus split
@@ -133,8 +135,8 @@ Bound to `127.0.0.1:8088` only.
 | POST | `/logs/dump` | queue a log bundle to the USB stick |
 | POST | `/start` | start preconditioning (micom `0x0C7`) |
 | POST | `/stop` | stop preconditioning (micom `0x0C7`) |
-| POST | `/dash/on` | enable synthetic `0x4ED` (micom) |
-| POST | `/dash/off` | disable synthetic `0x4ED` |
+| POST | `/dash/on` | enable the `0x4E8`/`0x4CC` cluster display test |
+| POST | `/dash/off` | disable the cluster display test |
 | POST | `/chargedoor/open` | open the charge door (micom `0x4A2`) |
 | POST | `/chargedoor/close` | close the charge door (micom `0x4A2`) |
 | POST | `/chargedoor/toggle` | toggle the charge door |
@@ -146,7 +148,8 @@ observed charging cable vetoes the command.
 The daemon also writes `/rw_data/battery/status.json` once per second; the QML
 page falls back to that file if HTTP is unavailable. `/status` includes
 `smack`, `smack_expected`, `smack_ok`, `smack_send`, `smack_monitor`,
-`micom_name`, `micom_path`, `batt_b2`, `batt_b4`, `batt_age_ms` and
+`micom_name`, `micom_path`, `batt_b2`, `batt_b4`, `batt_age_ms`,
+`precond_age_ms`, `batt_cond_age_ms`, `cable_age_ms`, `gear_age_ms` and
 `temp_byte` so the privileged daemon, its helpers and the temperature source
 can be verified without a shell.
 
@@ -181,9 +184,12 @@ dbus-send --system --type=method_call --dest=com.lge.car.micom /Can \
   array:byte:0x00,0xc7,0x08,0x00,0x00,0x00,0x40,0x03,0x00,0x00,0x00
 ```
 
+- Preheat mode enable (only when `0x25D` says conditioning is off):
+  `0x0C7` `00 00 00 F0 07 00 00 00` ×3, then `E0 07` ×3.
 - Preheat start: `0x0C7` `00 00 00 40 03 00 00 00` ×3, then `E0 07` ×3.
 - Preheat stop: `0x0C7` all zero ×3, then `E0 07` ×3.
-- Dash: `0x4ED` `00 00 00 00 00 10 A0 00` at 5 Hz.
+- Preheat nav override: `0x4ED` `00 00 00 00 00 10 A0 00` at 5 Hz while a
+  request is active.  The separate cluster-display test sends `0x4E8`+`0x4CC`.
 - Charge door, factory frames: open = `0x4A2` all-FF then `0x4A2` with `DF`
   in data[3]; close = `0x4A2` all-FF then `0x4A2` with `EF` in data[3]
   (from the decompiled TmsRemoteApp `EVRemoteChargeDoorOpen/Close`).
@@ -198,10 +204,17 @@ dbus-send --system --type=method_call --dest=com.lge.car.micom /Can \
   `fixed <idhi> <idlo> <start> <size> <data>` mode for
   `SetCANFixedMicomRecv`, used by Tweaks for the cluster blue-light 0x063F
   signals; the raw `micom-send <array>` interface is unchanged.
-- Full WiCAN sequence mimicry: the `0x0C7` burst at 40 ms pacing plus the
-  `0x4E8`/`0x4CC` cluster countdown during start and stop; without BMS
-  status the start is reported as unconfirmed after the 70 s timeout (never
-  assumed active); exhausted start retries end with a cleanup stop burst.
+- Full WiCAN sequence mimicry: the conditioning-mode enable/settle, the
+  `0x4ED` nav override at 5 Hz, the `0x0C7` burst at 40 ms pacing, and the
+  optional `0x4E8`/`0x4CC` cluster countdown; without BMS status the start is
+  reported as unconfirmed after the 70 s timeout (never assumed active);
+  exhausted start retries end with a cleanup stop burst.
+- The cluster countdown is **opt-in** via the *Show preheat countdown* toggle.
+  It is off by default because the `0x4E8` frames fight the head unit's own
+  destination display and can make it flicker.  The `0x4ED`/`0x0C7` preheat
+  sequence is independent of the countdown.
+- A BMS `0x2AD` value of `0x10` is treated as active/confirmed (this car
+  reports it during a successful preheat).
 - A refused `/start`/`/stop` is shown in the UI ("Blocked: <reason>") instead
   of failing silently.
 - `0x2AD` `0x00` counts as "off": a stop completes in under a second instead
@@ -213,8 +226,10 @@ dbus-send --system --type=method_call --dest=com.lge.car.micom /Can \
 
 ## Safety
 
-- The BMS / factory setting is the authority for READY, SoC and utility mode;
-  those are advisory notes, not false start blocks.
+- READY is a hard QML Start gate; the BMS / factory setting is the authority
+  for SoC and utility mode, and those remain advisory notes.
+- The 2026-12-08 car-validated preheat run was in **READY / gear 5**; Park has
+  not been validated as a state where the BMS accepts the manual start.
 - Preheating is refused when the minimum battery temperature is above 21 °C.
 - Start and stop bursts retry at most four times, then stop.
 - The daemon never starts preconditioning on its own at boot.

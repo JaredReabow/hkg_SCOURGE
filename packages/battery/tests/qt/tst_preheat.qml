@@ -56,6 +56,7 @@ Item {
             page.blockReason = ""
             page.battValid = true
             page.battMin = 7
+            AppPHEVModel.setReady(true)
             AppPHEVModel.setInstantPower(-1, -1)
             AppPHEVModel.setHeatPercent(-1)
             scene.lastPost = ""
@@ -91,6 +92,51 @@ Item {
             page.heaterState = "active"
             page.togglePreheat()
             compare(scene.lastPost, "/stop")
+        }
+
+        // READY is a hard Start gate.  The factory model may expose either
+        // a bool or 1/0; both must work, and false must not send /start.
+        function test_ready_bool_true_allows_start() {
+            AppPHEVModel.setReady(true)
+            page.togglePreheat()
+            compare(scene.lastPost, "/start")
+        }
+
+        function test_ready_int_one_allows_start() {
+            AppPHEVModel.setReady(1)
+            page.togglePreheat()
+            compare(scene.lastPost, "/start")
+        }
+
+        function test_not_ready_blocks_start() {
+            AppPHEVModel.setReady(false)
+            page.togglePreheat()
+            compare(scene.postCount, 0)
+            compare(page.preheatPending, false)
+        }
+
+        function test_charging_warning() {
+            page.charging = true
+            verify(page.warnings.join(" ").indexOf("Charging") >= 0)
+        }
+
+        // The daemon can stay "starting" for four 70 s retries.  The QML
+        // must not expire the request during that window; the switch stays
+        // On and a tap still sends /stop.
+        function test_starting_keeps_stop_affordance() {
+            page.preheatRequested = false
+            page.heaterState = "starting"
+            compare(page.preheatOn, true)
+            page.togglePreheat()
+            compare(scene.lastPost, "/stop")
+        }
+
+        function test_stale_starting_request_not_expired() {
+            page.preheatRequested = true
+            page.preheatRequestedAt = Date.now() - 200000
+            page.heaterState = "starting"
+            page.expireStaleRequest()
+            compare(page.preheatRequested, true)
         }
 
         function test_duplicate_click_suppressed() {
@@ -180,7 +226,7 @@ Item {
 
         function test_stale_idle_request_expires() {
             page.preheatRequested = true
-            page.preheatRequestedAt = Date.now() - 200000
+            page.preheatRequestedAt = Date.now() - 350000
             page.heaterState = "idle"
             page.expireStaleRequest()
             compare(page.preheatRequested, false)

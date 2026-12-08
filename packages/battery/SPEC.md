@@ -24,12 +24,11 @@ through `com.lge.car.micom` `/Can` `SetCANMicomRecv`.
 2. Show battery temperature, exterior temperature, SoC, heater state, and the
    factory conditioning-mode status.
 3. Provide a manual preconditioning start/stop toggle.
-4. Fully mimic the WiCAN start/stop sequences: the `0x0C7` burst at 40 ms
-   pacing plus the `0x4E8`/`0x4CC` cluster countdown display, with a manual
-   "Cluster display test" toggle usable whether or not preheat is running.
-5. Show advisory conditions (not READY, utility mode, SoC < 20 %) without
-   falsely blocking the BMS, and block preheat when the minimum battery
-   temperature is above 21 °C.
+4. Fully mimic the WiCAN start/stop frames: the `0x4ED` nav override,
+   the `0x0C7` burst at 40 ms pacing, and the optional `0x4E8`/`0x4CC`
+   cluster countdown, with an idle-only "Show preheat countdown" test.
+5. Block Start until the car is in READY, show advisory SoC/utility notes,
+   and block preheat when the minimum battery temperature is above 21 °C.
 6. Provide an **Open/Close charge door** toggle, gated on no observed
    charging cable.  The gear/Park signal is advisory only for now because
    `0x036` is not reliable on this car.
@@ -41,7 +40,8 @@ through `com.lge.car.micom` `/Can` `SetCANMicomRecv`.
 - No firmware flash, updater, bootloader or partition changes.
 - No new AppLauncher app ID or separate UI process.
 - No automatic preconditioning at boot.
-- No modification of AppNavi or the factory navigation preconditioning logic.
+- No patching of AppNavi; the daemon injects the documented `0x4ED`
+  precondition frame instead of modifying the factory navigation logic.
 - No `QListViewHomePage` swipe page for Battery.
 
 ## 4. CAN protocol
@@ -104,17 +104,19 @@ arguments    array of bytes (CAN id hi, id lo), int32 start, int32 size,
 `micom-send fixed <idhi> <idlo> <start> <size> <data>` wraps this call;
 Tweaks uses it for CAN 0x063F (status bit 26/2, level bit 12/4).
 
-### 4.3 M-CAN status (not visible on `can0`)
+### 4.3 M-CAN status (cached polling)
 
-The daemon still decodes these if they appear (bench tests, other variants),
-but the QML uses the factory models instead:
+These frames are not reliably broadcast on `can0`.  The daemon polls cached
+copies with `AskCANMMCANMicomReq` and decodes the replayed frames; the QML
+still reads READY/gear from the factory models.  The code also decodes the
+frames if they appear as broadcasts (bench tests, other variants):
 
 | ID | Use | Decode | QML source |
 |---|---|---|---|
 | `0x036` | gear | raw frame kept; `gear_b3` = `byte3 & 3`, `gear_b4` = `byte4 & 0x0F` — the two factory binaries disagree on the byte (AppHomeScreen reads byte3, TmsRemoteApp byte4), so both are reported and the on-car sniff settles it | `AppNModeModel.gearPosRightTxtImg` |
 | `0x038` | READY | `(byte0 & 0x0F) == 0x04` | `AppPHEVModel.vcuEvReady` |
 | `0x2FC` | min cell temp | byte2 (Gen3High) or byte4 (Gen2); default byte2 |
-| `0x2AD` | precondition state | `byte1 & 0x1F`: 00 off, 01 idle, 05 preparing, 15 active | daemon `/status` `precond_raw` |
+| `0x2AD` | precondition state | `byte1 & 0x1F`: 00 off, 01 idle, 05 preparing, 10 heating, 15 active | daemon `/status` `precond_raw` |
 | `0x2AE` | utility | byte4 01 normal, 06 utility | `AppPHEVModel.utilityMode` |
 | `0x3AA` | charge door | `(byte4 >> 1) & 3`: 1 open, 2 closed | daemon last command |
 
@@ -124,14 +126,18 @@ but the QML uses the factory models instead:
 
 ```
 IDLE
-  start request -> STARTING
+  start request, 0x25D mode enabled -> STARTING
+  start request, 0x25D mode off -> ENABLING
+ENABLING
+  enable burst done, 0x25D enabled -> wait 3 s settle -> STARTING
+  2 s without 0x25D report -> STARTING (fallback)
 STARTING
   burst complete, 0x2AD 0x05 -> PREPARING
-  burst complete, 0x2AD 0x15 -> ACTIVE
-  10 s without 0x05 -> retry (max 4) -> TIMEOUT
+  0x2AD 0x10 or 0x15 -> ACTIVE
+  70 s without 0x05/0x10/0x15 -> retry (max 4) -> TIMEOUT
 PREPARING
-  0x2AD 0x15 -> ACTIVE
-  100 s without 0x15 -> TIMEOUT (recovers if 0x15 arrives later)
+  0x2AD 0x10 or 0x15 -> ACTIVE
+  70 s without 0x10/0x15 -> TIMEOUT (recovers if 0x10/0x15 arrives later)
 ACTIVE
   0x2AD 0x01 for 2 s -> IDLE ("stopped_by_vehicle")
 STOPPING
@@ -139,47 +145,71 @@ STOPPING
   10 s without 0x01 -> retry (max 4) -> IDLE ("stop_failed")
 ```
 
-The state machine is best-effort on I-CAN because `0x2AD` is M-CAN. The QML
-shows the factory heater state and keeps an optimistic request state.
+The state machine is best-effort; `0x2AD` is normally M-CAN and the daemon
+polls the micom cache.  The QML shows the factory heater state and keeps an
+optimistic request state.
 
 ### 5.2 Start rules
 
-The BMS / factory setting is the authority for READY, SoC and utility mode.
-Those are advisory notes in the QML. The one local start block is the
+The BMS / factory setting is the authority for SoC and utility mode.
+The QML **blocks Start until the car reports READY** (`AppPHEVModel.vcuEvReady`),
+because the BMS refuses `0x0C7` preconditioning in ACC/ON.  SoC < 20 % and
+utility mode remain advisory.  The daemon's one local start block is the
 user-requested temperature cutoff: **do not start preheating when the minimum
-battery temperature is above 21 °C** (`temp_high`). A stop already in progress
+battery temperature is above 21 °C** (`temp_high`).  A stop already in progress
 (`stopping`) is also blocked.
+
+The 2026-12-08 car run was in **READY / gear 5**; Park has not been validated
+as a state where the BMS accepts the manual start.
 
 While the QML keeps a preheat request active and the heater has not engaged, it
 re-posts `/start` every 10 s (up to 4 times) to re-nudge the BMS. The nudge is
 suppressed when a block reason is present, when the daemon reports `timeout`
 (the Stop affordance stays armed), or when battery-care instant power is
-visible. This mirrors the WiCAN firmware's retry behavior.
+visible. While the daemon is already `starting`, those nudges are no-ops; the
+daemon's own retry waits the full 70 s countdown.
 
-### 5.3 Cluster display (full WiCAN mimicry)
+Because `0x2AD`, `0x25D`, `0x2FC`, `0x326` and `0x036` are not reliably
+periodic on the head unit's `can0`, the daemon asks the micom for cached
+copies (`AskCANMMCANMicomReq`) every 0.3 s. The micom replays the frame onto `can0`;
+the normal RX path updates the state. `/status` reports the ages in
+`precond_age_ms`, `batt_cond_age_ms`, `cable_age_ms` and `gear_age_ms`.
 
-The start/stop sequences replicate the WiCAN `i-precondition` firmware
-exactly:
+### 5.3 Preconditioning sequence (full WiCAN mimicry)
 
+The start/stop frames replicate the WiCAN `i-precondition` firmware.  This
+car needs the full **70 s** countdown before a retry; the earlier 10 s retry
+cancelled the start before the BMS reported `0x10`.
+
+- If `0x25D` reports conditioning mode **off** (`batt_cond == 1`), the daemon
+  first sends the WiCAN enable burst `0x0C7 F0 07` ×3 then `E0 07` ×3, waits
+  for `0x25D` to report enabled, waits a further **3 s** settle, and only then
+  sends the start burst. A 2 s no-report fallback still sends the start burst.
+- While a preheat request is active (`/start` until `/stop`), the daemon sends
+  the WiCAN nav override `0x4ED 00 00 00 00 00 10 A0 00` at 5 Hz. The head
+  unit's own `0x4ED` says "no nav preconditioning"; without this override the
+  BMS ignores `0x0C7`.
 - `0x0C7` burst: 3x start (`00 00 00 40 03 00 00 00`) then 3x commit
   (`00 00 00 E0 07 00 00 00`), one frame every **40 ms** (the WiCAN sm tick).
-- While a start is in flight (`starting`/`preparing`), the daemon injects a
-  `0x4E8` countdown (seconds remaining of the 70 s started timeout, retry
-  count in the tenths digit, unit YD/KM/M, flag DESTINATION/BLUE_1/BLUE_4)
-  plus `0x4CC` (`data[0]=0x02`) every 100 ms. The display stops once the
-  BMS reports started (`0x15`), exactly like the WiCAN.
-- While a stop is in flight and the BMS state is visible, it injects the
-  stop countdown (seconds to the next retry, unit FT/MI, flag NONE), hidden
-  at max retries.
+- While a start is in flight (`starting`/`preparing`) **and the Show preheat
+  countdown toggle is on**, the daemon injects a `0x4E8` countdown (seconds
+  remaining of the 70 s started timeout, retry count in the tenths digit,
+  unit YD/KM/M, flag DESTINATION/BLUE_1/BLUE_4) plus `0x4CC`
+  (`data[0]=0x02`) every 100 ms. The display is off by default because it
+  fights the head unit's destination indicator; the `0x4ED`/`0x0C7` sequence
+  is independent.  The display stops once the BMS reports started.
+- While a stop is in flight **and the Show preheat countdown toggle is on**,
+  and the BMS state is visible, it injects the stop countdown (seconds to the
+  next retry, unit FT/MI, flag NONE), hidden at max retries.
 - Without any `0x2AD` status on the bus, one burst is sent and after the
   started timeout the daemon reports `timeout` with message
   `requested_unconfirmed`; it never claims `active` without an observed
-  `0x05`/`0x15` frame (`precond_confirmed` in `/status`).
+  `0x05`/`0x10`/`0x15` frame (`precond_confirmed` in `/status`).
 - Start retries exhausted -> one cleanup stop burst without stop retries,
   then idle (WiCAN "retries exhausted in once mode").
-- The manual "Cluster display test" toggle sends the same `0x4E8`+`0x4CC`
-  frames standalone (independent of preheat), so the display can be tested
-  without a preheat attempt.
+- The manual "Show preheat countdown" toggle sends the same `0x4E8`+`0x4CC`
+  frames standalone **while idle only**, so the display can be tested without
+  a preheat attempt and without painting over an active session.
 - The factory streaming its own `0x4E8` (detected on can0) backs ours off
   for 3 s.
 
@@ -252,7 +282,8 @@ POST /logs/dump
 `charging`, `door_state`, `door_state_name`, `door_known`, `door_source`,
 `door_warn`, `door_opt`, `door_busy`, `door_allowed`, `door_block_reason`,
 `door_message`, `batt_cond`, `batt_cond_known`, `gear_raw`, `gear_b3`,
-`gear_b4`, `batt_b2`, `batt_b4`, `batt_age_ms`, `temp_byte`,
+`gear_b4`, `batt_b2`, `batt_b4`, `batt_age_ms`, `precond_age_ms`,
+`batt_cond_age_ms`, `cable_age_ms`, `gear_age_ms`, `temp_byte`,
 `smack`, `smack_expected`, `smack_ok`, `smack_send`, `smack_monitor`,
 `micom_name`, `micom_path`, `dump_state`, `dump_message`, `dump_dir`,
 `home_seq`, `home_source`, `last_app_key`, `home_monitor`,
@@ -479,7 +510,7 @@ Environment overrides used by the offline test:
 
 | Test | Result |
 |---|---|
-| `tests/test_daemon.py` on `vcan0` | pass (0x2FC b2/b4 + transient-zero hold, micom 0x0C7 at 40 ms, 0x4E8/0x4CC cluster display, unconfirmed timeout, cleanup stop burst, factory door frames 0x4A2 (arm/open/close), door gates, optimistic feedback, door send-fail not masked by dash frames, BMS 0x00 stop exit, cluster display without preheat, unknown-cable door, 0x25D batt_cond, 0x036 raw gear, session-bus Home/Star monitor, `/logs` tail, manual USB dump, error dump + 10 min rate limit, sniff) |
+| `tests/test_daemon.py` on `vcan0` | pass (0x2FC b2/b4 + transient-zero hold, micom 0x0C7 at 40 ms, 0x4E8/0x4CC cluster display, 0x4ED nav override, conditioning-mode enable/settle, unconfirmed timeout, cleanup stop burst, factory door frames 0x4A2 (arm/open/close), door gates, optimistic feedback, door send-fail not masked by dash frames, BMS 0x00 stop exit, cluster display without preheat, unknown-cable door, 0x25D batt_cond, 0x036 raw gear, session-bus Home/Star monitor, `/logs` tail, manual USB dump, error dump + 10 min rate limit, sniff) |
 | `tests/test_logdump.sh` | pass (bundle contents, reason, pruning to 5, no-USB failure) |
 | `tests/test_installer.sh` | pass (install, reinstall, restore, Hello, restore-after-Hello) |
 | `qmllint` (vendor Qt 5.4, 260128 VM) | pass for all five QML files |

@@ -153,7 +153,10 @@ Item {
     readonly property bool park: gearText === "P"
 
     readonly property bool ready: {
-        if (typeof AppPHEVModel !== "undefined") return AppPHEVModel.vcuEvReady === true
+        if (typeof AppPHEVModel !== "undefined"
+                && typeof AppPHEVModel.vcuEvReady !== "undefined")
+            return AppPHEVModel.vcuEvReady === true
+                   || AppPHEVModel.vcuEvReady === 1
         return daemonReady
     }
     readonly property bool utility: {
@@ -194,7 +197,8 @@ Item {
                                        && heatInstantW <= 0 && !blockReason
                                        && heaterState !== "timeout"
     readonly property bool preheatOn: preheatPending || preheatRequested
-                                      || heaterActive || heaterState === "timeout"
+                                      || heaterActive || heaterState === "starting"
+                                      || heaterState === "timeout"
     readonly property bool socLow: socValid && socPct < 20
     readonly property bool tempHigh: battValid && battMin >= 21
     // The gear/Park signal (0x036) is unreliable; only an observed cable
@@ -211,7 +215,7 @@ Item {
     readonly property var warnings: {
         var w = []
         if (!ready)
-            w.push("Vehicle is not ready \u2014 the BMS may refuse preheating.")
+            w.push("Put the car in READY (green light) before starting \u2014 the BMS refuses preconditioning otherwise.")
         if (utility)
             w.push("Utility mode is active.")
         if (socLow)
@@ -220,6 +224,8 @@ Item {
             w.push(preheatOn
                    ? "Battery is above 21\u00b0C \u2014 stopping is still allowed."
                    : "Start blocked: battery is above 21\u00b0C.")
+        if (charging)
+            w.push("Charging \u2014 Battery Care may be active; manual preconditioning may be refused.")
         if (blockReason)
             w.push("Preheat request blocked: " + blockReason + ".")
         if (doorBlockReason)
@@ -418,9 +424,10 @@ Item {
     }
 
     function expireStaleRequest() {
-        if (preheatRequested && !heaterActive && heaterState !== "timeout"
+        if (preheatRequested && !heaterActive && heaterState !== "starting"
+            && heaterState !== "timeout"
             && heatInstantW <= 0
-            && Date.now() - preheatRequestedAt > 180000)
+            && Date.now() - preheatRequestedAt > 320000)
             preheatRequested = false
     }
 
@@ -430,7 +437,7 @@ Item {
         // includes preheatPending, so setting it first made every Start
         // click take the /stop branch.
         var wantOn = !preheatOn
-        if (wantOn && tempHigh) return
+        if (wantOn && (!ready || tempHigh)) return
         preheatPending = true
         preheatRetries = 0
         blockReason = ""
@@ -474,6 +481,10 @@ Item {
                    ? "Request not confirmed \u2014 battery care " + heatInstantText
                      + " \u2014 tap to stop"
                    : "Request not confirmed \u2014 tap to stop"
+        if (heaterState === "starting")
+            return heatInstantW >= 0
+                   ? "Waiting for the BMS \u00b7 battery care " + heatInstantText
+                   : "Waiting for the BMS"
         if (heaterState === "preparing" && etaS > 0)
             return heatInstantW >= 0
                    ? "Battery care " + heatInstantText + " \u00b7 about " + etaS + " s"
@@ -851,15 +862,18 @@ Item {
             QText {
                 x: 28
                 y: 36
-                text: (root.tempHigh && !root.preheatOn)
+                text: (!root.ready && !root.preheatOn)
+                      ? "Start blocked: put the car in READY"
+                      : ((root.tempHigh && !root.preheatOn)
                       ? "Start blocked: battery above 21\u00b0C"
                       : (root.blockReason ? "Blocked: " + root.blockReason
                       : (root.preheatPending ? "Sending request\u2026"
                       : ((root.heaterState === "timeout" && !root.heaterActive)
                          ? "Not confirmed"
-                         : (root.preheatOn ? "On" : "Off"))))
+                         : (root.preheatOn ? "On" : "Off")))))
                 font.pixelSize: ConstantModel.FONT_SIZE_18
-                color: ((root.tempHigh && !root.preheatOn) || root.blockReason)
+                color: ((!root.ready && !root.preheatOn)
+                        || (root.tempHigh && !root.preheatOn) || root.blockReason)
                        ? "#FFB300" : "#7A7A7A"
             }
 
@@ -868,10 +882,11 @@ Item {
                 anchors.rightMargin: 24
                 anchors.verticalCenter: parent.verticalCenter
                 checked: root.preheatOn
-                // The temperature cutoff blocks starting only; an active
-                // heater must always be stoppable.
+                // READY and the temperature cutoff block starting only; an
+                // active heater must always be stoppable.
                 switchEnabled: root.serviceOk && !root.preheatPending
-                               && (root.preheatOn || !root.tempHigh)
+                               && (root.preheatOn
+                                   || (root.ready && !root.tempHigh))
                 onToggled: root.togglePreheat()
             }
         }
@@ -890,7 +905,7 @@ Item {
             QText {
                 x: 28
                 y: 8
-                text: "Cluster display test"
+                text: "Show preheat countdown"
                 font.pixelSize: ConstantModel.FONT_SIZE_24
                 color: root.serviceOk ? HomeThemeHelper.normalTextColor : HomeThemeHelper.disableTextColor
             }
@@ -898,8 +913,11 @@ Item {
                 x: 28
                 y: 36
                 text: root.dashOn
-                      ? "0x4E8 + 0x4CC countdown \u2014 sending"
-                      : "0x4E8 + 0x4CC countdown \u2014 test without preheat"
+                      ? (root.heaterState === "active"
+                         || root.heaterState === "timeout"
+                         ? "Heating \u2014 countdown stopped"
+                         : "0x4E8 + 0x4CC countdown \u2014 sending")
+                      : "Off \u2014 no destination flicker"
                 font.pixelSize: ConstantModel.FONT_SIZE_18
                 color: HomeThemeHelper.disableTextColor
             }
