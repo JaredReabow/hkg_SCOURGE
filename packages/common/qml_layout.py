@@ -5,7 +5,7 @@
 """Normalize first-party Advanced tiles; never patch arbitrary installed QML."""
 import re
 
-ORDER = ('hello', 'battery', 'wifi', 'tweaks', 'reboot', 'wifi1b')
+ORDER = ('hello', 'battery', 'wifi', 'tweaks', 'reboot', 'wifi1b', 'scourge')
 
 HELPERS = '''    // SCOURGE_LAYOUT_V2: one reactive allocation snapshot for every tile.
     property bool customLayoutReady: false
@@ -74,7 +74,7 @@ def block_end(text, start):
 def normalize(text):
     # Only build-time, known first-party source variants enter this function.
     # Existing tiles are rewritten, not accepted because an id/helper exists.
-    pattern = re.compile(r'(?m)^([ \t]*)(Hello|Battery|Wifi|Tweaks|Reboot|Wifi1b)Tile\s*\{\s*id:\s*(hello|battery|wifi|tweaks|reboot|wifi1b)Tile([123])\b')
+    pattern = re.compile(r'(?m)^([ \t]*)(Hello|Battery|Wifi|Tweaks|Reboot|Wifi1b|Scourge)Tile\s*\{\s*id:\s*(hello|battery|wifi|tweaks|reboot|wifi1b|scourge)Tile([123])\b')
     matches = list(pattern.finditer(text))
     if not matches:
         return text
