@@ -1,3 +1,7 @@
+> **Status:** Battery/WiFi/Tweaks are still on the existing installers; the
+> package-manager migration is not complete. TOCTOU V0.7 and `sigfree` are
+> experimental; V0.7 booted in the VM lab but is not car-validated.
+
 # 07 — The packages (Battery, WiFi, Tweaks, Java, Rust)
 
 TARGET: Ioniq 5 Gen5W_L (Linux), firmware 260128 (EU), theme

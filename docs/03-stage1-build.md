@@ -1,3 +1,7 @@
+> **Status:** this runbook builds the car-validated **stage-1 build 5**.
+> **TOCTOU V0.7 is experimental; it booted in the VM lab but is not car-validated**; see `docs/25` and
+> `config/v0.7.lock`. Do not use V0.7 as the default flashing path yet.
+
 # 03 — Stage-1 firmware build (agent runbook)
 
 TARGET: Ioniq 5 Gen5W_L (Linux), firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).

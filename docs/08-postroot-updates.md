@@ -9,6 +9,12 @@ TARGET: Ioniq 5 Gen5W_L (Linux), firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
 
 ## The gate inventory
 
+The package-platform releases (TOCTOU V0.7 and the Unsigned V0.3 helper
+package) are defined in [docs/25](25-package-platform.md). They keep the
+build-5 gates and SMACK flag; V0.7 adds the manager, local root terminal,
+SCOURGE UI, and image-baked `sigfree`.
+
+
 The map has been revised from on-car and VM evidence. As of **build 5, all
 eleven stubs are baked into the stage-1 rootfs**, re-applied at boot by the
 guard. A fresh TOCTOU flash therefore has the USB path ready; the

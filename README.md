@@ -10,6 +10,16 @@ We have a [Discord channel](https://discord.com/channels/1074629698379841567/127
 
 Research & implementation of SCOURGE and its addons on the Gen5W Ioniq 5 costs electricity, time, and tokens. If you want to donate money either via GitHub or directly, this is always appreciated. *(Donation links coming soon.)*
 
+## Status (2026-11-23)
+
+The supported installation runbook is still the **car-validated stage-1 build 5**
+path in `docs/03`–`docs/05`. **TOCTOU V0.7 is experimental and untested on a
+car.** It was built and preflight-verified on the documented 260128 EU
+package, and it booted in the VM lab (Mode V and Mode C), but it has no car
+validation and its baked SMACK labels are unmeasured. Vendor Qt 5 page
+rendering remains limited. Do not flash V0.7 expecting a supported install
+yet.
+
 ## Warning
 
 SCOURGE is subject to the GNU AGPL 3.0 License. You can read the full agreement [here](LICENSE). TL;DR: use it, study it, change it, share it — including commercially — but carry the license and attribution forward, and if you serve it over a network, share your source too. Improvements flow back to everyone.
@@ -123,6 +133,25 @@ As a general rule of thumb:
 - **External stock-init VM** for authentic userland/Home UI evidence: the public CloudPapi reference boots the firmware's own `esinit`, systemd, Weston and applications under a mainline kernel and software GL. It is not vendored (no license) and its firmware/screenshots are local-only — see `docs/24-reference-vm.md`.
 - Separate-process custom apps: the platform's AppLauncher RSA-verifies the `.sign` section of startup-group/preload spawns (on-demand `request.launch` spawns already skip it), which blocks the "official app" route. A sigstub for those paths ships in stage-1 build 5 and is car-validated (`docs/07-packages.md`), and there is a second route (an own Wayland process outside AppLauncher) that needs no patch at all. See `docs/07-packages.md` and `docs/ui/deployment-modes.md`.
 
+## Package platform and releases (WIP)
+
+The Rust package manager (`packages/manager/`) provides hash-gated
+transactions, durable receipts, rollback/recovery, protected platform
+packages, a local root terminal backend, and the MICOM/log helper daemons.
+The first protected package is `sigfree` (Signatureless Updates + DeSMACK):
+it re-packages the already car-validated build-5 gates without shipping OEM
+bytes. The SCOURGE tile and utility page live in `packages/scourge-ui/`.
+
+Two release shapes are defined but not car-validated:
+
+- **TOCTOU V0.7** — the initial-root image with the manager, terminal, SCOURGE
+  UI, and image-baked `sigfree`.
+- **Unsigned V0.3** — the unsigned normal-USB firmware package carrying
+  `scourge-micomd` and `scourge-logd`.
+
+Build-5 remains the car-validated reference until V0.7 has its own hash
+table, preflight, and parked-car acceptance. See `docs/25-package-platform.md`.
+
 ## Rust apps and daemons (WIP)
 
 Rust is a **builder-side** app language, not an on-unit runtime. Apps are
@@ -147,11 +176,11 @@ If a markdown file in this repo is handwritten, I will highlight that. The READM
 
 | Path | What |
 |---|---|
-| `docs/01–24` | The runbooks: TOCTOU explainer, firmware format, stage-1 build, Pi rig, car install, failsafe/packages, post-root updates (confirmed), porting, Ghidra re-derivation, troubleshooting, safety/legal, upstream references, VM lab, MICOM research, unsigned normal-USB update confirmation, a tentative writable-data reference, host-built Rust apps/daemons (WIP), firmware fixtures, the headless Java 25 runtime (WIP), VM build scripts (fidelity boot locally validated), car asset capture/extraction (read-only car pull exercised), and the external authentic-UI reference VM (local-only) |
+| `docs/01–25` | The runbooks: TOCTOU explainer, firmware format, stage-1 build, Pi rig, car install, failsafe/packages, post-root updates (confirmed), porting, Ghidra re-derivation, troubleshooting, safety/legal, upstream references, VM lab, MICOM research, unsigned normal-USB update confirmation, a tentative writable-data reference, host-built Rust apps/daemons (WIP), firmware fixtures, the headless Java 25 runtime (WIP), VM build scripts (fidelity boot locally validated), car asset capture/extraction (read-only car pull exercised), the external authentic-UI reference VM (local-only), and the package platform / TOCTOU V0.7 / Unsigned V0.3 release rules (WIP) |
 | `docs/ui/` | The Gen5W UI/UX research: styleguide, deployment modes (A–L), UX behavior patterns, design tokens, component library, glossary, and 15 evidence reports |
 | `scripts/` | The build pipeline (fetch → stage → decrypt → patch → repack → verify → package → image → preflight → Pi deploy), plus the VM build and car-asset capture dispatchers |
 | `payload/` | What gets baked into the rootfs: the failsafe, the eleven-stub patch tables, the sample run_stuff.sh |
-| `packages/` | Battery, WiFi (+CarPlay+SSH), Tweaks (incl. the Reboot overlay) — sources, patchers, installers — plus `compose.sh` (the combo-stick builder) |
+| `packages/` | Battery, WiFi (+CarPlay+SSH), Tweaks (incl. the Reboot overlay), the Rust package manager, the protected `sigfree` platform package, and the SCOURGE UI — plus `compose.sh` (the combo-stick builder) |
 | `tools/` | First-party firmware-format tools, the update-debug (dmclient_gate/button_gate) tooling, the optional Ghidra/carve porting aids, `tools/micom/` (command/signal-table and MCU-image readers), the VM build/fidelity scripts, and `tools/car-assets/` (car runtime asset capture/extraction) |
 | `verify/` | Offline package verification |
 | `config/` | `firmware_locks.env` (the compatibility pins), `third_party.lock` (fetch pins), paths/key examples |
