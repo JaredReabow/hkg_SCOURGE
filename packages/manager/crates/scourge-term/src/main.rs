@@ -1,0 +1,429 @@
+// SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Root terminal backend for the SCOURGE app.
+//!
+//! The PTY and shell run as root because this service is the owner's local
+//! root path, equivalent to the existing SSH/USB channels. The UI supplies
+//! input through a loopback-only JSON API; there is no remote listener.
+
+use anyhow::{bail, Context, Result};
+use scourge_core::http::{self, Request, Response};
+use scourge_core::state::{Config, Paths};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::VecDeque;
+use std::ffi::CString;
+use std::fs;
+use std::os::fd::RawFd;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const USAGE: &str = "\
+scourge-term — local root shell backend
+
+usage:
+  scourge-term [--bind 127.0.0.1:8095] [--state-root /rw_data/scourge]
+               [--shell /bin/sh] [--idle 600] [--park-file PATH]
+
+endpoints:
+  POST /open    {\"park_confirmed\": true}
+  POST /input   {\"data\": \"...\"}
+  GET  /output?since=N
+  POST /close
+  GET  /health
+";
+
+pub struct TermBuffer {
+    data: VecDeque<u8>,
+    base: u64,
+    max: usize,
+}
+
+impl TermBuffer {
+    pub fn new(max: usize) -> TermBuffer {
+        TermBuffer {
+            data: VecDeque::new(),
+            base: 0,
+            max,
+        }
+    }
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.data.extend(bytes.iter().copied());
+        while self.data.len() > self.max {
+            self.data.pop_front();
+            self.base += 1;
+        }
+    }
+    pub fn read_since(&self, since: u64) -> (u64, String, bool) {
+        let lost = since < self.base;
+        let from = since.max(self.base);
+        let skip = (from - self.base) as usize;
+        let bytes: Vec<u8> = self.data.iter().skip(skip).copied().collect();
+        (self.base, String::from_utf8_lossy(&bytes).to_string(), lost)
+    }
+    pub fn end(&self) -> u64 {
+        self.base + self.data.len() as u64
+    }
+}
+
+struct Session {
+    master: RawFd,
+    pid: i32,
+    buffer: Arc<Mutex<TermBuffer>>,
+    closed: Arc<AtomicBool>,
+    last: Arc<Mutex<Instant>>,
+}
+
+struct State {
+    session: Option<Session>,
+    shell: String,
+    idle: Duration,
+    park_file: Option<PathBuf>,
+    paths: Paths,
+}
+
+fn audit(paths: &Paths, action: &str, detail: &str) {
+    let path = paths.audit().join("term.jsonl");
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let line = json!({
+        "ts": scourge_core::util::now_epoch(),
+        "action": action,
+        "detail": detail
+    });
+    let _ = scourge_core::util::append_bounded(&path, &line.to_string(), 1024 * 1024);
+}
+
+fn park_ok(state: &State, confirmed: bool) -> bool {
+    match &state.park_file {
+        Some(path) => match fs::read_to_string(path) {
+            Ok(text) => {
+                text.contains("\"park\":true")
+                    || text.contains("\"park\": true")
+                    || text.contains("\"gear\":\"P\"")
+                    || text.contains("\"gear\": \"P\"")
+            }
+            Err(_) => false,
+        },
+        None => confirmed,
+    }
+}
+
+fn spawn_shell(shell: &str) -> Result<(RawFd, i32)> {
+    // Set the environment before fork; the child must stay async-signal-safe.
+    std::env::set_var("TERM", "xterm-256color");
+    let shell_c = CString::new(shell).context("shell path contains NUL")?;
+    let arg0 = CString::new("sh").context("arg")?;
+    let arg1 = CString::new("-l").context("arg")?;
+    let argv = [arg0.as_ptr(), arg1.as_ptr(), std::ptr::null()];
+    let mut master: libc::c_int = -1;
+    let mut slave: libc::c_int = -1;
+    let rc = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error()).context("openpty failed");
+    }
+    let winsize = libc::winsize {
+        ws_row: 30,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    unsafe {
+        libc::ioctl(master, libc::TIOCSWINSZ, &winsize);
+    }
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
+        }
+        return Err(std::io::Error::last_os_error()).context("fork failed");
+    }
+    if pid == 0 {
+        unsafe {
+            libc::setsid();
+            libc::ioctl(slave, libc::TIOCSCTTY, 0);
+            libc::dup2(slave, 0);
+            libc::dup2(slave, 1);
+            libc::dup2(slave, 2);
+            libc::close(master);
+            libc::close(slave);
+            libc::execvp(shell_c.as_ptr(), argv.as_ptr());
+            libc::_exit(127);
+        }
+    }
+    unsafe {
+        libc::close(slave);
+    }
+    Ok((master, pid))
+}
+
+fn close_session(session: &Session) {
+    if session.closed.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    unsafe {
+        libc::kill(-session.pid, libc::SIGTERM);
+    }
+    thread::sleep(Duration::from_millis(100));
+    unsafe {
+        libc::kill(session.pid, libc::SIGKILL);
+        let mut status = 0;
+        libc::waitpid(session.pid, &mut status, libc::WNOHANG);
+        libc::close(session.master);
+    }
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("ERROR: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let mut bind = "127.0.0.1:8095".to_string();
+    let mut state_root = PathBuf::from("/rw_data/scourge");
+    let mut shell = "/bin/sh".to_string();
+    let mut idle = 600u64;
+    let mut park_file: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--bind" => bind = args.next().context("--bind needs a value")?,
+            "--state-root" => {
+                state_root = PathBuf::from(args.next().context("--state-root needs a path")?)
+            }
+            "--shell" => shell = args.next().context("--shell needs a path")?,
+            "--idle" => idle = args.next().context("--idle needs seconds")?.parse()?,
+            "--park-file" => {
+                park_file = Some(PathBuf::from(args.next().context("--park-file needs a path")?))
+            }
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return Ok(());
+            }
+            other => bail!("unknown argument {other}"),
+        }
+    }
+    let paths = Paths {
+        root: state_root,
+        fs_root: PathBuf::from("/"),
+    };
+    paths.ensure_dirs().ok();
+    let cfg = Config::load(&paths).unwrap_or_default();
+    if !cfg.root_shell {
+        eprintln!("root shell is disabled in /rw_data/scourge/config.json");
+    }
+    let state = Arc::new(Mutex::new(State {
+        session: None,
+        shell,
+        idle: Duration::from_secs(idle.max(60)),
+        park_file,
+        paths: paths.clone(),
+    }));
+    {
+        let state = Arc::clone(&state);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(10));
+            let guard = state.lock().unwrap();
+            let mut close = false;
+            if let Some(session) = guard.session.as_ref() {
+                if !session.closed.load(Ordering::SeqCst) {
+                    let last = *session.last.lock().unwrap();
+                    if last.elapsed() > guard.idle {
+                        close = true;
+                    }
+                }
+            }
+            if close {
+                if let Some(session) = guard.session.as_ref() {
+                    close_session(session);
+                    audit(&guard.paths, "idle-close", "");
+                }
+            }
+        });
+    }
+    eprintln!(
+        "scourge-term {} listening on http://{} (root shell)",
+        scourge_core::PLATFORM_VERSION,
+        bind
+    );
+    let handler_state = Arc::clone(&state);
+    http::serve(&bind, move |req| handle(req, &handler_state)).map(|_| ())
+}
+
+fn handle(req: Request, state: &Arc<Mutex<State>>) -> Response {
+    match handle_inner(req, state) {
+        Ok(r) => r,
+        Err(e) => Response::error(400, &format!("{e:#}")),
+    }
+}
+
+fn handle_inner(req: Request, state: &Arc<Mutex<State>>) -> Result<Response> {
+    let mut guard = state.lock().unwrap();
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/health") => Ok(Response::json(
+            200,
+            &json!({
+                "ok": true,
+                "open": guard.session.as_ref().map(|s| !s.closed.load(Ordering::SeqCst)).unwrap_or(false),
+                "root_shell": Config::load(&guard.paths).map(|c| c.root_shell).unwrap_or(false),
+            }),
+        )),
+        ("POST", "/open") => {
+            #[derive(Deserialize)]
+            struct Body {
+                #[serde(default)]
+                park_confirmed: bool,
+            }
+            let body: Body = req.json().unwrap_or(Body {
+                park_confirmed: false,
+            });
+            let cfg = Config::load(&guard.paths)?;
+            if !cfg.root_shell {
+                return Ok(Response::error(403, "the root shell is disabled in SCOURGE settings"));
+            }
+            if guard
+                .session
+                .as_ref()
+                .map(|s| !s.closed.load(Ordering::SeqCst))
+                .unwrap_or(false)
+            {
+                return Ok(Response::error(409, "a terminal session is already open"));
+            }
+            if !park_ok(&guard, body.park_confirmed) {
+                return Ok(Response::error(
+                    403,
+                    "park confirmation is required before opening the root shell",
+                ));
+            }
+            let (master, pid) = spawn_shell(&guard.shell)?;
+            let buffer = Arc::new(Mutex::new(TermBuffer::new(512 * 1024)));
+            let closed = Arc::new(AtomicBool::new(false));
+            let last = Arc::new(Mutex::new(Instant::now()));
+            let read_buffer = Arc::clone(&buffer);
+            let read_closed = Arc::clone(&closed);
+            thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = unsafe { libc::read(master, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+                    if n <= 0 {
+                        break;
+                    }
+                    read_buffer.lock().unwrap().push(&buf[..n as usize]);
+                }
+                read_closed.store(true, Ordering::SeqCst);
+            });
+            let started = scourge_core::util::now_epoch();
+            audit(&guard.paths, "open", &format!("pid={pid}"));
+            guard.session = Some(Session {
+                master,
+                pid,
+                buffer,
+                closed,
+                last,
+            });
+            Ok(Response::json(200, &json!({"ok": true, "pid": pid, "started": started})))
+        }
+        ("POST", "/input") => {
+            #[derive(Deserialize)]
+            struct Body {
+                data: String,
+            }
+            let body: Body = req.json()?;
+            let session = guard
+                .session
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("no terminal session"))?;
+            if session.closed.load(Ordering::SeqCst) {
+                return Ok(Response::error(409, "terminal session is closed"));
+            }
+            let bytes = body.data.as_bytes();
+            let mut written = 0;
+            while written < bytes.len() {
+                let n = unsafe {
+                    libc::write(
+                        session.master,
+                        bytes[written..].as_ptr() as *const libc::c_void,
+                        bytes.len() - written,
+                    )
+                };
+                if n <= 0 {
+                    return Ok(Response::error(500, "cannot write to the terminal"));
+                }
+                written += n as usize;
+            }
+            *session.last.lock().unwrap() = Instant::now();
+            Ok(Response::json(200, &json!({"ok": true})))
+        }
+        ("GET", "/output") => {
+            let since: u64 = req
+                .param("since")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let Some(session) = guard.session.as_ref() else {
+                return Ok(Response::json(
+                    200,
+                    &json!({"offset": 0, "data": "", "open": false}),
+                ));
+            };
+            let (offset, data, lost) = session.buffer.lock().unwrap().read_since(since);
+            Ok(Response::json(
+                200,
+                &json!({
+                    "offset": offset,
+                    "data": data,
+                    "open": !session.closed.load(Ordering::SeqCst),
+                    "lost": lost,
+                }),
+            ))
+        }
+        ("POST", "/close") => {
+            if let Some(session) = guard.session.as_ref() {
+                close_session(session);
+                audit(&guard.paths, "close", "");
+            }
+            Ok(Response::json(200, &json!({"ok": true})))
+        }
+        ("GET", "/") => Ok(Response::text(
+            200,
+            "SCOURGE root terminal. POST /open, /input, /close; GET /output.\n",
+        )),
+        _ => Ok(Response::error(404, "no such endpoint")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffer_offsets() {
+        let mut b = TermBuffer::new(8);
+        b.push(b"0123456789");
+        let (base, data, lost) = b.read_since(0);
+        assert_eq!(base, 2);
+        assert!(lost);
+        assert_eq!(data, "23456789");
+        let (base2, data2, lost2) = b.read_since(4);
+        assert_eq!(base2, 2);
+        assert!(!lost2);
+        assert_eq!(data2, "456789");
+        b.push(b"AB");
+        let (_, data3, _) = b.read_since(b.end());
+        assert_eq!(data3, "");
+    }
+}

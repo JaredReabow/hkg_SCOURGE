@@ -1,0 +1,23 @@
+{
+  "release": "TOCTOU V0.7",
+  "kind": "toctou-rootfs-image",
+  "status": "built + preflight + VM booted; experimental, not car-validated",
+  "target_firmware": "NE_E.EUR.S5W_L.001.001.260128",
+  "base": "stage-1 build 5 security model (eleven stubs + DeSMACK)",
+  "includes": [
+    "scourged",
+    "scourge-pkg",
+    "scourge-term",
+    "SCOURGE tile and utility page",
+    "sigfree (image-baked, protected)"
+  ],
+  "excludes": [
+    "scourge-micomd",
+    "scourge-logd"
+  ],
+  "notes": [
+    "No change to the eleven updater/launcher stubs or the SMACK flag.",
+    "New TE2 hash table is required; build 5 remains the reference until V0.7 is car-validated.",
+    "Unsigned V0.3 is the separate normal-USB firmware package for the MICOM broker and logger."
+  ]
+}

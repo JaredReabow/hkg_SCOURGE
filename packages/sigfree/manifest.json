@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "sigfree",
+  "version": "1.0.0",
+  "class": "platform",
+  "display_name": "Signatureless Updates + DeSMACK",
+  "description": "Installs the eleven car-validated updater/launcher stubs and the persistent DeSMACK flag. Protected platform package: no uninstall.",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": true,
+  "removable": false,
+  "requires_reboot": true,
+  "default_install": true,
+  "payload": [],
+  "files": [],
+  "operations": [
+    {
+      "name": "update-gates",
+      "version": 1
+    },
+    {
+      "name": "smack-permissive",
+      "version": 1
+    }
+  ],
+  "services": [],
+  "permissions": {
+    "micom": []
+  },
+  "data": []
+}

@@ -1,0 +1,93 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Stage the platform overlay for a named image release.
+#
+#   TOCTOU V0.7      : scourged + scourge-pkg + scourge-term + SCOURGE UI
+#   Unsigned V0.3    : scourge-micomd + scourge-logd (the unsigned normal-USB
+#                      firmware package layered on a V0.7-class image)
+#
+# Usage: sh scripts/stage_overlay.sh toctou-v0.7 OUT_DIR
+#        sh scripts/stage_overlay.sh unsigned-v0.3 OUT_DIR
+# Env: SCOURGE_STOCK_QML  patch this stock Advanced QML for the V0.7 UI
+#      SCOURGE_UI_OVERLAY prebuilt qml_eco3.0 overlay (alternative)
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
+RELEASE="${1:?usage: stage_overlay.sh <toctou-v0.7|unsigned-v0.3> OUT_DIR}"
+OUT="${2:?usage: stage_overlay.sh <release> OUT_DIR}"
+BIN="$HERE/out/bin"
+[ -d "$BIN" ] || { echo "build the manager first: sh packages/manager/scripts/build.sh" >&2; exit 1; }
+mkdir -p "$OUT"
+STAMP=1794317608
+
+stage_units() {
+    for unit in "$@"; do
+        mkdir -p "$OUT/etc/systemd/system"
+        cp -f "$HERE/release/systemd/$unit" "$OUT/etc/systemd/system/$unit"
+        mkdir -p "$OUT/etc/systemd/system/multi-user.target.wants"
+        ln -sfn "../$unit" "$OUT/etc/systemd/system/multi-user.target.wants/$unit"
+    done
+}
+
+case "$RELEASE" in
+toctou-v0.7)
+    mkdir -p "$OUT/app/share/scourge/bin"
+    for bin in scourged scourge-pkg scourge-term; do
+        cp -f "$BIN/$bin" "$OUT/app/share/scourge/bin/$bin"
+        chmod 0755 "$OUT/app/share/scourge/bin/$bin"
+    done
+    cp -f "$HERE/out/share/update_gates.json" "$OUT/app/share/scourge/update_gates.json"
+    stage_units scourged.service scourge-term.service
+    UI="${SCOURGE_UI_OVERLAY:-}"
+    STOCK_TAR="${SCOURGE_STOCK_TAR:-$ROOT/work/stock-plain.tar.gz}"
+    TMP_STOCK=""
+    if [ -z "${SCOURGE_STOCK_QML:-}" ] && [ -z "$UI" ] && [ -f "$STOCK_TAR" ]; then
+        TMP_STOCK=$(mktemp -d "${TMPDIR:-/tmp}/scourge-stockqml.XXXXXX")
+        trap 'rm -rf "$TMP_STOCK"' EXIT
+        tar -xOzf "$STOCK_TAR" \
+            ./app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
+            > "$TMP_STOCK/QHMI_HomeScreenMain_Advanced.qml" || {
+            echo "ERROR: cannot extract the stock Advanced QML from $STOCK_TAR" >&2
+            exit 1
+        }
+        SCOURGE_STOCK_QML="$TMP_STOCK/QHMI_HomeScreenMain_Advanced.qml"
+    fi
+    if [ -z "$UI" ] && [ -n "${SCOURGE_STOCK_QML:-}" ]; then
+        UI="$HERE/out/ui-overlay"
+        SCOURGE_STOCK_QML="$SCOURGE_STOCK_QML" \
+            sh "$ROOT/packages/scourge-ui/scripts/build_overlay.sh" "$UI" >/dev/null
+    fi
+    [ -n "$UI" ] || {
+        echo "ERROR: V0.7 needs SCOURGE_STOCK_QML or SCOURGE_UI_OVERLAY" >&2
+        echo "  (the image build has the owner's stock QML; do not ship a guessed patch)" >&2
+        exit 1
+    }
+    # UI is the qml_eco3.0 directory; its sibling scourge/ holds the icons.
+    mkdir -p "$OUT/app/share/AppHomeScreen/qml_eco3.0" "$OUT/app/share/AppHomeScreen/scourge"
+    cp -R "$UI/." "$OUT/app/share/AppHomeScreen/qml_eco3.0/"
+    if [ -d "$(dirname "$UI")/scourge" ]; then
+        cp -f "$(dirname "$UI")/scourge/"*.png "$OUT/app/share/AppHomeScreen/scourge/"
+    elif [ -d "$ROOT/packages/scourge-ui/artifacts/assets/scourge" ]; then
+        cp -f "$ROOT/packages/scourge-ui/artifacts/assets/scourge/"*.png \
+            "$OUT/app/share/AppHomeScreen/scourge/"
+    fi
+    ;;
+unsigned-v0.3)
+    mkdir -p "$OUT/app/share/scourge/bin"
+    for bin in scourge-micomd scourge-logd; do
+        cp -f "$BIN/$bin" "$OUT/app/share/scourge/bin/$bin"
+        chmod 0755 "$OUT/app/share/scourge/bin/$bin"
+    done
+    stage_units scourge-micomd.service scourge-logd.service
+    cp -f "$HERE/release/micom.json.example" "$OUT/app/share/scourge/micom.json.example"
+    ;;
+*)
+    echo "unknown release: $RELEASE" >&2
+    exit 2
+    ;;
+esac
+
+find "$OUT" -exec touch -h -d "@$STAMP" {} +
+echo "staged $RELEASE overlay at $OUT"
+find "$OUT" \( -type f -o -type l \) -print | LC_ALL=C sort

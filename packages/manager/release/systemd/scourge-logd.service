@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=SCOURGE bounded log collector (Unsigned V0.3)
+After=local-fs.target
+ConditionPathExists=/app/share/scourge/bin/scourge-logd
+
+[Service]
+Type=simple
+ExecStart=/app/share/scourge/bin/scourge-logd --socket /run/scourge/log.sock --dir /rw_data/scourge/logs
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=scourge
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

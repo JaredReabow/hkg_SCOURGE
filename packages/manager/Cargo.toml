@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[workspace]
+members = [
+    "crates/scourge-core",
+    "crates/scourged",
+    "crates/scourge-micomd",
+    "crates/scourge-logd",
+    "crates/scourge-term",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.7.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+authors = ["The SCOURGE Project contributors"]
+
+[workspace.dependencies]
+anyhow = "1"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+hex = "0.4"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+# Keep the symbol table for on-unit diagnostics but drop DWARF; the platform
+# suite shares a fixed rootfs budget (docs/25).
+debug = false
+strip = "debuginfo"
+lto = "thin"
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Stage both release overlays into disposable trees and assert their contents.
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/scourge-overlay.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+[ -x "$HERE/out/bin/scourged" ] || { echo "build the manager first" >&2; exit 1; }
+mkdir -p "$TMP/ui/qml_eco3.0/component" "$TMP/ui/qml_eco3.0/HomeScreen" "$TMP/ui/scourge"
+printf '// fixture\n' > "$TMP/ui/qml_eco3.0/component/ScourgeTile.qml"
+printf '// fixture\n' > "$TMP/ui/qml_eco3.0/HomeScreen/ScourgePage.qml"
+python3 "$ROOT/packages/scourge-ui/scripts/make_icons.py" >/dev/null
+cp "$ROOT/packages/scourge-ui/artifacts/assets/scourge/"*.png "$TMP/ui/scourge/"
+
+SCOURGE_UI_OVERLAY="$TMP/ui/qml_eco3.0" \
+    sh "$HERE/scripts/stage_overlay.sh" toctou-v0.7 "$TMP/v07" >/dev/null
+[ -x "$TMP/v07/app/share/scourge/bin/scourged" ]
+[ -x "$TMP/v07/app/share/scourge/bin/scourge-pkg" ]
+[ -x "$TMP/v07/app/share/scourge/bin/scourge-term" ]
+[ -f "$TMP/v07/app/share/scourge/update_gates.json" ]
+[ -f "$TMP/v07/etc/systemd/system/scourged.service" ]
+[ -f "$TMP/v07/etc/systemd/system/scourge-term.service" ]
+[ -f "$TMP/v07/app/share/AppHomeScreen/qml_eco3.0/component/ScourgeTile.qml" ]
+[ -f "$TMP/v07/app/share/AppHomeScreen/scourge/scourge_icon_n.png" ]
+[ ! -e "$TMP/v07/app/share/scourge/bin/scourge-micomd" ]
+
+sh "$HERE/scripts/stage_overlay.sh" unsigned-v0.3 "$TMP/v03" >/dev/null
+[ -x "$TMP/v03/app/share/scourge/bin/scourge-micomd" ]
+[ -x "$TMP/v03/app/share/scourge/bin/scourge-logd" ]
+[ -f "$TMP/v03/app/share/scourge/micom.json.example" ]
+[ -f "$TMP/v03/etc/systemd/system/scourge-micomd.service" ]
+[ ! -e "$TMP/v03/app/share/scourge/bin/scourged" ]
+echo "PASS: TOCTOU V0.7 and Unsigned V0.3 overlays stage the expected set"

@@ -87,6 +87,22 @@ tar --append -f "$TAR" --format=ustar --numeric-owner --owner=0 --group=0 \
 tar --append -f "$TAR" --format=ustar --numeric-owner --owner=0 --group=0 \
     -C "$SMACK" ./etc/smack_permissive
 
+# Optional platform overlay (TOCTOU V0.7 / Unsigned V0.3). Build 5 leaves this
+# unset and keeps its car-validated TE2 hash.  The overlay is staged with
+# packages/manager/scripts/stage_overlay.sh and is appended deterministically;
+# a v0.7 image gets its own hash table and car validation.
+if [ -n "${SCOURGE_ROOTFS_OVERLAY:-}" ]; then
+    [ -d "$SCOURGE_ROOTFS_OVERLAY" ] || {
+        echo "ERROR: SCOURGE_ROOTFS_OVERLAY is not a directory" >&2; exit 1; }
+    echo "== append platform overlay: $SCOURGE_ROOTFS_OVERLAY"
+    while IFS= read -r rel; do
+        [ "$rel" = "." ] && continue
+        tar --append --no-recursion -f "$TAR" --format=ustar \
+            --numeric-owner --owner=0 --group=0 \
+            -C "$SCOURGE_ROOTFS_OVERLAY" "$rel"
+    done < <(cd "$SCOURGE_ROOTFS_OVERLAY" && find . -print | LC_ALL=C sort)
+fi
+
 echo "== libdeflate L10"
 "$PYTHON" "$TOCTOU_REPO/pizero/chunkgz.py" "$TAR" "$GZ" 10 67108864
 

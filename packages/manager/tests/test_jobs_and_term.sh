@@ -1,0 +1,76 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Integration: detached package job survives the CLI, and the local root
+# terminal backend opens/writes/reads/closes a real PTY.
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
+BIN="$HERE/out/bin"
+[ -x "$BIN/scourge-pkg" ] || { echo "build the manager first" >&2; exit 1; }
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/scourge-jobs.XXXXXX")
+trap 'kill ${JOBD_PID:-} ${TERM_PID:-} 2>/dev/null || true; rm -rf "$TMP"' EXIT
+FS="$TMP/fs"; STATE="$TMP/state"
+mkdir -p "$FS/etc" "$STATE"
+printf 'new' > "$TMP/new.conf"
+python3 - "$TMP/bundle" "$TMP/gates.json" "$TMP/new.conf" <<'PY'
+import hashlib, json, os, sys
+bundle, gates, data = sys.argv[1], sys.argv[2], open(sys.argv[3], "rb").read()
+os.makedirs(os.path.join(bundle, "payload"), exist_ok=True)
+open(os.path.join(bundle, "payload", "new"), "wb").write(data)
+manifest = {
+  "schema": 1, "id": "job-demo", "version": "1.0.0", "class": "app",
+  "display_name": "Job demo", "firmware": ["TEST"], "arch": ["x86_64"],
+  "manager_min": "0.7.0",
+  "payload": [{"path": "new", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}],
+  "files": [{"payload": "new", "destination": "/etc/job-demo.conf",
+             "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
+             "mode": 420, "prior": {"kind": "absent"}}],
+}
+open(os.path.join(bundle, "manifest.json"), "w").write(json.dumps(manifest))
+stock = b"0123456789ABCDEF"; patched = bytearray(stock); patched[4:7] = b"\x31\xc0\xc3"
+g = {"schema": 1, "firmware": "TEST", "generated_by": "job-test",
+     "binary_order": ["launcher"], "limits":
+     {"max_payload_file_bytes": 1024, "max_total_backup_bytes": 4096, "free_space_margin_bytes": 0},
+     "binaries": [{"kind": "launcher", "label": "Test", "path": "/app/bin/AppLauncher",
+       "size": len(stock), "stock_sha256": hashlib.sha256(stock).hexdigest(),
+       "patched_sha256": hashlib.sha256(patched).hexdigest(), "stub_hex": "31c0c3",
+       "patches": [{"name": "p", "offset": 4, "expect_hex": stock[4:7].hex()}]}],
+     "smack_permissive": {"script": "/etc/smack_setup.sh", "flag": "/etc/smack_permissive",
+       "flag_text": "flag\n", "stock_sha256": None, "provisioned": False,
+       "replacements": [{"label": "x", "old": "old", "new": "new"}]}}
+open(gates, "w").write(json.dumps(g))
+PY
+export SCOURGE_ROOT="$STATE" SCOURGE_FS_ROOT="$FS" SCOURGE_GATES="$TMP/gates.json" SCOURGE_NO_SYSTEMD=1 SCOURGE_NO_REMOUNT=1
+JOB=$("$BIN/scourge-pkg" apply-detached "$TMP/bundle" --approve --allow-unsigned)
+[ -n "$JOB" ]
+rm -rf "$TMP/bundle"
+"$BIN/scourged" serve --bind 127.0.0.1:18094 >"$TMP/serve.log" 2>&1 &
+JOBD_PID=$!
+for _ in $(seq 1 50); do curl -fsS http://127.0.0.1:18094/health >/dev/null 2>&1 && break; sleep 0.1; done
+STATUS=""
+for _ in $(seq 1 50); do
+    STATUS=$("$BIN/scourge-pkg" job "$JOB" --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)
+    [ "$STATUS" = ok ] && break
+    [ "$STATUS" = failed ] && break
+    sleep 0.1
+done
+[ "$STATUS" = ok ] || { cat "$TMP/serve.log"; exit 1; }
+cmp -s "$FS/etc/job-demo.conf" "$TMP/new.conf"
+echo "PASS: detached job completed under scourged"
+
+"$BIN/scourge-term" --bind 127.0.0.1:18095 --state-root "$STATE" >"$TMP/term.log" 2>&1 &
+TERM_PID=$!
+for _ in $(seq 1 50); do curl -fsS http://127.0.0.1:18095/health >/dev/null 2>&1 && break; sleep 0.1; done
+curl -fsS -X POST http://127.0.0.1:18095/open -d '{"park_confirmed":true}' >/dev/null
+sleep 0.2
+curl -fsS -X POST http://127.0.0.1:18095/input -d '{"data":"echo SCOURGE_TERM_OK\\n"}' >/dev/null
+OK=""
+for _ in $(seq 1 50); do
+    OUT=$(curl -fsS 'http://127.0.0.1:18095/output?since=0' | python3 -c 'import json,sys; print(json.load(sys.stdin).get("data",""))' 2>/dev/null || true)
+    case "$OUT" in *SCOURGE_TERM_OK*) OK=1; break ;; esac
+    sleep 0.1
+done
+[ "$OK" = 1 ] || { cat "$TMP/term.log"; exit 1; }
+curl -fsS -X POST http://127.0.0.1:18095/close -d '{}' >/dev/null
+echo "PASS: local root terminal opened, executed, and closed"

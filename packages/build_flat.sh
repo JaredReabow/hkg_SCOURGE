@@ -13,8 +13,9 @@ OUT=$(CDPATH= cd -- "$OUT" && pwd)
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/scourge-flat.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/tree"
-# Standalone V23: Battery + Tweaks/Reboot + Wifi1b only.  No WiFi reinstall and
-# no one-way migration stage; compose marks the bundle combo/standalone.
+# Standalone V23: Battery + Tweaks/Reboot + Wifi1b only. The protected sigfree
+# pre-stage is opt-in on older builds and image-baked in TOCTOU V0.7. No WiFi
+# reinstall and no one-way migration stage; compose marks combo/standalone.
 SCOURGE_STANDALONE=1 sh "$HERE/compose.sh" "$STAGE/tree" battery,tweaks,wifi1b
 if [ ! -f "$STAGE/tree/combo/standalone" ] ||
    [ -L "$STAGE/tree/combo/standalone" ] ||

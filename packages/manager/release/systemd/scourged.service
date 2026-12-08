@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=SCOURGE package manager
+After=local-fs.target
+Before=multi-user.target
+ConditionPathExists=/app/share/scourge/bin/scourged
+
+[Service]
+Type=simple
+Environment=SCOURGE_GATES=/app/share/scourge/update_gates.json
+ExecStart=/app/share/scourge/bin/scourged serve --bind 127.0.0.1:8094
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=scourge
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

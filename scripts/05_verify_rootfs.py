@@ -122,6 +122,28 @@ def main():
           "entries %d >= %d (genuine member count)" % (len(names), GENUINE_TAR_ENTRIES))
     for n in NEW_FILES:
         check(n in names, "entry %s" % n)
+    release = os.environ.get("SCOURGE_RELEASE", "")
+    if release == "toctou-v0.7":
+        for n in (
+            "./app/share/scourge/bin/scourged",
+            "./app/share/scourge/bin/scourge-pkg",
+            "./app/share/scourge/bin/scourge-term",
+            "./app/share/scourge/update_gates.json",
+            "./etc/systemd/system/scourged.service",
+            "./etc/systemd/system/scourge-term.service",
+            "./app/share/AppHomeScreen/qml_eco3.0/component/ScourgeTile.qml",
+            "./app/share/AppHomeScreen/qml_eco3.0/HomeScreen/ScourgePage.qml",
+            "./app/share/AppHomeScreen/scourge/scourge_icon_n.png",
+        ):
+            check(n in names, "V0.7 entry %s" % n)
+    elif release == "unsigned-v0.3":
+        for n in (
+            "./app/share/scourge/bin/scourge-micomd",
+            "./app/share/scourge/bin/scourge-logd",
+            "./etc/systemd/system/scourge-micomd.service",
+            "./etc/systemd/system/scourge-logd.service",
+        ):
+            check(n in names, "Unsigned V0.3 entry %s" % n)
 
     print("5. patched updater/launcher binaries (eleven stubs)")
     tmp = tempfile.mkdtemp(prefix="scourge_verify_")

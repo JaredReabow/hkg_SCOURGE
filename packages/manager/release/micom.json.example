@@ -1,0 +1,11 @@
+{
+  "operations": {
+    "example.noop": {
+      "argv": ["/bin/true"],
+      "max_args": 0,
+      "requires": [],
+      "description": "Placeholder catalog entry; replace with a real named operation."
+    }
+  },
+  "grants": {}
+}

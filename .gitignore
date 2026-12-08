@@ -3,6 +3,8 @@
 # --- secrets & local configuration -------------------------------------------
 config/key.local
 config/paths.local.env
+# Generated from the owner's firmware at build time; OEM-derived, never commit.
+config/update_gates.json
 # any per-target/local override env file
 *.local.env
 *.key

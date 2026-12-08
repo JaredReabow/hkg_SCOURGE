@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Host-side test entry point. Uses the pinned toolchain, not a system cargo.
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
+TOOLCHAIN="${RUST_TOOLCHAIN_DIR:-$ROOT/third_party/rust/toolchain}"
+CARGO="$TOOLCHAIN/bin/cargo"
+RUSTC="$TOOLCHAIN/bin/rustc"
+[ -x "$CARGO" ] || { echo "ERROR: run scripts/00_fetch_rust.sh" >&2; exit 1; }
+export PATH="$TOOLCHAIN/bin:$PATH"
+export CARGO_HOME="$ROOT/third_party/rust/cargo-home"
+export CARGO_TARGET_DIR="$ROOT/third_party/rust/build/manager-host"
+cd "$HERE"
+"$CARGO" test --workspace --locked "$@"
+if [ "$#" -eq 0 ]; then
+    sh tests/test_gates_parity.sh
+fi

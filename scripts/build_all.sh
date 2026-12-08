@@ -30,8 +30,12 @@ bash "$HERE/07_build_patched_usb_appupgrade.sh"
 echo "########## 5. normal-USB packages"
 bash "$HERE/06_build_package.sh"
 
-echo "########## 6. vanilla TOCTOU image + regions (needs sudo/loop)"
-bash "$HERE/08_build_usb_image.sh"
+if [ "${SCOURGE_SKIP_USB_IMAGE:-0}" = 1 ]; then
+    echo "########## 6. vanilla TOCTOU image skipped (SCOURGE_SKIP_USB_IMAGE=1)"
+else
+    echo "########## 6. vanilla TOCTOU image + regions (needs sudo/loop)"
+    bash "$HERE/08_build_usb_image.sh"
+fi
 
 echo "########## 7. preflight"
 bash "$HERE/09_preflight.sh"
