@@ -2285,18 +2285,22 @@ impl<'a> Engine<'a> {
         for (seq, (m, backup)) in applied.iter().enumerate().rev() {
             let host = self.paths.host(&m.destination)?;
             if let Some(backup) = backup {
-                if backup.exists() {
-                    let data = read_bytes(backup)?;
-                    let meta = fs::metadata(backup)?;
-                    atomic_write(
-                        &host,
-                        &data,
-                        meta.mode() & 0o7777,
-                        meta.uid(),
-                        meta.gid(),
-                        Some(backup),
-                    )?;
+                if !backup.exists() {
+                    bail!(
+                        "rollback backup for {} is missing; refusing to report a complete rollback",
+                        m.destination
+                    );
                 }
+                let data = read_bytes(backup)?;
+                let meta = fs::metadata(backup)?;
+                atomic_write(
+                    &host,
+                    &data,
+                    meta.mode() & 0o7777,
+                    meta.uid(),
+                    meta.gid(),
+                    Some(backup),
+                )?;
             } else if host.exists() {
                 fs::remove_file(&host)?;
             }
@@ -2351,18 +2355,22 @@ impl<'a> Engine<'a> {
                 let host = self.paths.host(&step.destination)?;
                 if let Some(backup) = &step.backup {
                     let backup = PathBuf::from(backup);
-                    if backup.exists() {
-                        let data = read_bytes(&backup)?;
-                        let meta = fs::metadata(&backup)?;
-                        atomic_write(
-                            &host,
-                            &data,
-                            meta.mode() & 0o7777,
-                            meta.uid(),
-                            meta.gid(),
-                            Some(&backup),
-                        )?;
+                    if !backup.exists() {
+                        bail!(
+                            "recovery backup for {} is missing; refusing to report a complete rollback",
+                            step.destination
+                        );
                     }
+                    let data = read_bytes(&backup)?;
+                    let meta = fs::metadata(&backup)?;
+                    atomic_write(
+                        &host,
+                        &data,
+                        meta.mode() & 0o7777,
+                        meta.uid(),
+                        meta.gid(),
+                        Some(&backup),
+                    )?;
                 } else if host.exists() {
                     fs::remove_file(&host)?;
                 }
@@ -3032,6 +3040,30 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(fs::read_to_string(root.join("etc/recover.conf")).unwrap(), "old");
         assert!(txn.join("rolled-back").exists());
+    }
+
+    #[test]
+    fn recovery_refuses_a_missing_backup() {
+        let root = unique("recover-missing");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(root.join("etc/recover.conf"), b"new").unwrap();
+        let txn = paths.transactions().join("demo-1-2");
+        fs::create_dir_all(&txn).unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+        let step = serde_json::json!({
+            "seq": 1,
+            "destination": "/etc/recover.conf",
+            "backup": paths.backups().join("demo/txn/missing").to_string_lossy(),
+            "installed_sha": sha256_bytes(b"new"),
+            "created": false,
+            "status": "applied",
+        });
+        fs::write(txn.join("journal.jsonl"), format!("{step}\n")).unwrap();
+        let err = Engine::for_test(&paths).recover().unwrap_err();
+        assert!(format!("{err:#}").contains("backup"), "{err:#}");
+        assert!(!txn.join("rolled-back").exists());
     }
 
     fn installed_receipt(
