@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from harness.config import SCENARIO_NAMES
+from harness.config import (SCENARIO_NAMES, load_profile, load_scenario,
+                            scenario_command)
 from harness.scenarios import (profile_state, scenario_state,
                                validate_profile, validate_scenario)
 
@@ -221,6 +223,150 @@ class ScenarioContractTests(unittest.TestCase):
         self.assertEqual(missing.returncode, 1)
         self.assertIn('unknown profile',
                       '\n'.join(json.loads(missing.stdout)['problems']))
+
+    def test_package_manager_lifecycle_scaffold(self) -> None:
+        self.assertIn('package-manager-lifecycle', SCENARIO_NAMES)
+        scenario = load_scenario('package-manager-lifecycle')
+        self.assertEqual(
+            scenario['checks'],
+            ['pm-plan', 'pm-install', 'pm-receipt', 'pm-reboot',
+             'pm-remove', 'pm-restore', 'pm-recover'])
+        self.assertEqual(scenario['requires'], ['payload'])
+        self.assertEqual(scenario['requires_mode'], 'vendor')
+        self.assertNotIn('init_override', scenario)
+        self.assertEqual(scenario['blockers'], {})
+        self.assertEqual(validate_scenario('package-manager-lifecycle',
+                                           scenario, VM), [])
+        transition = scenario['systemd_transition']
+        self.assertEqual(transition['exec'], '/lib/systemd/systemd')
+        self.assertEqual(transition['final_marker'], 'P31_RUNNER_DONE')
+        mapped = list(transition['required_markers'].values())
+        self.assertEqual(sorted(mapped), sorted(scenario['checks']))
+        for marker, check in transition['required_markers'].items():
+            self.assertEqual(marker, f'HARNESS_CHECK {check} PASS')
+        command = scenario_command(scenario, load_profile('conformance'))
+        probe = (VM / 'probes' / 'package-manager-lifecycle.sh').read_text()
+        self.assertEqual(command, probe)
+        for expected in ('P28_PREP_OK', 'P30_PREP_FAIL',
+                         'manager-guest-fixture-missing',
+                         'scourge-package-test.service',
+                         'echo "HARNESS_CHECK $1 PASS"'):
+            self.assertIn(expected, command)
+        for check in scenario['checks']:
+            self.assertIn(check, command)
+
+    def test_package_manager_lifecycle_fails_closed_without_fixture(self) -> None:
+        probe = (VM / 'probes' / 'package-manager-lifecycle.sh').read_text()
+        # The prep must refuse before P28_PREP_OK when the guest binary is
+        # absent, so the scenario cannot pass as an empty boot.
+        fixture_check = probe.index('manager-guest-fixture-missing')
+        prep_ok = probe.index("echo 'P28_PREP_OK'")
+        self.assertLess(fixture_check, prep_ok)
+        self.assertIn('[ -x "$MANAGER" ] || fail', probe)
+        self.assertNotIn('scourged', probe.split('RUNNER')[0])
+
+    def test_package_manager_probe_reads_plan_warnings(self) -> None:
+        probe = (VM / 'probes' / 'package-manager-lifecycle.sh').read_text()
+        runner = probe.split("<<'RUNNER'\n", 1)[1].split('\nRUNNER\n', 1)[0]
+        # The warning IDs come from the plan the manager just produced, not from
+        # a hard-coded family name, and apply/remove use the current flags.
+        self.assertNotIn('bundle.unsigned', probe)
+        self.assertIn('"$MANAGER" plan "$BUNDLE" --allow-unsigned --json', runner)
+        self.assertIn('awk "$PLAN_WARNINGS_AWK"', runner)
+        self.assertIn('--accept-warning $warning_id', runner)
+        self.assertIn('H1_ARG=--confirm-h1', runner)
+        self.assertIn('plan-warning-id-unexpected', runner)
+        self.assertIn('plan-hard-warnings-missing', runner)
+        self.assertIn('"$MANAGER" remove "$ID" --approve', runner)
+        self.assertIn('remove-trust-unknown', runner)
+        # H1/consent/fingerprint for remove is P1.16 work; the probe must not
+        # invent those flags before that contract exists.
+        self.assertNotIn('--consent-fp', runner)
+        self.assertIn('P1.16', runner)
+
+    def test_plan_warning_parser_reads_pretty_plan_json(self) -> None:
+        probe = (VM / 'probes' / 'package-manager-lifecycle.sh').read_text()
+        start = probe.index("PLAN_WARNINGS_AWK='") + len("PLAN_WARNINGS_AWK='")
+        program = probe[start:probe.index("\n'\n", start)]
+
+        def warning(warning_id, severity, h1, body='body'):
+            return {'id': warning_id, 'family': 'synthetic',
+                    'severity': severity, 'h1': h1, 'title': 'Synthetic',
+                    'body': body, 'changes': ['trust: unsigned'],
+                    'rollback': 'none', 'accept_required': severity == 'hard'}
+
+        plan = {
+            'id': 'probe-fixture',
+            'warnings': [
+                warning('warn-0123456789abcdef', 'hard', True,
+                        'body with { braces and [ brackets ] inside'),
+                warning('warn-fedcba9876543210', 'soft', False),
+                warning('warn-1111111111111111', 'hard', False),
+            ],
+            'firmware': 'SCOURGE-VM-FIXTURE',
+            'trust': 'unsigned',
+            'plan_id': 'plan-synthetic',
+            'consent_fp': 'f' * 64,
+        }
+        if shutil.which('awk') is None:
+            self.skipTest('awk is not available')
+        with tempfile.TemporaryDirectory(prefix='vm-plan-warnings-') as tmp:
+            path = Path(tmp) / 'plan.json'
+            path.write_text(json.dumps(plan, indent=2) + '\n')
+            completed = subprocess.run(
+                ['awk', program, str(path)], capture_output=True, text=True,
+                check=False)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(
+                completed.stdout.splitlines(),
+                ['warn-0123456789abcdef 1', 'warn-1111111111111111 0'])
+            # A plan with no hard warning yields nothing; the probe turns that
+            # into a HARNESS_FAIL instead of applying with no acceptance.
+            plan['warnings'] = []
+            path.write_text(json.dumps(plan, indent=2) + '\n')
+            completed = subprocess.run(
+                ['awk', program, str(path)], capture_output=True, text=True,
+                check=False)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(completed.stdout, '')
+
+    def test_adapter_package_scaffold(self) -> None:
+        self.assertIn('adapter-package', SCENARIO_NAMES)
+        scenario = load_scenario('adapter-package')
+        self.assertEqual(
+            scenario['checks'],
+            ['adapter-registry', 'adapter-tile', 'adapter-page',
+             'adapter-input', 'adapter-1280', 'adapter-1920'])
+        self.assertEqual(scenario['requires'], [])
+        self.assertEqual(scenario['requires_mode'], 'compat')
+        self.assertTrue(scenario['requires_share'])
+        self.assertTrue(scenario['requires_visible_frame'])
+        self.assertNotIn('init_override', scenario)
+        self.assertEqual(validate_scenario('adapter-package', scenario, VM), [])
+        screenshots = scenario['screenshots']
+        names = [entry['name'] for entry in screenshots]
+        self.assertEqual(len(names), len(set(names)))
+        for entry in screenshots:
+            self.assertIn(entry['after_check'], scenario['checks'])
+        visible = {entry['name'] for entry in screenshots
+                   if entry.get('required') and entry.get('nonblank')}
+        self.assertEqual(visible, {'adapter-tile', 'adapter-page'})
+        command = scenario_command(scenario, load_profile('conformance'))
+        probe = (VM / 'probes' / 'adapter-package.sh').read_text()
+        self.assertEqual(command, probe)
+        for check in scenario['checks']:
+            self.assertIn(check, command)
+        self.assertIn('HARNESS_BLOCKED adapter-host-missing', command)
+        self.assertIn('ADAPTER_CHECK', command)
+
+    def test_new_probes_carry_the_spdx_header(self) -> None:
+        for name in ('package-manager-lifecycle.sh', 'adapter-package.sh'):
+            lines = (VM / 'probes' / name).read_text().splitlines()
+            self.assertEqual(lines[0], '#!/bin/bash')
+            header = '\n'.join(lines[:4])
+            self.assertIn('SPDX-FileCopyrightText: 2026 The SCOURGE Project '
+                          'contributors', header)
+            self.assertIn('SPDX-License-Identifier: AGPL-3.0-only', header)
 
     def test_runbook_probe_accepts_both_layouts(self) -> None:
         with tempfile.TemporaryDirectory(prefix='vm-scenarios-') as tmp:

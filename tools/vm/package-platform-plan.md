@@ -7,7 +7,7 @@ implemented** in `tools/vm`; the host-side tests they complement live under
 
 ## Mode V — vendor kernel
 
-### `package-manager-install`
+### `package-manager-lifecycle`
 
 Fixture: a disposable overlay of the owner's V0.7 rootfs, or a build-5 rootfs
 with the V0.7 overlay appended.
@@ -175,6 +175,162 @@ with the build instruction when they are absent.
 
 These are host fixtures, not VM boots and not car/OEM validation. The current
 host suite has 23 package-manager cases and stays green against the real
-manager binary; a guest scenario JSON is intentionally not added until the
-manager and layout probe can run in a guest without OEM fixtures, because
-adding one now would advertise a scenario the harness could not execute.
+manager binary; the two guest scenario entries added below are scaffolds that
+fail closed until the manager guest fixture and an image carrying it exist.
+
+## 2026-12-09 L3 round 1 — images, result contract, scenario scaffolds
+
+**Status: infrastructure only — `WIP — harness`.** No package scenario was
+executed, no car/Pi access, no image bytes or OEM material added to git.
+Images stay under gitignored `work/`.
+
+### P5.1 — fidelity image (projection) and boot check
+
+The owner's decrypted rootfs tree was referenced in place through an
+owner-local `$OWNER_ROOTFS` (no absolute path is recorded here); the image was
+written to the gitignored workspace:
+
+```sh
+sudo -n python3 -B tools/vm/build_vm.py fidelity \
+  --rootfs-tree "$OWNER_ROOTFS/work/rootfs" \
+  --output-dir work/vm/fidelity \
+  --layout projection
+```
+
+`losetup -P` needs root; passwordless `sudo` was available and the whole build
+ran under it, then the outputs were re-owned to the invoking user. No base
+image was modified; the output directory is new.
+
+| Artifact | Apparent size | On disk | SHA-256 |
+|---|---|---|---|
+| `work/vm/fidelity/rootfs.img` | 38,713,425,920 bytes (36.9 GiB sparse GPT) | 2.9 GiB | `33d3ebc1813ba235438c375b647de9f973f85b6c05dcb74576274a7880fc744e` |
+| `work/vm/fidelity/bzImage` | 5,327,072 bytes | 5.1 MiB | `2fec21219b4e52c90d287687f3cfd4fbdc55ad00f71117b02c32134487277582` |
+
+`--layout projection` was chosen to keep the sparse image small enough for
+the free space on the workspace filesystem; `profile.json`/`manifest.json` record
+the 17-partition layout, `p5` active root, `/init-esinit-spi.sh` helper and the
+two documented substitutions (MICOM SPI stand-in, neutralised `lge_usb_adapter`).
+No `--micom-standin` (the guest helper binary is not built) and no
+`--weston-wrapper` (no software-GL runtime) were passed.
+
+Boot (vendor kernel, SD/HCI path, `init=/init-esinit-spi.sh`):
+
+```sh
+python3 -B tools/vm/launch.py run --profile conformance \
+  --scenario vendor-esinit-spi \
+  --rootfs work/vm/fidelity/rootfs.img \
+  --root-partition /dev/mmcblk0p5 \
+  --kernel-image work/vm/fidelity/bzImage --timeout 420
+# run 1796814861550430609: PASS rc=0 (boot-only marker: Reached target Multi-User System)
+
+python3 -B tools/vm/fidelity/check-stock-boot.py \
+  tools/vm/runs/1796814861550430609 --level systemd
+# root-p5: PASS / local-fs: PASS / multi-user: PASS / PASS
+```
+
+The serial log records two failed units: `System service for micommanager.` and
+`nua.service.` (no MICOM hardware, no `nua` dependency in this fixture). They do
+not block the `systemd` level; this is the documented GPT projection, not stock
+equivalence, and the serial log stays local-only.
+
+### P5.1 — usable image
+
+```sh
+python3 -B tools/vm/build_vm.py usable \
+  --rootfs-tree "$OWNER_ROOTFS/work/rootfs" --output-dir work/vm/usable
+```
+
+| Artifact | Apparent size | On disk | SHA-256 |
+|---|---|---|---|
+| `work/vm/usable/rootfs.img` | 4,294,967,296 bytes (4 GiB flat ext4) | 1.9 GiB | `36515725497ca926073372c802ac72b55db59f0a0d9f3acb83b038c78f8cb408` |
+| `work/vm/usable/bzImage` | 5,327,072 bytes | 5.1 MiB | `2fec21219b4e52c90d287687f3cfd4fbdc55ad00f71117b02c32134487277582` |
+
+The flat image was built (unprivileged `fakeroot`/`mkfs.ext4`), but it was **not
+booted**: the Mode C path needs `tools/vm/compat/initramfs-linux.img`, which does
+not exist here, and the compat pin expects kernel `7.2.15-1-omarchy` while this
+host runs `7.3.6-11-omarchy`. Both are local-input gaps, not harness defects;
+`doctor` reports them exactly (below). The documented unblock (build the compat
+initramfs) was attempted and failed with the pin mismatch; no initramfs was
+written:
+
+```sh
+sh tools/vm/compat/build-initramfs.sh
+# rc=1: compat kernel pin mismatch; re-pin intentionally with: sh compat/pin-kernel.sh
+# no initramfs was written (host 7.3.6-11-omarchy vs pin 7.2.15-1-omarchy)
+```
+
+Re-pinning the compat kernel is a deliberate owner decision for the Mode C lane,
+not something this round changes silently.
+
+### P5.1 — doctor
+
+```sh
+python3 -B tools/vm/launch.py doctor --graphics   # rc=1, ok=false
+```
+
+Passing: KVM, QEMU + version, `qemu-img`, `debugfs`, all required QEMU devices,
+display backends, no running VM, free disk, runs, **scenarios**, profiles,
+result/bench schemas, compat host kernel, compat modules, compat spike.
+
+Failing (all missing local inputs, no harness defect):
+
+- `kernel`, `rootfs`, `update`, `tools` — the managed `tools/vm/` base images are
+  not staged in this checkout; the built workspaces live in `work/vm/`.
+- `tools_contents`/`tools_manifest` — `tools/vm/tools.img` is unmanifested
+  because no tools image was built in this round.
+- `compat_initramfs` — attempted, not skipped: `sh compat/build-initramfs.sh`
+  failed with the kernel pin mismatch and wrote no initramfs.
+- `compat_pin` — host kernel `7.3.6-11-omarchy` != pinned `7.2.15-1-omarchy`
+  (and the pinned module hashes cannot match).
+- `patched_kernel_optional` — experimental vmlinux patch, not required.
+
+### P5.8 — package result schema and validator
+
+- `tools/vm/harness/package_result.py` implements the P5.8 result contract with
+  the Part B1 delta (unsigned, content-pinned catalog; no `key_id`; receipt
+  `trust` limited to `unsigned`/`manager`/`unknown` and required when the
+  receipt provenance is `manager` or `migration`).
+- `tools/vm/fidelity/check-package-run.py` validates one or more sidecars and
+  rejects missing fields, `car_validated != false`, verdict contradictions,
+  hash mismatches, absolute host paths and secret/OEM material.
+- `tools/vm/tests/test_package_result.py`: 17 passed (valid + invalid documents,
+  delimiter-aware host-path detection, secret keys on container objects,
+  required receipt trust and the CLI). These are unit tests; no guest result has
+  been produced.
+
+### P5.12 — scenario registry, config and probes
+
+Registered in `harness/config.py` (`SCENARIO_NAMES` 61 entries,
+`scenario_command` branches):
+
+| Scenario | Shape | Planned checks | Probe |
+|---|---|---|---|
+| `package-manager-lifecycle` | Mode V, `systemd_transition` via `/lib/systemd/systemd`, payload stick | `pm-plan`, `pm-install`, `pm-receipt`, `pm-reboot`, `pm-remove`, `pm-restore`, `pm-recover` | `tools/vm/probes/package-manager-lifecycle.sh` |
+| `adapter-package` | Mode C, host share, visible frame, screenshot checkpoints | `adapter-registry`, `adapter-tile`, `adapter-page`, `adapter-input`, `adapter-1280`, `adapter-1920` | `tools/vm/probes/adapter-package.sh` |
+
+`pm-reboot` is currently a cold-state re-read (`P31_NOTE pm-reboot cold-state-only`); a real same-disk reboot remains P5.2. The prep mounts the
+payload stick, requires `$SCOURGE_GUEST_MANAGER_DIR/bin/scourge-pkg` plus a
+synthetic bundle/gates/pre-image, installs `scourge-package-test.service` and
+`/opt/scourge/tests/package-lifecycle.sh`, enables the unit and emits
+`P28_PREP_OK`; without the fixture it prints `P30_PREP_FAIL
+manager-guest-fixture-missing` and fails closed. The runner takes the Hard
+warning IDs from the `plan --json` it just produced and passes one
+`--accept-warning` per ID (plus `--confirm-h1` when the plan carries an H1), so
+no warning family name is hard-coded; `remove` uses the current
+`remove <id> --approve` contract, and its H1/consent/fingerprint wiring is
+P1.16 work that must be added with that contract. Nothing was run against a
+guest: the manager guest binary (P1.11) and the synthetic bundle (P4.3) do not
+exist in this checkout.
+
+`adapter-package` forwards `ADAPTER_CHECK <check> PASS|FAIL` lines from a
+first-party adapter host (`/opt/scourge-adapter/run-adapter-host.sh` or
+`$SHARE/scourge-adapter/run-adapter-host.sh`) while Weston holds the visible
+frame; without a host it emits `HARNESS_BLOCKED adapter-host-missing` and exits
+77 (BLOCKED, never PASS). The adapter host itself is P5.1b/P5.5 work.
+
+`check-scenario --all` → `ok:true`, `count:61`, no problems. `test_scenarios.py`
++ `test_tools_manifest.py` → 22 passed. `test_package_manager.py` is modified in
+this diff (adoption/removal assertions plus the adoption wording) and runs its
+23 cases against a locally built manager binary; a checkout without that build
+reports the same 23 as skips. **No VM scenario was executed in this round, and
+neither new scenario is VM-validated.**
