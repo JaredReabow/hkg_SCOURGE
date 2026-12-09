@@ -504,9 +504,12 @@ shield and focus handoff. The adapter closes/suspends explicitly on foreground
 loss, system popup, Back, screen/page change, `requestHomeByPP`, or a
 page-specific driving policy; it never reopens on a late load completion. The
 steering-wheel Home/Star key is a session-bus event QML never sees, so the
-adapter has no Home/Star hook: a page that watches its own daemon closes the
-host through the optional `closeRequested` signal. The page owns its content
-and error/unavailable states.
+adapter has no Home/Star hook: a page that watches its own daemon can close the
+host through the optional `closeRequested` signal. Current wiring: the Tweaks
+and Reboot pages declare `closeRequested` for UI dismissal; the Battery page
+watches a local `home_seq` but currently closes only its own page. Per-package
+daemon wiring remains package work; Home/Star is not globally wired. The page
+owns its content and error/unavailable states.
 
 Registry and placement:
 
