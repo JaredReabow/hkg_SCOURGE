@@ -12,6 +12,7 @@ SCOURGE_STOCK_QML=/path/to/QHMI_HomeScreenMain_Advanced.qml \
     sh scripts/build_overlay.sh out/qml_eco3.0
 sh tests/test_patcher.sh
 sh tests/test_qt_runtime.sh
+SCOURGE_VM=1 sh tests/test_vendor_qt.sh   # usable VM only; SKIPs elsewhere
 ```
 
 On open the page probes `http://127.0.0.1:8094/health`. A reachable manager
@@ -45,6 +46,17 @@ with pre-generated variants and can remove the SCOURGE tile. Until those
 packages migrate to the adapter, install them before the overlay or re-apply
 it. The UI is offline/Qt-tested only; vendor Qt5, the schema-2 manager and car
 validation remain pending.
+
+`tests/test_vendor_qt.sh` is the vendor-Qt probe. It runs this overlay on the
+vendor Qt 5.4 `qmlscene` inside the usable VM (docs/22), grabs a 1920x630 frame
+and records the runtime version, frame size and screenshot sha256; a runtime
+that is not 5.4 is refused, so a Qt 6 host prints
+`SKIP: vendor Qt 5.4 not available (found Qt 6.x)` and can never report PASS.
+Vendor singletons are stubbed exactly as in `tests/test_qt_runtime.sh`, so a
+PASS would mean vendor-engine construct compatibility, not AppHomeScreen host
+fidelity. **No vendor-Qt result exists yet**: the probe SKIPs on a Qt 6-only
+host (`found Qt 6.12.1` here) and needs the usable VM, so vendor Qt 5.4
+compatibility stays unmeasured rather than validated.
 
 ## Networking prototype (WIP)
 
