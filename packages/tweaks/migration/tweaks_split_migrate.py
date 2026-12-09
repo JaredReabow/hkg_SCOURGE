@@ -164,6 +164,24 @@ class Migration:
     def installed_ids(self) -> list[str]:
         return [entry["id"] for entry in json.loads(self.manager_run(["list", "--json"]))]
 
+    def declared_units(self, package_id: str) -> list[str]:
+        status = json.loads(self.manager_run(["status", package_id, "--json"]))
+        installed = status.get("installed") or {}
+        return [unit for unit in installed.get("services", []) if unit]
+
+    def stop_unit(self, unit: str) -> None:
+        stop = self.systemctl("stop", unit)
+        if stop.returncode != 0:
+            raise MigrationError(
+                f"could not stop {unit}: {stop.stderr.strip()}")
+        active = self.systemctl("is-active", "--quiet", unit)
+        if active.returncode == 0:
+            raise MigrationError(f"{unit} is still active after stop")
+
+    def stop_declared_units(self, package_id: str) -> None:
+        for unit in self.declared_units(package_id):
+            self.stop_unit(unit)
+
     # ---- preflight -------------------------------------------------------
     def preflight(self) -> dict:
         if self.marker.exists():
@@ -411,12 +429,16 @@ class Migration:
             for entry in reversed(journal_bundles):
                 package_id = entry.get("id", "")
                 if package_id and package_id in installed:
+                    # The manager refuses a running declared unit; stop and
+                    # confirm each split unit before asking it to remove.
+                    self.stop_declared_units(package_id)
                     self.manager_run(["remove", package_id, "--approve"])
                     installed.discard(package_id)
             installed = set(self.installed_ids())
             adopted = journal.get("adopted", {})
             adopted_package = adopted.get("package") if isinstance(adopted, dict) else None
             if adopted_package and adopted_package in installed:
+                self.stop_declared_units(adopted_package)
                 self.manager_run(["remove", adopted_package, "--approve"])
             for rel in journal.get("files", []):
                 source = snapshot / "files" / rel.lstrip("/")

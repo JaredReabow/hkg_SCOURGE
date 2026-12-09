@@ -73,10 +73,22 @@ echo "$@" >> {self.log}
 cmd=$1
 shift
 unit=""
-for arg in "$@"; do unit="$arg"; done
+quiet=0
+for arg in "$@"; do
+  unit="$arg"
+  [ "$arg" = "--quiet" ] && quiet=1
+done
 case "$cmd" in
   is-enabled) test -f "{self.root}/enabled-$unit" ;;
-  is-active) test -f "{self.root}/active-$unit" ;;
+  is-active)
+    if test -f "{self.root}/active-$unit"; then
+      [ "$quiet" = 1 ] || echo active
+      exit 0
+    else
+      [ "$quiet" = 1 ] || echo inactive
+      exit 3
+    fi
+    ;;
   enable) touch "{self.root}/enabled-$unit" ;;
   disable) rm -f "{self.root}/enabled-$unit" ;;
   start|restart) touch "{self.root}/active-$unit" ;;
@@ -104,6 +116,13 @@ esac
     def state(self, unit: str) -> tuple[bool, bool]:
         return (self._path("enabled", unit).is_file(),
                 self._path("active", unit).is_file())
+
+    def stop(self, unit: str) -> None:
+        """Stop through the fake, as the owner/migration would."""
+        proc = subprocess.run([str(self.script), "stop", unit],
+                              text=True, capture_output=True)
+        if proc.returncode != 0:
+            raise AssertionError(f"fake stop {unit} failed: {proc.stderr}")
 
     def calls(self) -> list[str]:
         if not self.log.exists():
@@ -387,11 +406,20 @@ class TweaksSplitMigrationTest(unittest.TestCase):
             migration.verify()
 
         # Reboot independence in both directions, through the real manager.
+        # The apply started the daemon; removal refuses a running declared unit.
+        self.systemctl.set_state("reboot-daemon.service",
+                                 enabled=False, active=False)
         self.fixture.remove("reboot")
         for package in self.plan_helpers.PACKAGES[:-1]:
             self.assertIsNotNone(self.fixture.installed(package), package)
         self.fixture.apply(self.bundle_paths["reboot"], allow_unsigned=True)
         self.assertIsNotNone(self.fixture.installed("reboot"))
+        # Removal refuses a running declared unit; stop each package's unit
+        # first, as the owner would through `/service`.
+        for package in self.plan_helpers.PACKAGES[:-1]:
+            receipt = self.fixture.installed(package) or {}
+            for unit in receipt.get("services", []):
+                self.systemctl.stop(unit)
         for package in reversed(self.plan_helpers.PACKAGES[:-1]):
             self.fixture.remove(package)
         self.assertIsNotNone(self.fixture.installed("reboot"))
@@ -402,11 +430,24 @@ class TweaksSplitMigrationTest(unittest.TestCase):
         self.assertNotEqual(blocked.returncode, 0)
         self.assertIn("marker", blocked.stderr.lower())
 
+        # Rollback removes the split packages; the migration must stop each
+        # declared unit before asking the manager to remove it. Do not clear
+        # the fake state here: that would mask the production bug.
+        rollback_stops = {
+            unit
+            for package in self.plan_helpers.PACKAGES
+            for unit in (self.fixture.installed(package) or {}).get("services", [])
+        }
+        self.assertTrue(rollback_stops, "the rollback fixture declares no units")
+        self.systemctl.log.unlink(missing_ok=True)
         rolled = self.run_migration("--rollback", "--json")
         self.assertEqual(rolled.returncode, 0, rolled.stderr)
         self.assertEqual(
             self.systemctl.state("tweaks-daemon.service"), (True, True))
         calls = self.systemctl.calls()
+        for unit in rollback_stops:
+            self.assertIn(f"stop {unit}", calls,
+                          f"rollback did not stop {unit}: {calls}")
         self.assertIn("enable tweaks-daemon.service", calls)
         self.assertIn("start tweaks-daemon.service", calls)
         self.assertFalse((self.fixture.fs / "rw_data/tweaks/.scourge-split-v1").exists())

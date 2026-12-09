@@ -16,9 +16,13 @@
 /// Every point the fault harness may request.
 ///
 /// `apply`, `remove` and `replace` reach the file and receipt points; only a
-/// plan carrying `relations.replaces` reaches `pre-replace`/`post-replace`,
-/// and only `adopt` reaches the `adopt-*` points.
+/// removal reaches `pre-sweep`, `post-link` (after each removed link) and
+/// `post-sweep`, only a plan carrying `relations.replaces` reaches
+/// `pre-replace`/`post-replace`, and only `adopt` reaches the `adopt-*` points.
 pub const POINTS: &[&str] = &[
+    "pre-sweep",
+    "post-link",
+    "post-sweep",
     "pre-backup",
     "post-backup",
     "pre-intent",

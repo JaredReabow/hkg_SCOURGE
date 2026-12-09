@@ -39,6 +39,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// Set on the child so it knows it is the injected-crash driver.
@@ -103,7 +104,22 @@ impl Op {
     /// *unreachable* for this operation.
     fn asserted_points(self) -> &'static [&'static str] {
         match self {
-            Op::Apply | Op::Remove | Op::Dirs | Op::Bare => &[
+            Op::Remove => &[
+                "pre-sweep",
+                "post-link",
+                "post-sweep",
+                "pre-backup",
+                "post-backup",
+                "pre-intent",
+                "post-intent",
+                "pre-write",
+                "post-write",
+                "pre-registry",
+                "post-registry",
+                "pre-receipt",
+                "post-receipt",
+            ],
+            Op::Apply | Op::Dirs | Op::Bare => &[
                 "pre-backup",
                 "post-backup",
                 "pre-intent",
@@ -326,6 +342,8 @@ fn make_bundle(
 
 const APPLY_FILE: &str = "/etc/faults.conf";
 const APPLY_PRIOR: &[u8] = b"prior-bytes\n";
+const REMOVE_UNIT: &str = "/etc/systemd/system/demo.service";
+const REMOVE_UNIT_BODY: &[u8] = b"[Unit]\nDescription=demo\n";
 const REPLACE_OLD_FILE: &str = "/app/share/scourge/packages/old/file";
 const REPLACE_NEW_FILE: &str = "/app/share/scourge/packages/new/file";
 const LEGACY_BIN: &str = "/rw_data/legacy/bin";
@@ -395,13 +413,24 @@ fn fixture(op: Op, base: &Path) -> Fixture {
             // Pre-state: `demo` already installed by a natural apply *over an
             // existing file*, so the install left a backup under
             // `backups/demo/<install-txn>` that the removal has to drop too.
+            // It also owns a unit and two wants links, so the sweep crash
+            // points compare a pre-state that actually has links.
             let host = paths.host(APPLY_FILE).unwrap();
             fs::create_dir_all(host.parent().unwrap()).unwrap();
             fs::write(&host, APPLY_PRIOR).unwrap();
-            let bundle = make_bundle(&bundles, "demo", 1, &[(APPLY_FILE, b"new-bytes\n")], |manifest| {
-                manifest["files"][0]["prior"] =
-                    json!({"kind": "sha256", "value": sha256_bytes(APPLY_PRIOR)});
-            });
+            let bundle = make_bundle(
+                &bundles,
+                "demo",
+                1,
+                &[
+                    (APPLY_FILE, b"new-bytes\n"),
+                    (REMOVE_UNIT, REMOVE_UNIT_BODY),
+                ],
+                |manifest| {
+                    manifest["files"][0]["prior"] =
+                        json!({"kind": "sha256", "value": sha256_bytes(APPLY_PRIOR)});
+                },
+            );
             let fixture = Fixture {
                 pre: pre.clone(),
                 bundle,
@@ -409,6 +438,12 @@ fn fixture(op: Op, base: &Path) -> Fixture {
                 legacy: String::new(),
             };
             run_operation(Op::Apply, &pre, &fixture).expect("remove fixture install");
+            for wants in ["multi-user.target.wants", "graphical.target.wants"] {
+                let dir = pre.join("etc/systemd/system").join(wants);
+                fs::create_dir_all(&dir).unwrap();
+                std::os::unix::fs::symlink("../demo.service", dir.join("demo.service"))
+                    .unwrap();
+            }
             settle(&paths);
             Fixture {
                 bundle: bundles.join("demo"),
@@ -582,7 +617,17 @@ fn run_operation(op: Op, root: &Path, fixture: &Fixture) -> anyhow::Result<()> {
             engine.apply_consented(&plan, &consent)?;
         }
         Op::Remove => {
-            engine.remove(&fixture.package)?;
+            // This fixture owns a unit, so the child needs a working fake
+            // systemctl even though the harness sets SCOURGE_NO_SYSTEMD for
+            // the other operations.
+            let systemctl = std::env::var_os("SCOURGE_SYSTEMCTL")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("systemctl"));
+            let mut removal = Engine::new(&paths);
+            removal.no_systemd = false;
+            removal.systemctl = systemctl;
+            removal.remove_confirm = Duration::from_millis(300);
+            removal.remove(&fixture.package)?;
         }
         Op::Dirs => {
             let bundle = Bundle::open(&fixture.bundle)?;
@@ -625,13 +670,31 @@ fn fake_systemctl() -> PathBuf {
                  # SPDX-License-Identifier: AGPL-3.0-only\n\
                  state=$SCOURGE_FAULT_STATE\n\
                  printf '%s\\n' \"$*\" >> \"$state/log.txt\"\n\
-                 case \"$1\" in\n\
-                 is-active) [ -f \"$state/active-$3\" ] ;;\n\
-                 is-enabled) [ -f \"$state/enabled-$3\" ] ;;\n\
-                 stop) rm -f \"$state/active-$2\"; exit 0 ;;\n\
-                 start|restart) touch \"$state/active-$2\"; exit 0 ;;\n\
-                 enable) touch \"$state/enabled-$2\"; exit 0 ;;\n\
-                 disable) rm -f \"$state/enabled-$2\"; exit 0 ;;\n\
+                 cmd=$1\n\
+                 shift\n\
+                 unit=\"\"\n\
+                 quiet=0\n\
+                 for arg in \"$@\"; do\n\
+                   unit=$arg\n\
+                   [ \"$arg\" = \"--quiet\" ] && quiet=1\n\
+                 done\n\
+                 if [ \"$cmd\" = \"--no-block\" ]; then\n\
+                   cmd=$1\n\
+                 fi\n\
+                 case \"$cmd\" in\n\
+                 is-active)\n\
+                   if [ -f \"$state/active-$unit\" ]; then\n\
+                     [ \"$quiet\" = 1 ] || echo active\n\
+                     exit 0\n\
+                   else\n\
+                     [ \"$quiet\" = 1 ] || echo inactive\n\
+                     exit 3\n\
+                   fi ;;\n\
+                 is-enabled) [ -f \"$state/enabled-$unit\" ] ;;\n\
+                 stop) rm -f \"$state/active-$unit\"; exit 0 ;;\n\
+                 start|restart) touch \"$state/active-$unit\"; exit 0 ;;\n\
+                 enable) touch \"$state/enabled-$unit\"; exit 0 ;;\n\
+                 disable) rm -f \"$state/enabled-$unit\"; exit 0 ;;\n\
                  *) exit 0 ;;\n\
                  esac\n",
             )
@@ -710,6 +773,18 @@ fn walk(root: &Path, dir: &Path, snapshot: &mut Snapshot) {
             continue;
         }
         let meta = fs::symlink_metadata(&path).unwrap();
+        if meta.file_type().is_symlink() {
+            let target = fs::read_link(&path).unwrap();
+            snapshot.files.insert(
+                relative,
+                format!(
+                    "symlink {:o} {}",
+                    meta.mode() & 0o7777,
+                    target.to_string_lossy()
+                ),
+            );
+            continue;
+        }
         if meta.is_dir() {
             if let Some(tail) = relative.strip_prefix("rw_data/scourge/backups/") {
                 snapshot
@@ -737,10 +812,21 @@ fn walk(root: &Path, dir: &Path, snapshot: &mut Snapshot) {
                 .insert(canonical_backup_key(tail), value);
             continue;
         }
-        if relative.ends_with(".json")
-            && (relative.starts_with("rw_data/scourge/ui/")
-                || relative == "rw_data/scourge/state/registry.tombstones.json")
-        {
+        if relative == "rw_data/scourge/state/registry.tombstones.json" {
+            // The tombstones are derived state; recovery legitimately
+            // republishes them at a new monotone generation. Compare the
+            // tombstone set, not the counter.
+            let mut document: Value = serde_json::from_slice(&bytes).unwrap();
+            if let Some(generation) = document.get_mut("generation") {
+                *generation = json!("<generation>");
+            }
+            snapshot.files.insert(
+                relative,
+                serde_json::to_string_pretty(&document).unwrap(),
+            );
+            continue;
+        }
+        if relative.ends_with(".json") && relative.starts_with("rw_data/scourge/ui/") {
             let mut document: Value = serde_json::from_slice(&bytes).unwrap();
             normalize_document(&mut document, root);
             snapshot.documents.insert(
@@ -917,8 +1003,11 @@ fn copy_tree(source: &Path, destination: &Path) {
     for entry in fs::read_dir(source).unwrap() {
         let entry = entry.unwrap();
         let target = destination.join(entry.file_name());
-        let meta = entry.metadata().unwrap();
-        if meta.is_dir() {
+        let meta = fs::symlink_metadata(entry.path()).unwrap();
+        if meta.file_type().is_symlink() {
+            let link = fs::read_link(entry.path()).unwrap();
+            std::os::unix::fs::symlink(link, &target).unwrap();
+        } else if meta.is_dir() {
             copy_tree(&entry.path(), &target);
         } else {
             fs::copy(entry.path(), &target).unwrap();

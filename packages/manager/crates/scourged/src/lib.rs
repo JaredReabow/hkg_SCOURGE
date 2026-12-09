@@ -3938,6 +3938,73 @@ exit 0
     }
 
     #[test]
+    fn remove_route_reports_a_running_declared_unit_without_deleting() {
+        let root = test_root("remove-route-running");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        service_receipt(&paths, "airplay", "airplay-receiver.service", true);
+        let state = paths.service_state_dir().join("airplay.json");
+        fs::write(&state, b"{}").unwrap();
+        fs::write(root.join("unit-state"), "active").unwrap();
+        let engine = service_engine(&paths, &root);
+
+        let response = dispatch(
+            &request(
+                "POST",
+                "/remove",
+                Some(json!({"id": "airplay", "approve": true})),
+            ),
+            &paths,
+            &gates,
+            &engine,
+        );
+        assert_eq!(response.status, 409);
+        let value = error_body(&response);
+        assert_eq!(value["error"], "unit_running");
+        assert_eq!(value.as_object().unwrap().len(), 3);
+        assert!(value["message"]
+            .as_str()
+            .unwrap()
+            .contains("airplay-receiver.service"));
+        assert!(response
+            .headers
+            .iter()
+            .any(|(name, _)| name == "X-SCOURGE-State-Revision"));
+        assert!(Installed::load(&paths, "airplay").unwrap().is_some());
+        assert!(state.exists(), "the service record was deleted");
+        let calls = fs::read_to_string(root.join("calls.log")).unwrap_or_default();
+        assert!(!calls.contains("stop"), "a declared unit was stopped: {calls}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn remove_route_reports_systemd_unavailable_without_deleting() {
+        let root = test_root("remove-route-no-systemd");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        service_receipt(&paths, "airplay", "airplay-receiver.service", true);
+        let mut engine = service_engine(&paths, &root);
+        engine.systemctl = root.join("missing-systemctl");
+
+        let response = dispatch(
+            &request(
+                "POST",
+                "/remove",
+                Some(json!({"id": "airplay", "approve": true})),
+            ),
+            &paths,
+            &gates,
+            &engine,
+        );
+        assert_eq!(response.status, 503);
+        let value = error_body(&response);
+        assert_eq!(value["error"], "systemd_unavailable");
+        assert_eq!(value.as_object().unwrap().len(), 3);
+        assert!(Installed::load(&paths, "airplay").unwrap().is_some());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn service_route_origin_rejects_foreign_and_accepts_loopback_ports() {
         let root = test_root("service-route-origin");
         let paths = test_paths(&root);

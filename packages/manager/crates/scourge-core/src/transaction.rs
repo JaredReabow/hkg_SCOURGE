@@ -2938,6 +2938,19 @@ struct JournalStep {
     status: String,
 }
 
+/// One systemd enable link removed by a removal transaction. The full set is
+/// journaled before the first unlink, so a later refusal, rollback or crash
+/// recovery can restore the exact pre-state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct WantsLink {
+    /// Device-absolute path, e.g. `/etc/systemd/system/x.wants/u.service`.
+    path: String,
+    /// The exact symlink target, relative or absolute.
+    target: String,
+}
+
+const WANTS_JOURNAL: &str = "wants.json";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServicePriorState {
     pub unit: String,
@@ -2960,6 +2973,47 @@ pub enum Cmd {
     Failed,
     TimedOut,
 }
+
+/// The `systemctl` client could not be spawned, or a *mutating* verb exited
+/// non-zero. `/remove` maps this to `systemd_unavailable`; `/apply` keeps its
+/// existing body because this only changes the error's type, not its text.
+#[derive(Debug)]
+pub struct SystemdFailure {
+    pub detail: String,
+}
+
+impl std::fmt::Display for SystemdFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for SystemdFailure {}
+
+fn systemd_failure(detail: impl Into<String>) -> anyhow::Error {
+    SystemdFailure {
+        detail: detail.into(),
+    }
+    .into()
+}
+
+/// The typed systemd failure a removal call can map to 503.
+pub fn systemd_failure_of(error: &anyhow::Error) -> Option<&SystemdFailure> {
+    error.chain().find_map(|cause| cause.downcast_ref::<SystemdFailure>())
+}
+
+/// `/remove` answers 503 for a spawn/mutating systemd failure; `/apply`
+/// keeps its existing generic error body.
+fn map_removal_systemd(error: anyhow::Error) -> anyhow::Error {
+    if systemd_failure_of(&error).is_some() {
+        return crate::service::Refusal::SystemdUnavailable(format!("{error:#}")).into();
+    }
+    error
+}
+
+/// One removal confirmation budget per unit. `SCOURGE_REMOVE_CONFIRM_MS` is
+/// the test/VM seam.
+pub const REMOVE_CONFIRM: Duration = Duration::from_secs(10);
 
 struct Bounded {
     success: bool,
@@ -2988,6 +3042,8 @@ pub struct Engine<'a> {
     pub no_systemd: bool,
     /// `systemctl` binary; tests point this at a fake. Production uses PATH.
     pub systemctl: PathBuf,
+    /// One confirmation budget per unit a removal stops (default 10 s).
+    pub remove_confirm: Duration,
     /// The one mutation guard this engine works under. Present when a caller
     /// higher up already holds it (the CLI, the HTTP surface or a job); absent
     /// when this engine takes it itself for the whole operation.
@@ -3002,6 +3058,11 @@ impl<'a> Engine<'a> {
             systemctl: std::env::var_os("SCOURGE_SYSTEMCTL")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("systemctl")),
+            remove_confirm: std::env::var("SCOURGE_REMOVE_CONFIRM_MS")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .map(Duration::from_millis)
+                .unwrap_or(REMOVE_CONFIRM),
             guard: None,
         }
     }
@@ -3012,6 +3073,7 @@ impl<'a> Engine<'a> {
             paths,
             no_systemd: true,
             systemctl: PathBuf::from("systemctl"),
+            remove_confirm: Duration::from_millis(300),
             guard: None,
         }
     }
@@ -3031,9 +3093,18 @@ impl<'a> Engine<'a> {
         let status = Command::new(&self.systemctl)
             .args(args)
             .status()
-            .with_context(|| format!("cannot run {} {}", self.systemctl.display(), args.join(" ")))?;
+            .map_err(|error| {
+                systemd_failure(format!(
+                    "cannot run {} {}: {error}",
+                    self.systemctl.display(),
+                    args.join(" ")
+                ))
+            })?;
         if !status.success() {
-            bail!("systemctl {} failed", args.join(" "));
+            return Err(systemd_failure(format!(
+                "systemctl {} failed",
+                args.join(" ")
+            )));
         }
         Ok(())
     }
@@ -3048,8 +3119,12 @@ impl<'a> Engine<'a> {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .with_context(|| {
-                format!("cannot run {} {}", self.systemctl.display(), args.join(" "))
+            .map_err(|error| {
+                systemd_failure(format!(
+                    "cannot run {} {}: {error}",
+                    self.systemctl.display(),
+                    args.join(" ")
+                ))
             })?;
         let mut stdout = child.stdout.take();
         loop {
@@ -3130,13 +3205,243 @@ impl<'a> Engine<'a> {
         })
     }
 
+    /// Removal's pre-flight. A declared unit that is not down refuses the
+    /// removal (the owner must stop it through `/service` first). A file-only
+    /// unit is stopped through the same bounded `--no-block stop` path `/service`
+    /// uses, then polled until `inactive`/`failed`. A spawn failure is a
+    /// `SystemdFailure`; a stop exit is data, and the probe decides.
+    fn confirm_removal_units(&self, units: &[String], declared: &[String]) -> Result<()> {
+        if units.is_empty() {
+            return Ok(());
+        }
+        if self.no_systemd {
+            return Err(systemd_failure(
+                "systemd control is disabled (SCOURGE_NO_SYSTEMD)",
+            ));
+        }
+        for unit in units {
+            let deadline = Instant::now() + self.remove_confirm;
+            let mut state = match self.unit_state(unit, deadline)? {
+                Observation::State(state) => state,
+                Observation::Deadline => {
+                    return Err(crate::service::Refusal::UnitRunning {
+                        unit: unit.clone(),
+                        detail: "is-active did not answer before the deadline".into(),
+                    }
+                    .into())
+                }
+            };
+            if crate::service::is_down(&state) {
+                continue;
+            }
+            if declared.iter().any(|declared_unit| declared_unit == unit) {
+                return Err(crate::service::Refusal::UnitRunning {
+                    unit: unit.clone(),
+                    detail: format!("state: {state}"),
+                }
+                .into());
+            }
+            let queued = self.stop_unit(unit, deadline)?;
+            if queued == Cmd::TimedOut {
+                return Err(crate::service::Refusal::UnitRunning {
+                    unit: unit.clone(),
+                    detail: "stop did not answer before the deadline".into(),
+                }
+                .into());
+            }
+            let mut delay = Duration::ZERO;
+            loop {
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+                match self.unit_state(unit, deadline)? {
+                    Observation::State(next) => state = next,
+                    Observation::Deadline => {
+                        return Err(crate::service::Refusal::UnitRunning {
+                            unit: unit.clone(),
+                            detail: "is-active did not answer before the deadline".into(),
+                        }
+                        .into())
+                    }
+                }
+                if crate::service::is_down(&state) {
+                    break;
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(crate::service::Refusal::UnitRunning {
+                        unit: unit.clone(),
+                        detail: format!("state: {state}"),
+                    }
+                    .into());
+                }
+                delay = crate::service::DEFAULT_INTERVAL
+                    .min(deadline.saturating_duration_since(now));
+            }
+        }
+        Ok(())
+    }
+
+    /// Preflight and collect every `<base>/*.wants/<unit>` symlink this
+    /// removal will delete. All links are validated before any is touched, so
+    /// a non-symlink in a later `.wants` directory refuses before the first
+    /// unlink. Absent bases/dirs/links are no-ops.
+    fn collect_unit_links(&self, units: &[String]) -> Result<Vec<WantsLink>> {
+        if units.is_empty() {
+            return Ok(Vec::new());
+        }
+        const BASES: [&str; 2] = ["/etc/systemd/system", "/usr/lib/systemd/system"];
+        let mut links = Vec::new();
+        for base in BASES {
+            let base_host = self.paths.host(base)?;
+            let entries = match fs::read_dir(&base_host) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("cannot read {}", base_host.display()))
+                }
+            };
+            for entry in entries {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                if !name.ends_with(".wants") {
+                    continue;
+                }
+                if !entry.file_type()?.is_dir() {
+                    return Err(anyhow::anyhow!(
+                        "refusing to sweep {}: not a directory",
+                        entry.path().display()
+                    ));
+                }
+                for unit in units {
+                    let link = entry.path().join(unit);
+                    match fs::symlink_metadata(&link) {
+                        Ok(metadata) => {
+                            if !metadata.file_type().is_symlink() {
+                                return Err(anyhow::anyhow!(
+                                    "refusing to remove non-symlink {}",
+                                    link.display()
+                                ));
+                            }
+                            let target = fs::read_link(&link)
+                                .with_context(|| format!("cannot read {}", link.display()))?;
+                            links.push(WantsLink {
+                                path: format!("{base}/{name}/{unit}"),
+                                target: target.to_string_lossy().to_string(),
+                            });
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => {
+                            return Err(error)
+                                .with_context(|| format!("cannot inspect {}", link.display()))
+                        }
+                    }
+                }
+            }
+        }
+        Ok(links)
+    }
+
+    /// Journal the full link set durably, then remove each link. A crash after
+    /// the journal has one record per removed link, and `restore_unit_links`
+    /// puts them back on rollback or recovery. A non-symlink is rejected by
+    /// `collect_unit_links` before the journal/removal.
+    fn sweep_unit_links(&self, txn_dir: &Path, units: &[String]) -> Result<()> {
+        let links = self.collect_unit_links(units)?;
+        if links.is_empty() {
+            return Ok(());
+        }
+        atomic_write(
+            &txn_dir.join(WANTS_JOURNAL),
+            &serde_json::to_vec_pretty(&links)?,
+            0o600,
+            0,
+            0,
+            None,
+        )?;
+        for link in &links {
+            let host = self.paths.host(&link.path)?;
+            match fs::remove_file(&host) {
+                Ok(()) => crate::util::fsync_dir(host.parent().unwrap_or(&host))?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("cannot remove {}", host.display()))
+                }
+            }
+            crate::failpoint::crash_at("post-link");
+        }
+        Ok(())
+    }
+
+    /// Restore the links journaled by [`Engine::sweep_unit_links`], if any.
+    /// Called after service restoration so `enable`/`disable` cannot undo the
+    /// recorded pre-state. A non-symlink in the way fails closed.
+    fn restore_unit_links(&self, txn_dir: &Path) -> Result<()> {
+        let journal = txn_dir.join(WANTS_JOURNAL);
+        let bytes = match fs::read(&journal) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("cannot read {}", journal.display()))
+            }
+        };
+        let links: Vec<WantsLink> = serde_json::from_slice(&bytes)
+            .with_context(|| format!("malformed {}", journal.display()))?;
+        for link in links.iter().rev() {
+            let host = self.paths.host(&link.path)?;
+            match fs::symlink_metadata(&host) {
+                Ok(metadata) => {
+                    if !metadata.file_type().is_symlink() {
+                        return Err(anyhow::anyhow!(
+                            "cannot restore {}: a non-symlink is in the way",
+                            link.path
+                        ));
+                    }
+                    if fs::read_link(&host)
+                        .map(|target| target == Path::new(&link.target))
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    fs::remove_file(&host)
+                        .with_context(|| format!("cannot replace {}", host.display()))?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("cannot inspect {}", host.display()))
+                }
+            }
+            if let Some(parent) = host.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("cannot create {}", parent.display()))?;
+            }
+            std::os::unix::fs::symlink(&link.target, &host)
+                .with_context(|| format!("cannot restore {}", host.display()))?;
+            crate::util::fsync_dir(host.parent().unwrap_or(&host))?;
+        }
+        Ok(())
+    }
+
     /// `systemctl is-enabled/is-active` style probe: a non-zero exit is a
     /// false answer, not a transaction error.
     fn systemctl_bool(&self, args: &[&str]) -> Result<bool> {
         let status = Command::new(&self.systemctl)
             .args(args)
             .status()
-            .with_context(|| format!("cannot run {} {}", self.systemctl.display(), args.join(" ")))?;
+            .map_err(|error| {
+                systemd_failure(format!(
+                    "cannot run {} {}: {error}",
+                    self.systemctl.display(),
+                    args.join(" ")
+                ))
+            })?;
         Ok(status.success())
     }
 
@@ -3579,6 +3884,23 @@ impl<'a> Engine<'a> {
 
         let mut migration_commit: Option<crate::migrate::MigrationCommit> = None;
         let result = (|| -> Result<()> {
+            if removing {
+                // The links `enable` created are swept while `/` is writable
+                // and before any unit file is deleted. A link that cannot be
+                // removed fails the removal closed.
+                crate::failpoint::crash_at("pre-sweep");
+                let units: Vec<String> = plan
+                    .services
+                    .iter()
+                    .map(|service| service.unit.clone())
+                    .collect();
+                self.sweep_unit_links(&txn_dir, &units).map_err(|error| {
+                    crate::service::Refusal::Internal(format!(
+                        "cannot sweep systemd enable links: {error:#}"
+                    ))
+                })?;
+                crate::failpoint::crash_at("post-sweep");
+            }
             self.prepare_services(plan)?;
             if plan.migration.is_some() {
                 // Quiesce first, then snapshot: the captured legacy state is
@@ -3882,6 +4204,9 @@ impl<'a> Engine<'a> {
             let retire_result = self.retire_services(&replaced_restored);
             let rollback_result = self.rollback(&txn_dir, &mut journal, &applied);
             let restore_result = self.restore_services(&service_prior);
+            // After service restore: an `enable` here may recreate a link, and
+            // the journaled pre-state is authoritative.
+            let links_result = self.restore_unit_links(&txn_dir);
             if rollback_result.is_ok() {
                 // Every journaled mutation is back where it started, so the
                 // migration snapshot is dead scratch; a rollback that did not
@@ -3893,6 +4218,7 @@ impl<'a> Engine<'a> {
             for (label, failed) in [
                 ("rollback incomplete", rollback_result.as_ref().err()),
                 ("service restore incomplete", restore_result.as_ref().err()),
+                ("wants link restore incomplete", links_result.as_ref().err()),
                 ("service deactivate incomplete", deactivate_result.as_ref().err()),
                 ("replaced service retire incomplete", retire_result.as_ref().err()),
                 ("grant revoke incomplete", grant_result.as_ref().err()),
@@ -3929,6 +4255,7 @@ impl<'a> Engine<'a> {
             };
             let complete = rollback_result.is_ok()
                 && restore_result.is_ok()
+                && links_result.is_ok()
                 && deactivate_result.is_ok()
                 && retire_result.is_ok()
                 && grant_result.is_ok()
@@ -4754,6 +5081,9 @@ impl<'a> Engine<'a> {
                 }
                 self.restore_services(&states)?;
             }
+            // After service restore: an `enable` may recreate a link, and the
+            // journaled pre-state is authoritative.
+            self.restore_unit_links(&dir)?;
             crate::guard::clear_pending(&dir);
             atomic_write(&dir.join("rolled-back"), b"rolled-back\n", 0o644, 0, 0, None)?;
             out.push(format!("{txn}: rolled back"));
@@ -5511,6 +5841,21 @@ impl<'a> Engine<'a> {
             }
         }
         self.paths.ensure_dirs()?;
+        // Park before any stop side effect: `apply_inner` checks again under
+        // the same guard, but a driving refusal must not leave a file-only
+        // unit stopped.
+        crate::vehicle::check_park(self.paths).map_err(anyhow::Error::new)?;
+        // The removal unit set is the receipt's declared services plus every
+        // exact unit file it installed. Adopted receipts have no `/service`
+        // surface and keep their existing legacy-service restore path.
+        let units = crate::service::removal_units(&installed);
+        // Probe/stop before any file or receipt is deleted. A declared unit
+        // that is up refuses; a file-only unit is stopped and confirmed down.
+        if let Err(error) =
+            self.confirm_removal_units(&units, &installed.services)
+        {
+            return Err(map_removal_systemd(error));
+        }
         let mut mutations = Vec::new();
         for file in &installed.files {
             let host = self.paths.host(&file.destination)?;
@@ -5614,12 +5959,11 @@ impl<'a> Engine<'a> {
             provenance: "remove".into(),
             mutations,
             directories: Vec::new(),
-            services: installed
-                .services
+            services: units
                 .iter()
                 .map(|unit| ServiceSpec {
                     unit: unit.clone(),
-                    enable: true,
+                    enable: false,
                     start: None,
                     runtime_control: false,
                     listen: Vec::new(),
@@ -5667,7 +6011,9 @@ impl<'a> Engine<'a> {
             remove_migration: None,
         };
         let _ = seal_plan(&mut plan, self.paths);
-        let receipt = self.apply_inner(&plan, None, &[], &[], Some(guard))?;
+        let receipt = self
+            .apply_inner(&plan, None, &[], &[], Some(guard))
+            .map_err(map_removal_systemd)?;
         if id == "wifi" {
             let marker = self.paths.host(WIFI_MARKER)?;
             if marker.exists() {
@@ -5696,6 +6042,9 @@ impl<'a> Engine<'a> {
             .any(|replaced| replaced.id == id)
         {
             Installed::remove_file(self.paths, id)?;
+            // The receipt is the successful-removal commit; only now does the
+            // last service observation stop describing an installed package.
+            let _ = crate::service::remove_state(self.paths, id);
         }
         // The removed package's own transaction directories go; a snapshot a
         // restored receipt still names stays. A migration keeps its snapshot
@@ -6846,7 +7195,8 @@ mod tests {
         let first_rev = first["state_revision"].as_str().unwrap().to_string();
         assert!(!first_rev.is_empty());
 
-        Engine::for_test(&paths).remove("demo").unwrap();
+        let engine = removal_engine(&paths, removal_systemctl(&root, false, true), 300);
+        engine.remove("demo").unwrap();
         let second: serde_json::Value =
             serde_json::from_slice(&fs::read(paths.registry_path("tweaks")).unwrap()).unwrap();
         assert_eq!(second["descriptors"].as_array().unwrap().len(), 0);
@@ -7852,6 +8202,61 @@ mod tests {
         script
     }
 
+    /// A stateful removal fake: `is-active` follows a marker file, `stop`
+    /// clears it when asked, and every call is logged. `enable`/`disable` are
+    /// logged but never touch the wants tree, so a stray one is visible.
+    fn removal_systemctl(root: &Path, active: bool, stop_works: bool) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = root.join("removal-systemctl");
+        let state = root.join("removal-active");
+        let log = root.join("removal-systemctl.log");
+        if active {
+            fs::write(&state, b"").unwrap();
+        } else {
+            let _ = fs::remove_file(&state);
+        }
+        let stop = if stop_works {
+            format!("rm -f \"{}\"", state.display())
+        } else {
+            ":".to_string()
+        };
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> \"{log}\"\ncase \"$1\" in\n  is-active) if [ -f \"{state}\" ]; then echo active; exit 0; else echo inactive; exit 3; fi ;;\n  is-enabled) exit 1 ;;\n  daemon-reload) exit 0 ;;\n  --no-block) case \"$2\" in start) touch \"{state}\"; exit 0;; stop) {stop}; exit 0;; esac ;;\n  stop) {stop}; exit 0 ;;\n  enable|disable|start|restart) exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+                log = log.display(),
+                state = state.display(),
+                stop = stop
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    fn removal_engine<'a>(
+        paths: &'a Paths,
+        script: PathBuf,
+        confirm_ms: u64,
+    ) -> Engine<'a> {
+        Engine {
+            paths,
+            no_systemd: false,
+            systemctl: script,
+            remove_confirm: Duration::from_millis(confirm_ms),
+            guard: None,
+        }
+    }
+
+    fn seed_service_state(paths: &Paths, id: &str) {
+        paths.ensure_dirs().unwrap();
+        fs::write(
+            paths.service_state_dir().join(format!("{id}.json")),
+            br#"{"format":"scourge-service-state-v1","id":"test"}"#,
+        )
+        .unwrap();
+    }
+
     fn service_bundle(root: &Path, start: &str) -> Bundle {
         let unit = "/etc/systemd/system/demo.service";
         let dest = "/app/share/scourge/packages/demo/bin/demo";
@@ -8306,6 +8711,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script.clone(),
+            remove_confirm: Duration::from_millis(300),
             guard: None,
         };
         engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
@@ -8374,6 +8780,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script.clone(),
+            remove_confirm: Duration::from_millis(300),
             guard: None,
         };
         let bundle_dir = make_schema2_bundle(&root, "new", &[], |m| {
@@ -8481,6 +8888,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script.clone(),
+            remove_confirm: Duration::from_millis(300),
             guard: None,
         };
         let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
@@ -8578,6 +8986,7 @@ mod tests {
             no_systemd: false,
             systemctl: script.clone(),
             guard: None,
+            remove_confirm: Duration::from_millis(300),
         };
         let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
         engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
@@ -8626,6 +9035,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script.clone(),
+            remove_confirm: Duration::from_millis(300),
             guard: None,
         };
         let err = engine
@@ -8671,6 +9081,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script,
+            remove_confirm: Duration::from_millis(300),
             guard: None,
         };
         let err = engine
@@ -8696,6 +9107,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script,
+            remove_confirm: Duration::from_millis(300),
             guard: None,
         };
         let receipt = engine
@@ -8709,6 +9121,401 @@ mod tests {
         assert!(root.join("app/share/scourge/packages/demo/bin/demo").exists());
         assert!(Installed::load(&paths, "demo").unwrap().is_some());
     }
+    /// A minimal manager-installed receipt whose only file is a unit at the
+    /// canonical `/etc` base. `declared` adds a `services` entry (and an
+    /// `enable:false` spec) without adding any file ownership.
+    fn removal_fixture(
+        root: &Path,
+        paths: &Paths,
+        id: &str,
+        unit: &str,
+        declared: bool,
+    ) -> Installed {
+        let destination = format!("/etc/systemd/system/{unit}");
+        let body = b"[Unit]\nDescription=removal\n";
+        write_rel(root, &destination, body);
+        let mut receipt = installed_receipt(
+            id,
+            "1.0.0",
+            &format!("scourge.{id}"),
+            &[(destination.as_str(), body)],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        if declared {
+            receipt.services = vec![unit.into()];
+            receipt.service_specs = vec![ServiceSpec {
+                unit: unit.into(),
+                enable: false,
+                start: None,
+                runtime_control: false,
+                listen: Vec::new(),
+            }];
+        }
+        receipt.save(paths).unwrap();
+        receipt
+    }
+
+    fn seed_wants_link_at(
+        root: &Path,
+        base: &str,
+        wants: &str,
+        unit: &str,
+        target: &str,
+    ) -> PathBuf {
+        let dir = root.join(base.trim_start_matches('/')).join(wants);
+        fs::create_dir_all(&dir).unwrap();
+        let link = dir.join(unit);
+        // Relative to the `.wants` directory, so `exists()` follows into the
+        // fixture's own unit file (an absolute `/etc/...` target would dangle
+        // outside the test root).
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        link
+    }
+
+    fn seed_wants_link(root: &Path, unit: &str) -> PathBuf {
+        seed_wants_link_at(
+            root,
+            "/etc/systemd/system",
+            "multi-user.target.wants",
+            unit,
+            &format!("../{unit}"),
+        )
+    }
+
+    #[test]
+    fn removal_refuses_a_running_declared_unit_without_deleting() {
+        let root = unique("remove-declared-running");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let destination = "/etc/systemd/system/demo.service";
+        removal_fixture(&root, &paths, "demo", unit, true);
+        seed_service_state(&paths, "demo");
+        let engine = removal_engine(&paths, removal_systemctl(&root, true, true), 300);
+
+        let error = engine.remove("demo").unwrap_err();
+        let refusal = crate::service::refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 409);
+        assert_eq!(refusal.code(), "unit_running");
+        assert!(refusal.message().contains(unit), "{refusal}");
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+        assert!(root.join(destination.trim_start_matches('/')).exists());
+        assert!(paths.service_state_dir().join("demo.json").exists());
+        let log = fs::read_to_string(root.join("removal-systemctl.log")).unwrap_or_default();
+        assert!(!log.contains("stop"), "a declared unit must not be stopped: {log}");
+        assert!(pending_transaction(&paths).unwrap().is_none());
+    }
+
+    #[test]
+    fn removal_refuses_driving_before_stopping_a_file_only_unit() {
+        let root = unique("remove-driving");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        removal_fixture(&root, &paths, "demo", unit, false);
+        fs::write(
+            crate::vehicle::vehicle_path(&paths),
+            r#"{"gear":"D","known":true,"age_ms":0}"#,
+        )
+        .unwrap();
+        let engine = removal_engine(&paths, removal_systemctl(&root, true, true), 300);
+
+        let error = engine.remove("demo").unwrap_err();
+        assert!(crate::vehicle::is_park_refusal(&error), "{error:#}");
+        assert!(
+            root.join("removal-active").exists(),
+            "a driving refusal stopped the unit"
+        );
+        let log = fs::read_to_string(root.join("removal-systemctl.log")).unwrap_or_default();
+        assert!(!log.contains("--no-block stop"), "{log}");
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+    }
+
+    #[test]
+    fn removal_stops_and_removes_a_running_file_only_unit() {
+        let root = unique("remove-file-only");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let destination = "/etc/systemd/system/demo.service";
+        removal_fixture(&root, &paths, "demo", unit, false);
+        seed_service_state(&paths, "demo");
+        let engine = removal_engine(&paths, removal_systemctl(&root, true, true), 300);
+
+        let receipt = engine.remove("demo").unwrap();
+        assert_eq!(receipt.action, "remove");
+        assert!(Installed::load(&paths, "demo").unwrap().is_none());
+        assert!(!root.join(destination.trim_start_matches('/')).exists());
+        assert!(!paths.service_state_dir().join("demo.json").exists());
+        assert!(!root.join("removal-active").exists(), "the unit is still active");
+        let log = fs::read_to_string(root.join("removal-systemctl.log")).unwrap();
+        assert!(
+            log.contains("--no-block stop -- demo.service"),
+            "the bounded stop path was not used: {log}"
+        );
+        assert!(
+            !log.lines()
+                .any(|line| line.starts_with("enable ") || line.starts_with("disable ")),
+            "removal must not enable/disable: {log}"
+        );
+    }
+
+    #[test]
+    fn removal_refuses_when_a_file_only_stop_is_unconfirmed() {
+        let root = unique("remove-unconfirmed");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let destination = "/etc/systemd/system/demo.service";
+        removal_fixture(&root, &paths, "demo", unit, false);
+        seed_service_state(&paths, "demo");
+        let engine = removal_engine(&paths, removal_systemctl(&root, true, false), 200);
+
+        let began = Instant::now();
+        let error = engine.remove("demo").unwrap_err();
+        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+        let refusal = crate::service::refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 409);
+        assert_eq!(refusal.code(), "unit_running");
+        assert!(refusal.message().contains(unit), "{refusal}");
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+        assert!(root.join(destination.trim_start_matches('/')).exists());
+        assert!(paths.service_state_dir().join("demo.json").exists());
+        assert!(pending_transaction(&paths).unwrap().is_none());
+    }
+
+    #[test]
+    fn removal_reports_systemd_unavailable_without_deleting() {
+        let root = unique("remove-no-systemd");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let destination = "/etc/systemd/system/demo.service";
+        removal_fixture(&root, &paths, "demo", unit, false);
+        seed_service_state(&paths, "demo");
+        let engine = removal_engine(&paths, root.join("missing-systemctl"), 300);
+
+        let error = engine.remove("demo").unwrap_err();
+        let refusal = crate::service::refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 503);
+        assert_eq!(refusal.code(), "systemd_unavailable");
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+        assert!(root.join(destination.trim_start_matches('/')).exists());
+        assert!(paths.service_state_dir().join("demo.json").exists());
+        assert!(pending_transaction(&paths).unwrap().is_none());
+
+        let mut disabled = removal_engine(&paths, removal_systemctl(&root, false, true), 300);
+        disabled.no_systemd = true;
+        let error = disabled.remove("demo").unwrap_err();
+        let refusal = crate::service::refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 503);
+        assert_eq!(refusal.code(), "systemd_unavailable");
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+    }
+
+    #[test]
+    fn removal_sweeps_wants_and_reinstall_stays_off() {
+        let root = unique("remove-wants");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let unit_destination = "/etc/systemd/system/demo.service";
+        let binary = "/app/share/scourge/packages/demo/bin/demo";
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "demo",
+            &[
+                (unit_destination, b"[Unit]\nDescription=demo\n"),
+                (binary, b"bin"),
+            ],
+            |m| {
+                m["services"] = json!([{"unit": unit, "enable": false}]);
+            },
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let engine = removal_engine(&paths, removal_systemctl(&root, false, true), 300);
+        engine
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+
+        let link = seed_wants_link(&root, unit);
+        let lib_link = seed_wants_link_at(
+            &root,
+            "/usr/lib/systemd/system",
+            "graphical.target.wants",
+            unit,
+            "../../../../../etc/systemd/system/demo.service",
+        );
+        assert!(link.exists(), "the seeded wants link does not resolve");
+        assert!(lib_link.exists(), "the seeded /usr/lib link does not resolve");
+        seed_service_state(&paths, "demo");
+        engine.remove("demo").unwrap();
+        assert!(Installed::load(&paths, "demo").unwrap().is_none());
+        assert!(!root.join(unit_destination.trim_start_matches('/')).exists());
+        assert!(
+            fs::symlink_metadata(&link).is_err(),
+            "the /etc wants link survived removal"
+        );
+        assert!(
+            fs::symlink_metadata(&lib_link).is_err(),
+            "the /usr/lib wants link survived removal"
+        );
+        assert!(!paths.service_state_dir().join("demo.json").exists());
+
+        // Reinstalling the same default-Off bundle must not recreate the links
+        // or issue enable.
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        engine
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert!(
+            fs::symlink_metadata(&link).is_err(),
+            "reinstall recreated the stale /etc wants link"
+        );
+        assert!(
+            fs::symlink_metadata(&lib_link).is_err(),
+            "reinstall recreated the stale /usr/lib wants link"
+        );
+        assert!(!root.join("removal-active").exists());
+        let log = fs::read_to_string(root.join("removal-systemctl.log")).unwrap();
+        assert!(
+            !log.lines()
+                .any(|line| line.starts_with("enable ") || line.starts_with("disable ")),
+            "reinstall/removal issued enable/disable: {log}"
+        );
+    }
+
+    #[test]
+    fn removal_fails_closed_when_a_wants_link_cannot_be_swept() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = unique("remove-wants-readonly");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let destination = "/etc/systemd/system/demo.service";
+        removal_fixture(&root, &paths, "demo", unit, false);
+        seed_service_state(&paths, "demo");
+        let link = seed_wants_link(&root, unit);
+        let wants = link.parent().unwrap().to_path_buf();
+        // Root bypasses DAC; the read-only-directory case cannot be simulated.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipping: root bypasses directory permissions");
+            return;
+        }
+        fs::set_permissions(&wants, fs::Permissions::from_mode(0o555)).unwrap();
+        let engine = removal_engine(&paths, removal_systemctl(&root, false, true), 300);
+
+        let error = engine.remove("demo").unwrap_err();
+        let refusal = crate::service::refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 500);
+        assert_eq!(refusal.code(), "internal_error");
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+        assert!(root.join(destination.trim_start_matches('/')).exists());
+        assert!(link.exists(), "the unremovable link disappeared");
+        assert!(paths.service_state_dir().join("demo.json").exists());
+        assert!(pending_transaction(&paths).unwrap().is_none());
+
+        fs::set_permissions(&wants, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn removal_restores_a_completed_wants_sweep_on_rollback() {
+        let root = unique("remove-wants-rollback");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let destination = "/etc/systemd/system/demo.service";
+        removal_fixture(&root, &paths, "demo", unit, false);
+        seed_service_state(&paths, "demo");
+        let link = seed_wants_link(&root, unit);
+        let lib_target = "../../../../../etc/systemd/system/demo.service";
+        let lib_link = seed_wants_link_at(
+            &root,
+            "/usr/lib/systemd/system",
+            "graphical.target.wants",
+            unit,
+            lib_target,
+        );
+
+        // Force a refusal after the sweep: the unit destination becomes an
+        // equal-bytes symlink, which the mutation loop rejects.
+        let unit_host = root.join(destination.trim_start_matches('/'));
+        let real = root.join("etc/demo-real.service");
+        fs::write(&real, b"[Unit]\nDescription=removal\n").unwrap();
+        fs::remove_file(&unit_host).unwrap();
+        std::os::unix::fs::symlink("../../demo-real.service", &unit_host).unwrap();
+
+        let engine = removal_engine(&paths, removal_systemctl(&root, false, true), 300);
+        let error = engine.remove("demo").unwrap_err();
+        assert!(format!("{error:#}").contains("symlink"), "{error:#}");
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+        assert!(
+            fs::symlink_metadata(&unit_host).unwrap().file_type().is_symlink(),
+            "the rollback deleted the unit symlink"
+        );
+        for (label, path, target) in [
+            ("etc", &link, "../demo.service"),
+            ("usr/lib", &lib_link, lib_target),
+        ] {
+            let meta = fs::symlink_metadata(path)
+                .unwrap_or_else(|_| panic!("{label}: the wants link was not restored"));
+            assert!(meta.file_type().is_symlink(), "{label}: not a symlink");
+            assert_eq!(
+                fs::read_link(path).unwrap(),
+                PathBuf::from(target),
+                "{label}: wrong target"
+            );
+        }
+        assert!(paths.service_state_dir().join("demo.json").exists());
+        assert!(pending_transaction(&paths).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_pending_removal_before_the_sweep_recovers_to_the_pre_state() {
+        let root = unique("remove-pre-sweep");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let destination = "/etc/systemd/system/demo.service";
+        removal_fixture(&root, &paths, "demo", unit, false);
+        seed_service_state(&paths, "demo");
+        let link = seed_wants_link(&root, unit);
+
+        let txn = new_transaction_id("demo");
+        let txn_dir = paths.transactions().join(&txn);
+        fs::create_dir_all(&txn_dir).unwrap();
+        crate::guard::mark_pending(&paths, &txn_dir, &txn, "").unwrap();
+
+        let recovered = Engine::for_test(&paths).recover().unwrap();
+        assert_eq!(recovered.len(), 1, "{recovered:?}");
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+        assert!(root.join(destination.trim_start_matches('/')).exists());
+        assert!(link.exists(), "a crash before the sweep lost the link");
+        assert!(paths.service_state_dir().join("demo.json").exists());
+        assert!(pending_transaction(&paths).unwrap().is_none());
+
+        let engine = removal_engine(&paths, removal_systemctl(&root, false, true), 300);
+        engine.remove("demo").unwrap();
+        assert!(
+            fs::symlink_metadata(&link).is_err(),
+            "the retry did not sweep the link"
+        );
+        assert!(Installed::load(&paths, "demo").unwrap().is_none());
+    }
+
     fn write_rel(root: &Path, rel: &str, data: &[u8]) -> PathBuf {
         let path = root.join(rel.trim_start_matches('/'));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -8954,8 +9761,9 @@ mod tests {
         assert!(root.join("rw_data/wifi/.scourge-wifi-package").exists());
 
         // Removing the package removes the migration marker and restores the
-        // replaced Wifi1b receipt/files.
-        Engine::for_test(&paths).remove("wifi").unwrap();
+        // replaced Wifi1b receipt/files. The unit is down, so removal proceeds.
+        let engine = removal_engine(&paths, removal_systemctl(&root, false, true), 300);
+        engine.remove("wifi").unwrap();
         assert!(Installed::load(&paths, "wifi").unwrap().is_none());
         assert!(Installed::load(&paths, "wifi1b").unwrap().is_some());
         assert!(!root.join("rw_data/wifi/.scourge-wifi-package").exists());
@@ -9125,7 +9933,13 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        let engine = Engine { paths: &paths, no_systemd: false, systemctl: script, guard: None };
+        let engine = Engine {
+            paths: &paths,
+            no_systemd: false,
+            systemctl: script,
+            remove_confirm: Duration::from_millis(300),
+            guard: None,
+        };
         let err = engine
             .apply_consented(&plan, &accept_all_hard(&plan))
             .unwrap_err();

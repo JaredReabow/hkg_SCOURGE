@@ -323,6 +323,32 @@ class BundleTransactionTests(PackageManagerTest):
 
 
 class ReplacesTests(PackageManagerTest):
+    def test_remove_refuses_a_running_declared_unit_and_keeps_state(self) -> None:
+        systemctl = FakeSystemctl(self.root / "remove-running-systemctl")
+        fixture = self.fixture("remove-running", systemctl=systemctl)
+        fixture.parked()
+        bundle = contribution_bundle(
+            self.root / "bundle-remove", "remove-demo",
+            [{"id": "remove.control", "kind": "toggle", "title": "Remove",
+              "order": 10, "default": False}])
+        fixture.sign(bundle)
+        fixture.apply(bundle)
+
+        systemctl.set_state(active=True)
+        state = fixture.state / "state" / "service" / "remove-demo.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text("{}")
+
+        refused = fixture.remove("remove-demo", expect_ok=False)
+        self.assertIn("unit_running", refused.stderr)
+        self.assertIsNotNone(fixture.installed("remove-demo"))
+        self.assertTrue(state.exists(), "the service record was deleted")
+
+        systemctl.set_state(active=False)
+        fixture.remove("remove-demo")
+        self.assertIsNone(fixture.installed("remove-demo"))
+        self.assertFalse(state.exists(), "the service record survived removal")
+
     def test_replaces_then_remove_restores_receipt_and_layered_file(self) -> None:
         fixture = self.fixture("replaces")
         fixture.parked()
@@ -817,7 +843,10 @@ class ContributionRegistryTests(PackageManagerTest):
         return bundle
 
     def test_ui_contributions_registry_output_is_canonical(self) -> None:
-        fixture = self.fixture("contrib-registry")
+        fixture = self.fixture(
+            "contrib-registry",
+            systemctl=FakeSystemctl(self.root / "contrib-systemctl"),
+        )
         self.install_contributions(fixture, controls=[
             self.control("tweak-late", 30, "Late", True),
             self.control("tweak-early", 10, "Early", False),

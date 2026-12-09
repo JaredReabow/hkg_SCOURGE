@@ -22,7 +22,7 @@ use crate::state::{Installed, Paths};
 use crate::transaction::{Cmd, Engine, Observation};
 use crate::util::{append_bounded, atomic_write, now_epoch};
 use crate::vehicle;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -132,6 +132,8 @@ pub enum Refusal {
     UnitRequired(String),
     ParkRequired(String),
     Integrity { id: String, drift: Vec<String> },
+    /// Removal's fail-closed running-unit answer (`POST /remove`).
+    UnitRunning { unit: String, detail: String },
     StartFailed { unit: String },
     StopFailed { unit: String },
     StartTimeout { unit: String },
@@ -149,7 +151,7 @@ impl Refusal {
             | Refusal::UnitMismatch { .. }
             | Refusal::ParkRequired(_) => 403,
             Refusal::UnknownPackage(_) => 404,
-            Refusal::Integrity { .. } => 409,
+            Refusal::Integrity { .. } | Refusal::UnitRunning { .. } => 409,
             Refusal::StartFailed { .. }
             | Refusal::StopFailed { .. }
             | Refusal::StartTimeout { .. }
@@ -169,6 +171,7 @@ impl Refusal {
             Refusal::UnitRequired(_) => "unit_required",
             Refusal::ParkRequired(_) => "park_required",
             Refusal::Integrity { .. } => "integrity_failed",
+            Refusal::UnitRunning { .. } => "unit_running",
             Refusal::StartFailed { .. } => "service_start_failed",
             Refusal::StopFailed { .. } => "service_stop_failed",
             Refusal::StartTimeout { .. } => "service_start_timeout",
@@ -198,6 +201,9 @@ impl Refusal {
             Refusal::ParkRequired(detail) => detail.clone(),
             Refusal::Integrity { id, drift } => {
                 format!("{id} has drifted: {}", drift.join("; "))
+            }
+            Refusal::UnitRunning { unit, detail } => {
+                format!("{unit} is still running or its stop was not confirmed ({detail})")
             }
             Refusal::StartFailed { unit } => {
                 format!("systemctl --no-block start {unit} exited non-zero")
@@ -546,6 +552,43 @@ fn stop_units(installed: &Installed) -> Vec<String> {
         return Vec::new();
     }
     owned_units(installed)
+}
+
+/// Removal's unit set: safe declared names ∪ exact owned unit files. Adopted
+/// / legacy-adopted receipts (`manifest_sha256` empty) keep their
+/// `legacy_service` restore path and get no package-unit surface invented here.
+pub fn removal_units(installed: &Installed) -> Vec<String> {
+    if installed.manifest_sha256.is_empty() {
+        return Vec::new();
+    }
+    let mut units: Vec<String> = installed
+        .services
+        .iter()
+        .filter(|unit| unit_name_is_safe(unit))
+        .cloned()
+        .collect();
+    units.extend(owned_units(installed));
+    units.sort();
+    units.dedup();
+    units
+}
+
+/// Delete the last `/service` observation for `id`, after a successful
+/// removal only. Absent (or unsafe) is a no-op; an unreadable directory/file is
+/// an error the caller may log without turning a completed removal into a
+/// failure.
+pub fn remove_state(paths: &Paths, id: &str) -> Result<()> {
+    if !Paths::id_is_safe(id) {
+        return Ok(());
+    }
+    let path = paths.service_state_dir().join(format!("{id}.json"));
+    match std::fs::remove_file(&path) {
+        Ok(()) => crate::util::fsync_dir(path.parent().unwrap_or(&path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            Err(error).with_context(|| format!("cannot remove {}", path.display()))
+        }
+    }
 }
 
 fn resolve_unit(installed: &Installed, req: &Request) -> std::result::Result<String, Refusal> {
@@ -1194,6 +1237,63 @@ exit 0
         );
         assert_eq!(audit_lines(&paths).len(), 2, "the receipt hop is audited");
         assert!(!state_path(&paths, "wifi1b").exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn removal_units_include_declared_and_owned_but_not_adopted() {
+        let root = unique("removal-units");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let unit = "airplay-receiver.service";
+        let exact = format!("/etc/systemd/system/{unit}");
+        let mut installed = receipt_with_files(
+            &paths,
+            "airplay",
+            unit,
+            true,
+            true,
+            false,
+            &[(exact, "[Unit]\nDescription=airplay\n".into(), "write", true)],
+        );
+        installed.save(&paths).unwrap();
+        assert_eq!(removal_units(&installed), vec![unit.to_string()]);
+
+        // The exact file alone authorizes removal even when `services` omits
+        // the unit.
+        installed.services.clear();
+        assert_eq!(removal_units(&installed), vec![unit.to_string()]);
+
+        // A decoy file with no declaration is not a removal unit.
+        installed.files[0].destination = format!("/app/share/{unit}");
+        assert!(removal_units(&installed).is_empty());
+
+        // A declared name is part of the removal set even without a matching
+        // file, but an adopted receipt gets no package-unit surface.
+        installed.files[0].destination = format!("/etc/systemd/system/{unit}");
+        installed.services = vec![unit.to_string()];
+        assert_eq!(removal_units(&installed), vec![unit.to_string()]);
+        installed.manifest_sha256.clear();
+        assert!(removal_units(&installed).is_empty());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn remove_state_deletes_only_the_named_record() {
+        let root = unique("remove-state");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let dir = paths.service_state_dir();
+        let demo = dir.join("demo.json");
+        let other = dir.join("other.json");
+        fs::write(&demo, b"{}").unwrap();
+        fs::write(&other, b"{}").unwrap();
+
+        remove_state(&paths, "demo").unwrap();
+        assert!(!demo.exists());
+        assert!(other.exists(), "an unrelated record was removed");
+        remove_state(&paths, "demo").unwrap();
+        assert!(other.exists());
         fs::remove_dir_all(&root).ok();
     }
 

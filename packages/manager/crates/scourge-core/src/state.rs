@@ -303,6 +303,7 @@ impl Paths {
             self.control_dir(),
             self.manager_versions(),
             self.manager_dir(),
+            self.service_state_dir(),
         ] {
             fs::create_dir_all(&dir)
                 .with_context(|| format!("cannot create {}", dir.display()))?;

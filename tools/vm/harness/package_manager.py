@@ -283,11 +283,29 @@ class FakeSystemctl:
 echo "$@" >> {shlex.quote(str(self.log))}
 case "$1" in
   is-enabled) test -f {shlex.quote(str(self.enabled))} ;;
-  is-active) test -f {shlex.quote(str(self.active))} ;;
+  is-active)
+    if [ "$2" = "--quiet" ]; then
+      test -f {shlex.quote(str(self.active))}
+      exit $?
+    fi
+    if test -f {shlex.quote(str(self.active))}; then
+      echo active
+      exit 0
+    else
+      echo inactive
+      exit 3
+    fi
+    ;;
   enable) touch {shlex.quote(str(self.enabled))} ;;
   disable) rm -f {shlex.quote(str(self.enabled))} ;;
   start) touch {shlex.quote(str(self.active))} ;;
   stop) rm -f {shlex.quote(str(self.active))} ;;
+  --no-block)
+    case "$2" in
+      start) touch {shlex.quote(str(self.active))} ;;
+      stop) rm -f {shlex.quote(str(self.active))} ;;
+    esac
+    ;;
   restart)
     if test -f {shlex.quote(str(self.fail_restart))}; then
       rm -f {shlex.quote(str(self.active))}
