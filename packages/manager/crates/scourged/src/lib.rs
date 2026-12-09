@@ -2868,6 +2868,7 @@ mod tests {
             adoption_backup: None,
             replaced_receipts: Vec::new(),
             replaced_service_states: Vec::new(),
+            source: None,
             legacy_service: None,
             legacy_service_active: false,
         };
