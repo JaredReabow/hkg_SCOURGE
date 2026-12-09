@@ -43,7 +43,7 @@ PENDING checks and how each was resolved (`PENDING` is not a pass):
 
 **A plan trust result of `unsigned` is a STOP on a car.** Record it under Stop
 conditions and do not apply. A car run needs `signed:<key-id>`; `--allow-unsigned`
-is host/VM local testing only and is never a car-side substitute (docs/28 §1).
+is host/VM local testing only and is never a car-side substitute (docs/30 §1).
 
 | Package | Bundle sha256 | Trust (`signed:<key-id>`; unsigned = STOP) | Plan ID | consent_fp | Receipt ID | Apply status |
 |---|---|---|---|---|---|---|

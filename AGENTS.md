@@ -94,7 +94,7 @@ repo.
 | Setup warns about a hash/CRC on a correct official package | `scripts/01b_audit_inputs.py` (docs/11); fix the stale pin, never the download |
 | To install the apps | docs/06 → docs/07 → `packages/compose.sh` |
 | To build or review a managed package / HomeScreen adapter / UI contributions | docs/25 → docs/26 |
-| To run the managed-package car-day validation (host-only preparation) | docs/28 → `tools/car-day/preflight.sh` → `tools/car-day/evidence-template.md` |
+| To run the managed-package car-day validation (host-only preparation) | docs/30 → `tools/car-day/preflight.sh` → `tools/car-day/evidence-template.md` |
 | To build a Rust app/daemon | docs/19 → `tools/rust/scripts/package_app.sh` |
 | To run a Java app/daemon | docs/21 → `packages/java` |
 | AirPlay receiver work (experimental) | docs/27 → `packages/airplay`; local-only branch, car-pending |
@@ -164,7 +164,7 @@ repo.
     material never gets our header.
 - Package installers follow the docs/06 house rules (manifest, stock-hash
   guards, backups, idempotency, explicit status lines).
-- Docs are numbered `docs/01–28`; UI research lives in `docs/ui/`.
+- Docs are numbered `docs/01–30`; UI research lives in `docs/ui/`.
 - `tools/car-assets/` is a first-party capture/extraction lane. Its outputs
   (`captures/`, `car-assets/`) are local-only and gitignored; tests live under
   `tools/vm/tests/` so the VM gate covers them.

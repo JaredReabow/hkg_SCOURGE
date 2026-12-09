@@ -155,7 +155,7 @@ for candidate in /etc/version /etc/version.txt; do
     fi
 done
 if [ -z "$EXPECTED_FIRMWARE" ]; then
-    fail "SCOURGE_EXPECTED_FIRMWARE is empty; an unknown firmware string is a stop (docs/28 §10)"
+    fail "SCOURGE_EXPECTED_FIRMWARE is empty; an unknown firmware string is a stop (docs/30 §10)"
 elif [ -z "$fw" ]; then
     fail "no readable /etc/version or /etc/version.txt"
 else

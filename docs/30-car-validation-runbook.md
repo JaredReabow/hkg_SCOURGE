@@ -1,4 +1,4 @@
-# 28 — Car-online validation runbook (V0.8/V0.9 packages)
+# 30 — Car-online validation runbook (V0.8/V0.9 packages)
 
 TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware
 `NE_E.EUR.S5W_L.001.001.260128` (EU), theme `qml_eco3.0`.
