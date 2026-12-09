@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Package-owned micom CAN-send bridge.
+#
+# The vendor micom service whitelists the sender's executable basename
+# (CANService).  The platform's vendor-copy system change installs the
+# vendor dbus-send as /rw_data/battery/bin/CANService; this wrapper keeps that
+# process alive while the micom resolves /proc/<pid>/exe.
+#
+#   micom-send <array>                         raw SetCANMicomRecv (legacy)
+#   micom-send raw <array>                     explicit raw form
+#   micom-send fixed <idhi> <idlo> <start> <size> <data>
+#                                              SetCANFixedMicomRecv
+#
+# --print-reply keeps this process alive while the micom resolves the sender.
+# A missing reply is normal (the factory senders use no-reply) and still counts
+# as queued.  A real transport error (unknown service/method, access denied)
+# exits non-zero so callers can distinguish "frame queued" from "micom was
+# never reached".
+set -eu
+CAN_SERVICE=${BATTERY_CAN_SERVICE:-/rw_data/battery/bin/CANService}
+
+send() {
+    method=$1
+    shift
+    out=$("$CAN_SERVICE" --system --type=method_call --print-reply \
+        --reply-timeout=500 --dest=com.lge.car.micom /Can \
+        "$method" "$@" 2>&1) || rc=$?
+    rc=${rc:-0}
+    [ "$rc" -eq 0 ] && exit 0
+    case "$out" in
+        *NoReply*|*"Did not receive a reply"*) exit 0 ;;
+    esac
+    printf '%s\n' "$out" >&2
+    exit "$rc"
+}
+
+case "${1:-}" in
+fixed)
+    send com.lge.car.micom.can.SetCANFixedMicomRecv \
+        "array:byte:$2,$3" "int32:$4" "int32:$5" "int32:$6"
+    ;;
+raw)
+    shift
+    send com.lge.car.micom.can.SetCANMicomRecv "$1"
+    ;;
+*)
+    send com.lge.car.micom.can.SetCANMicomRecv "$1"
+    ;;
+esac

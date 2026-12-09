@@ -396,3 +396,11 @@ behaviour.
   closes the overlay.
 - The daemon assumes `can0` is I-CAN; other interfaces can be selected with
   `--iface`.  Charge power uses `--stats-iface` (default `can1`).
+
+## Package-platform lane (WIP)
+
+`package/` contains the schema-2 package definition, adapter-path QML,
+package-owned unit, signed-bundle builder, legacy-prior inventory and tests.
+It does not modify the legacy installer or shared HomeScreen QML. See
+[`package/README.md`](package/README.md) for the current model blocker,
+build/test commands and the refresh steps after this branch's source changes.
