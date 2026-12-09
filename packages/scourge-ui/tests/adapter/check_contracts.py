@@ -52,6 +52,9 @@ def main():
             "AdapterLane.qml must join the pair and reject a revision mismatch")
     require("has no registry entry" in lane,
             "AdapterLane.qml must fail closed on a missing registry entry")
+    require("layout.pages !== 3" in lane
+            and "pages; the home renders 3" in lane,
+            "AdapterLane.qml must fail closed when layout.pages is not 3")
     require("allAppsHostAvailable" in lane and "All Apps host" in lane,
             "AdapterLane.qml must block visible All Apps overflow")
     require("adapterErrorBanner" in lane, "AdapterLane.qml needs a visible error banner")
@@ -80,9 +83,14 @@ def main():
         require(needle in host, f"AdapterPageHost.qml is missing {needle!r}")
     for hook in ("onButtonBackClicked", "onIsAtOtherAppChanged",
                  "onSysPopupShowingChanged", "onCurrentScreenChanged",
-                 "onCurrentHomeAdvancedPageIdxChanged", "onRequestHomeByPPChanged",
-                 "onHomeSeqChanged", "onStarSeqChanged"):
+                 "onCurrentHomeAdvancedPageIdxChanged",
+                 "onRequestHomeByPPChanged"):
         require(hook in host, f"AdapterPageHost.qml is missing {hook}")
+    for dead in ("property int homeSeq", "property int starSeq",
+                 "onHomeSeqChanged", "onStarSeqChanged"):
+        require(dead not in host,
+                f"AdapterPageHost.qml must not declare an unwired Home/Star "
+                f"hook: {dead!r}")
     require("root.requested && isSameEntry" in host,
             "AdapterPageHost.open() must be idempotent")
     require("if (!wasOpen)" in host,

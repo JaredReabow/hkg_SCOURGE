@@ -501,9 +501,12 @@ Item {
 `open()` and `close()` are idempotent lifecycle hooks. The adapter owns the
 clipped `y: 90`, `height: 630` viewport, the OEM-derived width, the input
 shield and focus handoff. The adapter closes/suspends explicitly on foreground
-loss, system popup, Back/Home/Star, screen/page change, or a page-specific
-driving policy; it never reopens on a late load completion. The page owns its
-content and error/unavailable states.
+loss, system popup, Back, screen/page change, `requestHomeByPP`, or a
+page-specific driving policy; it never reopens on a late load completion. The
+steering-wheel Home/Star key is a session-bus event QML never sees, so the
+adapter has no Home/Star hook: a page that watches its own daemon closes the
+host through the optional `closeRequested` signal. The page owns its content
+and error/unavailable states.
 
 Registry and placement:
 

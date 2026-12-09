@@ -211,7 +211,7 @@ grep -q 'Totals:.*0 failed' "$OUT/runner.txt" || {
 if [ "$MODE" = fixture ]; then
     NAMES="home-wide page-wide-v1 page-generation-pending driving-blocked
            driving-confirm layout-missing allapps-blocked page-narrow-v1
-           page-contract home-wide-final"
+           page-contract home-wide-final layout-pages2"
 else
     NAMES="home-real page-tweaks page-battery page-reboot"
 fi
