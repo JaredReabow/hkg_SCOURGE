@@ -164,8 +164,9 @@ peeled to their commit). `branch` resolves `refs/heads/<name>^{commit}`, then
 `refs/remotes/origin/<name>^{commit}` for a checkout holding only the fetched
 remote branch. `commit` is the object itself.
 
-* `commit` names are 7–40 **lowercase** hex characters (`abcdef0` and
-  `ABCDEF0` are both refused).
+* `commit` names are 7–40 **lowercase** hex characters: `abcdef0` is a valid
+  abbreviated commit id and `source add` accepts it; `ABCDEF0` (uppercase) and
+  anything shorter than 7 or longer than 40 is refused.
 * tag/branch names are ≤255 bytes, do not start with `-`, `.` or `/`, do not
   end with `/`, `.` or `.lock`, and contain no `..`, `//`, `@{`, whitespace,
   control character or any of `~^:?*[\`.
@@ -430,12 +431,13 @@ whatever the manager's `PATH` resolves, and inside it:
   error or audit line;
 * git may append `-o SendEnv=GIT_PROTOCOL` after these options.
 
-`--depth` defaults to 1 and is used as-is for `tag`, `commit` and `asset`
-stages. A `branch` stage whose depth is exactly 1 — the default, or an
-explicit `--depth 1` — fetches full history instead, because ancestry is what
-separates "advanced" from "rewritten". Any other `--depth` value makes the
-stage shallow, so ancestry across the boundary is unprovable, and unprovable
-ancestry is reported as `branch-rewritten`, which needs `--approve`.
+`--depth` defaults to 1. `--depth 0` is accepted and means **full history**
+(no `--depth` argument is passed to git), and only a depth above 0 makes the
+stage shallow. A `branch` stage whose depth is exactly 1 — the default, or an
+explicit `--depth 1` — also fetches full history, because ancestry is what
+separates "advanced" from "rewritten". Any other positive depth makes ancestry
+across the boundary unprovable, and unprovable ancestry is reported as
+`branch-rewritten`, which needs `--approve`.
 
 Cache: a successful network stage is retained (best effort) at
 `<root>/state/sources/cache/<id>-<channel>`, capped at 512 MiB
@@ -729,13 +731,19 @@ an earlier online fetch is used in place (`mode: "cache"` in `--json`).
 
 `source` never installs. The join is `plan`/`apply --source ID
 [--channel stable|dev]`: the manager reads that id's pin out of
-`sources.lock`, refuses a pin whose manifest digest is not this bundle's
-(`pin-mismatch:`), refuses a missing pin (`pin-missing:`), and puts repo, ref,
-kind, commit, channel, manifest and artifact digests and pin id into the plan
-— so they are part of `plan_sha256` and `consent_fp` — and into the receipt
-when the install lands. A refused signature is not involved: with
+`sources.lock`, refuses a missing pin (`pin-missing:`), refuses a **checkout**
+pin whose manifest digest is not this bundle's (`pin-mismatch:`), and puts
+repo, ref, kind, commit, channel, manifest and artifact digests and pin id
+into the plan — so they are part of `plan_sha256` and `consent_fp` — and into
+the receipt when the install lands. A refused signature is not involved: with
 `--allow-unsigned` the install carries the `unsigned` H1 and the `repo-trust`
 H1 described above.
+
+An **asset** pin is exempt from that manifest-digest comparison: an asset is
+packed from the repository, so its manifest is not the commit's manifest blob.
+For an asset pin the binding digest is the artifact `sha256`, verified against
+the index when it was fetched and recorded as `bundle_sha256`; a pin without
+it is refused.
 
 The bundle still carries no provenance of its own (manifest parsing rejects
 unknown fields), so a bundle cannot name a repository it did not come from.
