@@ -80,7 +80,12 @@ SCOURGE_RELEASE=unsigned-v0.3 "$PYTHON" "$HERE/05_verify_rootfs.py" --container 
 echo "== normal-USB package"
 cp -f "$WRAPPER" "$DEST/AppUpgrade.patched.te2"
 OUT_DIR="$DEST" bash "$HERE/06_build_package.sh"
-OUT_DIR="$DEST" bash "$HERE/09_preflight.sh"
+
+echo "== release inventory (this lane builds no USB image)"
+"$PYTHON" "$HERE/build_release_inventory.py" --write --out-dir "$DEST" \
+    --release unsigned-v0.3 --skip-usb
+OUT_DIR="$DEST" SCOURGE_RELEASE=unsigned-v0.3 SCOURGE_SKIP_USB_IMAGE=1 \
+    bash "$HERE/09_preflight.sh"
 
 echo "== hashes"
 sha256sum "$TE2" "$PADDED" "$DEST/package_second/IONIQ5_EU.ver" \

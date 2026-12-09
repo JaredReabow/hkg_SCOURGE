@@ -54,7 +54,7 @@ Nothing OEM is committed. The inputs are split by source and profile:
 | `AppHomeScreen` QML + `images/hmc` | current car pull (`docs/23`) | not used | optional assets | recommended for current UI |
 | `micom-dbus-sim` | `tools/vm/build_guest_tools.sh` | optional (`--micom-standin`) | not used | external MCU emulator instead |
 | compat kernel + initramfs | `tools/vm/compat/pin-kernel.sh` + `build-initramfs.sh` | not used | required | not used |
-| tools image | `tools/vm/build_tools.sh` | scenarios that need tools | not used | not used |
+| tools image | `tools/vm/build_tools.sh` (helpers) → `scripts/build_tools_image.sh` (manifest + ext4) | scenarios that need tools | not used | not used |
 | `/navi2/Data` maps (car; `/navi/Data` in the external VM) | car capture | no | no | optional; only for a non-black Navigation frame |
 
 The external VM's exact inputs and local paths are in [docs/24](24-reference-vm.md).
@@ -161,8 +161,13 @@ sh tools/vm/compat/build-initramfs.sh
 python3 -B tools/vm/launch.py doctor --graphics
 ```
 
-Stale tools images are refused. Compat kernel/initramfs bytes are pinned and
-gitignored.
+Stale tools images are refused. `scripts/build_tools_image.sh` is the shared
+producer: it hashes the tools tree into `manifest.json`, assembles the ext4 with
+`mke2fs -d` under `fakeroot` (no loop device, no root, no sudo) and refuses the
+image unless `python3 -m harness.tools check --image <img>` passes. It needs
+`fakeroot`, `mke2fs`/`debugfs` (e2fsprogs), `truncate` and `python3`; run it as
+root only if fakeroot is unavailable. Compat kernel/initramfs bytes are pinned
+and gitignored.
 
 ## Local validation recorded
 
@@ -198,4 +203,6 @@ evidence.
 - `esinit` stops before systemd: confirm `p8`–`p12` exist and the SPI wrapper ran.
 - `weston`/AppHomeScreen missing: install the software-GL path and ensure
   `LIBGL_DRIVERS_PATH` reaches the child; the vendor launcher strips `LIBGL_*`.
-- Stale tools image: rebuild with `build_tools.sh`; do not bypass the manifest.
+- Stale tools image: rebuild with `build_tools.sh` (or re-run
+  `scripts/build_tools_image.sh <img> --root tools/vm/toolsroot`); do not bypass
+  the manifest.
