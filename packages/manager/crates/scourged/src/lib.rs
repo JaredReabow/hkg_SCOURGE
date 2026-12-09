@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use scourge_core::builtin;
 use scourge_core::fetch::{self, FetchOptions};
 use scourge_core::gates::Gates;
-use scourge_core::guard::{self, MutationGuard, RecoveryMarker};
+use scourge_core::guard::{self, MutationGuard};
 use scourge_core::index::{Channel, Index, IndexEntry, SourceRef};
 use scourge_core::http::{self, Request, Response};
 use scourge_core::manager;
@@ -58,6 +58,8 @@ usage:
       [--offline] [--media DIR]
   scourge-pkg source reset <id> [--channel stable|dev] [--approve] [--allow-unsigned]
       [--offline] [--media DIR]
+  scourge-pkg audit [--json] [--limit N]
+  scourge-pkg support bundle [--out FILE]
   scourge-pkg recover [--json]
   scourge-pkg self status [--json]
   scourge-pkg self install <generation-dir> --approve [--json]
@@ -115,6 +117,20 @@ state/manager/degraded.json naming the reason; other generations' counters are
 untouched. `recover` replays the journal: a fence before the rename keeps the
 previous generation, a rename without health counts the candidate, and a
 rename with a matching healthy record commits.
+
+`audit` reads the operation trail (`state/audit/events.jsonl`) and never
+writes it: a line that is not a well-formed event is counted and skipped, not
+fatal. Each mutation records an `intent` before its first effect and an
+`outcome` after its commit record, joined by the transaction id. An intent with
+no outcome reads as `interrupted`. A failed *outcome* append never undoes a
+commit: `state/audit.status` becomes `degraded` and the receipt carries
+`audit: degraded`.
+
+`support bundle` writes one tar.gz built from an allowlist of fields (health,
+self status, package list, audit, last receipt, recovery state, netpolicy,
+manifest digests and `ss`), capped at 8 MiB. Owner data, credentials, Wi-Fi and
+SSH keys, environment dumps and full logs are not on the list and have no path
+into a bundle; a name outside it is refused with the reason.
 
 Every mutating command is refused while a transaction is pending or a
 recovery has not verified. There is no override flag:
@@ -710,6 +726,46 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                 Ok(2)
             }
         }
+        "audit" => {
+            let limit = match args.flag("limit") {
+                Some(value) => value.parse::<usize>().map_err(|_| {
+                    anyhow::anyhow!("--limit must be a non-negative integer")
+                })?,
+                None => scourge_core::audit::DEFAULT_LIMIT,
+            };
+            // Read-only: the trail is never created, rotated or rewritten here.
+            let (log, document) = scourge_core::audit::summary(&paths, limit);
+            if args.bool("json") {
+                print_json(&document)?;
+            } else {
+                for line in scourge_core::audit::render(&log) {
+                    println!("{line}");
+                }
+                println!(
+                    "count={} valid={} skipped={} status={}",
+                    log.events.len(),
+                    log.valid,
+                    log.skipped,
+                    document["status"].as_str().unwrap_or("ok")
+                );
+                if let Some(degraded) = document["degraded"].as_object() {
+                    println!(
+                        "degraded_transaction={} degraded_reason={}",
+                        degraded["transaction"].as_str().unwrap_or(""),
+                        degraded["reason"].as_str().unwrap_or("")
+                    );
+                }
+                if log.skipped > 0 {
+                    eprintln!(
+                        "warning: skipped {} malformed line(s) in {}",
+                        log.skipped,
+                        paths.audit_events().display()
+                    );
+                }
+            }
+            Ok(0)
+        }
+        "support" => support_command(&paths, &args),
         "recover" => {
             let recovered = engine.recover()?;
             // Repair order (WS0 §4): the pending transaction first, then the
@@ -813,6 +869,43 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
     }
 }
 
+/// `support bundle`: one allowlisted tar.gz. Nothing here reads owner data.
+fn support_command(paths: &Paths, args: &Args) -> Result<i32> {
+    let sub = args.positional.first().map(String::as_str).unwrap_or("");
+    match sub {
+        "bundle" => {
+            let out = match args.flag("out") {
+                Some(path) => PathBuf::from(path),
+                None => PathBuf::from(format!(
+                    "scourge-support-{}.tar.gz",
+                    util::now_epoch()
+                )),
+            };
+            let report = scourge_core::support::write(paths, &out)?;
+            if args.bool("json") {
+                print_json(&json!({
+                    "path": report.path.display().to_string(),
+                    "bytes": report.bytes,
+                    "sha256": report.sha256,
+                    "cap_bytes": scourge_core::support::CAP_BYTES,
+                    "redactions": report.redactions,
+                    "entries": report
+                        .entries
+                        .iter()
+                        .map(|(name, bytes)| json!({"name": name, "bytes": bytes}))
+                        .collect::<Vec<_>>(),
+                }))?;
+            } else {
+                for line in report.render() {
+                    println!("{line}");
+                }
+            }
+            Ok(0)
+        }
+        other => bail!("unknown support subcommand {other}; try `support bundle`"),
+    }
+}
+
 /// Manager self-management: `self status|install|rollback` (WS1a, first
 /// slice).
 ///
@@ -888,6 +981,15 @@ fn self_command(paths: &Paths, args: &Args) -> Result<i32> {
                         "degraded={} degraded_reason={}",
                         degraded.generation, degraded.reason
                     );
+                }
+                let trail = scourge_core::audit::status(paths);
+                if trail.degraded() {
+                    println!(
+                        "audit=degraded audit_transaction={} audit_reason={}",
+                        trail.transaction, trail.reason
+                    );
+                } else {
+                    println!("audit=ok");
                 }
                 println!("restart=pending");
             }
@@ -1989,23 +2091,10 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
         return Ok(Response::error(405, "job cancellation is not supported"));
     }
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/health") => {
-            let marker = RecoveryMarker::load(paths);
-            let pending = scourge_core::transaction::pending_transaction(paths)?;
-            Ok(Response::json(
-                200,
-                &json!({
-                    "ok": marker.is_none() && pending.is_none(),
-                    "version": scourge_core::PLATFORM_VERSION,
-                    "package_mode": Config::load(paths)?.package_mode,
-                    "state_revision": state_revision(paths),
-                    "recovery": marker.as_ref().map(|m| m.reason.clone()),
-                    "recovery_attempts": marker.as_ref().map(|m| m.attempts),
-                    "repair": guard::REPAIR_COMMAND,
-                    "pending_transaction": pending,
-                }),
-            ))
-        }
+        ("GET", "/health") => Ok(Response::json(
+            200,
+            &scourge_core::support::health_document(paths)?,
+        )),
         ("GET", "/packages") => Ok(Response::json(200, &engine.list()?)),
         ("GET", "/config") => Ok(Response::json(
             200,
@@ -3143,7 +3232,7 @@ mod tests {
 
         // An unfinished recovery refuses the queue with exit 18.
         fs::remove_dir_all(&txn).unwrap();
-        let mut marker = RecoveryMarker::begin(&paths, None).unwrap();
+        let mut marker = scourge_core::guard::RecoveryMarker::begin(&paths, None).unwrap();
         marker.fail(&paths, "backup missing").unwrap();
         let error = run(argv()).unwrap_err();
         assert_eq!(
@@ -3155,7 +3244,7 @@ mod tests {
         assert!(Job::list(&paths).unwrap().is_empty(), "no job may be queued");
 
         // After the repair the same command queues exactly one job.
-        RecoveryMarker::clear(&paths).unwrap();
+        scourge_core::guard::RecoveryMarker::clear(&paths).unwrap();
         assert_eq!(exit_code(run(argv())), 0);
         let jobs = Job::list(&paths).unwrap();
         assert_eq!(jobs.len(), 1);

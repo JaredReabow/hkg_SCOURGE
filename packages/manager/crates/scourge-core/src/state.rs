@@ -59,6 +59,14 @@ impl Paths {
     pub fn audit(&self) -> PathBuf {
         self.root.join("audit")
     }
+    /// The operation trail: one JSON object per line, intent then outcome.
+    pub fn audit_events(&self) -> PathBuf {
+        self.audit().join(crate::audit::EVENTS)
+    }
+    /// Trail health under `state/`. Absent means the last append worked.
+    pub fn audit_status(&self) -> PathBuf {
+        self.state().join(crate::audit::STATUS)
+    }
     pub fn trust(&self) -> PathBuf {
         self.root.join("trust")
     }
@@ -332,6 +340,10 @@ pub struct Config {
 
 fn default_mode() -> String {
     "permissioned".to_string()
+}
+/// A receipt written before the trail existed is not a degraded one.
+fn audit_ok() -> String {
+    crate::audit::OK.to_string()
 }
 fn default_true() -> bool {
     true
@@ -611,6 +623,11 @@ pub struct Receipt {
     pub soft_warnings: Vec<String>,
     #[serde(default)]
     pub note: String,
+    /// Trail health for this transaction: `ok`, or `degraded` when the
+    /// post-commit audit append failed. A degraded receipt is a committed
+    /// transaction whose outcome line is missing — the commit stands.
+    #[serde(default = "audit_ok")]
+    pub audit: String,
     /// The source pin the applied plan carried, for the same reason the
     /// installed receipt keeps it: the transaction record must name the origin
     /// it was consented to. Absent on receipts written before this field.

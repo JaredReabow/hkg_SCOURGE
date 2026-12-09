@@ -26,4 +26,7 @@ if [ "$#" -eq 0 ]; then
     # The fence, the journal and boot accounting are CLI surfaces too.
     sh tests/test_manager_upgrade.sh "$CARGO_TARGET_DIR/debug/scourge-pkg" \
         "$CARGO_TARGET_DIR/debug/scourge-launch"
+    # The audit trail and the support bundle are CLI surfaces too (WS5).
+    sh tests/test_ops.sh "$CARGO_TARGET_DIR/debug/scourge-pkg"
+    sh tests/test_support_bundle.sh "$CARGO_TARGET_DIR/debug/scourge-pkg"
 fi

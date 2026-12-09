@@ -39,6 +39,29 @@ pub const POINTS: &[&str] = &[
 /// Name of the variable the harness sets.
 pub const ENV: &str = "SCOURGE_TEST_CRASH_AT";
 
+/// Points that *return an error* instead of aborting, so the caller's failure
+/// path can be exercised without a child process. Kept out of [`POINTS`] so a
+/// crash harness never counts them.
+pub const FAIL_POINTS: &[&str] = &["audit-intent", "audit-outcome"];
+
+/// Name of the variable that requests a returned error.
+pub const FAIL_ENV: &str = "SCOURGE_TEST_FAIL_AT";
+
+/// True when `point` should fail in this process. A no-op constant in every
+/// build without the test hooks, like [`crash_at`].
+#[must_use]
+pub fn fail_at(point: &str) -> bool {
+    #[cfg(all(feature = "test-hooks", debug_assertions))]
+    {
+        return armed_hook::fail_at(point);
+    }
+    #[cfg(not(all(feature = "test-hooks", debug_assertions)))]
+    {
+        let _ = point;
+        false
+    }
+}
+
 /// True only in a debug build that enabled `test-hooks`. A constant, so an
 /// unarmed build has no reachable abort.
 #[must_use]
@@ -115,6 +138,34 @@ mod armed_hook {
     // `Mutex::new` is const but `HashMap::new` is not, so the parsed selection
     // lives behind an `Option` filled on first use.
     static SELECTION: Mutex<Option<Selection>> = Mutex::new(None);
+
+    /// A failing call is reported once; a second call at the same point in the
+    /// same process fails again only when the request says so.
+    pub fn fail_at(point: &str) -> bool {
+        let Ok(raw) = std::env::var(super::FAIL_ENV) else {
+            return false;
+        };
+        let mut guard = FAIL_COUNTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let counts = guard.get_or_insert_with(std::collections::HashMap::new);
+        for spec in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let (name, occurrence) = match spec.rsplit_once(':') {
+                Some((name, n)) => (name, n.parse::<u32>().unwrap_or(1)),
+                None => (spec, 1),
+            };
+            if name != point {
+                continue;
+            }
+            let count = counts.entry(point.to_string()).or_insert(0);
+            *count += 1;
+            return *count == occurrence.max(1);
+        }
+        false
+    }
+
+    static FAIL_COUNTS: Mutex<Option<std::collections::HashMap<String, u32>>> =
+        Mutex::new(None);
 
     pub fn crash_at(point: &str) {
         let Ok(raw) = std::env::var(super::ENV) else {
