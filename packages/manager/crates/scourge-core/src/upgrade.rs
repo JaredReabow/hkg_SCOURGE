@@ -1167,7 +1167,10 @@ pub fn healthcheck_wait(paths: &Paths, budget: Duration, interval: Duration) -> 
             let guard = MutationGuard::acquire_selector(paths, "self-healthcheck")?;
             healthcheck(&guard)?
         };
-        if outcome.committed || outcome.reverted {
+        // An idle boot has nothing to wait for: no journal, or a handoff that
+        // is not awaiting health. Waiting out the budget there would make every
+        // ordinary boot pay 120 s for an answer that is already final.
+        if outcome.committed || outcome.reverted || outcome.is_idle() {
             return Ok(outcome);
         }
         let now = Instant::now();

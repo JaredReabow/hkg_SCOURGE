@@ -850,3 +850,23 @@ fn a_revert_before_the_rename_names_the_candidate_that_never_ran() {
     assert_eq!(upgrade::attempts_for(&fixture.paths, "0.7.0+build-b"), 0);
     assert_eq!(upgrade::attempts_for(&fixture.paths, &first), 0);
 }
+
+#[test]
+fn an_idle_root_never_waits_out_the_budget() {
+    // The unit's normal boot: no handoff in flight, so the probe must answer
+    // immediately instead of holding the boot for the 120 s clock.
+    let fixture = fixture("budget-idle");
+    let started = std::time::Instant::now();
+    let health = upgrade::healthcheck_wait(
+        &fixture.paths,
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_millis(200),
+    )
+    .unwrap();
+    assert!(health.is_idle(), "{health:?}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "an idle probe waited {:?}",
+        started.elapsed()
+    );
+}

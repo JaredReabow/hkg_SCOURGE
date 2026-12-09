@@ -28,7 +28,12 @@ Type=oneshot
 # `$$` is a literal dollar sign for systemd, so the shell sees `$out`/`$rc`.
 # `--if-pending` keeps a boot with no handoff in flight green; the unit is only
 # red when a handoff genuinely failed.
-ExecStart=/bin/sh -c 'out=$(/app/share/scourge/factory/bin/scourge-pkg self healthcheck --budget 120 --if-pending); rc=$$?; echo "$$out"; case "$$out" in *health=reverted*|'') /bin/systemctl --no-block start scourge-manager-rollback.service ;; esac; exit $$rc'
+#
+# POSIX sh only: the empty-output case is a separate `[ -z ]` test, never an
+# empty `case` pattern. An empty alternative (`*health=reverted*|)`) is a syntax
+# error once systemd has stripped the quotes around it, and a unit whose
+# ExecStart does not parse fails before it can report anything.
+ExecStart=/bin/sh -c 'out=$(/app/share/scourge/factory/bin/scourge-pkg self healthcheck --budget 120 --if-pending); rc=$$?; echo "$$out"; case "$$out" in *health=reverted*) /bin/systemctl --no-block start scourge-manager-rollback.service ;; esac; if [ -z "$$out" ]; then /bin/systemctl --no-block start scourge-manager-rollback.service; fi; exit $$rc'
 # Larger than the 120 s clock on purpose: the probe must be able to print its
 # verdict and start the rollback unit instead of being killed mid-write.
 TimeoutStartSec=135s

@@ -129,16 +129,17 @@ apply() {
     expect "fence=held"
 }
 
-mkdir -p "$WORK/proc/sys/kernel/random" "$FACTORY/bin"
+mkdir -p "$WORK/proc/sys/kernel/random" "$FACTORY/factory/bin"
 boot boot-1
-# The factory binary the recovery units exec. It is a real copy at the real path
-# so every probe below runs "from the factory tree", not from a build dir.
-cp "$BIN" "$FACTORY/bin/scourge-pkg"
-chmod 0755 "$FACTORY/bin/scourge-pkg"
-FACTORY_PKG="$FACTORY/bin/scourge-pkg"
+# The factory binary the recovery units exec, at the literal path their
+# ExecStart names: /app/share/scourge/factory/bin/scourge-pkg under
+# SCOURGE_FS_ROOT. Every probe below runs from that path, not from a build dir.
+cp "$BIN" "$FACTORY/factory/bin/scourge-pkg"
+chmod 0755 "$FACTORY/factory/bin/scourge-pkg"
+FACTORY_PKG="$FACTORY/factory/bin/scourge-pkg"
 for role in scourged scourge-term; do
-    printf '#!/bin/sh\necho factory-%s\n' "$role" > "$FACTORY/bin/$role"
-    chmod 0755 "$FACTORY/bin/$role"
+    printf '#!/bin/sh\necho factory-%s\n' "$role" > "$FACTORY/factory/bin/$role"
+    chmod 0755 "$FACTORY/factory/bin/$role"
 done
 
 # ---------------------------------------------------------------------------
@@ -329,6 +330,116 @@ fi
 echo "PASS no-recursion"
 
 # ---------------------------------------------------------------------------
+# probe-syntax: the healthcheck unit's ExecStart must be valid POSIX sh *after*
+# systemd has stripped its quotes (an empty `case` alternative becomes `|)`,
+# which is a syntax error and would fail the unit before it reports anything).
+# The exact line is tokenized the way systemd does it, then parsed and run with
+# a fake probe and a fake systemctl.
+echo "== probe-syntax"
+python3 - "$HERE/release/systemd/scourge-manager-healthcheck.service" \
+    "$WORK/probe-syntax" /app/share/scourge/factory/bin/scourge-pkg <<'PY'
+import os, subprocess, sys
+
+unit, work, factory = sys.argv[1:4]
+os.makedirs(work, exist_ok=True)
+lines = [line for line in open(unit) if line.startswith("ExecStart=")]
+assert len(lines) == 1, f"expected one ExecStart, found {len(lines)}"
+value = lines[0].strip()[len("ExecStart="):]
+
+
+def systemd_argv(value):
+    """systemd's ExecStart tokenizer: quotes group, backslash escapes."""
+    argv, token, state, i = [], [], None, 0
+    while i < len(value):
+        ch = value[i]
+        if state is None:
+            if ch in " \t":
+                if token:
+                    argv.append("".join(token))
+                    token = []
+            elif ch == "'":
+                state = "'"
+            elif ch == '"':
+                state = '"'
+            elif ch == "\\":
+                i += 1
+                token.append(value[i])
+            else:
+                token.append(ch)
+        elif state == "'":
+            if ch == "'":
+                state = None
+            else:
+                token.append(ch)
+        else:
+            if ch == '"':
+                state = None
+            elif ch == "\\":
+                i += 1
+                token.append(value[i])
+            else:
+                token.append(ch)
+        i += 1
+    if token:
+        argv.append("".join(token))
+    assert state is None, "unbalanced quotes in ExecStart"
+    # Unit-file escapes: `$$` is a literal dollar, `%%` a literal percent.
+    return [arg.replace("$$", "$").replace("%%", "%") for arg in argv]
+
+
+argv = systemd_argv(value)
+assert argv[:2] == ["/bin/sh", "-c"], f"unexpected ExecStart shape: {argv[:2]}"
+script = argv[2]
+# 1. The parsed line must be valid sh, exactly as systemd would hand it over.
+parsed = subprocess.run(["sh", "-n", "-"], input=script, text=True,
+                        capture_output=True)
+assert parsed.returncode == 0, f"sh -n rejects the ExecStart: {parsed.stderr}"
+assert "|)" not in script, "an empty case alternative survived quote stripping"
+
+# 2. Behaviour, with the factory binary and systemctl faked. Only a reverted
+#    probe, or one that printed nothing at all, may start the rollback unit.
+probe = os.path.join(work, "probe")
+with open(probe, "w") as handle:
+    handle.write('#!/bin/sh\nprintf "%s\\n" "$FAKE_OUT"\nexit "${FAKE_RC:-0}"\n')
+os.chmod(probe, 0o755)
+systemctl = os.path.join(work, "systemctl")
+with open(systemctl, "w") as handle:
+    handle.write('#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_SYSTEMCTL_LOG"\n')
+os.chmod(systemctl, 0o755)
+run = script.replace(factory, probe).replace("/bin/systemctl", systemctl)
+assert probe in run and systemctl in run, "the substitution missed a path"
+
+cases = [
+    ("health=committed generation=0.7.0+build-a step=released", 0, 0, 0),
+    ("health=waiting generation=0.7.0+build-a step=renamed attempts=1/3", 2, 2, 0),
+    ("health=reverted generation=factory step=released", 2, 2, 1),
+    ("", 18, 18, 1),
+]
+for out, probe_rc, want_rc, want_starts in cases:
+    log = os.path.join(work, "systemctl.log")
+    if os.path.exists(log):
+        os.remove(log)
+    env = dict(os.environ, FAKE_OUT=out, FAKE_RC=str(probe_rc),
+               FAKE_SYSTEMCTL_LOG=log)
+    result = subprocess.run(["sh", "-c", run], env=env, text=True,
+                            capture_output=True, timeout=30)
+    label = out or "<no output>"
+    assert result.returncode == want_rc, (
+        f"{label}: exit {result.returncode}, want {want_rc}: {result.stderr}")
+    if out:
+        assert out in result.stdout, f"{label}: the probe line was not echoed"
+    starts = 0
+    if os.path.exists(log):
+        entries = [line for line in open(log)]
+        starts = sum(1 for line in entries if "scourge-manager-rollback.service" in line)
+        for entry in entries:
+            assert entry.startswith("--no-block start "), f"{label}: {entry}"
+    assert starts == want_starts, f"{label}: {starts} rollback starts, want {want_starts}"
+print("probe line parses and hands off correctly")
+PY
+echo "PASS probe-syntax"
+
+# ---------------------------------------------------------------------------
 # systemd-225: the vendor init is 225, so no directive Newer Than That may be
 # installed. Keys are allowlisted, not blocklisted: an unknown key is a stop
 # until someone states which systemd version accepts it.
@@ -399,24 +510,97 @@ echo "PASS systemd-225"
 # ---------------------------------------------------------------------------
 # systemd-live: the one case that needs a live init. It is reported, never
 # silently passed.
+# ---------------------------------------------------------------------------
+# systemd-live: skipped only when no init is running. A host with systemd has
+# to exercise the probe *under that init* from a scratch unit -- the installed
+# unit when it exists, otherwise a transient user unit built from the unit's own
+# ExecStart line. A host where neither is possible fails; it does not skip.
 echo "== systemd-live"
-# The one case that needs a live init *and* the installed unit. A host with
-# systemd but without the unit (a dev box) is a skip, never a pass: the case
-# exists to be run on the unit, not to prove the dev box can start a unit.
-UNIT_FILE=/etc/systemd/system/scourge-manager-healthcheck.service
-if [ ! -d /run/systemd/system ] || ! command -v systemctl >/dev/null 2>&1; then
+if [ ! -d /run/systemd/system ]; then
     echo "SKIP systemd-live: needs systemd"
-elif [ ! -f "$UNIT_FILE" ]; then
-    echo "SKIP systemd-live: needs systemd and the installed unit at $UNIT_FILE"
 else
-    set +e
-    systemctl start scourge-manager-healthcheck > "$WORK/live.out" 2>&1
-    live=$?
-    set -e
-    [ "$live" = 0 ] || fail "the live probe failed ($live): $(cat "$WORK/live.out")"
-    systemctl is-failed --quiet scourge-manager-healthcheck \
-        && fail "the live probe left the unit failed"
-    echo "PASS systemd-live"
+    unit_file=/etc/systemd/system/scourge-manager-healthcheck.service
+    if [ -f "$unit_file" ]; then
+        set +e
+        systemctl start scourge-manager-healthcheck > "$WORK/live.out" 2>&1
+        live=$?
+        set -e
+        [ "$live" = 0 ] || fail "the installed probe failed ($live): $(cat "$WORK/live.out")"
+        systemctl is-failed --quiet scourge-manager-healthcheck \
+            && fail "the installed probe left the unit failed"
+        echo "PASS systemd-live"
+    elif systemd-run --user --version >/dev/null 2>&1 \
+        && systemd-run --user --wait --pipe --collect \
+            --unit="scourge-probe-$$-hello" /bin/true >/dev/null 2>&1; then
+        # A scratch unit: the unit's own ExecStart script, with only the factory
+        # path aimed at this fixture (nothing is installed on a dev box).
+        mkdir -p "$WORK/live/state"
+        python3 - "$HERE/release/systemd/scourge-manager-healthcheck.service" \
+            "$FACTORY_PKG" "$WORK/live/probe.sh" <<'PY'
+import sys
+
+unit, factory, out = sys.argv[1:4]
+value = [line for line in open(unit) if line.startswith("ExecStart=")][0].strip()
+value = value[len("ExecStart="):]
+argv, token, state, i = [], [], None, 0
+while i < len(value):
+    ch = value[i]
+    if state is None:
+        if ch in " \t":
+            if token:
+                argv.append("".join(token))
+                token = []
+        elif ch == "'":
+            state = "'"
+        elif ch == '"':
+            state = '"'
+        elif ch == "\\":
+            i += 1
+            token.append(value[i])
+        else:
+            token.append(ch)
+    elif state == "'":
+        if ch == "'":
+            state = None
+        else:
+            token.append(ch)
+    else:
+        if ch == '"':
+            state = None
+        elif ch == "\\":
+            i += 1
+            token.append(value[i])
+        else:
+            token.append(ch)
+    i += 1
+if token:
+    argv.append("".join(token))
+argv = [arg.replace("$$", "$").replace("%%", "%") for arg in argv]
+assert argv[:2] == ["/bin/sh", "-c"], f"unexpected ExecStart shape: {argv[:2]}"
+script = argv[2].replace("/app/share/scourge/factory/bin/scourge-pkg", factory)
+with open(out, "w") as handle:
+    handle.write(script + "\n")
+print("scratch probe unit command prepared")
+PY
+        sh -n "$WORK/live/probe.sh" || fail "the unit's ExecStart is not valid sh"
+        set +e
+        XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+            systemd-run --user --wait --pipe --collect --unit="scourge-probe-$$" \
+            --setenv=SCOURGE_ROOT="$WORK/live/state" \
+            --setenv=SCOURGE_FS_ROOT="$WORK/live" \
+            --setenv=SCOURGE_NO_SYSTEMD=1 \
+            /bin/sh "$WORK/live/probe.sh" > "$WORK/live.out" 2>&1
+        live=$?
+        set -e
+        [ "$live" = 0 ] || fail "the scratch probe unit failed ($live): $(cat "$WORK/live.out")"
+        grep -q 'health=waiting' "$WORK/live.out" \
+            || fail "the scratch probe unit did not report: $(cat "$WORK/live.out")"
+        grep -q 'no upgrade journal' "$WORK/live.out" \
+            || fail "the scratch probe unit did not run the installed command"
+        echo "PASS systemd-live"
+    else
+        fail "systemd is running but neither the installed unit nor a transient user unit is available"
+    fi
 fi
 
 echo "PASS: manager update, healthcheck and rollback wiring"

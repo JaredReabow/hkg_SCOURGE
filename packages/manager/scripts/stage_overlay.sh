@@ -30,6 +30,20 @@ stage_units() {
     done
 }
 
+stage_factory_tree() {
+    # WS1a §1: the image-baked factory tree the recovery units exec, at the
+    # literal path in their ExecStart. It is copied whole from the build, so the
+    # record it carries pins the exact bytes that land here and no generation,
+    # selector or rollback can redirect it.
+    [ -d "$HERE/out/factory/bin" ] || {
+        echo "ERROR: the build has no factory tree: sh packages/manager/scripts/build.sh" >&2
+        exit 1
+    }
+    mkdir -p "$OUT/app/share/scourge/factory"
+    cp -R "$HERE/out/factory/." "$OUT/app/share/scourge/factory/"
+    chmod 0755 "$OUT/app/share/scourge/factory/bin/"*
+}
+
 write_factory_record() {
     # write_factory_record "BIN LIST" "UNIT LIST" — pin exactly what this
     # overlay leaves in /app/share/scourge. scourge-launch verifies this record
@@ -91,6 +105,7 @@ toctou-v0.7)
     chmod 0755 "$OUT/app/share/scourge/scripts/netpolicy_probe.sh"
     cp -f "$HERE/release/systemd/netpolicy.conf.example" \
         "$OUT/app/share/scourge/netpolicy/netpolicy.conf.example"
+    stage_factory_tree
     stage_units scourged.service scourge-term.service scourge-manager-healthcheck.service
     # WS1a §1: the recovery and rollback units are factory-fixed files that run
     # the factory binary directly. They are installed, not enabled: the
@@ -144,6 +159,10 @@ unsigned-v0.3)
         cp -f "$BIN/$bin" "$OUT/app/share/scourge/bin/$bin"
         chmod 0755 "$OUT/app/share/scourge/bin/$bin"
     done
+    # The factory tree is release-agnostic: this overlay refreshes the same
+    # image-baked copy, so the units' literal factory path exists on either
+    # release and its record still pins the bytes.
+    stage_factory_tree
     stage_units scourge-micomd.service scourge-logd.service
     cp -f "$HERE/release/micom.json.example" "$OUT/app/share/scourge/micom.json.example"
     write_factory_record "scourge-micomd scourge-logd scourge-launch" \

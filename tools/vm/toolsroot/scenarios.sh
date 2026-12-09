@@ -447,12 +447,13 @@ EOF
         fi
         work=/tmp/manager-selfupdate-scenario
         rm -rf "$work"
-        mkdir -p "$work/state" "$work/fs/app/share/scourge/bin"
+        mkdir -p "$work/state" "$work/fs/app/share/scourge/factory/bin"
         export SCOURGE_ROOT="$work/state" SCOURGE_FS_ROOT="$work/fs"
         export SCOURGE_NO_SYSTEMD=1 SCOURGE_NO_REMOUNT=1
         printf '{"gear":"P","known":true,"age_ms":0}\n' > "$work/state/vehicle.json"
-        # The factory binary the units exec, at the real path.
-        factory="$work/fs/app/share/scourge/bin/scourge-pkg"
+        # The factory binary the units exec, at the literal path their
+        # ExecStart names: /app/share/scourge/factory/bin/scourge-pkg.
+        factory="$work/fs/app/share/scourge/factory/bin/scourge-pkg"
         cp "$PKG" "$factory"
         chmod 0755 "$factory"
 
@@ -487,6 +488,13 @@ EOF
             echo 'HARNESS_CHECK manager-healthcheck-unit PASS'
         else
             echo 'HARNESS_CHECK manager-healthcheck-unit FAIL'
+            {
+                echo "inspected: $healthcheck $rollback"
+                for path in "$healthcheck" "$rollback"; do
+                    [ -f "$path" ] || echo "missing: $path"
+                done
+                ls -l /etc/systemd/system/multi-user.target.wants/ 2>/dev/null | grep scourge || true
+            } >&2
         fi
 
         # manager-healthcheck-start: only a live systemd can answer this. Without

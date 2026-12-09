@@ -57,6 +57,12 @@ grep -q '^Restart=on-failure$' "$TMP/v07/etc/systemd/system/scourged.service"
 [ -x "$TMP/v07/app/share/scourge/scripts/netpolicy_probe.sh" ]
 [ -f "$TMP/v07/app/share/scourge/netpolicy/netpolicy.conf.example" ]
 [ ! -e "$TMP/v07/app/share/scourge/bin/scourge-micomd" ]
+# WS1a §1: the factory tree the recovery units exec exists at the literal path
+# in their ExecStart, with its own pinned record -- a unit that cannot find it
+# is skipped by ConditionPathExists, and the recovery lane would be inert.
+[ -x "$TMP/v07/app/share/scourge/factory/bin/scourge-pkg" ]
+[ -x "$TMP/v07/app/share/scourge/factory/bin/scourged" ]
+[ -f "$TMP/v07/app/share/scourge/factory/manager.json" ]
 # WS1a: the staged tree carries its factory record, and the launcher verifies
 # it against the real layout (scripts/, netpolicy/, update_gates.json) instead
 # of reporting pinned=false or refusing with 18.
@@ -67,10 +73,12 @@ grep -q '"scourge-manager-healthcheck.service"' "$TMP/v07/app/share/scourge/mana
 grep -q '"scourge-manager-rollback.service"' "$TMP/v07/app/share/scourge/manager.json"
 SCOURGE_ROOT="$TMP/state-v07" SCOURGE_FS_ROOT="$TMP/v07" \
     "$HERE/out/bin/scourge-pkg" self status | grep -q '^factory=.*pinned=true$'
+# The selector resolves into the factory tree, never into the staged overlay's
+# own bin/ (that directory only carries the launcher).
 for role in scourged scourge-pkg scourge-term; do
     resolved=$(SCOURGE_ROOT="$TMP/state-v07" SCOURGE_FS_ROOT="$TMP/v07" \
         "$HERE/out/bin/scourge-launch" --resolve "$role")
-    [ "$resolved" = "$TMP/v07/app/share/scourge/bin/$role" ] || {
+    [ "$resolved" = "$TMP/v07/app/share/scourge/factory/bin/$role" ] || {
         echo "FAIL: $role resolved to $resolved" >&2; exit 1; }
 done
 
@@ -83,7 +91,8 @@ sh "$HERE/scripts/stage_overlay.sh" unsigned-v0.3 "$TMP/v03" >/dev/null
 [ -f "$TMP/v03/app/share/scourge/manager.json" ]
 resolved=$(SCOURGE_ROOT="$TMP/state-v03" SCOURGE_FS_ROOT="$TMP/v03" \
     "$HERE/out/bin/scourge-launch" --resolve scourge-logd)
-[ "$resolved" = "$TMP/v03/app/share/scourge/bin/scourge-logd" ] || {
+[ "$resolved" = "$TMP/v03/app/share/scourge/factory/bin/scourge-logd" ] || {
     echo "FAIL: scourge-logd resolved to $resolved" >&2; exit 1; }
+[ -x "$TMP/v03/app/share/scourge/factory/bin/scourge-pkg" ]
 [ ! -e "$TMP/v03/app/share/scourge/bin/scourged" ]
 echo "PASS: TOCTOU V0.7 and Unsigned V0.3 overlays stage the expected set"

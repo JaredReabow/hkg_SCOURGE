@@ -148,9 +148,28 @@ done
 cp -f "$OUT/share/update_gates.json" "$GEN/share/update_gates.json"
 write_record "$GEN" "$GEN_BINS" "$UNITS"
 
+# WS1a §1: the factory tree the recovery units exec. It is a complete copy of
+# this build under /app/share/scourge/factory, so `scourge-recover.service`,
+# `scourge-manager-healthcheck.service` and `scourge-manager-rollback.service`
+# have a fixed, image-baked path to run that no generation and no selector can
+# redirect. It carries its own record, verified by `factory_root()`.
+FACTORY_OUT="$OUT/factory"
+rm -rf "$FACTORY_OUT"
+mkdir -p "$FACTORY_OUT/bin" "$FACTORY_OUT/systemd" "$FACTORY_OUT/share"
+FACTORY_BINS="$BINS"
+for bin in $FACTORY_BINS; do
+    cp -f "$OUT/bin/$bin" "$FACTORY_OUT/bin/$bin"
+    chmod 0755 "$FACTORY_OUT/bin/$bin"
+done
+for unit in $UNITS; do
+    cp -f "$OUT/systemd/$unit" "$FACTORY_OUT/systemd/$unit"
+done
+cp -f "$OUT/share/update_gates.json" "$FACTORY_OUT/share/update_gates.json"
+write_record "$FACTORY_OUT" "$FACTORY_BINS" "$UNITS"
+
 (
     cd "$OUT"
-    find bin share systemd scripts -type f -print | LC_ALL=C sort | while IFS= read -r f; do
+    find bin factory share systemd scripts -type f -print | LC_ALL=C sort | while IFS= read -r f; do
         sha256sum "$f"
     done > manifest.sha256
     sha256sum -c manifest.sha256 >/dev/null
