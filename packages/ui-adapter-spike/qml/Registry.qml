@@ -200,6 +200,7 @@ QtObject {
                 tile_qml: item.tile_qml,
                 page_qml: item.page_qml,
                 qml_generation: generation,
+                allow_driving: item.allow_driving === true,
                 activationPending: generation <= 0,
                 tileUrl: root.generationUrl(item.tile_qml, generation),
                 pageUrl: root.generationUrl(item.page_qml, generation)

@@ -19,16 +19,16 @@
   "payload": [
     {
       "path": "ui/contributions.json",
-      "sha256": "32daade2e8354342f6162c46aa039c12ba1211ed61db8337bc3ec7be8910dd36",
-      "size": 443
+      "sha256": "896eb727489179d8947e461df76f3fcacca18be269fa36943675720cc5e1a57f",
+      "size": 442
     }
   ],
   "files": [
     {
       "payload": "ui/contributions.json",
       "destination": "/rw_data/scourge/packages/tweaks-deep-red/ui/contributions.json",
-      "sha256": "32daade2e8354342f6162c46aa039c12ba1211ed61db8337bc3ec7be8910dd36",
-      "size": 443,
+      "sha256": "896eb727489179d8947e461df76f3fcacca18be269fa36943675720cc5e1a57f",
+      "size": 442,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -90,7 +90,7 @@
             "title": "Deep red night mode",
             "order": 10,
             "default": false,
-            "allow_driving": false,
+            "allow_driving": true,
             "apply": {
               "kind": "http",
               "service": "tweaks-core"

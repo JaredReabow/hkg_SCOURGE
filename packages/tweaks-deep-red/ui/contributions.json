@@ -12,7 +12,7 @@
       "title": "Deep red night mode",
       "order": 10,
       "default": false,
-      "allow_driving": false,
+      "allow_driving": true,
       "apply": {
         "kind": "http",
         "service": "tweaks-core"

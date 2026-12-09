@@ -176,6 +176,10 @@ pub struct UiTile {
     pub tile_qml: String,
     pub page_qml: String,
     pub icon: String,
+    /// The owner requires Tweaks and Reboot to remain usable while moving.
+    /// Other packages keep the conservative default.
+    #[serde(default)]
+    pub allow_driving: bool,
 }
 
 fn default_contribution_schema() -> u32 {

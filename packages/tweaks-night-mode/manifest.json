@@ -19,16 +19,16 @@
   "payload": [
     {
       "path": "ui/contributions.json",
-      "sha256": "e8491a8b3bc67646494c5d29cbae77cfcf13f95dc11fe41bcc8b37c787eff7fc",
-      "size": 1349
+      "sha256": "dcc68820d321194b9cdb5426eea08bfc66e2d36ce64bf976b65994dfe906105a",
+      "size": 1345
     }
   ],
   "files": [
     {
       "payload": "ui/contributions.json",
       "destination": "/rw_data/scourge/packages/tweaks-night-mode/ui/contributions.json",
-      "sha256": "e8491a8b3bc67646494c5d29cbae77cfcf13f95dc11fe41bcc8b37c787eff7fc",
-      "size": 1349,
+      "sha256": "dcc68820d321194b9cdb5426eea08bfc66e2d36ce64bf976b65994dfe906105a",
+      "size": 1345,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -90,7 +90,7 @@
             "title": "Cluster night mode",
             "order": 10,
             "default": true,
-            "allow_driving": false,
+            "allow_driving": true,
             "apply": {
               "kind": "http",
               "service": "tweaks-core"
@@ -102,7 +102,7 @@
             "title": "Projection night mode",
             "order": 20,
             "default": true,
-            "allow_driving": false,
+            "allow_driving": true,
             "apply": {
               "kind": "http",
               "service": "tweaks-core"
@@ -114,7 +114,7 @@
             "title": "Identify front display",
             "order": 30,
             "confirm": "Tint the front display for 3 seconds?",
-            "allow_driving": false,
+            "allow_driving": true,
             "apply": {
               "kind": "http",
               "service": "tweaks-core"
@@ -127,7 +127,7 @@
             "order": 40,
             "confirm": "Release front and cluster overrides?",
             "danger": true,
-            "allow_driving": false,
+            "allow_driving": true,
             "apply": {
               "kind": "http",
               "service": "tweaks-core"

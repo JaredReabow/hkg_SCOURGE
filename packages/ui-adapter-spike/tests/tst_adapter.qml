@@ -254,6 +254,18 @@ Item {
             wait(120)
         }
 
+        function test_02b_allow_driving_entry() {
+            waitForRegistry(1, 2)
+            compare(home.content.registry.manifests[1].allow_driving, true)
+            openAdvanced(1)
+            compare(home.pageHost.allowDriving, true)
+            home.pageHost.drivingRestricted = true
+            compare(home.pageHost.requested, true)
+            home.pageHost.drivingRestricted = false
+            home.pageHost.allowDriving = false
+            home.pageHost.close()
+        }
+
         function test_02_close_hooks_and_late_load() {
             waitForRegistry(1, 2)
 

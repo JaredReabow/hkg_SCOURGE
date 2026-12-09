@@ -95,7 +95,7 @@ for path in ROOT.rglob("*"):
         if needle in lowered:
             errors.append(f"{path.relative_to(ROOT)}: contains legacy reference {needle!r}")
 need(PAGE, "8092")
-need(TILE, "/app/share/AppHomeScreen/reboot/reboot_icon_n.png")
+need(TILE, "assets/reboot_icon_n.png")
 
 # The new daemon status fields, not the retired app schema.
 for needle in ("reboot_state", "reboot_error", "home_seq", "smack_ok"):

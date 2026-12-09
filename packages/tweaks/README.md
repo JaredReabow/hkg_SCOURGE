@@ -401,3 +401,12 @@ SMACK label gates.
 - The daemon only rewrites `status.json` and `cluster_gamma` when their content
   changes, to avoid wearing `/rw_data` flash.
 - The vehicle's existing blue-light setting is the source of truth.
+
+## Split migration (TS6 WIP)
+
+The monolith can be adopted and replaced by `tweaks-core`, the host, the
+modules and the independent Reboot package. The composite, snapshot/rollback
+runbook is `docs/SPLIT-MIGRATION.md`; the synthetic manager test is
+`tools/vm/tests/test_tweaks_split_migration.py`. Real catalog hashes, the
+legacy stock backup and the OEM layout capture are owner-supplied. Offline
+only; no car-validation claim.

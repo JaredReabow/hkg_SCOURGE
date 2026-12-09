@@ -131,6 +131,10 @@ and the legacy lane checks the descriptor path and package id.
 
 Control objects have `id`, `kind`, `title`, `order` and `apply`; `description`,
 `group` and `allow_driving` are optional. `allow_driving` defaults to `false`.
+The Tweaks host sets it to `true` for its controls by explicit owner decision:
+Tweaks toggles and night-mode actions remain usable while the vehicle is
+moving. Package installation, adoption and the split migration remain
+Park-gated.
 `apply.service` names a package-declared loopback service; the control id
 determines the `/control/<control-id>` endpoint. The descriptor never carries
 a URL, host, port, path, query, fragment or redirect target.
@@ -261,9 +265,9 @@ Mutating controls are parked-gated by default (`allow_driving: false`):
 The check is enforced at the mutation boundary, not only when the page loads.
 If the gear/vehicle source is unavailable, the legacy bridge is **read-only**;
 it does not fall back to “probably parked.” `allow_driving: true` is an
-explicit, reviewed exception. Reboot keeps its documented while-driving
-exception in its own service; it is not a contribution and does not use this
-flag.
+explicit, reviewed exception. The Tweaks controls set it to `true`; the
+Reboot tile also sets it for the platform page host. Reboot's restart service
+keeps its own separate while-driving exception.
 
 **Loopback is transport, not authorization.** A descriptor never supplies an
 apply URL or redirect. It names a service; the control id names the endpoint;

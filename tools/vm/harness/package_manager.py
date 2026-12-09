@@ -146,6 +146,7 @@ class BundleBuilder:
         self.services: list[dict] = []
         self.tiles: list[dict] = []
         self.contributions: list[dict] = []
+        self.data: list[dict] = []
         self.relations: dict = {}
 
     def add_relations(self, **relations) -> dict:
@@ -195,7 +196,8 @@ class BundleBuilder:
         return spec
 
     def add_tile(self, tile_id: str, *, order: int, display_name: str,
-                 tile_qml: str, page_qml: str, icon: str) -> dict:
+                 tile_qml: str, page_qml: str, icon: str,
+                 allow_driving: bool = False) -> dict:
         spec = {
             "tile_id": tile_id,
             "order": order,
@@ -203,9 +205,30 @@ class BundleBuilder:
             "tile_qml": tile_qml,
             "page_qml": page_qml,
             "icon": icon,
+            "allow_driving": allow_driving,
         }
         self.tiles.append(spec)
         return spec
+
+    def add_contribution(self, descriptor: dict) -> dict:
+        self.contributions.append(descriptor)
+        return descriptor
+
+    def add_data(self, path: str, *, purge_on_remove: bool = False) -> dict:
+        spec = {"path": path, "purge_on_remove": purge_on_remove}
+        self.data.append(spec)
+        return spec
+
+    def add_relation(self, kind: str, name: str, version: int = 1) -> dict:
+        if kind not in self.relations:
+            raise ValueError(f"unknown relation kind: {kind}")
+        spec = {"name": name, "version": version}
+        self.relations[kind].append(spec)
+        return spec
+
+    def add_replace(self, package_id: str) -> str:
+        self.relations["replaces"].append(package_id)
+        return package_id
 
     def build(self) -> Path:
         manifest = {
@@ -222,6 +245,8 @@ class BundleBuilder:
             "removable": self.removable,
             "payload": self.payload,
             "files": self.files,
+            "relations": self.relations,
+            "data": self.data,
         }
         if self.services:
             manifest["services"] = self.services

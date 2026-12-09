@@ -124,9 +124,8 @@ echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["nig
 grep -q -- 'array:byte:0x06,0x3f int32:26 int32:2 int32:1' "$TMP/dbus.log"
 test "$(cat "$TMP/rw/cluster_gamma")" = "off"
 
-# HTTP server: /status, /set, /restore. Mutations require a fresh Park.
-export SCOURGE_VEHICLE="$TMP/vehicle.json"
-printf '%s\n' '{"gear":"P","known":true,"age_ms":0}' > "$SCOURGE_VEHICLE"
+# HTTP server: /status, /set, /restore. Tweaks controls are intentionally
+# usable while the vehicle is moving; no Park file is required here.
 "$BIN" --rw-dir "$TMP/rw" --port 18091 --no-dbus >/dev/null 2>&1 &
 pid=$!
 trap 'kill $pid 2>/dev/null || true; rm -rf "$TMP"' EXIT
@@ -725,8 +724,8 @@ persist_helper=$TMP/rw/missing-helper
 dbus_send_path=$TMP/fake-dbus
 EOF
 out=$("$BIN" --rw-dir "$TMP/rw5" --status --no-dbus)
-echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["main_crtc"] == 1, d; assert d["cluster_crtc"] == 2, d; assert d["config_version"] == 2, d'
-grep -q '^config_version=2$' "$TMP/rw5/config.conf"
+echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["main_crtc"] == 1, d; assert d["cluster_crtc"] == 2, d; assert d["config_version"] == 3, d'
+grep -q '^config_version=3$' "$TMP/rw5/config.conf"
 grep -q '^main_crtc=1$' "$TMP/rw5/config.conf"
 
 # ---- deep red keeps cluster level 9 with the vehicle filter ON ---------
@@ -835,7 +834,7 @@ sleep 0.5
 python3 - <<'PY'
 import json,urllib.request
 d=json.load(urllib.request.urlopen("http://127.0.0.1:18093/health", timeout=3))
-assert d["ok"] is True and d["config_version"] == 2, d
+assert d["ok"] is True and d["config_version"] == 3, d
 assert d["build"], d
 assert "smack" in d, d
 PY

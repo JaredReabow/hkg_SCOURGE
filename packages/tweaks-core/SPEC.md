@@ -16,3 +16,7 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
   `packages/common/test_tweaks_platform_plan.py`.
 - WIP/offline-only; the binary is not car-validated and still carries
   monolithic config plus idle Reboot state fields.
+
+- Tweaks controls/actions are intentionally usable while moving; the core
+  control API has no Park gate. The manager adoption/install/migration path
+  remains parked-gated. Config version 3 preserves all v2 keys.

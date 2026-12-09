@@ -95,6 +95,8 @@ pub struct PlanTile {
     pub tile_id: String,
     pub order: u32,
     pub display_name: String,
+    #[serde(default)]
+    pub allow_driving: bool,
 }
 
 /// A concrete, previewable plan. Apply consent is keyed by
@@ -169,6 +171,7 @@ pub struct PlanView<'a> {
     pub plan_sha256: &'a str,
     pub consent_fp: &'a str,
     pub contributions: &'a [crate::manifest::ContributionDescriptor],
+    pub tiles: &'a [PlanTile],
     pub files: Vec<PlanFileView<'a>>,
 }
 
@@ -208,6 +211,7 @@ impl Plan {
             plan_sha256: &self.plan_sha256,
             consent_fp: &self.consent_fp,
             contributions: &self.contributions,
+            tiles: &self.tiles,
             files: self
                 .mutations
                 .iter()
@@ -264,6 +268,7 @@ impl Plan {
                     "tile_id": t.tile_id,
                     "order": t.order,
                     "display_name": t.display_name,
+                    "allow_driving": t.allow_driving,
                 })
             })
             .collect();
@@ -2347,6 +2352,7 @@ pub fn build_plan_with(
             tile_id: t.tile_id.clone(),
             order: t.order,
             display_name: t.display_name.clone(),
+            allow_driving: t.allow_driving,
         })
         .collect();
     let replacing: HashSet<&str> = m
@@ -3142,6 +3148,7 @@ impl<'a> Engine<'a> {
                         tile_id: t.tile_id.clone(),
                         order: t.order,
                         display_name: t.display_name.clone(),
+                        allow_driving: t.allow_driving,
                     })
                     .collect(),
                 ui_contributions: plan.contributions.clone(),
@@ -4210,6 +4217,7 @@ mod tests {
                     tile_id: (*tile_id).into(),
                     order: 0,
                     display_name: (*tile_id).into(),
+                    allow_driving: false,
                 })
                 .collect(),
             ui_contributions: Vec::new(),

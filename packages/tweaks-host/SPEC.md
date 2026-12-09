@@ -14,3 +14,6 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
 - Manager plan/apply is exercised by
   `packages/common/test_tweaks_platform_plan.py`.
 - WIP/offline-only; no car-validation claim.
+
+- The host tile and its ten controls carry `allow_driving: true`; the host
+  does not park-lock the page. Migration/install remains parked-gated.

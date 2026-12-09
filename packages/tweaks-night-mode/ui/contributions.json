@@ -12,7 +12,7 @@
       "title": "Cluster night mode",
       "order": 10,
       "default": true,
-      "allow_driving": false,
+      "allow_driving": true,
       "apply": {
         "kind": "http",
         "service": "tweaks-core"
@@ -24,7 +24,7 @@
       "title": "Projection night mode",
       "order": 20,
       "default": true,
-      "allow_driving": false,
+      "allow_driving": true,
       "apply": {
         "kind": "http",
         "service": "tweaks-core"
@@ -36,7 +36,7 @@
       "title": "Identify front display",
       "order": 30,
       "confirm": "Tint the front display for 3 seconds?",
-      "allow_driving": false,
+      "allow_driving": true,
       "apply": {
         "kind": "http",
         "service": "tweaks-core"
@@ -49,7 +49,7 @@
       "order": 40,
       "confirm": "Release front and cluster overrides?",
       "danger": true,
-      "allow_driving": false,
+      "allow_driving": true,
       "apply": {
         "kind": "http",
         "service": "tweaks-core"

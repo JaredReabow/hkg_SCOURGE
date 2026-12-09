@@ -27,13 +27,17 @@ CUSTOM="component/QCustomizedMenuListAllowEmpty.qml"
 THEME="component/common/Q_ThemeImage.qml"
 
 mkdir -p "$RW_DIR" 2>/dev/null
-: > "$LOG" 2>/dev/null
 log() { echo "$(date -u 2>/dev/null) $*" >> "$LOG" 2>/dev/null; }
 result() {
     { echo "TWEAKS_RESTORE"; echo "time=$(date -u 2>/dev/null)"; echo "usb=$USB_DIR"; echo "$@"; } > "$OUT" 2>&1
     cp -f "$OUT" "$RW_DIR/restore-result.txt" 2>/dev/null
 }
 fail() { log "FAIL: $*"; result "status=FAIL" "error=$*"; exit 1; }
+
+if [ -f "$RW_DIR/.scourge-split-v1" ]; then
+    fail "split marker present; use the package manager migration/rollback"
+fi
+: > "$LOG" 2>/dev/null
 
 mount -o remount,rw "$USB_DIR" 2>/dev/null || true
 [ -f "$USB_DIR/manifest.md5" ] || fail "manifest.md5 missing"

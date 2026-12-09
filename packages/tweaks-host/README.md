@@ -15,6 +15,9 @@ calls the docs/26 control API. It never patches shared HomeScreen QML.
 - registry: `file:///rw_data/scourge/ui/registry/tweaks.json` (the manager
   registry writer is a later lane)
 - timezone catalogs: `file:///rw_data/scourge/packages/<id>/ui/<options_file>`
+- driving: the tile and all ten controls carry `allow_driving: true`; the
+  owner requires Tweaks to remain adjustable while moving. Migration/install
+  remains parked-gated.
 - status: WIP, offline-only, not car-validated
 
 Standard delegates: toggle, slider, select, timezone, action. The component
@@ -35,3 +38,7 @@ Regenerate the pinned manifest hashes after changing payload bytes:
 ```sh
 python3 packages/common/test_tweaks_platform_plan.py --write-manifests
 ```
+
+The host tile and all ten controls set `allow_driving: true`; the owner
+explicitly wants Tweaks usable while moving. Migration/install remains
+parked-gated.

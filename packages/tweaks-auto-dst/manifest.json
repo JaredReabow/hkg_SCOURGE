@@ -19,8 +19,8 @@
   "payload": [
     {
       "path": "ui/contributions.json",
-      "sha256": "ce315dc2e6fe4aa13087e885c95ceff0806d6521ae3b2d12fe70d942f1e54948",
-      "size": 831
+      "sha256": "4dfc185ec693fe3e558cfb7bb684222a36398ca11e461cd20781b227b88f2691",
+      "size": 829
     },
     {
       "path": "ui/zones.json",
@@ -32,8 +32,8 @@
     {
       "payload": "ui/contributions.json",
       "destination": "/rw_data/scourge/packages/tweaks-auto-dst/ui/contributions.json",
-      "sha256": "ce315dc2e6fe4aa13087e885c95ceff0806d6521ae3b2d12fe70d942f1e54948",
-      "size": 831,
+      "sha256": "4dfc185ec693fe3e558cfb7bb684222a36398ca11e461cd20781b227b88f2691",
+      "size": 829,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -107,7 +107,7 @@
             "title": "Automatic DST",
             "order": 10,
             "default": true,
-            "allow_driving": false,
+            "allow_driving": true,
             "apply": {
               "kind": "http",
               "service": "tweaks-core"
@@ -120,7 +120,7 @@
             "order": 20,
             "default": "Europe/Amsterdam",
             "options_file": "zones.json",
-            "allow_driving": false,
+            "allow_driving": true,
             "apply": {
               "kind": "http",
               "service": "tweaks-core"

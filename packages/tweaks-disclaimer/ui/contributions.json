@@ -12,7 +12,7 @@
       "title": "Auto-accept safety disclaimer",
       "order": 10,
       "default": true,
-      "allow_driving": false,
+      "allow_driving": true,
       "apply": {
         "kind": "http",
         "service": "tweaks-core"
@@ -29,7 +29,7 @@
       "base": 1000,
       "unit": "ms",
       "default": 2000,
-      "allow_driving": false,
+      "allow_driving": true,
       "apply": {
         "kind": "http",
         "service": "tweaks-core"

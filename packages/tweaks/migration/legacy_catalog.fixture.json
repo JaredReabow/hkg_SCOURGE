@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "packages": [
+    {
+      "legacy_id": "tweaks",
+      "package": "tweaks-legacy",
+      "version": "0.1.0",
+      "lineage": "scourge.tweaks",
+      "display_name": "Tweaks (legacy)",
+      "inventory_path": "/rw_data/tweaks",
+      "managed": [
+        {
+          "path": "/rw_data/tweaks/tweaks_daemon",
+          "any_of": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+        },
+        {
+          "path": "/rw_data/tweaks/tweaks_persist",
+          "any_of": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+        }
+      ],
+      "owner_data": ["/rw_data/tweaks"],
+      "service": "tweaks-daemon.service"
+    }
+  ]
+}

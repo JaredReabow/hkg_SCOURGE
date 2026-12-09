@@ -1,17 +1,18 @@
-# SPEC — Reboot package (TS5 WIP)
+# SPEC — Reboot package (WIP)
 
 TARGET: Ioniq 5 Gen5W_L, 260128.
 
-- Independent adapter tile/page under `scourge-packages/reboot/`; the page
-  imports the shared component tree at `../../../component[/common]` and the
-  tile at `../../common`, matching the adapter layout.
-- Own daemon on `127.0.0.1:8092`; no settings-app dependency or state file.
-- Clean `systemctl reboot --no-block`; micom `SetETCCPUWDTReset` fallback
-  after the configured deadline (default 20 s). The fallback is armed for
-  both a clean command that returns early and a failed/fork-failed command,
-  and it re-checks the firmware-update interlock before resetting.
-- CSRF header `X-Reboot-App` must be exactly `1`; any `Origin` header is
-  rejected. Update-process guard on POST and again at the watchdog deadline.
-- Single-threaded server with a 2 s request timeout.
-- WIP/offline-only. Installer, managed manifest/receipt, driving exception,
-  independently proven Home/Star parity and car evidence are later.
+- Package id `reboot`, schema 2, class `app`, scope `package`, lineage
+  `scourge.reboot`; no requires and no settings-package dependency.
+- Installs `reboot_daemon` under
+  `/app/share/scourge/packages/reboot/bin/`, its own unit at
+  `/etc/systemd/system/reboot-daemon.service`, the page/tile under the
+  `scourge-packages/reboot/` adapter paths, and both own icons under the
+  component package's `assets/`.
+- Service `reboot-daemon.service`, enable true, start `try`; data
+  `/rw_data/reboot` with `purge_on_remove: false`.
+- One `ui.tiles` entry (`tile_id: reboot`, order 20, `allow_driving: true`).
+- CSRF header `X-Reboot-App: 1`; any Origin rejected; update-process guard on
+  POST and at the watchdog deadline; 20 s micom fallback.
+- WIP/offline-only. Signed release, installer, production driving warning,
+  vendor-Qt/VM and car evidence remain later. No car-validation claim.

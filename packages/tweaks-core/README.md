@@ -31,3 +31,9 @@ Regenerate the pinned manifest hashes after changing payload bytes:
 ```sh
 python3 packages/common/test_tweaks_platform_plan.py --write-manifests
 ```
+
+The owner requires Tweaks controls (including night-mode actions) to remain
+usable while the vehicle is moving; the control API does not consult the
+migration/adoption Park state. Adoption, package install/remove and the split
+migration remain parked-gated. Config is schema version 3; existing v2 keys are
+preserved and migrated on load.

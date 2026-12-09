@@ -40,6 +40,8 @@ pub struct PlacedTile {
     pub order: u32,
     pub page: u32,
     pub cell: u32,
+    #[serde(default)]
+    pub allow_driving: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -128,19 +130,18 @@ pub fn document(paths: &Paths, revision: u64) -> Result<LayoutDocument> {
         .map(|cell| (cell.page, cell.cell))
         .collect();
     let mut receipts = Installed::all(paths)?;
-    let mut tiles: Vec<(u32, String, String)> = receipts
+    let mut tiles: Vec<(u32, String, String, bool)> = receipts
         .drain(..)
         .flat_map(|receipt| {
-            receipt
-                .ui_tiles
-                .into_iter()
-                .map(move |tile| (tile.order, receipt.id.clone(), tile.tile_id))
+            receipt.ui_tiles.into_iter().map(move |tile| {
+                (tile.order, receipt.id.clone(), tile.tile_id, tile.allow_driving)
+            })
         })
         .collect();
     tiles.sort();
     let mut placed = Vec::new();
     let mut all_apps = Vec::new();
-    for (order, package, tile_id) in tiles {
+    for (order, package, tile_id, allow_driving) in tiles {
         let mut slot = None;
         'pages: for page in 1..=oem.pages {
             for cell in 0..oem.cells_per_page {
@@ -157,6 +158,7 @@ pub fn document(paths: &Paths, revision: u64) -> Result<LayoutDocument> {
                 order,
                 page,
                 cell,
+                allow_driving,
             }),
             None => {
                 if !oem.all_apps {
@@ -169,6 +171,7 @@ pub fn document(paths: &Paths, revision: u64) -> Result<LayoutDocument> {
                     "tile_id": tile_id,
                     "package": package,
                     "order": order,
+                    "allow_driving": allow_driving,
                     "reason": "no free cell",
                 }));
             }
@@ -235,6 +238,11 @@ mod tests {
     }
 
     fn add_tile(paths: &Paths, id: &str, tile: &str, order: u32) {
+        add_tile_policy(paths, id, tile, order, false)
+    }
+
+    fn add_tile_policy(paths: &Paths, id: &str, tile: &str, order: u32,
+                       allow_driving: bool) {
         let receipt = Installed {
             id: id.into(),
             version: "1.0.0".into(),
@@ -260,6 +268,7 @@ mod tests {
                 tile_id: tile.into(),
                 order,
                 display_name: tile.into(),
+                allow_driving,
             }],
             ui_contributions: Vec::new(),
             legacy_id: String::new(),
@@ -315,11 +324,13 @@ mod tests {
         paths.ensure_dirs().unwrap();
         write_oem(&paths);
         add_tile(&paths, "b", "b", 20);
-        add_tile(&paths, "a", "a", 10);
+        add_tile_policy(&paths, "a", "a", 10, true);
         let doc = document(&paths, 3).unwrap();
         assert_eq!(doc.tiles[0].tile_id, "a");
         assert_eq!((doc.tiles[0].page, doc.tiles[0].cell), (1, 7));
+        assert!(doc.tiles[0].allow_driving);
         assert_eq!((doc.tiles[1].page, doc.tiles[1].cell), (1, 8));
+        assert!(!doc.tiles[1].allow_driving);
     }
 
     #[test]
@@ -353,6 +364,7 @@ mod tests {
         assert_eq!(doc.tiles.len(), 18);
         assert_eq!(doc.all_apps.len(), 37);
         assert_eq!(doc.all_apps[0]["reason"], "no free cell");
+        assert_eq!(doc.all_apps[0]["allow_driving"], false);
         assert!(doc.fallback_available);
     }
 }

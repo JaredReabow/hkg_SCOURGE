@@ -26,6 +26,8 @@ Item {
     property int openTransitions: 0
     property int closeTransitions: 0
     property bool drivingRestricted: false
+    // Tweaks and Reboot are explicitly usable while the vehicle is moving.
+    property bool allowDriving: false
 
     // OEM-derived width: the declaring home file supplies the panel width
     // (isWideScr ? DEVICE_WIDTH : SCREEN_WIDTH); the host owns the viewport.
@@ -63,6 +65,7 @@ Item {
                           openedEntry.qml_generation > 0 &&
                           loader.item.qmlGeneration === openedEntry.qml_generation
         root.entry = openedEntry
+        root.allowDriving = openedEntry.allow_driving === true
         root.activationPending = false
         root.loadError = ""
         if (itemMatches) {
@@ -104,7 +107,7 @@ Item {
     onAtOtherAppChanged: if (atOtherApp) close()
     onHomeSeqChanged: if (homeSeq > 0) close()
     onStarSeqChanged: if (starSeq > 0) close()
-    onDrivingRestrictedChanged: if (drivingRestricted) close()
+    onDrivingRestrictedChanged: if (drivingRestricted && !allowDriving) close()
 
     Connections {
         target: root.homeModel

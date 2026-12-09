@@ -289,6 +289,8 @@ pub struct InstalledTile {
     pub order: u32,
     #[serde(default)]
     pub display_name: String,
+    #[serde(default)]
+    pub allow_driving: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

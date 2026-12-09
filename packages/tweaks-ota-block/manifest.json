@@ -19,16 +19,16 @@
   "payload": [
     {
       "path": "ui/contributions.json",
-      "sha256": "a933d16a791fc97476ee5f7f70334e5fc6f15ba9749903a2ed73468a0aeb7118",
-      "size": 443
+      "sha256": "9b5ae568410e0ffa26c0c5105f59ba5b29703a0940836ba27de504cf061a6627",
+      "size": 442
     }
   ],
   "files": [
     {
       "payload": "ui/contributions.json",
       "destination": "/rw_data/scourge/packages/tweaks-ota-block/ui/contributions.json",
-      "sha256": "a933d16a791fc97476ee5f7f70334e5fc6f15ba9749903a2ed73468a0aeb7118",
-      "size": 443,
+      "sha256": "9b5ae568410e0ffa26c0c5105f59ba5b29703a0940836ba27de504cf061a6627",
+      "size": 442,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -90,7 +90,7 @@
             "title": "Block Hyundai OTA",
             "order": 10,
             "default": false,
-            "allow_driving": false,
+            "allow_driving": true,
             "apply": {
               "kind": "http",
               "service": "tweaks-core"

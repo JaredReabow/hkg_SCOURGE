@@ -5,3 +5,4 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 python3 "$HERE/test_qml.py"
 python3 "$HERE/test_reboot.py"
+python3 "$HERE/../scripts/build_manifest.py"

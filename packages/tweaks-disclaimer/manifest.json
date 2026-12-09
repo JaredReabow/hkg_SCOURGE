@@ -19,16 +19,16 @@
   "payload": [
     {
       "path": "ui/contributions.json",
-      "sha256": "f9d32445fe19726daea25f81244b14d6d7356a69669303a05748efbc05a10f67",
-      "size": 815
+      "sha256": "4c8c05f5a416d4ea9fed0d0dae6cf473658b79158d1c0b5454e8d71efff21fd3",
+      "size": 813
     }
   ],
   "files": [
     {
       "payload": "ui/contributions.json",
       "destination": "/rw_data/scourge/packages/tweaks-disclaimer/ui/contributions.json",
-      "sha256": "f9d32445fe19726daea25f81244b14d6d7356a69669303a05748efbc05a10f67",
-      "size": 815,
+      "sha256": "4c8c05f5a416d4ea9fed0d0dae6cf473658b79158d1c0b5454e8d71efff21fd3",
+      "size": 813,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -90,7 +90,7 @@
             "title": "Auto-accept safety disclaimer",
             "order": 10,
             "default": true,
-            "allow_driving": false,
+            "allow_driving": true,
             "apply": {
               "kind": "http",
               "service": "tweaks-core"
@@ -107,7 +107,7 @@
             "base": 1000,
             "unit": "ms",
             "default": 2000,
-            "allow_driving": false,
+            "allow_driving": true,
             "apply": {
               "kind": "http",
               "service": "tweaks-core"

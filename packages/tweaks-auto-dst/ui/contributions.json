@@ -12,7 +12,7 @@
       "title": "Automatic DST",
       "order": 10,
       "default": true,
-      "allow_driving": false,
+      "allow_driving": true,
       "apply": {
         "kind": "http",
         "service": "tweaks-core"
@@ -25,7 +25,7 @@
       "order": 20,
       "default": "Europe/Amsterdam",
       "options_file": "zones.json",
-      "allow_driving": false,
+      "allow_driving": true,
       "apply": {
         "kind": "http",
         "service": "tweaks-core"

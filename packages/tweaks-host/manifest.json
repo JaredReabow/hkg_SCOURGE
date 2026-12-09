@@ -247,7 +247,8 @@
         "display_name": "Tweaks",
         "tile_qml": "scourge-packages/tweaks/Tile.qml",
         "page_qml": "scourge-packages/tweaks/Page.qml",
-        "icon": "scourge-packages/tweaks/assets/tweaks_icon_n.png"
+        "icon": "scourge-packages/tweaks/assets/tweaks_icon_n.png",
+        "allow_driving": true
       }
     ],
     "contributions": []

@@ -29,7 +29,7 @@ Item {
         width: 99
         height: 99
         smooth: true
-        source: "file:///app/share/AppHomeScreen/reboot/reboot_icon_n.png"
+        source: "assets/reboot_icon_n.png"
     }
 
     QText {

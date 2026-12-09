@@ -28,7 +28,7 @@ MODULES = [
     "tweaks-auto-dst",
     "tweaks-ota-block",
 ]
-PACKAGES = ["tweaks-core", "tweaks"] + MODULES
+PACKAGES = ["tweaks-core", "tweaks"] + MODULES + ["reboot"]
 DIRS = {"tweaks": "tweaks-host"}
 QML = "packages/tweaks-host/artifacts/qml/AppHomeScreen/qml_eco3.0"
 
@@ -39,6 +39,8 @@ def package_dir(package: str) -> Path:
 
 def source_for(package: str, payload: str) -> Path:
     if package == "tweaks-core":
+        return package_dir(package) / "out/usb/payload" / payload
+    if package == "reboot":
         return package_dir(package) / "out/usb/payload" / payload
     if package == "tweaks":
         rest = payload.removeprefix("qml/")
@@ -151,6 +153,15 @@ def main() -> int:
             "SCOURGE_NO_REMOUNT": "1",
         })
 
+        for builder in (
+            ["sh", str(ROOT / "packages/tweaks-core/scripts/build_payload.sh")],
+            ["sh", str(ROOT / "packages/tweaks-host/scripts/build_payload.sh")],
+            ["sh", str(ROOT / "packages/reboot/scripts/build_payload.sh")],
+        ):
+            env_build = dict(env)
+            env_build["SKIP_PERSIST"] = "1"
+            subprocess.run(builder, check=True, env=env_build,
+                           stdout=subprocess.DEVNULL)
         built = {p: build_bundle(p, bundles) for p in PACKAGES}
 
         # Providers install first; their capabilities satisfy module requires.
@@ -170,6 +181,27 @@ def main() -> int:
 
         print(f"PASS: core plan {core_plan['plan_id']} applied")
         print(f"PASS: host plan {host_plan['plan_id']} applied")
+
+        reboot_plan = plan(built["reboot"], env)
+        assert reboot_plan["tiles"][0]["allow_driving"] is True, reboot_plan
+        apply(built["reboot"], env)
+        reboot_receipt = state / "installed/reboot.json"
+        assert reboot_receipt.is_file(), reboot_receipt
+        reboot_tile = json.loads(reboot_receipt.read_text())["ui_tiles"][0]
+        assert reboot_tile["tile_id"] == "reboot"
+        assert reboot_tile["allow_driving"] is True
+        assert (fs / "app/share/scourge/packages/reboot/bin/reboot_daemon").is_file()
+        assert (fs / "etc/systemd/system/reboot-daemon.service").is_file()
+        layout_after_reboot = json.loads((root / "ui/layout.json").read_text())
+        reboot_layout = next(
+            tile for tile in layout_after_reboot["tiles"]
+            if tile["package"] == "reboot")
+        assert reboot_layout["allow_driving"] is True, reboot_layout
+        host_layout = next(
+            tile for tile in layout_after_reboot["tiles"]
+            if tile["package"] == "tweaks")
+        assert host_layout["allow_driving"] is True, host_layout
+        print(f"PASS: reboot plan {reboot_plan['plan_id']} applied")
 
         for package in MODULES:
             doc = plan(built[package], env)
@@ -199,13 +231,26 @@ def main() -> int:
             for descriptor in document["descriptors"]
             for control in descriptor.get("controls", [])
         ]
-        assert any(
-            control["id"].startswith("night-mode.")
-            for control in controls
-        ), controls
+        night_controls = [
+            control for control in controls
+            if control["id"].startswith("night-mode.")
+        ]
+        assert night_controls, controls
+        assert all(control["allow_driving"] is True
+                   for control in night_controls), night_controls
         layout = json.loads((root / "ui/layout.json").read_text())
         assert layout["revision"] >= 1
         print("PASS: module apply stored descriptor, receipt, registry and layout")
+
+        # Reboot is independent: removing the Tweaks core/host/module must
+        # leave its receipt and installed daemon in place.
+        for package in ("tweaks-night-mode", "tweaks", "tweaks-core"):
+            run([str(MANAGER), "remove", package, "--approve"], env)
+        assert (state / "installed/reboot.json").is_file()
+        assert (fs / "app/share/scourge/packages/reboot/bin/reboot_daemon").is_file()
+        run([str(MANAGER), "remove", "reboot", "--approve"], env)
+        assert not (state / "installed/reboot.json").exists()
+        print("PASS: Reboot remains installed after Tweaks removal")
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

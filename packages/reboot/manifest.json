@@ -1,0 +1,172 @@
+{
+  "schema": 2,
+  "id": "reboot",
+  "version": "0.1.0",
+  "class": "app",
+  "scope": "package",
+  "lineage": "scourge.reboot",
+  "display_name": "Reboot",
+  "description": "Independent Reboot tile, page and 8092 daemon.",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "assets/reboot/reboot_icon_d.png",
+      "sha256": "22ce333ff74801b0854f0f978b15357f7cffa097c27144f53b614f9fbe42f596",
+      "size": 602
+    },
+    {
+      "path": "assets/reboot/reboot_icon_n.png",
+      "sha256": "367b42dcc6dbfa61ecbe91b6da0a644a469c291bb124aaec5e951aa834edd165",
+      "size": 610
+    },
+    {
+      "path": "bin/reboot_daemon",
+      "sha256": "1fab6c61ea76a1f6f9f7b84dd5cbaba37c96c896cd57dbda70100eb7d8550a77",
+      "size": 962592
+    },
+    {
+      "path": "qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/reboot/Page.qml",
+      "sha256": "efd2423f4a505937112778f4f1eaeb49c24978db0afe6fe3e5d1be2234b21b54",
+      "size": 9659
+    },
+    {
+      "path": "qml/AppHomeScreen/qml_eco3.0/component/scourge-packages/reboot/Tile.qml",
+      "sha256": "40f0cbe0c54879f48b46a899b51f3e7187d00b2f5963a3360e686592353a60ce",
+      "size": 1646
+    },
+    {
+      "path": "systemd/reboot-daemon.service",
+      "sha256": "b8134d21ce3ba13510d28f3b1bab336930d7a1b2bd2ee0e8735b8957e039ff2c",
+      "size": 529
+    }
+  ],
+  "files": [
+    {
+      "payload": "assets/reboot/reboot_icon_d.png",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/reboot/assets/reboot_icon_d.png",
+      "sha256": "22ce333ff74801b0854f0f978b15357f7cffa097c27144f53b614f9fbe42f596",
+      "size": 602,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "assets/reboot/reboot_icon_n.png",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/reboot/assets/reboot_icon_n.png",
+      "sha256": "367b42dcc6dbfa61ecbe91b6da0a644a469c291bb124aaec5e951aa834edd165",
+      "size": 610,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "bin/reboot_daemon",
+      "destination": "/app/share/scourge/packages/reboot/bin/reboot_daemon",
+      "sha256": "1fab6c61ea76a1f6f9f7b84dd5cbaba37c96c896cd57dbda70100eb7d8550a77",
+      "size": 962592,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/reboot/Page.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/reboot/Page.qml",
+      "sha256": "efd2423f4a505937112778f4f1eaeb49c24978db0afe6fe3e5d1be2234b21b54",
+      "size": 9659,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/AppHomeScreen/qml_eco3.0/component/scourge-packages/reboot/Tile.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/reboot/Tile.qml",
+      "sha256": "40f0cbe0c54879f48b46a899b51f3e7187d00b2f5963a3360e686592353a60ce",
+      "size": 1646,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/reboot-daemon.service",
+      "destination": "/etc/systemd/system/reboot-daemon.service",
+      "sha256": "b8134d21ce3ba13510d28f3b1bab336930d7a1b2bd2ee0e8735b8957e039ff2c",
+      "size": 529,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [
+    {
+      "unit": "reboot-daemon.service",
+      "enable": true,
+      "start": "try"
+    }
+  ],
+  "permissions": {
+    "micom": []
+  },
+  "data": [
+    {
+      "path": "/rw_data/reboot",
+      "purge_on_remove": false
+    }
+  ],
+  "relations": {
+    "provides": [],
+    "requires": [],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "ui": {
+    "tiles": [
+      {
+        "tile_id": "reboot",
+        "order": 20,
+        "display_name": "Reboot",
+        "tile_qml": "scourge-packages/reboot/Tile.qml",
+        "page_qml": "scourge-packages/reboot/Page.qml",
+        "icon": "scourge-packages/reboot/assets/reboot_icon_n.png",
+        "allow_driving": true
+      }
+    ],
+    "contributions": []
+  },
+  "validation": {
+    "level": "offline-only",
+    "facets": [
+      "manager-plan"
+    ]
+  }
+}

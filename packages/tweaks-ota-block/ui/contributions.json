@@ -12,7 +12,7 @@
       "title": "Block Hyundai OTA",
       "order": 10,
       "default": false,
-      "allow_driving": false,
+      "allow_driving": true,
       "apply": {
         "kind": "http",
         "service": "tweaks-core"
