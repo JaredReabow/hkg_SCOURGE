@@ -21,9 +21,22 @@
 //! call is made with `core.hooksPath=/dev/null`, submodule recursion off and
 //! protocol extensions refused.
 //!
-//! Release assets are read from local media (`--media`) or the cache and
-//! verified against the index digest. This build has no forge HTTP transport,
-//! so a network asset fetch is refused instead of guessed.
+//! Release assets come from local media (`--media`), the cache, or — for an
+//! entry whose repository has an `https://` origin — the forge's own release
+//! URL over HTTPS. The bytes are verified against the index SHA-256 before
+//! anything is staged, and a failure never falls back to the network or to an
+//! unverified cache file.
+//!
+//! The HTTPS transport is the system `curl`, never a bundled TLS stack, and it
+//! is invoked with a fixed argument vector: `-q` (no config file), no
+//! `--location`, `--max-redirs` equal to the entry's bounded hop count,
+//! `--proto =https`, `--tlsv1.2`, `--max-filesize` and `--max-time`. Redirects
+//! are followed by hand: `-w '%{redirect_url}'` names the next hop, and every
+//! hop is checked against the same origin allowlist before it is requested, so
+//! a redirect to another origin is refused before its body is read. Nothing is
+//! read from the environment that could add options, change the trust store or
+//! route the request through a proxy, and `curl` being absent is a refusal
+//! (there is no fallback transport).
 
 use crate::index::{Channel, Index, IndexEntry, RefKind};
 use crate::source::{resolve_ref, verify_asset_digest, ResolvedSource};
@@ -41,6 +54,9 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
 /// Cap for one downloaded release asset.
 pub const DEFAULT_MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+/// Redirect hops a release-asset fetch may follow. Zero: a redirect is refused
+/// unless the source opts in, and every hop is validated when it does.
+pub const DEFAULT_ASSET_REDIRECTS: u32 = 0;
 /// Cap for a staged repository tree retained in the cache or accepted for a
 /// manifest read.
 pub const DEFAULT_MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -51,6 +67,25 @@ pub const DEFAULT_DEPTH: u32 = 1;
 
 /// Host-key checking is never relaxed, and there is no prompt to answer.
 const SSH_COMMAND: &str = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o NumberOfPasswordPrompts=0";
+
+/// Environment variables cleared before every `curl` call. Each one can add
+/// options, replace the trust store or route the request elsewhere, so none is
+/// inherited: the transport is what this file says it is, on every host.
+const CURL_ENV_CLEARED: &[&str] = &[
+    "CURL_HOME",
+    "CURL_CA_BUNDLE",
+    "CURL_SSL_BACKEND",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+];
 
 /// `-c` overrides applied to every `git` invocation: no hooks, no submodules,
 /// no execution helpers, no protocol extensions.
@@ -102,6 +137,17 @@ pub struct FetchOptions {
     pub timeout_secs: u64,
     pub max_asset_bytes: u64,
     pub max_stage_bytes: u64,
+    /// Extra `https://host[:port]` origins a release asset may come from (and
+    /// may redirect to), on top of the entry's own repository origin. Empty by
+    /// default: the repository origin is the only allowed one.
+    pub asset_origins: Vec<String>,
+    /// Redirect hops a release-asset fetch may follow; `0` refuses every
+    /// redirect, and each hop is origin-checked even when hops are allowed.
+    pub asset_redirects: u32,
+    /// Additional PEM trust roots for a mirror with its own CA. It can only
+    /// add trust: verification is never disabled and no ambient variable is
+    /// consulted (`--insecure` is never passed).
+    pub ca_bundle: Option<PathBuf>,
 }
 
 impl Default for FetchOptions {
@@ -114,6 +160,9 @@ impl Default for FetchOptions {
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             max_asset_bytes: DEFAULT_MAX_ASSET_BYTES,
             max_stage_bytes: DEFAULT_MAX_STAGE_BYTES,
+            asset_origins: Vec::new(),
+            asset_redirects: DEFAULT_ASSET_REDIRECTS,
+            ca_bundle: None,
         }
     }
 }
@@ -347,6 +396,16 @@ pub fn stage(entry: &IndexEntry, opts: &FetchOptions) -> Result<Staged> {
             mode: FetchMode::Local,
             warnings: Vec::new(),
         });
+    }
+
+    // A release asset is only fetched over an https:// origin, so prove that
+    // origin exists before any git or network call: an `http://` or scheme-less
+    // repository is then refused with the scheme named, not a git error.
+    if entry.source_ref.kind == RefKind::Asset
+        && !opts.offline
+        && local_asset_path(entry, opts).is_none()
+    {
+        release_asset_url(entry, opts)?;
     }
 
     if opts.offline {
@@ -607,13 +666,546 @@ fn read_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// One `https://` origin: a host and, when it is not the default, a port.
+///
+/// The origin is the whole trust boundary for a release asset, so it is parsed
+/// strictly and compared exactly: no wildcard, no suffix match, no guessed
+/// port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    host: String,
+    port: Option<u16>,
+}
+
+impl Origin {
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn port(&self) -> Option<u16> {
+        self.port
+    }
+}
+
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.port {
+            Some(port) => write!(f, "https://{}:{port}", self.host),
+            None => write!(f, "https://{}", self.host),
+        }
+    }
+}
+
+/// A release-asset URL that has passed the scheme and credential checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetUrl {
+    pub origin: Origin,
+    /// Path and query only, always starting with `/`.
+    pub target: String,
+}
+
+impl AssetUrl {
+    pub fn as_string(&self) -> String {
+        format!("{}{}", self.origin, self.target)
+    }
+}
+
+/// Drop any userinfo from a URL, so an error can name a host without echoing a
+/// credential. Every diagnostic in this module goes through it.
+pub fn redact_url(url: &str) -> String {
+    let (prefix, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => (String::new(), url),
+    };
+    let end = rest.find('/').unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let host = match authority.rsplit_once('@') {
+        Some((_, host)) => host,
+        None => authority,
+    };
+    format!("{prefix}{host}{tail}")
+}
+
+fn split_authority(authority: &str) -> Result<(String, Option<u16>)> {
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (inner, tail) = rest.split_once(']').ok_or_else(|| {
+            anyhow::anyhow!("asset-origin: `{authority}` is not a bracketed host:port")
+        })?;
+        let port = match tail.strip_prefix(':') {
+            Some(port) => Some(port),
+            None if tail.is_empty() => None,
+            None => bail!("asset-origin: `{authority}` is not a valid host:port"),
+        };
+        (format!("[{inner}]"), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host.to_string(), Some(port)),
+            None => (authority.to_string(), None),
+        }
+    };
+    if host.is_empty() {
+        bail!("asset-origin: a URL with no host is refused");
+    }
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'))
+    {
+        bail!("asset-origin: `{host}` is not a plain host name");
+    }
+    let port = match port {
+        Some(text) => {
+            let port: u16 = text
+                .parse()
+                .with_context(|| format!("asset-origin: `{text}` is not a port"))?;
+            if port == 0 {
+                bail!("asset-origin: port 0 is not usable");
+            }
+            Some(port)
+        }
+        None => None,
+    };
+    // `https://host` and `https://host:443` are the same origin.
+    let port = match port {
+        Some(443) => None,
+        other => other,
+    };
+    Ok((host.to_ascii_lowercase(), port))
+}
+
+/// Parse a release-asset URL, refusing every scheme but `https` and every URL
+/// with embedded credentials. Errors name the scheme, never a credential.
+fn parse_asset_url(url: &str) -> Result<AssetUrl> {
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        bail!(
+            "asset-url: {} contains whitespace or a control character; refusing it",
+            redact_url(url)
+        );
+    }
+    let (scheme, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (scheme, rest),
+        None => bail!(
+            "asset-scheme: {} has no scheme; only https:// release assets are fetched",
+            redact_url(url)
+        ),
+    };
+    if scheme != "https" {
+        bail!(
+            "asset-scheme: `{scheme}` is not supported for a release asset; only https:// is fetched ({})",
+            redact_url(url)
+        );
+    }
+    let (authority, target) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    if authority.contains('@') {
+        bail!(
+            "asset-credentials: refusing a URL with embedded credentials ({})",
+            redact_url(url)
+        );
+    }
+    if target.contains('#') {
+        bail!(
+            "asset-url: {} carries a fragment; refusing it",
+            redact_url(url)
+        );
+    }
+    let (host, port) = split_authority(authority)?;
+    Ok(AssetUrl {
+        origin: Origin { host, port },
+        target: target.to_string(),
+    })
+}
+
+/// Origins a release asset may come from: the entry's own repository origin
+/// when it is `https://`, plus every explicitly allowlisted asset origin.
+pub fn asset_origins(entry: &IndexEntry, opts: &FetchOptions) -> Result<Vec<Origin>> {
+    let mut origins: Vec<Origin> = Vec::new();
+    if entry.repo.starts_with("https://") {
+        origins.push(parse_asset_url(&entry.repo)?.origin);
+    }
+    for text in &opts.asset_origins {
+        let parsed = parse_asset_url(text)?;
+        if parsed.target != "/" {
+            bail!(
+                "asset-origin: `{}` must be an origin (https://host[:port]), not a path",
+                redact_url(text)
+            );
+        }
+        if !origins.contains(&parsed.origin) {
+            origins.push(parsed.origin);
+        }
+    }
+    Ok(origins)
+}
+
+fn check_release_name(release: &str) -> Result<()> {
+    if release.is_empty() {
+        bail!("asset-url: the release name is empty");
+    }
+    if !release
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+    {
+        bail!("asset-url: release `{release}` is not a plain name; refusing to build a URL from it");
+    }
+    if release
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        bail!("asset-url: release `{release}` has an empty or relative path segment");
+    }
+    Ok(())
+}
+
+/// The URL a release asset is fetched from:
+/// `<origin><repo path>/releases/download/<release>/<name>`.
+///
+/// The origin is the repository's own when it is `https://`; otherwise the
+/// single allowlisted asset origin, so an `ssh://` repository can still publish
+/// release assets on an HTTPS mirror. Anything ambiguous is refused.
+pub fn release_asset_url(entry: &IndexEntry, opts: &FetchOptions) -> Result<String> {
+    let asset = entry.asset.as_ref().ok_or_else(|| {
+        anyhow::anyhow!("asset: `{}` has no release asset block", entry.id)
+    })?;
+    asset.validate()?;
+    let release = if asset.release.is_empty() {
+        entry.source_ref.name.clone()
+    } else {
+        asset.release.clone()
+    };
+    check_release_name(&release)?;
+
+    let repo = entry.repo.split_once("://").map(|_| entry.repo.as_str());
+    let Some(repo) = repo else {
+        bail!(
+            "asset-scheme: repository `{}` for {} is not an https:// URL, so it has no release \
+             origin; only https:// release assets are fetched (pass --media DIR for a local copy)",
+            redact_url(&entry.repo),
+            entry.id
+        );
+    };
+    let rest = repo.split_once("://").map(|(_, rest)| rest).unwrap_or(repo);
+    let mut path = match rest.find('/') {
+        Some(index) => rest[index..].to_string(),
+        None => "/".to_string(),
+    };
+    while let Some(stripped) = path.strip_suffix('/') {
+        path = stripped.to_string();
+    }
+    if let Some(stripped) = path.strip_suffix(".git") {
+        path = stripped.to_string();
+    }
+    if path.is_empty() {
+        path.push('/');
+    }
+    if path.contains('?')
+        || path.contains('#')
+        || path.split('/').any(|segment| segment == "..")
+    {
+        bail!(
+            "asset-url: repository `{}` has a path that cannot carry a release URL",
+            redact_url(repo)
+        );
+    }
+
+    let scheme = repo.split_once("://").map(|(scheme, _)| scheme).unwrap_or("");
+    let allowed = asset_origins(entry, opts)?;
+    let origin = if repo.starts_with("https://") {
+        parse_asset_url(repo)?.origin
+    } else if allowed.len() == 1 {
+        allowed[0].clone()
+    } else if allowed.is_empty() {
+        bail!(
+            "asset-scheme: repository `{}` for {} uses `{scheme}`; only https:// release assets are \
+             fetched, and no asset origin is allowlisted",
+            redact_url(repo),
+            entry.id
+        );
+    } else {
+        bail!(
+            "asset-origin: repository `{}` for {} uses `{scheme}` and {} asset origins are \
+             allowlisted; name exactly one",
+            redact_url(repo),
+            entry.id,
+            allowed.len()
+        );
+    };
+    Ok(format!(
+        "{origin}{path}/releases/download/{release}/{}",
+        asset.name
+    ))
+}
+
+/// Is the system `curl` usable? It is the only transport: when it is missing
+/// the fetch is refused, never silently skipped and never re-routed.
+pub fn curl_available() -> bool {
+    Command::new("curl")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// The exact argument vector one release-asset request is made with. Exposed
+/// so a test can assert the guarantees (`=https`, no `--location`, bounded
+/// redirects, a size and time cap, no credentials) instead of trusting them.
+pub fn curl_argv(opts: &FetchOptions, url: &str, dest: &Path) -> Vec<OsString> {
+    let cap = opts.max_asset_bytes.max(1).to_string();
+    let timeout = opts.timeout_secs.max(1).to_string();
+    let connect = opts.timeout_secs.clamp(1, 30).to_string();
+    let redirects = opts.asset_redirects.to_string();
+    let mut argv: Vec<OsString> = Vec::new();
+    for value in [
+        // No config file: nothing on the host may add an option.
+        "-q",
+        "--silent",
+        "--show-error",
+        // An HTTP error status is a failure, not a body to stage.
+        "--fail",
+        "--globoff",
+        "--no-progress-meter",
+        "--proto",
+        "=https",
+        "--tlsv1.2",
+        "--max-redirs",
+    ] {
+        argv.push(OsString::from(value));
+    }
+    argv.push(OsString::from(redirects));
+    for value in ["--max-filesize", &cap, "--max-time", &timeout] {
+        argv.push(OsString::from(value));
+    }
+    for value in ["--connect-timeout", &connect, "--url", url] {
+        argv.push(OsString::from(value));
+    }
+    argv.push(OsString::from("--output"));
+    argv.push(dest.as_os_str().to_os_string());
+    for value in ["--write-out", "\n%{http_code} %{redirect_url}"] {
+        argv.push(OsString::from(value));
+    }
+    if let Some(bundle) = &opts.ca_bundle {
+        argv.push(OsString::from("--cacert"));
+        argv.push(bundle.as_os_str().to_os_string());
+    }
+    argv
+}
+
+/// The environment variables cleared before every `curl` call.
+pub fn curl_env_cleared() -> &'static [&'static str] {
+    CURL_ENV_CLEARED
+}
+
+struct CurlReply {
+    http: u16,
+    redirect: String,
+}
+
+fn curl_request(opts: &FetchOptions, url: &str, dest: &Path) -> Result<CurlReply> {
+    let mut command = Command::new("curl");
+    command.args(curl_argv(opts, url, dest));
+    for name in CURL_ENV_CLEARED {
+        command.env_remove(name);
+    }
+    command.env("LC_ALL", "C").stdin(Stdio::null());
+    let output = run_bounded(command, opts.timeout_secs, "curl")?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().last().unwrap_or("").trim();
+    let mut fields = line.split_whitespace();
+    let http: u16 = fields
+        .next()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "asset-fetch: {} returned no HTTP status (curl exit {:?})",
+                redact_url(url),
+                output.code
+            )
+        })?;
+    let redirect = fields.next().unwrap_or("").to_string();
+    match output.code {
+        Some(0) => {}
+        Some(63) => bail!(
+            "asset-size: {} is larger than the {}-byte cap; nothing was staged",
+            redact_url(url),
+            opts.max_asset_bytes
+        ),
+        Some(28) => bail!(
+            "asset-timeout: {} did not finish within {}s; nothing was staged",
+            redact_url(url),
+            opts.timeout_secs
+        ),
+        Some(22) => bail!(
+            "asset-http: {} was refused by the server (HTTP {http}); nothing was staged",
+            redact_url(url)
+        ),
+        Some(code) => bail!(
+            "asset-fetch: {} failed (curl exit {code}){}",
+            redact_url(url),
+            {
+                let detail = output.stderr_or_stdout();
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {detail}")
+                }
+            }
+        ),
+        None => bail!("asset-fetch: {} was killed; nothing was staged", redact_url(url)),
+    }
+    Ok(CurlReply { http, redirect })
+}
+
+/// Keep a verified asset in the cache. Best effort: the bytes already passed
+/// the digest check, so a cache that cannot be written is a missed
+/// optimisation, never a reason to accept an unverified file.
+fn retain_asset(asset: &crate::index::ReleaseAsset, bytes: &[u8], opts: &FetchOptions) {
+    let Some(cache) = opts.cache.as_ref() else {
+        return;
+    };
+    if fs::create_dir_all(cache).is_err() {
+        return;
+    }
+    let target = cache.join(&asset.name);
+    let partial = cache.join(format!(".{}.{}.part", asset.name, std::process::id()));
+    if fs::write(&partial, bytes).is_ok() {
+        let _ = fs::rename(&partial, &target);
+    }
+    let _ = fs::remove_file(&partial);
+}
+
+/// Fetch one release asset over HTTPS, hop by hop, and verify it before it is
+/// staged.
+///
+/// Every hop must name an allowed origin, so a redirect to another origin is
+/// refused before its body is requested. The body is capped before and after
+/// the transfer, verified against `expected_sha256`, and only then retained in
+/// the cache; every failure removes the partial file.
+fn download_asset(
+    entry: &IndexEntry,
+    opts: &FetchOptions,
+    expected_sha256: &str,
+) -> Result<Vec<u8>> {
+    let asset = entry.asset.as_ref().ok_or_else(|| {
+        anyhow::anyhow!("asset: `{}` has no release asset block", entry.id)
+    })?;
+    if !curl_available() {
+        bail!(
+            "asset-transport: curl is not on PATH; refusing to fetch `{}` (there is no fallback \
+             transport, and no asset was staged)",
+            asset.name
+        );
+    }
+    let mut url = release_asset_url(entry, opts)?;
+    let allowed = asset_origins(entry, opts)?;
+    let temp = unique_dir("asset");
+    fs::create_dir_all(&temp)
+        .with_context(|| format!("cannot create {}", temp.display()))?;
+    let result = (|| -> Result<Vec<u8>> {
+        let mut hops = 0u32;
+        loop {
+            let parsed = parse_asset_url(&url)?;
+            if !allowed.contains(&parsed.origin) {
+                bail!(
+                    "asset-origin: {} is not the repository origin and is not an allowlisted \
+                     asset origin; refusing the fetch",
+                    parsed.origin
+                );
+            }
+            let body = temp.join(format!("hop{hops}"));
+            let reply = curl_request(opts, &url, &body)?;
+            if (300..400).contains(&reply.http) {
+                let _ = fs::remove_file(&body);
+                if reply.redirect.is_empty() {
+                    bail!(
+                        "asset-redirect: {} answered {} without a Location; refusing the fetch",
+                        redact_url(&url),
+                        reply.http
+                    );
+                }
+                let next = parse_asset_url(&reply.redirect)?;
+                if !allowed.contains(&next.origin) {
+                    bail!(
+                        "asset-redirect: {} redirects to {} ({}), which is not the repository origin \
+                         and is not allowlisted; refused before that body was read",
+                        redact_url(&url),
+                        next.origin,
+                        next.target
+                    );
+                }
+                if hops >= opts.asset_redirects {
+                    bail!(
+                        "asset-redirect: {} redirects to {}; {} redirect hop(s) are allowed for this \
+                         source (default 0)",
+                        redact_url(&url),
+                        next.origin,
+                        opts.asset_redirects
+                    );
+                }
+                hops += 1;
+                url = next.as_string();
+                continue;
+            }
+            if !(200..300).contains(&reply.http) {
+                bail!(
+                    "asset-http: {} answered HTTP {}; nothing was staged",
+                    redact_url(&url),
+                    reply.http
+                );
+            }
+            let size = fs::metadata(&body)
+                .with_context(|| format!("cannot stat {}", body.display()))?
+                .len();
+            if size > opts.max_asset_bytes {
+                bail!(
+                    "asset-size: {} is {size} bytes, over the {}-byte cap; nothing was staged",
+                    redact_url(&url),
+                    opts.max_asset_bytes
+                );
+            }
+            let bytes = read_capped(&body, opts.max_asset_bytes)?;
+            let declared = crate::index::ReleaseAsset {
+                release: asset.release.clone(),
+                id: asset.id.clone(),
+                name: asset.name.clone(),
+                sha256: expected_sha256.to_string(),
+            };
+            verify_asset_digest(&declared, &bytes)?;
+            retain_asset(asset, &bytes, opts);
+            return Ok(bytes);
+        }
+    })();
+    let _ = fs::remove_dir_all(&temp);
+    result
+}
+
+/// A copy of the entry's asset already on this host: `--media` first, then the
+/// cache. Nothing here is trusted until its digest is checked.
+pub fn local_asset_path(entry: &IndexEntry, opts: &FetchOptions) -> Option<PathBuf> {
+    let asset = entry.asset.as_ref()?;
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for dir in [opts.media.as_ref(), opts.cache.as_ref()].into_iter().flatten() {
+        candidates.push(dir.join(&asset.name));
+        candidates.push(dir.join(&entry.id).join(&asset.name));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
 /// Read and verify a release asset.
 ///
-/// The file comes from `--media` (a USB stick or a release directory) or the
-/// cache; there is no forge transport in this build, so an asset that is
-/// present nowhere is an error, never a silent skip. `expected_sha256` is the
-/// digest the caller is about to rely on, and it is required: an asset pin
-/// without a digest is refused.
+/// The file comes from `--media` (a USB stick or a release directory), the
+/// cache, or — when neither has it and the entry is not `--offline` — the
+/// repository's own HTTPS release URL. There is no fallback between those
+/// paths: an asset that no source provides is an error. `expected_sha256` is
+/// the digest the caller is about to rely on, and it is required: an asset pin
+/// without a digest is refused, and a download that disagrees with it is
+/// removed rather than staged.
 pub fn asset_bytes(
     entry: &IndexEntry,
     opts: &FetchOptions,
@@ -630,31 +1222,37 @@ pub fn asset_bytes(
             asset.name
         );
     }
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    for dir in [opts.media.as_ref(), opts.cache.as_ref()].into_iter().flatten() {
-        candidates.push(dir.join(&asset.name));
-        candidates.push(dir.join(&entry.id).join(&asset.name));
+    let path = local_asset_path(entry, opts);
+    if let Some(path) = path {
+        let bytes = read_capped(&path, opts.max_asset_bytes)?;
+        let declared = crate::index::ReleaseAsset {
+            release: asset.release.clone(),
+            id: asset.id.clone(),
+            name: asset.name.clone(),
+            sha256: expected_sha256.to_string(),
+        };
+        verify_asset_digest(&declared, &bytes)?;
+        return Ok(bytes);
     }
-    let path = candidates.into_iter().find(|path| path.is_file());
-    let path = match path {
-        Some(path) => path,
-        None => bail!(
-            "asset-missing: no local copy of `{}` for {}/{}; pass --media DIR with the \
-             release assets on it (this build has no forge download transport)",
+    if opts.offline {
+        bail!(
+            "offline: no local copy of `{}` for {}/{}; --offline never uses the network",
             asset.name,
             entry.id,
             entry.channel
-        ),
-    };
-    let bytes = read_capped(&path, opts.max_asset_bytes)?;
-    let declared = crate::index::ReleaseAsset {
-        release: asset.release.clone(),
-        id: asset.id.clone(),
-        name: asset.name.clone(),
-        sha256: expected_sha256.to_string(),
-    };
-    verify_asset_digest(&declared, &bytes)?;
-    Ok(bytes)
+        );
+    }
+    if local_path(&entry.repo).is_some() {
+        bail!(
+            "asset-missing: no local copy of `{}` for {}/{}; `{}` is a local repository and has no \
+             https release origin, so pass --media DIR with the release assets on it",
+            asset.name,
+            entry.id,
+            entry.channel,
+            redact_url(&entry.repo)
+        );
+    }
+    download_asset(entry, opts, expected_sha256)
 }
 
 /// Verify a file already on disk against a digest (a cache hit, for example).
@@ -774,5 +1372,186 @@ mod tests {
         assert!(opts.max_asset_bytes > 0);
         assert_eq!(opts.depth, DEFAULT_DEPTH);
         assert!(staging_is_inert());
+        // A release asset may only come from the entry's own origin until an
+        // owner adds one, and a redirect is refused unless the source opts in.
+        assert!(opts.asset_origins.is_empty());
+        assert_eq!(opts.asset_redirects, 0);
+        assert!(opts.ca_bundle.is_none());
+    }
+
+    fn asset_entry(repo: &str, sha256: &str) -> IndexEntry {
+        IndexEntry {
+            id: "wifi".into(),
+            repo: repo.into(),
+            path: crate::index::ROOT.into(),
+            manifest: crate::index::DEFAULT_MANIFEST.into(),
+            channel: Channel::Stable,
+            source_ref: crate::index::SourceRef::new(RefKind::Asset, "v1.2.1"),
+            asset: Some(crate::index::ReleaseAsset {
+                release: String::new(),
+                id: "4242".into(),
+                name: "wifi-1.2.1.scpkg".into(),
+                sha256: sha256.into(),
+            }),
+        }
+    }
+
+    #[test]
+    fn release_asset_urls_use_the_repository_origin() {
+        let entry = asset_entry("https://forge.example/scourge/wifi.git", &"c".repeat(64));
+        let opts = FetchOptions::default();
+        assert_eq!(
+            release_asset_url(&entry, &opts).unwrap(),
+            "https://forge.example/scourge/wifi/releases/download/v1.2.1/wifi-1.2.1.scpkg"
+        );
+
+        // An allowlisted asset origin serves an `ssh://` repository's assets.
+        let ssh = asset_entry("ssh://git@forge.example/scourge/wifi.git", &"c".repeat(64));
+        assert!(release_asset_url(&ssh, &opts).is_err());
+        let opts = FetchOptions {
+            asset_origins: vec!["https://mirror.example:8443/".into()],
+            ..FetchOptions::default()
+        };
+        assert_eq!(
+            release_asset_url(&ssh, &opts).unwrap(),
+            "https://mirror.example:8443/scourge/wifi/releases/download/v1.2.1/wifi-1.2.1.scpkg"
+        );
+
+        // Two candidate origins and no https repository origin is ambiguous.
+        let opts = FetchOptions {
+            asset_origins: vec![
+                "https://one.example".into(),
+                "https://two.example".into(),
+            ],
+            ..FetchOptions::default()
+        };
+        let error = release_asset_url(&ssh, &opts).unwrap_err().to_string();
+        assert!(error.starts_with("asset-origin:"), "{error}");
+
+        // A local path has no release origin at all.
+        let local = asset_entry("/srv/git/wifi", &"c".repeat(64));
+        let error = release_asset_url(&local, &FetchOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("asset-scheme:"), "{error}");
+    }
+
+    #[test]
+    fn only_https_urls_without_credentials_are_accepted() {
+        for refused in [
+            "http://forge.example/x",
+            "ftp://forge.example/x",
+            "file:///etc/passwd",
+            "forge.example/x",
+        ] {
+            let error = parse_asset_url(refused).unwrap_err().to_string();
+            assert!(error.starts_with("asset-scheme:"), "{refused}: {error}");
+        }
+        let error = parse_asset_url("http://forge.example/x")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`http`"), "{error}");
+
+        // Embedded credentials are refused, and the secret is never echoed.
+        let error = parse_asset_url("https://owner:s3cr3t@forge.example/x")
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("asset-credentials:"), "{error}");
+        assert!(!error.contains("s3cr3t"), "{error}");
+        assert!(!error.contains("owner:"), "{error}");
+        assert_eq!(
+            redact_url("https://owner:s3cr3t@forge.example/x"),
+            "https://forge.example/x"
+        );
+
+        // Default ports are the same origin; other ports are not.
+        assert_eq!(
+            parse_asset_url("https://forge.example:443/x").unwrap().origin,
+            parse_asset_url("https://forge.example/x").unwrap().origin
+        );
+        assert_ne!(
+            parse_asset_url("https://forge.example:8443/x").unwrap().origin,
+            parse_asset_url("https://forge.example/x").unwrap().origin
+        );
+        // A suffix is not a match.
+        assert_ne!(
+            parse_asset_url("https://forge.example.evil/x").unwrap().origin,
+            parse_asset_url("https://forge.example/x").unwrap().origin
+        );
+        // Whitespace and control characters are refused outright.
+        assert!(parse_asset_url("https://forge.example/a b").is_err());
+        assert!(parse_asset_url("https://forge.example/a\n").is_err());
+    }
+
+    #[test]
+    fn the_curl_command_line_is_pinned() {
+        let opts = FetchOptions::default();
+        let argv: Vec<String> = curl_argv(
+            &opts,
+            "https://forge.example/x",
+            Path::new("/tmp/body"),
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().to_string())
+        .collect();
+        let joined = argv.join(" ");
+        // The scheme is pinned, and no option can follow a redirect or relax
+        // TLS verification.
+        assert!(joined.contains("--proto =https"), "{joined}");
+        assert!(joined.contains("--tlsv1.2"), "{joined}");
+        for forbidden in [
+            "--location", "-L", "--insecure", "-k", "--user", "--netrc", "--proxy", "-x", "-d",
+            "--data", "-X",
+        ] {
+            assert!(
+                !argv.iter().any(|arg| arg == forbidden),
+                "{forbidden} must never be passed: {joined}"
+            );
+        }
+        // `-q` is first: no config file may add an option.
+        assert_eq!(argv[0], "-q", "{joined}");
+        // Redirects are bounded by the policy, and the default is zero.
+        let at = argv.iter().position(|arg| arg == "--max-redirs").unwrap();
+        assert_eq!(argv[at + 1], "0", "{joined}");
+        // A size and time cap is always present.
+        assert!(argv.iter().any(|arg| arg == "--max-filesize"), "{joined}");
+        assert!(argv.iter().any(|arg| arg == "--max-time"), "{joined}");
+        assert!(argv.iter().any(|arg| arg == "--connect-timeout"), "{joined}");
+        // The URL is a single argument, never a glob.
+        assert!(argv.iter().any(|arg| arg == "--globoff"), "{joined}");
+        // No custom trust root unless one was configured.
+        assert!(!argv.iter().any(|arg| arg == "--cacert"), "{joined}");
+
+        // A configured redirect budget and CA bundle are the only additions.
+        let opts = FetchOptions {
+            asset_redirects: 2,
+            ca_bundle: Some(PathBuf::from("/etc/scourge/mirror-ca.pem")),
+            ..FetchOptions::default()
+        };
+        let argv: Vec<String> = curl_argv(&opts, "https://forge.example/x", Path::new("/tmp/body"))
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        let at = argv.iter().position(|arg| arg == "--max-redirs").unwrap();
+        assert_eq!(argv[at + 1], "2");
+        let at = argv.iter().position(|arg| arg == "--cacert").unwrap();
+        assert_eq!(argv[at + 1], "/etc/scourge/mirror-ca.pem");
+        assert!(!argv.iter().any(|arg| arg == "--insecure"));
+    }
+
+    #[test]
+    fn the_curl_environment_cannot_change_the_transport() {
+        let cleared = curl_env_cleared();
+        for name in [
+            "CURL_HOME",
+            "CURL_CA_BUNDLE",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "https_proxy",
+            "HTTPS_PROXY",
+        ] {
+            assert!(cleared.contains(&name), "{name} is inherited");
+        }
+        assert!(!cleared.iter().any(|name| name.contains("PATH")));
     }
 }
