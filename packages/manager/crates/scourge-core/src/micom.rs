@@ -229,10 +229,13 @@ mod tests {
     use crate::manifest::MicomRequest;
 
     fn paths() -> Paths {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
         let p = std::env::temp_dir().join(format!(
-            "scourge-micom-test-{}-{}",
+            "scourge-micom-test-{}-{}-{}",
             std::process::id(),
-            crate::util::now_epoch()
+            crate::util::now_epoch(),
+            N.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&p).unwrap();
         Paths {

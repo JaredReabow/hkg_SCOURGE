@@ -4,7 +4,9 @@
 
 use crate::builtin;
 use crate::gates::Gates;
-use crate::manifest::{Bundle, FileSpec, MicomRequest, PriorState, ServiceSpec};
+use crate::manifest::{
+    Bundle, FileSpec, MicomRequest, PriorState, ServiceSpec, ServiceStart, SCHEMA_2,
+};
 use crate::state::{
     backup_path, default_packages, new_transaction_id, Config, FileRecord, Installed,
     OperationRecord, Paths, Receipt,
@@ -54,6 +56,8 @@ pub struct Mutation {
     pub remove: bool,
 }
 
+/// A concrete, previewable plan. Apply consent (Phase 1B) is keyed by
+/// `accepted_warning_ids`; there is deliberately no `accept_warnings` alias.
 #[derive(Debug, Clone, Serialize)]
 pub struct Plan {
     pub id: String,
@@ -220,6 +224,25 @@ fn expected_for(
                 ),
             }
         }
+        PriorState::AnyOf { values } => {
+            let wanted = values.join(", ");
+            match current_sha {
+                Some(sha) if values.iter().any(|value| value == &sha) => {
+                    Ok(Some(Expected::Sha256 { value: sha }))
+                }
+                Some(sha) => bail!(
+                    "{} has unexpected bytes ({}); want one of [{}]",
+                    spec.destination,
+                    sha,
+                    wanted
+                ),
+                None => bail!(
+                    "{} is missing; want one of [{}]",
+                    spec.destination,
+                    wanted
+                ),
+            }
+        }
         PriorState::Installed => {
             let receipt = installed.ok_or_else(|| {
                 anyhow::anyhow!(
@@ -285,6 +308,16 @@ pub fn build_plan(
     installed: Option<&Installed>,
 ) -> Result<Plan> {
     let m = &bundle.manifest;
+    // Phase 1A ships the schema-2 model and validation only. Refuse to plan a
+    // schema-2 bundle rather than silently ignoring system_changes, adoption,
+    // relations, or tiles; the planner lands in Phase 1B.
+    if m.schema >= SCHEMA_2 {
+        bail!(
+            "package {} uses schema {}; this manager build can validate schema 2 but its planner is not implemented yet",
+            m.id,
+            m.schema
+        );
+    }
     if !m.is_compatible(&gates.firmware) {
         bail!(
             "package {} does not list firmware {} (it lists: {})",
@@ -466,7 +499,7 @@ impl<'a> Engine<'a> {
         let _ = run_systemctl(&["daemon-reload"]);
         for service in &plan.services {
             let _ = run_systemctl(&["stop", &service.unit]);
-            if service.enabled {
+            if service.enable {
                 let _ = run_systemctl(&["disable", &service.unit]);
             }
         }
@@ -481,15 +514,26 @@ impl<'a> Engine<'a> {
         for service in &plan.services {
             if remove {
                 let _ = run_systemctl(&["stop", &service.unit]);
-                if service.enabled {
+                if service.enable {
                     run_systemctl(&["disable", &service.unit])?;
                 }
             } else {
-                if service.enabled {
+                if service.enable {
                     run_systemctl(&["enable", &service.unit])?;
                 }
-                if service.active {
-                    run_systemctl(&["restart", &service.unit])?;
+                match service.start {
+                    Some(ServiceStart::Try) => {
+                        // A try start is best-effort: a failure to become
+                        // active does not roll the transaction back. Phase 1B
+                        // records the failed attempt as a soft warning; this
+                        // model-only phase does not add a receipt status yet.
+                        let _ = run_systemctl(&["restart", &service.unit]);
+                    }
+                    Some(ServiceStart::Require) => {
+                        run_systemctl(&["restart", &service.unit])?;
+                        run_systemctl(&["is-active", "--quiet", &service.unit])?;
+                    }
+                    None => {}
                 }
             }
         }
@@ -938,8 +982,9 @@ impl<'a> Engine<'a> {
                 .iter()
                 .map(|unit| ServiceSpec {
                     unit: unit.clone(),
-                    enabled: true,
-                    active: true,
+                    enable: true,
+                    start: None,
+                    runtime_control: false,
                 })
                 .collect(),
             operations: Vec::new(),
@@ -1188,6 +1233,36 @@ mod tests {
         Engine { paths: &paths, no_systemd: true }.remove("demo").unwrap_or_else(|e| panic!("{e:#}"));
         assert!(!root.join("etc/demo.conf").exists());
         assert!(Installed::load(&paths, "demo").unwrap().is_none());
+    }
+
+    #[test]
+    fn schema2_planner_refusal_is_explicit() {
+        let root = unique("schema2-refusal");
+        let paths = Paths::for_test(&root);
+        let bundle_dir = root.join("bundle");
+        fs::create_dir_all(&bundle_dir).unwrap();
+        let manifest = serde_json::json!({
+            "schema": 2,
+            "id": "demo2",
+            "version": "1.0.0",
+            "lineage": "scourge.demo2",
+            "class": "app",
+            "scope": "package",
+            "firmware": ["TEST"],
+            "arch": ["x86_64"],
+            "manager_min": "0.7.0"
+        });
+        fs::write(
+            bundle_dir.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(
+            err.to_string().contains("planner is not implemented yet"),
+            "{err:#}"
+        );
     }
 
     #[test]
