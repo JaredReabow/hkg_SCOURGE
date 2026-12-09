@@ -12,9 +12,18 @@ explicitly. It never invents occupied cells.
 There is deliberately no ``--from-qml`` mode. The stock
 ``QHMI_HomeScreenMain_Advanced.qml`` builds its grid at runtime from
 ``AppHomeModel.prepareAdvancedDisplayList(...)``; the file has no occupied-cell
-list to parse. Capture the real map from the owner's unit or the VM lab. The
-hash-reference QML under ``packages/battery/backup/AppHomeScreen/`` is test-only
-material, and ``packages/battery/backup/hello/`` is already hello-patched.
+list to parse. The only valid observation sources are the owner's own unit and
+the external stock-init reference VM (``docs/24-reference-vm.md``). The
+SCOURGE ``tools/vm`` lab is not a source: its Home is synthetic and its harness
+fabricates the capture. ``packages/battery/backup/AppHomeScreen/`` is a stock
+restoration backup kept for hash reference, not an occupancy source, and
+``packages/battery/backup/hello/`` is already hello-patched.
+
+Both modes fail closed on an empty ``occupied`` list unless ``--synthetic`` is
+passed: the manager reads an empty list as "every OEM cell is free" and would
+place custom tiles over the OEM grid. The document schema has no field for that
+assertion, so ``--synthetic`` is never persisted and must be repeated on every
+read of a synthetic capture; it is a CLI warning, not a property of the file.
 """
 from __future__ import annotations
 
@@ -246,9 +255,12 @@ def build_parser() -> argparse.ArgumentParser:
             "Capture source: the stock QHMI_HomeScreenMain_Advanced.qml creates "
             "its grid at runtime from AppHomeModel.prepareAdvancedDisplayList(); "
             "the file has no occupied-cell list, so there is no --from-qml mode. "
-            "Read the real map from the owner's unit or the VM lab. An empty "
-            "occupied list is valid only for a synthetic/test image and --write "
-            "requires --synthetic for it."
+            "Read the real map from the owner's unit or the external stock-init "
+            "reference VM (docs/24); the tools/vm lab Home is synthetic. An "
+            "empty occupied list makes the manager treat every OEM cell as free, "
+            "so both --write and --validate refuse it unless --synthetic is "
+            "given. --synthetic is not stored in the document: repeat it on "
+            "every validation of a synthetic capture."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -273,8 +285,9 @@ def build_parser() -> argparse.ArgumentParser:
                       help="the OEM All Apps host is unavailable (write only)")
     parser.set_defaults(all_apps=None)
     parser.add_argument("--synthetic", action="store_true",
-                        help="allow an empty occupied list for a synthetic/test "
-                             "image (write only)")
+                        help="assert this is a synthetic/test image with an "
+                             "empty occupied list (accepted by --write and "
+                             "--validate; not persisted in the document)")
     return parser
 
 
@@ -296,23 +309,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         or args.cells_per_page is not None
         or args.occupied is not None
         or args.all_apps is not None
-        or args.synthetic
     )
     if args.validate is not None:
         if write_options:
-            parser.error("--pages, --cells-per-page, --occupied, --all-apps, "
-                         "--no-all-apps and --synthetic require --write")
+            parser.error("--pages, --cells-per-page, --occupied, --all-apps "
+                         "and --no-all-apps require --write")
         path = Path(args.validate)
         try:
             document = load_document(path)
         except LayoutError as error:
             print(f"error: {error}", file=sys.stderr)
             return 1
-        print(f"OK: {_summarise(path, document)}")
-        if not document["occupied"]:
-            print("note: occupied is empty; this is valid only for a "
-                  "synthetic/test image, not a real fresh-root install",
+        if document["occupied"] and args.synthetic:
+            print("error: --synthetic applies only to an empty capture; "
+                  f"this one lists {len(document['occupied'])} occupied cell(s)",
                   file=sys.stderr)
+            return 1
+        if not document["occupied"]:
+            if not args.synthetic:
+                print(f"error: {_summarise(path, document)}: occupied is empty, "
+                      "which the manager reads as every OEM cell being free and "
+                      "would place custom tiles over the OEM grid. Refusing to "
+                      "validate it; pass --synthetic only for a synthetic/test "
+                      "image, or supply the owner's capture.",
+                      file=sys.stderr)
+                return 1
+            print("WARNING: empty occupied list accepted as synthetic/test "
+                  "data; --synthetic is not stored in the document, so a "
+                  "synthetic capture cannot be told apart from a real one",
+                  file=sys.stderr)
+        print(f"OK: {_summarise(path, document)}")
         return 0
 
     if args.pages is None:

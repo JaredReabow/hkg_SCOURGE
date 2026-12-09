@@ -23,9 +23,9 @@ No package-manager path is car-validated yet. V0.7 is experimental; the supporte
 
 ## OEM Home layout capture
 
-The manager refuses to place a custom tile without `/rw_data/scourge/ui/oem_layout.json`
-(`crates/scourge-core/src/layout.rs`). `scripts/oem_layout.py` validates or
-writes that owner-supplied map; it never invents occupied cells:
+The manager needs `/rw_data/scourge/ui/oem_layout.json` before it can publish
+a Home layout (`crates/scourge-core/src/layout.rs`). `scripts/oem_layout.py`
+validates or writes that owner-supplied map; it never invents occupied cells:
 
 ```sh
 python3 packages/manager/scripts/oem_layout.py --validate oem_layout.json
@@ -34,15 +34,33 @@ python3 packages/manager/scripts/oem_layout.py --write oem_layout.json \
 ```
 
 The schema is exactly `{pages, cells_per_page, occupied: [{page, cell}], all_apps}`.
-`--validate` rejects unknown/missing keys, non-integer or boolean values,
-out-of-range coordinates, and duplicate cells. `--write` renames a temporary
-file into place with mode 0644 and refuses invalid input.
+`--validate` rejects unknown/missing keys, duplicate JSON object keys,
+non-integer or boolean values, out-of-range coordinates, and duplicate cells.
+`--write` renames a temporary file into place with mode 0644 and refuses
+invalid input.
 
-A real fresh-root install must use a capture read from the owner's stock unit
-or VM lab. The stock `QHMI_HomeScreenMain_Advanced.qml` builds its grid at
-runtime from `AppHomeModel.prepareAdvancedDisplayList(...)` and carries no
-occupied-cell list, so this tool has no `--from-qml` parser. The QML under
-`packages/battery/backup/AppHomeScreen/` is a test-only hash reference, and
-`packages/battery/backup/hello/` is already hello-patched. An empty `occupied`
-list is valid only for a synthetic/test image: `--write` requires `--synthetic`
-and prints a warning, and `--validate` notes it.
+**Empty `occupied` fails closed.** The manager reads an empty list as "every
+OEM cell is free" and would place custom tiles straight over the OEM grid, so
+both `--write` and `--validate` refuse an empty capture unless `--synthetic`
+is also passed. `--synthetic` asserts "this is synthetic/test data"; it is a
+CLI-only warning, not a property of the file — the four-key schema has no field
+to record it, so it is never persisted and must be repeated on every validation
+of a synthetic capture. A synthetic capture is byte-indistinguishable from a
+real one, and nothing downstream re-checks the claim.
+
+A real fresh-root install must use a capture observed on the owner's own unit
+or on the external stock-init reference VM of
+[`docs/24`](../../docs/24-reference-vm.md), which boots the unit's own
+launcher stack. The SCOURGE `tools/vm` lab is **not** a source: its Home is
+synthetic and its harness fabricates the capture. The stock
+`QHMI_HomeScreenMain_Advanced.qml` builds its grid at runtime from
+`AppHomeModel.prepareAdvancedDisplayList(...)` and carries no occupied-cell
+list, so this tool has no `--from-qml` parser.
+`packages/battery/backup/AppHomeScreen/` is a stock restoration backup kept for
+hash reference, not an occupancy source, and `packages/battery/backup/hello/`
+is already hello-patched.
+
+A green `layout preflight` is not proof the capture exists: `preflight`
+(`transaction.rs`) returns `Ok` when the file is absent, because a package may
+install before the owner captures the layout. Only `layout`/`layout publish`
+go through `layout::document`, which fails without the capture.

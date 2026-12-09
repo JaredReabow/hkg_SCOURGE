@@ -64,7 +64,7 @@ class OemLayoutTests(unittest.TestCase):
         result = self.run_cli("--validate", str(self.write_json(document)))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("OK:", result.stdout)
-        self.assertNotIn("note:", result.stderr)
+        self.assertNotIn("WARNING", result.stderr)
 
     def test_duplicate_cell_is_rejected(self) -> None:
         document = self.capture(occupied=[
@@ -151,6 +151,65 @@ class OemLayoutTests(unittest.TestCase):
                 result = self.run_cli("--validate", str(path))
                 self.assertNotEqual(result.returncode, 0)
 
+    def test_duplicate_json_object_keys_are_rejected(self) -> None:
+        documents = {
+            "top-level": '{"pages":3,"cells_per_page":12,"occupied":[],'
+                         '"all_apps":true,"pages":3}',
+            "cell": '{"pages":3,"cells_per_page":12,'
+                    '"occupied":[{"page":1,"cell":0,"cell":1}],'
+                    '"all_apps":true}',
+        }
+        for label, text in documents.items():
+            with self.subTest(label=label):
+                path = self.write_json(text, f"duplicate-{label}.json")
+                with self.assertRaises(oem.LayoutError) as caught:
+                    oem.load_document(path)
+                self.assertIn("duplicate JSON object key",
+                              str(caught.exception))
+                result = self.run_cli("--validate", str(path))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("duplicate JSON object key", result.stderr)
+
+    def test_malformed_page_cell_tokens_are_rejected(self) -> None:
+        target = self.root / "oem_layout.json"
+        tokens = ("1", "1:", ":0", "0:0", "1:-1", "1:0:2", "a:b", "1.0:0",
+                  "+1:0", "0x1:0")
+        for token in tokens:
+            with self.subTest(token=token):
+                result = self.run_cli(
+                    "--write", str(target),
+                    "--pages", "3", "--cells-per-page", "12",
+                    "--occupied", token, "--all-apps",
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid PAGE:CELL token", result.stderr)
+                self.assertFalse(target.exists())
+
+        self.assertEqual(
+            oem.parse_occupied(["1:0, 1:1", "2:2 2:3"]),
+            [
+                {"page": 1, "cell": 0},
+                {"page": 1, "cell": 1},
+                {"page": 2, "cell": 2},
+                {"page": 2, "cell": 3},
+            ])
+
+    def test_zero_pages_or_cells_are_rejected(self) -> None:
+        target = self.root / "oem_layout.json"
+        cases = (
+            ("pages", ["--pages", "0", "--cells-per-page", "12"]),
+            ("cells", ["--pages", "3", "--cells-per-page", "0"]),
+        )
+        for label, options in cases:
+            with self.subTest(label=label):
+                result = self.run_cli(
+                    "--write", str(target), *options,
+                    "--occupied", "1:0", "--all-apps",
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("must be >= 1", result.stderr)
+                self.assertFalse(target.exists())
+
     # ---- write ----------------------------------------------------------
 
     def test_write_is_atomic_and_mode_0644(self) -> None:
@@ -230,10 +289,51 @@ class OemLayoutTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("WARNING", result.stderr)
         self.assertEqual(json.loads(target.read_text())["occupied"], [])
+        self.assertNotIn("synthetic", target.read_text())
 
-        result = self.run_cli("--validate", str(target))
+    def test_validate_fails_closed_on_empty_capture(self) -> None:
+        # An empty list tells the manager every OEM cell is free, so it would
+        # place custom tiles over the OEM grid: refuse unless asserted.
+        empty = self.write_json(self.capture(occupied=[]), "empty.json")
+        result = self.run_cli("--validate", str(empty))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("OK:", result.stdout)
+        self.assertIn("occupied is empty", result.stderr)
+        self.assertIn("--synthetic", result.stderr)
+
+        result = self.run_cli("--validate", str(empty), "--synthetic")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("synthetic", result.stderr)
+        self.assertIn("OK:", result.stdout)
+        self.assertIn("WARNING", result.stderr)
+        self.assertIn("not stored in the document", result.stderr)
+
+        # A capture the tool wrote earlier still needs the flag on re-read.
+        written = self.root / "written-empty.json"
+        result = self.run_cli(
+            "--write", str(written),
+            "--pages", "3", "--cells-per-page", "12",
+            "--occupied", "--synthetic", "--all-apps",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_cli("--validate", str(written))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("occupied is empty", result.stderr)
+
+    def test_synthetic_is_rejected_for_a_non_empty_capture(self) -> None:
+        path = self.write_json(self.capture())
+        result = self.run_cli("--validate", str(path), "--synthetic")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("only to an empty capture", result.stderr)
+
+        target = self.root / "written.json"
+        result = self.run_cli(
+            "--write", str(target),
+            "--pages", "3", "--cells-per-page", "12",
+            "--occupied", "1:0", "--synthetic", "--all-apps",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("only to an empty capture", result.stderr)
+        self.assertFalse(target.exists())
 
     def test_write_refuses_missing_parent(self) -> None:
         target = self.root / "absent" / "oem_layout.json"
