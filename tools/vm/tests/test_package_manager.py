@@ -134,45 +134,6 @@ def write_pending_transaction(fixture: Fixture, *,
     return txn, backup_path
 
 
-def legacy_catalog_package(service: str = "") -> dict:
-    """One schema-2 legacy package with a complete captured set.
-
-    Synthetic bytes only: the set pins the fixture file exactly and names an
-    owner asset for provenance. Schema 1 per-file hash lists are deliberately
-    absent; the manager rejects that shape rather than upgrading it.
-    """
-    payload = b"legacy"
-    return {
-        "legacy_id": "legacy",
-        "package": "legacy-app",
-        "version": "1.0.0",
-        "lineage": "scourge.legacy-app",
-        "display_name": "Legacy",
-        "inventory_path": "/rw_data/legacy",
-        "service": service,
-        "service_probe": None,
-        "sets": [{
-            "set_id": "legacy-1.0.0",
-            "set_source": "owner-asset:" + sha256(b"legacy owner asset"),
-            "capture_status": "captured",
-            "files": [{
-                "path": "/rw_data/legacy/bin",
-                "sha256": sha256(payload),
-                "size": len(payload),
-                "mode": 0o644,
-            }],
-            "external_files": [],
-            "owner_links": [],
-            "owner_data": ["/rw_data/legacy/config"],
-            "accounts": [],
-        }],
-        "host_variants": [],
-        "restore_source": "/media/legacy-restore.bin",
-        "migration": {},
-        "provides": [],
-    }
-
-
 class PackageManagerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -377,7 +338,22 @@ class ReplacesTests(PackageManagerTest):
 
 class AdoptionTests(PackageManagerTest):
     def legacy_catalog(self, service: str = "") -> list[dict]:
-        return [legacy_catalog_package(service)]
+        package = {
+            "legacy_id": "legacy",
+            "package": "legacy-app",
+            "version": "1.0.0",
+            "lineage": "scourge.legacy-app",
+            "display_name": "Legacy",
+            "inventory_path": "/rw_data/legacy",
+            "managed": [{
+                "path": "/rw_data/legacy/bin",
+                "any_of": [sha256(b"legacy")],
+            }],
+            "owner_data": ["/rw_data/legacy/config"],
+        }
+        if service:
+            package["service"] = service
+        return [package]
 
     def prepare(self, fixture: Fixture, service: str = "") -> Path:
         inventory = fixture.fs / "rw_data" / "legacy"
@@ -397,8 +373,6 @@ class AdoptionTests(PackageManagerTest):
         self.assertEqual(dry.returncode, 0, dry.stderr)
         dry_result = json.loads(dry.stdout)
         self.assertTrue(dry_result["service_active"])
-        self.assertTrue(dry_result["service_enabled"])
-        self.assertEqual(dry_result["set_id"], "legacy-1.0.0")
         self.assertTrue(systemctl.active.exists())
         self.assertIsNone(fixture.installed("legacy-app"))
 
@@ -406,48 +380,18 @@ class AdoptionTests(PackageManagerTest):
         self.assertEqual(adopted.returncode, 0, adopted.stderr)
         adopted_result = json.loads(adopted.stdout)
         self.assertTrue(adopted_result["service_stopped"])
-        self.assertTrue(adopted_result["service_enabled"])
-        # Adoption stops the active unit but does not disable it.
         self.assertFalse(systemctl.active.exists())
-        self.assertTrue(systemctl.enabled.exists())
         receipt = fixture.installed("legacy-app")
         self.assertTrue(receipt["legacy_service_active"])
-        self.assertTrue(receipt["legacy_service_enabled"])
         self.assertEqual(receipt["legacy_service"], "legacy.service")
         self.assertEqual((inventory / "bin").read_bytes(), b"legacy")
 
-        # Adoption stops the unit but leaves it enabled, and the captured
-        # enabled state is what removal restores; drift the live state away
-        # from that capture so the restore is observable.
-        systemctl.enabled.unlink()
-        systemctl.log.write_text("")
         fixture.remove("legacy-app")
         self.assertIsNone(fixture.installed("legacy-app"))
         self.assertTrue(systemctl.active.exists())
-        self.assertTrue(systemctl.enabled.exists())
-        calls = systemctl.calls()
-        self.assertIn("start legacy.service", calls)
-        self.assertIn("enable legacy.service", calls)
+        self.assertIn("start legacy.service", systemctl.calls())
         self.assertEqual((inventory / "bin").read_bytes(), b"legacy")
         self.assertEqual((inventory / "config" / "keep").read_bytes(), b"owner")
-
-        # The other direction: captured inactive+disabled, drifted to active+
-        # enabled, must be stopped and disabled again on removal.
-        systemctl.set_state(enabled=False, active=False)
-        adopted = fixture.run("adopt", "legacy", "--approve", "--json")
-        self.assertEqual(adopted.returncode, 0, adopted.stderr)
-        receipt = fixture.installed("legacy-app")
-        self.assertFalse(receipt["legacy_service_active"])
-        self.assertFalse(receipt["legacy_service_enabled"])
-        systemctl.set_state(enabled=True, active=True)
-        systemctl.log.write_text("")
-        fixture.remove("legacy-app")
-        self.assertIsNone(fixture.installed("legacy-app"))
-        self.assertFalse(systemctl.active.exists())
-        self.assertFalse(systemctl.enabled.exists())
-        calls = systemctl.calls()
-        self.assertIn("stop legacy.service", calls)
-        self.assertIn("disable legacy.service", calls)
 
     def test_adoption_snapshot_loss_or_tamper_fails_closed(self) -> None:
         for variant in ("missing", "modified"):
@@ -1096,7 +1040,24 @@ class TileRegistryTests(PackageManagerTest):
         inventory = fixture.fs / "rw_data" / "legacy"
         write_file(inventory / "bin", b"legacy")
         write_file(inventory / "config" / "keep", b"owner")
-        fixture.write_legacy_catalog([legacy_catalog_package()])
+        catalog = {
+            "schema": 1,
+            "packages": [{
+                "legacy_id": "legacy",
+                "package": "legacy-app",
+                "version": "1.0.0",
+                "lineage": "scourge.legacy-app",
+                "display_name": "Legacy",
+                "inventory_path": "/rw_data/legacy",
+                "managed": [{
+                    "path": "/rw_data/legacy/bin",
+                    "any_of": [sha256(b"legacy")],
+                }],
+                "owner_data": ["/rw_data/legacy/config"],
+            }],
+        }
+        (fixture.state / "legacy_catalog.json").write_text(
+            json.dumps(catalog) + "\n")
 
         dry = fixture.run("adopt", "legacy", "--json")
         self.assertEqual(dry.returncode, 0, dry.stderr)

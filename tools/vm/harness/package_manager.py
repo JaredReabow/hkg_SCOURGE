@@ -497,9 +497,8 @@ class Fixture:
         }) + "\n")
 
     def write_legacy_catalog(self, packages: list[Mapping]) -> None:
-        """Write a schema-2 catalog; schema 1 hash lists are rejected, not upgraded."""
         (self.state / "legacy_catalog.json").write_text(
-            json.dumps({"schema": 2, "packages": packages}, indent=2) + "\n")
+            json.dumps({"schema": 1, "packages": packages}, indent=2) + "\n")
 
     def layout(self, *, rebuild: bool = False) -> dict:
         args = ["layout", "--json"]

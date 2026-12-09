@@ -33,9 +33,9 @@ _MANAGER_BIN = Path(os.environ.get(
 SCENARIOS = (
     "package-manager-install",
     "package-manager-selfupdate",
+    "package-manager-health",
     "package-source",
     "package-recovery",
-    "package-manager-selfupdate",
 )
 
 
@@ -160,6 +160,15 @@ class PackageScenarioRealBinaryTests(unittest.TestCase):
         (_MANAGER_BIN / "scourge-pkg").is_file(),
         "manager binaries are not built",
     )
+    def test_real_health_case(self) -> None:
+        result = self.run_case("package-manager-health")
+        if result.returncode == 77:
+            self.assertIn("HARNESS_BLOCKED", result.stdout)
+            return
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for check in load_scenario("package-manager-health")["checks"]:
+            self.assertIn(f"HARNESS_CHECK {check} PASS", result.stdout)
+
     def test_real_recovery_case(self) -> None:
         result = self.run_case("package-recovery")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
