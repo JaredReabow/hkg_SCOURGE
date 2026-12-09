@@ -19,13 +19,19 @@ installer. It defines:
   adoption prior only.
 - `vendor_pins.json` — the 260128 `/usr/bin/dbus-send` pin. Vendor bytes are
   never committed or bundled.
-- `legacy_priors.json` / `adopt_inventory.json` — known legacy variants for the
-  Phase 4 adoption catalog. The manifest itself carries only the Phase 1A
-  single `{legacy_id, inventory_path}` descriptor.
+- `legacy_priors.json` — every known legacy component variant with its exact
+  sha256/size/mode and the provenance of the artifact it was hashed from.
+- `adopt_inventory.json` — the schema-2 A1 adoption inventory: absolute target
+  paths, each component's pin source, the explicit set membership, the patched
+  host variants and their restore candidates.
+- `build_legacy_catalog.py` / `legacy_catalog.json` — the generator and the
+  generated schema-2 catalog `scourge-pkg adopt` reads (see below). The
+  manifest itself carries only the Phase 1A single
+  `{legacy_id, inventory_path}` descriptor.
 - `legacy_assets.json` / `legacy_assets.py` — owner-provided legacy asset
   intake (see below).
 - `tests/` — manifest shape, signed bundle, Qt offscreen adapter tests, plus
-  the legacy asset intake and historical payload rebuild gates.
+  the legacy asset intake, legacy catalog and historical payload rebuild gates.
 
 ## Legacy asset intake (owner-provided, no car, no SSH)
 
@@ -67,6 +73,66 @@ cross-producting known hashes. `tests/test_legacy_payload.py` rebuilds the
 `fec2db0`/`4ca7f8e` artifacts from git into a disposable directory and proves
 the released daemon is not reproducible from tracked source.
 
+## Legacy adoption catalog (schema 2, offline)
+
+`build_legacy_catalog.py` renders `legacy_catalog.json` from tracked evidence
+only: `adopt_inventory.json` (paths, pin sources, set membership, restore
+candidates), `legacy_priors.json` (exact variant pins), `vendor_pins.json` and
+`legacy_assets.json`. It never reads a car, never opens a socket and invents no
+hash; every pin it writes resolves to one of those files. The output is
+validated against
+`packages/manager/contract/adoption-catalog-v2.schema.json` plus the
+cross-field rules the schema describes (paths under the inventory, exact
+`/etc/systemd/system/<unit>` external files matching `service`, duplicate set
+ids / paths / patched hashes, restore sources under the inventory or `/media`).
+
+```sh
+# render and validate (writes package/legacy_catalog.json)
+python3 packages/battery/package/build_legacy_catalog.py
+
+# re-read the committed catalog through the same rules
+python3 packages/battery/package/build_legacy_catalog.py --validate
+```
+
+Rules that make it fail closed:
+
+- A set is `captured` only with the recorded `owner-asset:<sha256>` /
+  `legacy-installer:<sha256>` pin, at least one pinned file inside the
+  inventory, an empty `blocked_by` and a linked intake set that is itself
+  production-eligible (`owner-provided`/`installer-prior`, `production: true`,
+  no blockers). The `intake_set_id` link is mandatory for a captured set: a
+  `lab-only`, `vendor-pin`, `capture-pending`, unknown or absent intake record
+  is a hard error, never an implied pass. A set that claims `captured` while
+  the evidence disagrees is a hard error, so pending is never promoted by
+  inference.
+- A `capture-pending` set carries `legacy-installer:<sha256 of
+  adopt_inventory.json>`: the pin names the tracked evidence document it was
+  rendered from (reproduce with `sha256sum adopt_inventory.json`), not payload
+  bytes. `adopt` refuses such a set.
+- A2 members (host QML under `/app`) are reported with their reason and
+  excluded from the A1 file list; a set whose only members are A2 is withheld
+  instead of being written as a set that only looks adoptable.
+- Each tracked patched `Advanced.qml` hash maps to exactly one restore pin.
+  The repo stock backup `6ae95ac5…` is OEM-derived bytes the package never
+  carries: it is emitted only because `adopt_inventory.json` declares it as an
+  explicit `stock-backup` restore candidate, and the declared artifact must be
+  a git-tracked path inside the repository that is re-hashed during generation
+  — a stock candidate whose artifact is missing, ignored/untracked, or
+  different is a failed gate, not a fallback. When your own
+  `/rw_data/battery/backup/latest` holds different bytes, regenerate with
+  `--restore-sha256 <sha> --restore-source <path> --restore-size <bytes>` so
+  the mapping names your file.
+- `--validate` re-reads the emitted catalog, runs the contract, cross-field and
+  evidence checks, and prints one PASS/FAIL line. `tests/test_legacy_catalog.py`
+  also fails when the committed catalog is stale; the priors freshness
+  gate is `tests/test_manifest.py::test_tracked_priors_are_current`.
+
+Current offline state: set `s2` is `capture-pending` (the installer
+`manifest.md5`, the `micom-send`/`dbus-monitor` helper bytes and the
+`backup/latest` owner-link target are not captured), set `s1` is withheld (its
+only recorded member is host QML), and four host variants map to the explicit
+stock restore candidate. Nothing here is car- or VM-validated.
+
 ## Build
 
 ```sh
@@ -89,8 +155,8 @@ python3 packages/battery/package/build_bundle.py --unsigned \
 
 The generated `manifest.json` is build output, not committed; write it to a
 bundle/out directory (or `/tmp`). `manifest.template.json` plus the builder are
-authoritative; rerun `generate_manifest.py` after Battery source/QML changes and
-refresh `adopt_inventory.json` for the Phase 4 catalog.
+authoritative; rerun `generate_manifest.py` after Battery source/QML changes,
+refresh the priors and regenerate the legacy catalog (see below).
 
 ## Model compatibility (Phase 1A)
 
@@ -133,7 +199,13 @@ apply plan is `plan-abe5b142a24e5f3a` and the remove plan is
 forces `systemctl enable` to fail and verifies the transaction rolls back every
 package file. See `tests/test_apply_fixture.py`.
 
-`manager_min` is `0.7.0` to match the Phase 1B manager. The package remains
+`manager_min` is `0.8.0`, matching `packages/manager/Cargo.toml`. Schema-2
+adoption shipped in the `0.7.0` manager; the `0.8.0` platform adds stable
+warning codes, the paired consent audit, `Installed.trust` and the real
+`home-ui-refresh`. The A2 `migrate` command is still pending. The guard test
+`tests/test_manifest.py::test_manager_min_is_within_the_platform_floor` fails
+if the template drops below the 0.8.0 floor or claims a version the platform
+does not provide. The package remains
 offline-validated only.
 
 ## Unit and data
@@ -154,22 +226,31 @@ offline-validated only.
   hash-pinned; it is not a payload member.
 - The exact released legacy daemon prior is
   `b16ad049…0082b0b` / `1165576` bytes; the in-tree build pin is provisional.
-  `legacy_catalog.example.json` is the machine-readable adoption catalog for
-  the `/rw_data/battery` runtime inventory. The manager's single-root inventory
-  cannot adopt the legacy QML/unit at `/app` and `/etc` in one receipt; their
-  exact hashes stay in `legacy_priors.json` for the adapter/migration lane.
-  `tests/test_adopt_fixture.py` exercises the exact b16a daemon, service
-  stop/restore and adopted-receipt removal when given the owner-provided binary.
+  `legacy_catalog.json` is the generated machine-readable adoption catalog for
+  the `/rw_data/battery` runtime inventory plus the legacy installer's exact
+  `/etc/systemd/system/battery-daemon.service` unit (the prior, not the managed
+  unit that ships in `package/systemd/`). The legacy QML at `/app`
+  is A2 `migrate`, never A1 adoption: its exact hashes stay in
+  `legacy_priors.json`, the generator reports each A2 member as excluded, and
+  the catalog omits it because A1 never touches `/app`.
+  `legacy_catalog.example.json` stays the adoption fixture (one captured
+  owner-asset set pinned to the released daemon) that
+  `tests/test_adopt_fixture.py` adopts from, including the service
+  stop/restore and adopted-receipt removal when given the owner-provided
+  binary.
 
 ## Refresh after the Battery App branch lands
 
 1. Rebuild `packages/battery/src/battery_daemon` from the settled source.
 2. Run `python3 packages/battery/package/refresh_legacy_priors.py` (optionally
    `--include-daemon` only for a build-local provisional entry). Never remove
-   old variant hashes.
-3. Re-run `generate_manifest.py`; inspect the new payload hashes and refresh the
+   old variant hashes; `tests/test_manifest.py` fails while the tracked file is
+   stale.
+3. Run `python3 packages/battery/package/build_legacy_catalog.py` so the
+   committed catalog matches the refreshed evidence.
+4. Re-run `generate_manifest.py`; inspect the new payload hashes and refresh the
    adapter Page/Tile imports if the Battery App changed its QML model surface.
-4. Re-run `tests/run_all.sh` and the manager parser check.
+5. Re-run `tests/run_all.sh` and the manager parser check.
 
 ## Tests
 
@@ -177,6 +258,7 @@ offline-validated only.
 python3 packages/battery/package/tests/test_manifest.py -v
 python3 packages/battery/package/tests/test_bundle.py -v
 python3 packages/battery/package/tests/test_adapter_qt.py
+python3 packages/battery/package/tests/test_legacy_catalog.py -v
 
 # real manager transaction fixture (disposable FS root, fake systemctl)
 SCOURGE_PKG_BIN=<built scourge-pkg> \

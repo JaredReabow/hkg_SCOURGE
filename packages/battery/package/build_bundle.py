@@ -501,32 +501,16 @@ variants only and does not start the service or install adapter QML.
     (out / "README.txt").write_text(text, encoding="utf-8")
 
 
-def _write_adopt_inventory(out: Path, priors_path: Path,
-                           vendor: dict[str, Any]) -> None:
-    raw = load_json(priors_path)
-    components = [
-        {"name": name, "variants": variants}
-        for name, variants in sorted((raw.get("files") or {}).items())
-    ]
-    components.append({
-        "name": "CANService",
-        "variants": [{
-            "sha256": vendor["sha256"],
-            "size": vendor["size"],
-            "source": vendor["source"],
-        }],
-    })
-    inventory = {
-        "schema": 1,
-        "status": "phase-4-pending",
-        "legacy_id": "battery.legacy",
-        "inventory_path": "/rw_data/battery",
-        "components": components,
-        "owner_data": ["/rw_data/battery"],
-        "notes": "Rich inventory for Phase 4; the fresh manifest omits adopt. "
-                 "The b16a... daemon variant is the exact released legacy "
-                 "payload; the d8ae... build-local variant is provisional.",
-    }
+def _write_adopt_inventory(out: Path, package_root: Path) -> None:
+    """Ship the tracked adoption inventory as-is: one source of truth.
+
+    The tracked file is the schema-2 input of package/build_legacy_catalog.py
+    and carries the exact pins, the explicit set membership and the restore
+    candidates. The bundle never re-derives it from the priors.
+    """
+    inventory = load_json(package_root / "adopt_inventory.json")
+    require(inventory.get("schema") == 2,
+            "adopt_inventory.json is not schema 2")
     dump_json(out / "adopt_inventory.json", inventory)
 
 
@@ -667,7 +651,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     dump_json(out / "manifest.json", manifest)
     vendor = _load_vendor_pin(Path(args.vendor_pins))
-    _write_adopt_inventory(out, Path(args.priors), vendor)
+    _write_adopt_inventory(out, Path(args.package_root))
     print(f"battery-package: manifest written: {out / 'manifest.json'}")
 
     if args.manifest_only:

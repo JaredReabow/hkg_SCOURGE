@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,34 @@ PACKAGE = Path(__file__).resolve().parents[1]
 BATTERY = PACKAGE.parent
 BUILD = PACKAGE / "build_bundle.py"
 REFRESH = PACKAGE / "refresh_legacy_priors.py"
+MANAGER_CARGO = BATTERY.parent / "manager" / "Cargo.toml"
 VENDOR_PINS = json.loads((PACKAGE / "vendor_pins.json").read_text())
+# The template must name the platform it was built against. Schema-2 adoption
+# shipped in 0.7.0; the 0.8.0 platform adds the consent audit, installed trust
+# and home-ui-refresh, so the floor moved with it. Keep this in one place so a
+# future bump is a single edit here plus the template.
+PENDING_MANAGER_MIN = "0.8.0"
+
+
+def platform_version() -> str | None:
+    """`[workspace.package] version` from the manager workspace, if present."""
+    if not MANAGER_CARGO.is_file():
+        return None
+    section = None
+    for line in MANAGER_CARGO.read_text().splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            section = stripped
+            continue
+        if section == "[workspace.package]":
+            match = re.match(r'version\s*=\s*"([^"]+)"', stripped)
+            if match:
+                return match.group(1)
+    return None
+
+
+def version_tuple(value: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", value))
 
 
 def stub_binary(directory: Path) -> Path:
@@ -149,17 +177,36 @@ class ManifestTests(unittest.TestCase):
         raw = json.dumps(self.manifest)
         self.assertNotIn("{{", raw)
 
-    def test_phase4_inventory_is_written(self) -> None:
-        inventory = json.loads((self.out / "adopt_inventory.json").read_text())
-        self.assertEqual(inventory["status"], "phase-4-pending")
-        names = {component["name"] for component in inventory["components"]}
+    def test_the_tracked_adoption_inventory_is_carried(self) -> None:
+        shipped = json.loads((self.out / "adopt_inventory.json").read_text())
+        tracked = json.loads((PACKAGE / "adopt_inventory.json").read_text())
+        self.assertEqual(shipped, tracked)
+        self.assertEqual(shipped["schema"], 2)
+        self.assertEqual(shipped["legacy_id"], "battery.legacy")
+        self.assertEqual(shipped["inventory_path"], "/rw_data/battery")
+        names = {component["name"] for component in shipped["components"]}
         self.assertIn("BatteryPage.qml", names)
         self.assertIn("CANService", names)
-        daemon = next(c for c in inventory["components"]
+        daemon = next(c for c in shipped["components"]
                       if c["name"] == "battery_daemon")
-        self.assertEqual(daemon["variants"][0]["sha256"],
-                         "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b")
-        self.assertTrue(any(v.get("provisional") for v in daemon["variants"]))
+        self.assertEqual(daemon["pin_source"], "legacy_priors:battery_daemon")
+
+    def test_manager_min_is_within_the_platform_floor(self) -> None:
+        version = platform_version()
+        if version is None:
+            self.skipTest("SKIP: packages/manager/Cargo.toml is absent here")
+        minimum = self.manifest["manager_min"]
+        self.assertRegex(minimum, r"^\d+\.\d+\.\d+$")
+        # The template must never promise less than the feature floor, and must
+        # never claim a manager version the platform does not provide.
+        self.assertGreaterEqual(
+            version_tuple(minimum), version_tuple(PENDING_MANAGER_MIN),
+            f"the template is at {minimum}: manager_min must be at least "
+            f"{PENDING_MANAGER_MIN} for the shipped platform")
+        self.assertLessEqual(
+            version_tuple(minimum), version_tuple(version),
+            f"manager_min {minimum} claims a manager newer than the platform "
+            f"{version}")
 
     def test_vendor_source_mismatch_stops(self) -> None:
         fake = self.root / "vendor-dbus-send"
@@ -173,6 +220,20 @@ class ManifestTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not match", result.stdout + result.stderr)
+
+    def test_tracked_priors_are_current(self) -> None:
+        priors = self.root / "tracked-priors.json"
+        priors.write_bytes((PACKAGE / "legacy_priors.json").read_bytes())
+        result = subprocess.run(
+            [sys.executable, str(REFRESH), "--battery-root", str(BATTERY),
+             "--priors", str(priors)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            priors.read_bytes(), (PACKAGE / "legacy_priors.json").read_bytes(),
+            "legacy_priors.json is stale: rerun refresh_legacy_priors.py "
+            "after the tracked artifact change")
 
     def test_refresh_priors_appends_without_dropping_old(self) -> None:
         priors = self.root / "priors.json"

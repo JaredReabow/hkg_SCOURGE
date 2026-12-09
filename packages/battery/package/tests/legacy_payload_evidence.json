@@ -14,7 +14,7 @@
           "sha256": "17fc8bf24569a0bc0a5b6fd1c8adaf46ef72f0563c921b063d9b443486c5fb86",
           "size": 44523,
           "mode": "100644",
-          "in_legacy_priors": false
+          "in_legacy_priors": true
         },
         {
           "component": "BatteryTile.qml",

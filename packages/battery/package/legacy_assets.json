@@ -2,7 +2,7 @@
   "schema": 1,
   "status": "offline-validated",
   "firmware": "NE_E.EUR.S5W_L.001.001.260128",
-  "notes": "Owner-provided legacy Battery asset intake. Every entry is a legacy payload member with the logical relative target `path`, the environment variable the owner uses to supply their own copy (`env`), the pinned `sha256`/`size`/`mode`, the `capture_status` and the `set_source`. Only `battery_daemon` (b16a...) is an owner-provided asset so far; the installer sets S1/S2 stay capture-pending and are never promoted by inference. No car access, no SSH, no network: `legacy_assets.py` only reads files the owner names locally and writes one report into a caller-supplied directory. Target-device paths are recorded relative (no leading slash) so this file can never carry a host path.",
+  "notes": "Owner-provided legacy Battery asset intake. Every entry is a legacy payload member with the logical relative target `path`, the environment variable the owner uses to supply their own copy (`env`), the pinned `sha256`/`size`/`mode`, the `capture_status` and the `set_source`. Only `battery_daemon` (b16a...) is an owner-provided asset so far; the installer sets S1/S2 stay capture-pending and are never promoted by inference. No car access, no SSH, no network: `legacy_assets.py` only reads files the owner names locally and writes one report into a caller-supplied directory. Target-device paths are recorded relative (no leading slash) so this file can never carry a host path. `build_legacy_catalog.py` cross-checks every pin here against `adopt_inventory.json` and `legacy_priors.json`: a pending set is written to the schema-2 catalog with the contract's `legacy-installer:<sha256 of adopt_inventory.json>` evidence pin and `capture_status: capture-pending`, so it is never adoptable by inference.",
   "policy": {
     "car_access": "none",
     "host_paths": "environment variables only; this file records logical relative names",
@@ -12,6 +12,7 @@
       "legacy-installer:<sha256>"
     ],
     "pending_set_source": "capture-pending",
+    "pending_catalog_set_source": "legacy-installer:<sha256 of adopt_inventory.json>",
     "capture_status_values": [
       "owner-provided",
       "installer-prior",
@@ -45,7 +46,7 @@
       "capture_status": "installer-prior",
       "set_source": "capture-pending",
       "required": false,
-      "notes": "Current app/installer page prior. The earlier S1 page 17fc8b.../44523 is recorded in tests/legacy_payload_evidence.json and is not an accepted pin for this asset until a captured set names it."
+      "notes": "Current app/installer page prior. The earlier S1 page 17fc8b.../44523 is recorded in tests/legacy_payload_evidence.json and as a historical prior in legacy_priors.json, but this asset stays pinned to the current page: a historical variant never replaces the pin the owner is asked to supply."
     },
     {
       "id": "BatteryTile.qml",
@@ -187,12 +188,13 @@
       "size": 44523,
       "mode": "0644",
       "evidence": "tests/legacy_payload_evidence.json",
-      "notes": "S1 page prior rebuilt from the historical commit. Reconstructed evidence only: it never promotes a set by itself."
+      "notes": "S1 page prior rebuilt from the historical commit. Reconstructed evidence only: it never promotes a set by itself. It is also recorded as a historical prior in `legacy_priors.json`; the BatteryPage.qml asset above stays pinned to the current payload page."
     }
   ],
   "sets": [
     {
       "set_id": "S1",
+      "catalog_set_id": "s1",
       "label": "earlier 260128-era payload (fec2db0 installer artifacts)",
       "capture_status": "capture-pending",
       "set_source": "capture-pending",
@@ -212,6 +214,7 @@
     },
     {
       "set_id": "S2",
+      "catalog_set_id": "s2",
       "label": "current app/daemon refresh (4ca7f8e installer artifacts)",
       "capture_status": "capture-pending",
       "set_source": "capture-pending",

@@ -1,0 +1,89 @@
+{
+  "packages": [
+    {
+      "display_name": "Battery (legacy installer)",
+      "host_variants": [
+        {
+          "mode": 493,
+          "patched_sha256": "6cadb98011e4d052fc2d72cb5fcd880d7d467fec38a7842e0c7f5d83a3894af8",
+          "restore_sha256": "6ae95ac5a8b0361e3eb22c8f4f147277efd8f79da21fa6cdf03750cb250e7b9a",
+          "restore_source": "/rw_data/battery/backup/latest/QHMI_HomeScreenMain_Advanced.qml",
+          "size": 20258
+        },
+        {
+          "mode": 493,
+          "patched_sha256": "918b86a5b8c864904bf8d4d458c556c0b75fa4bd57e115b9c710b4ba5314ae88",
+          "restore_sha256": "6ae95ac5a8b0361e3eb22c8f4f147277efd8f79da21fa6cdf03750cb250e7b9a",
+          "restore_source": "/rw_data/battery/backup/latest/QHMI_HomeScreenMain_Advanced.qml",
+          "size": 20258
+        },
+        {
+          "mode": 493,
+          "patched_sha256": "a9583587de9f5b34d146397544fa2ea6f88394a3af8a797b5db4bf879f783963",
+          "restore_sha256": "6ae95ac5a8b0361e3eb22c8f4f147277efd8f79da21fa6cdf03750cb250e7b9a",
+          "restore_source": "/rw_data/battery/backup/latest/QHMI_HomeScreenMain_Advanced.qml",
+          "size": 20258
+        },
+        {
+          "mode": 493,
+          "patched_sha256": "d8271348ea6d9beec67fa080ff9faefadeafa00a075b5dfca68fdc8158c994cf",
+          "restore_sha256": "6ae95ac5a8b0361e3eb22c8f4f147277efd8f79da21fa6cdf03750cb250e7b9a",
+          "restore_source": "/rw_data/battery/backup/latest/QHMI_HomeScreenMain_Advanced.qml",
+          "size": 20258
+        }
+      ],
+      "inventory_path": "/rw_data/battery",
+      "legacy_id": "battery.legacy",
+      "lineage": "scourge.legacy.battery",
+      "migration": {},
+      "package": "battery",
+      "provides": [
+        {
+          "name": "scourge.legacy.battery",
+          "version": 1
+        }
+      ],
+      "restore_source": "/rw_data/battery/backup/latest",
+      "service": "battery-daemon.service",
+      "service_probe": {
+        "port": 8088,
+        "process": "battery_daemon"
+      },
+      "sets": [
+        {
+          "accounts": [],
+          "capture_status": "capture-pending",
+          "external_files": [
+            {
+              "mode": 420,
+              "path": "/etc/systemd/system/battery-daemon.service",
+              "sha256": "89a35bd4bd21d0e16ecb4f1404462f406a909c1d32126b9264c1a60d9304fd45",
+              "size": 1271
+            }
+          ],
+          "files": [
+            {
+              "mode": 493,
+              "path": "/rw_data/battery/battery_daemon",
+              "sha256": "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b",
+              "size": 1165576
+            },
+            {
+              "mode": 493,
+              "path": "/rw_data/battery/bin/CANService",
+              "sha256": "a7f3eb2b5cde36105b00b4237a5a138824c24c201bea2ab2fedc86a54d1fbebb",
+              "size": 22480
+            }
+          ],
+          "owner_data": [
+            "/rw_data/battery"
+          ],
+          "owner_links": [],
+          "set_id": "s2",
+          "set_source": "legacy-installer:cc52f80b7bd67f6e1e5385946923e953967b57544e76896ba907f6b9c9f89c93"
+        }
+      ]
+    }
+  ],
+  "schema": 2
+}

@@ -13,7 +13,7 @@
   "arch": [
     "x86_64"
   ],
-  "manager_min": "0.7.0",
+  "manager_min": "0.8.0",
   "protected": false,
   "removable": true,
   "requires_reboot": false,
@@ -186,7 +186,7 @@
       {
         "name": "legacy-adoption",
         "level": "wip",
-        "note": "Known legacy QML/unit hashes are pinned; the released daemon inventory and car snapshot remain pending."
+        "note": "Schema-2 catalog generated offline from tracked evidence (set s2 capture-pending: installer manifest and helper bytes not captured; s1 withheld). No car snapshot; adoption is never car-validated in this package."
       }
     ]
   }
