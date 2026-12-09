@@ -32,13 +32,17 @@ actor, operation, package, result`; a line missing one is counted and skipped,
 never interpreted (`audit.rs:66`). `actor` is the constant `scourge-pkg`
 (`audit.rs:47`).
 
-**Two writes per mutation.** An `intent` (result `pending`) is written before
-the first effect and is **blocking**: the mutation must not happen if it cannot
-be recorded (`audit.rs:195`). An `outcome` is written after the commit record
-and is best-effort (`audit.rs:218`). Results are `applied`, `removed`,
-`rolled-back`, `failed` (`audit.rs:56`). An intent with no outcome reads as
-`interrupted` (`audit.rs:64`) — that is the signal of a crash, not of a
-corrupt line.
+**Intents are written only where a plan is committed.** An `intent` (result
+`pending`) is written before the first effect and is **blocking**: the mutation
+must not happen if it cannot be recorded (`audit.rs:195`). Today that is exactly
+`apply` and `remove` (`transaction.rs:3168`) and `transfer`
+(`transaction.rs:4498`). Config, job, layout, adoption and source mutations take
+the mutation guard but write no audit intent, so an empty or clean trail is not
+evidence that they did not run. For the two that do record one, an `outcome` is
+written after the commit record and is best-effort (`audit.rs:218`). Results are
+`applied`, `removed`, `rolled-back`, `failed` (`audit.rs:56`). An intent with no
+outcome reads as `interrupted` (`audit.rs:64`) — that is the signal of a crash,
+not of a corrupt line.
 
 **`audit-degraded`.** A failed *outcome* append never undoes a commit. Instead
 `state/audit.status` is written as `{status: "degraded", transaction, reason,
@@ -239,15 +243,16 @@ with `"error":"transaction-pending"`.
 scourge-pkg recover
 ```
 
-Expected on success, one line per repaired transaction, then the handoff replay
-if there was one:
+Expected on success: one line per repaired transaction. A `replay=` line follows
+only when the handoff was **not** idle — the text output suppresses it
+otherwise, so `replay=idle …` never appears on the terminal
+(`scourged/src/lib.rs:782`):
 
 ```
 <txn>: committed, registry republished
-replay=idle generation= step=none
 ```
 
-or, when there is nothing to do, exactly:
+When there is nothing pending and no handoff to replay, exactly:
 
 ```
 nothing to recover
@@ -287,11 +292,15 @@ scourge-pkg recover
 
 Expected: `self status` shows `fence: true`, the journal step and any
 `degraded` record; it needs no mutation lock and works during a fence
-(`manager.rs:1115`). `--ready` prints the probe JSON and exits 2 while the
-handoff is unresolved. `recover` then resolves it per docs/30 §3.3: a fence at
-`fence`/`drained`/unmoved `rename-intent` prints
+(`manager.rs:1115`). `--ready` prints the probe JSON and exits 0 when the
+selector names a verifying tree — the probe does not consult the fence, so a
+`renamed` handoff awaiting its healthcheck still reports `"ready":true` and exit
+0. It exits 2 only when the probe's own checks fail: selector and journal
+disagree, the tree does not verify, or a degraded record names it
+(`upgrade.rs:542`). `recover` then resolves the handoff per docs/30 §3.3: a
+fence at `fence`/`drained`/unmoved `rename-intent` prints
 `replay=previous generation=<id> step=<step>` and clears the fence; a renamed
-handoff with no healthy record prints
+handoff with no matching healthy record prints
 `replay=candidate generation=<id> step=renamed attempts=1/3` and **leaves the
 fence held** — that one is cleared by 7.4, not by retrying and not by editing
 files.
@@ -351,9 +360,10 @@ degraded_transaction=<txn> degraded_reason=<reason>
 ```
 
 The commit stands — the package is installed. The trail is missing that one
-outcome, and the next successful mutation appends an outcome and returns the
-status to `ok` (`audit.rs:234`). Nothing needs repairing, and there is no
-command to clear it early.
+outcome, and the next successful `apply`/`remove`/`transfer` appends an outcome
+and returns the status to `ok` (`audit.rs:234`). Other mutators write no
+outcome (§1), so they will not clear it. Nothing needs repairing, and there is
+no command to clear it early.
 
 ### 7.7 An unexpected line in the trail
 

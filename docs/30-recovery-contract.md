@@ -29,7 +29,12 @@ Three acquisition modes, deliberately different:
 |---|---|---|---|
 | normal | `MutationGuard::acquire` (`guard.rs:359`) | no | every package/source/job/layout mutator |
 | recovery | `MutationGuard::acquire_recovery` (`guard.rs:367`) | yes | `recover` |
-| selector | `MutationGuard::acquire_selector` (`guard.rs:376`) | yes | `self apply`, `self rollback`, `self healthcheck`, journal replay |
+| selector | `MutationGuard::acquire_selector` (`guard.rs:376`) | yes | `self rollback`, `self healthcheck`, journal replay |
+
+`self apply` is deliberately *not* on that list: it takes the normal guard as
+`MutationGuard::acquire(paths, "self-apply")` (`scourged/src/lib.rs:1097`),
+because a switch must be refused while a fence or a marker is held. `self
+status` takes no lock at all (`scourged/src/lib.rs:925`).
 
 `acquire` takes the flock, then checks (recovery marker → fence → pending
 transaction, in that order) before the caller touches anything
@@ -158,8 +163,12 @@ The unresolvable case is a stop, not an improvisation: it is refused with exit
 18 and the step name (`upgrade.rs:769`,
 `scourge-core/tests/manager_upgrade.rs:498`). Shell coverage of the replay
 output shape lives in `packages/manager/tests/test_manager_upgrade.sh:228`
-(candidate deleted → `replay=reverted`, `generation=factory`) and `:315`
-(fence → `previous`, with JSON `state`/`step`/`attempt`).
+(candidate deleted after the rename → `replay=reverted`,
+`generation=0.7.0+build-b`, i.e. the previous generation was restored) and
+`:315` (fence before the rename → text `replay=previous generation=factory
+step=fence`). The JSON `state`/`step`/`attempt` assertions are a separate case
+at `:324`: `recover --json` reports `state=candidate`, `step=renamed` and a
+non-null `attempt`.
 
 ## 4. Upgrade journal, fence, readiness and boot attempts
 
@@ -198,10 +207,15 @@ disagree, when the tree fails verification, or when a degraded record names the
 tree being probed (`upgrade.rs:560`).
 
 `self healthcheck` (`scourged/src/lib.rs:1124`) is the only writer of
-`state/manager/health.json` and the only caller that releases a fence after a
-rename (`upgrade.rs:986`). It commits only when the probe is ready, the
-selector names the handoff's generation, and the probe's generation matches;
-exit 0 committed / 2 degraded (`upgrade.rs:257`).
+`state/manager/health.json` (`upgrade.rs:986`). It commits only when the probe
+is ready, the selector names the handoff's generation, and the probe's
+generation matches; exit 0 committed / 2 degraded (`upgrade.rs:257`).
+
+It is **not** the only releaser of the fence. `upgrade::replay` also commits and
+closes the fence when a healthy record already matches the journal, without
+writing a new record (`upgrade.rs:820`, `upgrade.rs:671`), and a journal already
+at `released` has its stale fence cleared on replay (`upgrade.rs:789`).
+`healthcheck` is the only path that *mints* the record a later replay relies on.
 
 ### 4.2 Boot attempts
 
@@ -249,9 +263,11 @@ Two reverts, deliberately different (`upgrade.rs:630`):
 The factory binaries live outside the selector at
 `/app/share/scourge/factory` (`scourge-core/src/manager.rs:380`), which is why a
 broken generation cannot stop its own repair. `self rollback` returns the
-selector to the previous verified generation and `self status` stays reachable
-while a fence or marker exists — both take the selector guard instead of the
-normal one (`manager.rs:1115`, `upgrade.rs:376`).
+selector to the previous verified generation and stays reachable while a fence
+or marker exists by taking the selector guard (`scourged/src/lib.rs:1053`,
+`upgrade.rs:376`); `self status` stays reachable for a different reason — it
+takes no lock and only reads (`scourged/src/lib.rs:925`,
+`scourge-core/src/manager.rs:1115`).
 
 ## 7. What this contract does not cover
 
@@ -296,7 +312,7 @@ These are target work, not implemented behavior:
 | replay states | `upgrade.rs:708` | `manager_upgrade.rs:173`–`:498`, `test_manager_upgrade.sh:228` |
 | unresolvable replay refuses | `upgrade.rs:769` | `manager_upgrade.rs:498` |
 | fence refuses mutators, repair stays open | `guard.rs:456` | `manager_upgrade.rs:621`, `test_manager_upgrade.sh:176` |
-| healthcheck is the only fence releaser | `upgrade.rs:986` | `manager_upgrade.rs:596`, `test_manager_upgrade.sh:183` |
+| healthcheck mints the healthy record; replay commits a matching one | `upgrade.rs:986`, `upgrade.rs:820` | `manager_upgrade.rs:596`, `:267`, `test_manager_upgrade.sh:183` |
 | one attempt per boot id | `upgrade.rs:464` | `manager_upgrade.rs:244` |
 | 3 attempts → factory | `upgrade.rs:634` | `manager_upgrade.rs:302` |
 | degraded blocks only its own generation | `upgrade.rs:602` | `manager_upgrade.rs:370`, `:427` |
