@@ -17,6 +17,7 @@ pub mod layout;
 pub mod manager;
 pub mod manifest;
 pub mod micom;
+pub mod migrate;
 pub mod netpolicy;
 pub mod registry;
 pub mod source;

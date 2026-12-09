@@ -155,6 +155,13 @@ pub struct Plan {
     pub plan_sha256: String,
     pub plan_id: String,
     pub consent_fp: String,
+    /// Set only by A2 `migrate`. It carries the legacy id, the selected set, the
+    /// approved catalog digest, the host restore variant and the exact files
+    /// the plan retires. It is part of the canonical plan, so it is inside
+    /// `plan_sha256` and `consent_fp`: a changed catalog or set is a different
+    /// fingerprint, never an inherited acceptance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migration: Option<crate::migrate::PlanMigration>,
 }
 
 #[derive(Debug, Serialize)]
@@ -186,6 +193,8 @@ pub struct PlanView<'a> {
     pub contributions: &'a [crate::manifest::ContributionDescriptor],
     pub tiles: &'a [PlanTile],
     pub files: Vec<PlanFileView<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migration: Option<&'a crate::migrate::PlanMigration>,
 }
 
 #[derive(Debug, Serialize)]
@@ -226,6 +235,7 @@ impl Plan {
             consent_fp: &self.consent_fp,
             contributions: &self.contributions,
             tiles: &self.tiles,
+            migration: self.migration.as_ref(),
             files: self
                 .mutations
                 .iter()
@@ -330,6 +340,15 @@ impl Plan {
             "warnings": self.warnings,
             "firmware": self.firmware,
         });
+        // The migration facts are part of consent: the approved catalog
+        // digest, the selected set, the restored host variant and the retired
+        // files all enter the canonical plan, so `consent_fp` covers them and
+        // a changed catalog is a stale plan rather than an inherited consent.
+        if let Some(migration) = &self.migration {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("migration".to_string(), serde_json::to_value(migration)?);
+            }
+        }
         // Provenance is part of consent, so it is part of the canonical bytes
         // and therefore of `plan_sha256` and `consent_fp`. It is omitted only
         // when there is none, which is what keeps existing local-bundle plan
@@ -1044,22 +1063,19 @@ pub fn pending_transaction(paths: &Paths) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn prune_package_backups(paths: &Paths, id: &str, txn: &str, files: &[FileRecord]) {
-    let Ok(root) = paths.backup_dir(id) else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(&root) else {
+/// Delete the entries of one package's backup directory that nothing names any
+/// more. `keep` holds the paths a live receipt still references (a file backup,
+/// an adoption snapshot, a migration snapshot); `keep_name` is this package's
+/// current transaction, whose directory is in flight. An entry that contains a
+/// kept path is kept whole, so a snapshot nested inside a transaction directory
+/// survives with it.
+fn prune_backup_tree(root: &Path, keep: &[PathBuf], keep_name: &str) {
+    let Ok(entries) = fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let referenced = files.iter().any(|record| {
-            record
-                .backup
-                .as_deref()
-                .is_some_and(|backup| Path::new(backup).starts_with(&path))
-        });
-        if entry.file_name() == txn || referenced {
+        if entry.file_name() == keep_name || keep.iter().any(|kept| kept.starts_with(&path)) {
             continue;
         }
         if path.is_dir() {
@@ -1068,6 +1084,42 @@ fn prune_package_backups(paths: &Paths, id: &str, txn: &str, files: &[FileRecord
             let _ = fs::remove_file(&path);
         }
     }
+}
+
+fn prune_package_backups(paths: &Paths, id: &str, txn: &str, files: &[FileRecord]) {
+    let Ok(root) = paths.backup_dir(id) else {
+        return;
+    };
+    let mut keep: Vec<PathBuf> = files
+        .iter()
+        .filter_map(|record| record.backup.as_deref())
+        .map(PathBuf::from)
+        .collect();
+    // The receipt this package just committed also owns its retained
+    // receipts' snapshots: an adopted legacy install and a migration snapshot
+    // are restore points, never transaction scratch. The removed package's own
+    // records are `files`; everything a retained receipt names is kept.
+    if let Ok(Some(installed)) = Installed::load(paths, id) {
+        keep.extend(installed.backup_references().into_iter().map(PathBuf::from));
+    }
+    prune_backup_tree(&root, &keep, txn);
+}
+
+/// Drop what a removed package leaves in `backups/<id>`, but keep every
+/// snapshot a restored receipt still names. The removed transaction's own
+/// directory and any other scratch go; a migration snapshot and a retained
+/// adoption snapshot stay, because `remove` restored the receipts that point
+/// at them and a later removal has to restore bytes from them.
+fn prune_removed_backups(paths: &Paths, id: &str, restored: &[Installed]) {
+    let Ok(root) = paths.backup_dir(id) else {
+        return;
+    };
+    let mut keep: Vec<PathBuf> = Vec::new();
+    for receipt in restored {
+        keep.extend(receipt.backup_references().into_iter().map(PathBuf::from));
+    }
+    // Nothing of the removed package's own is in flight: it is gone.
+    prune_backup_tree(&root, &keep, "");
 }
 
 fn republish_registry(paths: &Paths) -> Result<()> {
@@ -2341,6 +2393,7 @@ pub fn sigfree_plan(gates: &Gates, paths: &Paths) -> Result<Plan> {
         plan_sha256: String::new(),
         plan_id: String::new(),
         consent_fp: String::new(),
+        migration: None,
     };
     seal_plan(&mut plan, paths)?;
     Ok(plan)
@@ -2370,6 +2423,27 @@ pub fn build_plan_with(
     installed: Option<&Installed>,
     trust: &str,
     source: Option<&SourceProvenance>,
+) -> Result<Plan> {
+    build_plan_ignoring(bundle, gates, paths, installed, trust, source, &[])
+}
+
+/// `build_plan_with` while treating the named receipt ids as not installed.
+///
+/// A2 `migrate` needs this for the legacy adoption: `adopt` stores its receipt
+/// under the package id, so the id is the package's, but the receipt's file
+/// inventory is the legacy install's. Planning a migration as an upgrade of
+/// that receipt would compare the manifest against files it never installed and
+/// would reject the differing package lineage. The receipt is still read by the
+/// caller and retained in `replaced_receipts`; it is simply not this bundle's
+/// installed state.
+pub fn build_plan_ignoring(
+    bundle: &Bundle,
+    gates: &Gates,
+    paths: &Paths,
+    installed: Option<&Installed>,
+    trust: &str,
+    source: Option<&SourceProvenance>,
+    ignore_receipts: &[&str],
 ) -> Result<Plan> {
     let m = &bundle.manifest;
     if let Some(provenance) = source {
@@ -2405,6 +2479,7 @@ pub fn build_plan_with(
     crate::netpolicy::authorize(m)?;
 
     let mut known = Installed::all(paths)?;
+    known.retain(|receipt| !ignore_receipts.contains(&receipt.id.as_str()));
     if let Some(receipt) = installed {
         if !known.iter().any(|r| r.id == receipt.id) {
             known.push(receipt.clone());
@@ -2780,6 +2855,7 @@ pub fn build_plan_with(
         plan_sha256: String::new(),
         plan_id: String::new(),
         consent_fp: String::new(),
+        migration: None,
     };
     seal_plan(&mut plan, paths)?;
     Ok(plan)
@@ -3017,16 +3093,22 @@ impl<'a> Engine<'a> {
     }
 
     fn prepare_services(&self, plan: &Plan) -> Result<()> {
-        if self.no_systemd || plan.retire_services.is_empty() {
-            return Ok(());
-        }
-        self.systemctl(&["daemon-reload"])?;
-        for unit in &plan.retire_services {
-            self.systemctl(&["stop", unit])?;
-            if self.systemctl_bool(&["is-active", "--quiet", unit])? {
-                bail!("service {unit} is still active after stop");
+        if !self.no_systemd && !plan.retire_services.is_empty() {
+            self.systemctl(&["daemon-reload"])?;
+            for unit in &plan.retire_services {
+                self.systemctl(&["stop", unit])?;
+                if self.systemctl_bool(&["is-active", "--quiet", unit])? {
+                    bail!("service {unit} is still active after stop");
+                }
+                self.systemctl(&["disable", unit])?;
             }
-            self.systemctl(&["disable", unit])?;
+        }
+        if let Some(migration) = &plan.migration {
+            // Stop and quiesce are one path: the legacy writer must really be
+            // gone (inactive, declared port closed, declared process absent)
+            // before the snapshot or the first mutation. A failure here rolls
+            // back with nothing written and restores the captured state.
+            crate::migrate::verify_quiesced(migration)?;
         }
         Ok(())
     }
@@ -3233,6 +3315,11 @@ impl<'a> Engine<'a> {
         // Services a removal re-activated for replaced packages; a later
         // failure in the same transaction must retire them again.
         let mut replaced_restored: Vec<ServicePriorState> = Vec::new();
+        // A removal restores the receipts it replaced. One of them can carry
+        // this package's own id (a migration replaces the adopted `battery`
+        // receipt and keeps it), so its file is the restored record and the
+        // removal must not delete it afterwards.
+        let mut restored_receipt_ids: Vec<String> = Vec::new();
         let mut dirs = plan.directories.clone();
         dirs.sort_by_key(|dir| dir.path.matches('/').count());
         let mut created_dirs: Vec<String> = Vec::new();
@@ -3276,8 +3363,29 @@ impl<'a> Engine<'a> {
         }
         Self::persist_created_dirs(&txn_dir, &mut created_dirs)?;
 
+        let mut migration_commit: Option<crate::migrate::MigrationCommit> = None;
         let result = (|| -> Result<()> {
             self.prepare_services(plan)?;
+            if plan.migration.is_some() {
+                // Quiesce first, then snapshot: the captured legacy state is
+                // the pre-migration one, and every hash is re-verified against
+                // the approved plan before the first write.
+                let legacy_unit = plan
+                    .migration
+                    .as_ref()
+                    .map(|migration| migration.service.clone())
+                    .unwrap_or_default();
+                let prior = service_prior
+                    .iter()
+                    .find(|state| state.unit == legacy_unit)
+                    .cloned();
+                migration_commit = Some(crate::migrate::prepare_commit(
+                    self.paths,
+                    plan,
+                    &txn,
+                    prior.as_ref(),
+                )?);
+            }
             for m in &plan.mutations {
                 let host = self.paths.host(&m.destination)?;
                 reject_symlink_destination(&host)?;
@@ -3421,7 +3529,13 @@ impl<'a> Engine<'a> {
                     || m.description.starts_with("retire Wifi1b")
                     || m.description.starts_with("rename wifi1b account")
                     || m.description.starts_with("wifi data move")
-                    || m.description == "wifi namespace marker");
+                    || m.description == "wifi namespace marker"
+                    // A2 migration bookkeeping: the restored host QML, the
+                    // retired legacy files and the marker belong to the
+                    // migration, not to the migrated package's inventory.
+                    || m.description.starts_with(crate::migrate::STEP_HOST_RESTORE)
+                    || m.description.starts_with(crate::migrate::STEP_LEGACY_RETIRE)
+                    || m.description == crate::migrate::STEP_MARKER);
                 if managed_by_receipt {
                     let operation = if m.description.starts_with("retire replaced package") {
                         "retire"
@@ -3450,10 +3564,14 @@ impl<'a> Engine<'a> {
                 }
             }
             self.activate_services(plan, removing, &mut runtime_soft_warnings)?;
-            if plan
-                .system_steps
-                .iter()
-                .any(|step| step == "home-ui-refresh")
+            // A migration refreshes the Home UI after the commit instead: the
+            // transaction is durable by then, so a missing helper can only add
+            // a Soft warning to the committed receipt.
+            if plan.migration.is_none()
+                && plan
+                    .system_steps
+                    .iter()
+                    .any(|step| step == "home-ui-refresh")
             {
                 // A manager-owned system change: the QML is on disk and the
                 // services are up, so the live UI can be refreshed. An
@@ -3480,6 +3598,7 @@ impl<'a> Engine<'a> {
                 }
                 for replaced in &installed_now.replaced_receipts {
                     replaced.save(self.paths)?;
+                    restored_receipt_ids.push(replaced.id.clone());
                 }
                 if !installed_now.replaced_receipts.is_empty() {
                     // Grants and tokens first: a restored service must never
@@ -3542,6 +3661,12 @@ impl<'a> Engine<'a> {
             let retire_result = self.retire_services(&replaced_restored);
             let rollback_result = self.rollback(&txn_dir, &mut journal, &applied);
             let restore_result = self.restore_services(&service_prior);
+            if rollback_result.is_ok() {
+                // Every journaled mutation is back where it started, so the
+                // migration snapshot is dead scratch; a rollback that did not
+                // verify keeps it as evidence.
+                crate::migrate::discard_snapshot(self.paths, &plan.id, &txn);
+            }
             let mount_result = mount.restore();
             let mut note = format!("rolled back: {error}");
             for (label, failed) in [
@@ -3633,7 +3758,10 @@ impl<'a> Engine<'a> {
             cleanup_wifi_generated_assets(self.paths);
         }
         mount.restore()?;
-        let retain = plan.removable && !removing;
+        // A migration receipt points at the snapshot its transaction created;
+        // dropping that transaction directory would leave the receipt with a
+        // dangling restore point.
+        let retain = (plan.removable || plan.migration.is_some()) && !removing;
         let mut retired_state: Vec<ServicePriorState> = service_prior
             .iter()
             .filter(|state| plan.retire_services.contains(&state.unit))
@@ -3660,24 +3788,29 @@ impl<'a> Engine<'a> {
         if retain {
             // An upgrade must keep the original restore point for every file
             // the package already owned, and unchanged (already-present) files
-            // must stay in the receipt inventory.
-            if let Some(previous) = Installed::load(self.paths, &plan.id)? {
-                for previous_file in &previous.files {
-                    if receipt_files
-                        .iter()
-                        .any(|record| record.destination == previous_file.destination)
-                    {
-                        continue;
+            // must stay in the receipt inventory. A migration is not an
+            // upgrade: the receipt under this id is the *adopted* legacy
+            // install, whose file records describe legacy files this package
+            // does not own. They stay in the retained receipt instead.
+            if plan.migration.is_none() {
+                if let Some(previous) = Installed::load(self.paths, &plan.id)? {
+                    for previous_file in &previous.files {
+                        if receipt_files
+                            .iter()
+                            .any(|record| record.destination == previous_file.destination)
+                        {
+                            continue;
+                        }
+                        receipt_files.push(previous_file.clone());
                     }
-                    receipt_files.push(previous_file.clone());
-                }
-                for record in &mut receipt_files {
-                    if let Some(previous_file) = previous
-                        .files
-                        .iter()
-                        .find(|file| file.destination == record.destination)
-                    {
-                        record.backup = previous_file.backup.clone();
+                    for record in &mut receipt_files {
+                        if let Some(previous_file) = previous
+                            .files
+                            .iter()
+                            .find(|file| file.destination == record.destination)
+                        {
+                            record.backup = previous_file.backup.clone();
+                        }
                     }
                 }
             }
@@ -3767,7 +3900,19 @@ impl<'a> Engine<'a> {
                 );
                 return Ok(receipt);
             }
-            let installed = Installed {
+            // A plan that carries no migration of its own still describes a
+            // package whose install replaced a legacy one: an upgrade writes a
+            // fresh file inventory, but the migration record is the only
+            // description of what this install replaced and the only reference
+            // to the snapshot holding the patched host QML. Dropping it would
+            // prune that snapshot as unreferenced and lose the audit trail, so
+            // it is carried over unchanged.
+            let carried_migration = if plan.migration.is_none() {
+                Installed::load(self.paths, &plan.id)?.and_then(|previous| previous.migration)
+            } else {
+                None
+            };
+            let mut installed = Installed {
                 id: plan.id.clone(),
                 version: plan.version.clone(),
                 display_name: plan.display_name.clone(),
@@ -3822,8 +3967,29 @@ impl<'a> Engine<'a> {
                 legacy_service: None,
                 legacy_service_active: false,
                 legacy_service_enabled: None,
+                migration: migration_commit
+                    .as_ref()
+                    .map(|commit| commit.record.clone())
+                    .or(carried_migration),
                 source: plan.source.clone(),
             };
+            if let Some(commit) = &migration_commit {
+                // The legacy receipt is retained *inside* the migrated receipt
+                // so removal can restore it; it must not stay a second live
+                // package next to the one that replaced it. A migration bundle
+                // may also declare `replaces` for another installed package,
+                // so the two sets merge instead of one overwriting the other:
+                // removal restores every receipt either edge recorded.
+                for replaced in &commit.replaced_receipts {
+                    if !installed
+                        .replaced_receipts
+                        .iter()
+                        .any(|kept| kept.id == replaced.id)
+                    {
+                        installed.replaced_receipts.push(replaced.clone());
+                    }
+                }
+            }
             installed.save(self.paths)?;
             if !plan.replaces.is_empty() {
                 crate::failpoint::crash_at("pre-replace");
@@ -3833,7 +3999,21 @@ impl<'a> Engine<'a> {
                 }
                 crate::failpoint::crash_at("post-replace");
             }
-        } else {
+            if let Some(commit) = &migration_commit {
+                // The legacy receipt now lives inside the migrated receipt.
+                // Dropping the live file is part of the same commit: a crash
+                // before the receipt write is rolled back from state-before.
+                // A retained adoption has no file to drop (its id is the
+                // package id, and that file is the receipt just written).
+                crate::failpoint::crash_at("pre-replace");
+                if let Some(id) = &commit.retire_receipt {
+                    Installed::remove_file(self.paths, id)?;
+                }
+                crate::failpoint::crash_at("post-replace");
+            }
+        } else if !restored_receipt_ids.iter().any(|id| id == &plan.id) {
+            // The removed package's own receipt goes, unless the removal just
+            // restored a replaced receipt under the same id.
             Installed::remove_file(self.paths, &plan.id)?;
         }
         crate::failpoint::crash_at("pre-registry");
@@ -3864,6 +4044,21 @@ impl<'a> Engine<'a> {
                         crate::audit::APPLIED
                     },
                 );
+        if plan.migration.is_some()
+            && plan
+                .system_steps
+                .iter()
+                .any(|step| step == crate::migrate::STEP_HOME_UI_REFRESH)
+        {
+            // The migration is committed: the files, the receipt and the
+            // marker are durable. An incomplete refresh is recorded on the
+            // committed receipt as a Soft warning and never reported as a
+            // completed refresh, and it can never roll the commit back.
+            if let Some(warning) = crate::homeui::refresh(self.paths).soft_warning() {
+                receipt.soft_warnings.push(warning);
+                let _ = receipt.save(self.paths);
+            }
+        }
         if !retain {
             if let Ok(dir) = self.paths.backup_txn_dir(&plan.id, &txn) {
                 let _ = fs::remove_dir_all(dir);
@@ -3996,6 +4191,24 @@ impl<'a> Engine<'a> {
             .unwrap_or(true)
     }
 
+    /// A migration receipt points at the snapshot its own transaction created
+    /// (`PlanMigration`), so recovery must keep that directory even for a
+    /// package whose own receipt is not retained. An unreadable plan keeps its
+    /// backups, like [`Engine::plan_removable`].
+    fn plan_is_migration(txn_dir: &Path) -> bool {
+        let Some(value) = fs::read(txn_dir.join("plan.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        else {
+            // Never drop what might still be a restore point.
+            return true;
+        };
+        value
+            .get("migration")
+            .map(|migration| !migration.is_null())
+            .unwrap_or(false)
+    }
+
     /// Drop `backups/<package>/<txn>` for this transaction, and the package's
     /// backup directory when nothing else lives there.
     fn remove_transaction_backups(&self, txn: &str) {
@@ -4106,17 +4319,18 @@ impl<'a> Engine<'a> {
                 .is_some_and(|receipt| receipt.status == "ok");
             if committed {
                 // Mirror the forward cleanup exactly. `Engine::remove` drops
-                // the whole package backup tree, backups an install created
-                // included; `apply_inner` drops only its own transaction
-                // directory when the plan is not retained (`removable: false`).
-                // Anything else leaves a restore point the natural post-state
-                // does not have.
+                // the removed package's transaction directories but keeps every
+                // snapshot a restored receipt still names; `apply_inner` drops
+                // only its own transaction directory when the plan is not
+                // retained (`removable: false`). Anything else leaves a restore
+                // point the natural post-state does not have.
                 if let Some(receipt) = commit_receipt.as_ref() {
                     if receipt.action == "remove" {
-                        if let Ok(dir) = self.paths.backup_dir(&receipt.package) {
-                            let _ = fs::remove_dir_all(dir);
-                        }
-                    } else if !Self::plan_removable(&dir) {
+                        // The removed package's own receipt is gone, so the
+                        // snapshots to keep are read from what is installed now.
+                        let installed_now = Installed::all(self.paths).unwrap_or_default();
+                        prune_removed_backups(self.paths, &receipt.package, &installed_now);
+                    } else if !Self::plan_removable(&dir) && !Self::plan_is_migration(&dir) {
                         if let Ok(txn_dir) = self.paths.backup_txn_dir(&receipt.package, &txn) {
                             let _ = fs::remove_dir_all(txn_dir);
                         }
@@ -4250,6 +4464,24 @@ impl<'a> Engine<'a> {
             bail!(
                 "{} is a protected platform package; removal is not supported",
                 id
+            );
+        }
+        // A migrated package cannot be removed by this path. Its receipt
+        // carries the legacy unit in `retire_services`, so removal would
+        // restore (start) the legacy unit before the legacy daemon file is
+        // back — the migration deleted it — and the start would fail, roll the
+        // transaction back and leave the package unremovable. The ordered
+        // inverse needs its own consent and H1, so the refusal comes before
+        // any plan, journal or service action (docs/25 §4.1).
+        if let Some(migration) = &installed.migration {
+            bail!(
+                "{} was installed by `migrate` of legacy install {}; removing a migrated package \
+                 needs the migrated-remove path (`remove_migrated`), which is not implemented \
+                 yet. The package stays installed and unchanged, with its migration record and \
+                 the snapshot at {}",
+                id,
+                migration.legacy_id,
+                migration.snapshot
             );
         }
         if !installed.legacy_id.is_empty() {
@@ -4428,6 +4660,7 @@ impl<'a> Engine<'a> {
             plan_sha256: String::new(),
             plan_id: String::new(),
             consent_fp: String::new(),
+            migration: None,
         };
         let _ = seal_plan(&mut plan, self.paths);
         let receipt = self.apply_inner(&plan, None, &[], &[], Some(guard))?;
@@ -4479,12 +4712,23 @@ impl<'a> Engine<'a> {
             }
             return Err(error);
         }
-        Installed::remove_file(self.paths, id)?;
-        // One guarded removal: the package id has to name a direct child of
-        // `backups/`, so a crafted receipt can never widen this delete.
-        if let Ok(dir) = self.paths.backup_dir(id) {
-            let _ = fs::remove_dir_all(dir);
+        // A removal restores the receipts it replaced. One of them can carry
+        // this package's own id — a migration replaces the adopted `battery`
+        // receipt and keeps it — so the live file is the restored record, not
+        // a leftover to delete.
+        if !installed
+            .replaced_receipts
+            .iter()
+            .any(|replaced| replaced.id == id)
+        {
+            Installed::remove_file(self.paths, id)?;
         }
+        // The removed package's own transaction directories go; a snapshot a
+        // restored receipt still names stays. A migration keeps its snapshot
+        // under the removed package's backup tree, and a retained adoption
+        // keeps the one `adopt` wrote there, so a blanket delete would leave
+        // the restored receipt pointing at deleted paths.
+        prune_removed_backups(self.paths, id, &installed.replaced_receipts);
         Ok(receipt)
     }
 
@@ -5533,6 +5777,7 @@ mod tests {
             legacy_service: None,
             legacy_service_active: false,
             legacy_service_enabled: None,
+            migration: None,
             source: None,
         }
     }
@@ -6714,6 +6959,117 @@ mod tests {
         assert_eq!(fs::read(root.join(b.trim_start_matches('/'))).unwrap(), b"stock-b");
     }
 
+    /// A migration keeps its snapshot under the package's own backup tree, and
+    /// the retained legacy receipt names it. Pruning after a later transaction
+    /// must keep it: it is a restore point, not transaction scratch.
+    #[test]
+    fn pruning_keeps_a_snapshot_the_receipt_still_names() {
+        let root = unique("prune-migration");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let mut receipt = installed_receipt(
+            "demo",
+            "1.0.0",
+            "scourge.demo",
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let snapshot = paths
+            .backup_txn_dir("demo", "migrate-txn")
+            .unwrap()
+            .join("migration");
+        fs::create_dir_all(&snapshot).unwrap();
+        fs::write(snapshot.join("snapshot.json"), b"{}\n").unwrap();
+        let scratch = paths.backup_txn_dir("demo", "old-txn").unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(scratch.join("file"), b"scratch").unwrap();
+        receipt.migration = Some(crate::state::MigrationRecord {
+            id: "demo".into(),
+            legacy_id: "demo.legacy".into(),
+            set_id: "s2-demo".into(),
+            catalog_sha256: "a".repeat(64),
+            snapshot: snapshot.to_string_lossy().to_string(),
+            host_qml: Vec::new(),
+        });
+        let mut legacy = installed_receipt(
+            "demo.legacy",
+            "s2-demo",
+            "scourge.legacy.demo",
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        legacy.provenance = "legacy-adopted".into();
+        legacy.legacy_id = "demo.legacy".into();
+        legacy.adoption_backup = Some(snapshot.to_string_lossy().to_string());
+        receipt.replaced_receipts = vec![legacy];
+        receipt.save(&paths).unwrap();
+
+        prune_package_backups(&paths, "demo", "current-txn", &[]);
+
+        assert!(
+            snapshot.is_dir(),
+            "the referenced migration snapshot was pruned"
+        );
+        assert!(!scratch.exists(), "an unreferenced transaction backup survived");
+    }
+
+    /// The removal helper prunes the removed package's own backup tree against
+    /// the receipts it restored. A migration snapshot is the only copy of the
+    /// patched host QML, so it survives while any receipt still names it —
+    /// including the removed package's own record.
+    #[test]
+    fn pruning_after_removal_keeps_a_snapshot_a_receipt_names() {
+        let root = unique("prune-removed-migration");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let mut receipt = installed_receipt(
+            "demo",
+            "1.0.0",
+            "scourge.demo",
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let snapshot = paths
+            .backup_txn_dir("demo", "migrate-txn")
+            .unwrap()
+            .join("migration");
+        fs::create_dir_all(&snapshot).unwrap();
+        fs::write(snapshot.join("snapshot.json"), b"{}\n").unwrap();
+        let scratch = paths.backup_txn_dir("demo", "old-txn").unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(scratch.join("file"), b"scratch").unwrap();
+        receipt.migration = Some(crate::state::MigrationRecord {
+            id: "demo".into(),
+            legacy_id: "demo.legacy".into(),
+            set_id: "s2-demo".into(),
+            catalog_sha256: "a".repeat(64),
+            snapshot: snapshot.to_string_lossy().to_string(),
+            host_qml: Vec::new(),
+        });
+        receipt.save(&paths).unwrap();
+
+        prune_removed_backups(&paths, "demo", &[receipt.clone()]);
+
+        assert!(
+            snapshot.is_dir(),
+            "the migration snapshot a receipt named was pruned"
+        );
+        assert!(!scratch.exists(), "an unreferenced transaction backup survived");
+        assert!(
+            receipt.backup_references().iter().any(|path| Path::new(path) == snapshot),
+            "the migration snapshot is not a backup reference"
+        );
+    }
+
     #[test]
     fn removing_a_replacement_restores_the_old_service_state() {
         let _env = crate::test_env::Env::no_systemd();
@@ -7302,6 +7658,7 @@ mod tests {
             legacy_service: Some("wifi1b-daemon.service".into()),
             legacy_service_active: false,
             legacy_service_enabled: None,
+            migration: None,
             source: None,
         };
         receipt.save(paths).unwrap();

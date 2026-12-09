@@ -654,6 +654,114 @@ one-to-one `replaces` edges. The composite pins its default module set,
 quiesces the old writer before the new one starts, and publishes receipts,
 markers and layout together.
 
+### 4.1 A2 `migrate` (implemented, offline-validated, car-pending)
+
+`scourge-pkg migrate` replaces one catalogued legacy install with a managed
+package in a single journaled plan. It is separate from `apply` because the
+effects are not expressible as a manifest system change: it stops the legacy
+writer, restores a HomeScreen host file the legacy installer patched in place,
+retires the exact catalogued legacy files and records the legacy receipt it
+replaced.
+
+```text
+scourge-pkg migrate --legacy <id> --bundle <dir> --catalog <json>
+  --catalog-sha256 <64-hex> --allow-unsigned
+  [--restore-source <path> --restore-sha256 <hash>]
+  [--accept-warning <code> ...] [--confirm-h1] [--approve] [--json]
+```
+
+1. `sha256(catalog)` must equal `--catalog-sha256`. A mismatch fails closed
+   before any path is read for a set match and before any write. The digest is
+   part of the migration plan, `plan_sha256` and `consent_fp`.
+2. The schema-2 catalog is parsed and exactly one complete captured set must
+   match — the same gate as `adopt` (§4 items 1–4, shared code). Ambiguity,
+   mixed files, a capture-pending-only catalog and unverified bytes stop.
+3. The migration is refused when the target package has a genuine managed
+   receipt, when any receipt records this migration
+   (`migration.id`/`migration.legacy_id`), when a live package's **id** is the
+   catalog's legacy id (the synthesised legacy receipt is stored under that id),
+   when the prior legacy receipt's lineage disagrees with the catalog, when the
+   bundle's `replaces` names the legacy id, when the catalogued unit is a
+   reserved manager unit, when a transaction is pending, or when the migration
+   marker exists. A receipt that `adopt` wrote — `provenance: legacy-adopted`
+   with the catalog's legacy id in `legacy_id` — is the documented starting
+   point, not a conflict.
+4. A direct migrate with no prior legacy receipt synthesises one
+   (`provenance: legacy-adopted`, the matched `set_id` as its version, the
+   legacy files with snapshot backups, the snapshot, the legacy unit's captured
+   active/enabled state) and stores it in the new receipt's
+   `replaced_receipts`. An existing adopted receipt is reused byte for byte —
+   same `adoption_backup`, file records, owner links and captured service state
+   — and is never rewritten into a synthetic receipt or planned as an upgrade of
+   the package. Because that receipt is the retained restore point, it is
+   re-verified at plan time and again at commit: a missing `adoption_backup`
+   directory, a `files[].backup` outside it, or one that cannot be read is a
+   hard stop before any write. The migrated receipt carries only the files the
+   bundle installs.
+5. The host restore uses `host_variants[]`: one patched sha256 maps to exactly
+   one restore sha256/source. An unknown patched hash, a missing restore
+   source, a source that is not the declared file, an ambiguous mapping or a
+   `--restore-sha256` that disagrees with the catalog stops. `--restore-source`
+   names the exact file; the manager never searches for it.
+6. The legacy unit is stopped and disabled, then verified quiesced (inactive,
+   declared port closed, declared process absent) before the snapshot and the
+   first mutation. The snapshot covers the managed and external legacy files,
+   the patched host QML, owner data and the owner links; free bytes, inodes,
+   log headroom and the reserve are preflighted with no override. The host
+   entry counts and records the **patched** file the snapshot copies, and those
+   bytes are bounded by the payload gate; the catalog's restore size/sha256
+   stay the pin for the restore source.
+7. One journaled plan installs the package files, restores the host variant,
+   retires the catalogued legacy files, enables and starts the new unit, writes
+   the receipt and the marker (`/rw_data/<id>/.scourge-<id>-package`). A legacy
+   file the bundle installs at the same path (the Battery unit) is replaced by
+   that write instead of a separate delete. The receipt carries
+   `migration { id, legacy_id, set_id, catalog_sha256, snapshot, host_qml }`
+   and the replaced legacy receipt. An ordinary *upgrade* of a migrated package
+   inherits that record and keeps the snapshot it names: a plan with no
+   migration of its own never drops the audit trail, and backup pruning treats
+   `migration.snapshot` as referenced so the only copy of the patched host QML
+   survives.
+8. `home-ui-refresh` runs after the commit as a platform step. A missing helper
+   is a Soft warning; it is never reported as a completed refresh.
+9. A failure inverts every mutation from the journal, restores the captured
+   legacy service state, removes the marker and the snapshot, and leaves the
+   legacy install — and its receipt — as it was. Recovery does the same from
+   the journal after a crash.
+10. Warning families are stable codes, accepted separately:
+    `migration.host-qml-restore`, `migration.legacy-service-stop`,
+    `migration.legacy-files-retire`, `migration.package-ui` (H1) and
+    `migration.owner-data-snapshot`, `migration.vendor-copy`,
+    `migration.multi-step` (Hard), plus `bundle.unsigned` and
+    `catalog.unsigned` (H1). A changed catalog, set, live state or fingerprint
+    is a stale plan (`409 stale_plan`); nothing is written.
+11. **WIP — `remove` of a migrated package refuses; `remove_migrated` is not
+    implemented yet.** Removal dispatches through the generic path, which
+    restores services from the receipt's captured state. A migrated receipt
+    records the legacy unit state in `replaced_service_states` with its captured
+    `active=true`, and the migration deleted the legacy daemon that unit runs,
+    so the restore would start a unit whose binary is gone, fail, and roll the
+    removal back — the package could never be removed. `remove` therefore
+    refuses a receipt that carries `migration`, before any plan, journal or
+    service action, naming the missing ordered inverse (`remove_migrated`, with
+    its own consent and H1). The package stays installed and unchanged; until
+    `remove_migrated` lands there is no supported removal path for a migrated
+    package.
+
+The CLI and `POST /migrate` call the same planner and the same consent
+validation; without `approve` the HTTP route returns the same dry-run document
+`--json` prints, and an approved `--json` run prints the receipt and nothing
+else (one document, like `apply --json`). Validation is offline only: **no car
+run has validated the A2 migration**, and the shipped `packages/battery` catalog
+example still carries `host_variants: []`, so a real Battery restore variant
+remains an owner capture. `scourge-pkg remove` of a migrated package is not an
+un-migration: it refuses outright until `remove_migrated` lands (item 11), and
+the marker stays afterwards until the package's data is archived and the legacy
+install is re-captured. The ordered inverse — not shipped — is what will restore
+the legacy receipt it replaced; the snapshot that receipt names is already kept
+by the backup pruning, so a later `remove` of the restored receipt still
+restores bytes from it.
+
 ---
 
 ## 5. WiFi identity and migration
@@ -689,8 +797,10 @@ installation paths exist:
    those surfaces: `packages/wifi1b/package/scripts/generate_catalog.py`
    excludes them and says so in its report, writes no catalog at all when no
    `/rw_data/wifi1b` row is pinnable, and marks a partially pinned set
-   `capture-pending` (which `adopt` refuses). Until the A2 migration command
-   lands, the legacy driver remains the only executable migration path.
+   `capture-pending` (which `adopt` and `migrate` refuse). A2 `migrate` (§4.1)
+   is implemented for catalogued sets, but the Wifi1b `/app` QML, drop-in and
+   account surfaces are not yet catalogued, so the legacy driver remains the
+   only executable path for a full Wifi1b migration.
 3. **Dual install:** remove old WiFi through the legacy migrate flow first
    (one-way archive), quiesce/verify Wifi1b, then adopt and rename.
 

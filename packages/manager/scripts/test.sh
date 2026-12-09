@@ -32,6 +32,9 @@ if [ "$#" -eq 0 ]; then
     # The consent contract is a CLI surface: stable codes, paired audit and
     # the boolean H1 confirmation.
     sh tests/test_consent_codes.sh "$CARGO_TARGET_DIR/debug/scourge-pkg"
+    # A2 `migrate` is a CLI surface too: the catalog digest gate, the dry-run
+    # document, per-warning consent and the committed receipt.
+    sh tests/test_migrate_cli.sh "$CARGO_TARGET_DIR/debug/scourge-pkg"
     # The audit trail and the support bundle are CLI surfaces too (WS5).
     sh tests/test_ops.sh "$CARGO_TARGET_DIR/debug/scourge-pkg"
     sh tests/test_support_bundle.sh "$CARGO_TARGET_DIR/debug/scourge-pkg"

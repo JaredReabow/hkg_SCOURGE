@@ -111,6 +111,7 @@ fn install(
         legacy_service: None,
         legacy_service_active: false,
         legacy_service_enabled: None,
+        migration: None,
     };
     receipt.save(paths).unwrap();
 }

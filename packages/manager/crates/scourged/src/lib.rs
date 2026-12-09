@@ -10,6 +10,7 @@ use scourge_core::guard::{self, MutationGuard};
 use scourge_core::index::{Channel, Index, IndexEntry, SourceRef};
 use scourge_core::http::{self, Request, Response};
 use scourge_core::manager;
+use scourge_core::migrate::{self, MigrationRequest};
 use scourge_core::manifest::{sign_bundle, Bundle};
 use scourge_core::source::{self, PinRequest, SourceLock, SourceProvenance};
 use scourge_core::state::{new_job_id, Config, Installed, Job, Paths, Receipt, UiSeen};
@@ -48,6 +49,10 @@ usage:
   scourge-pkg transfer <host> <id> --to <package> --generation N --approve
   scourge-pkg registry [--host tweaks|network] [--json]
   scourge-pkg adopt <legacy-id> [--approve] [--json]
+  scourge-pkg migrate --legacy <id> --bundle <dir> --catalog <json>
+      --catalog-sha256 <64-hex> [--allow-unsigned]
+      [--restore-source <path>] [--restore-sha256 <hash>]
+      [--accept-warning CODE|ID]... [--confirm-h1] [--approve] [--json]
   scourge-pkg layout [--rebuild] [--json]
   scourge-pkg source add <index.json|entry.json|inline-json> [--index FILE] [--replace] [--json]
   scourge-pkg source list [--json]
@@ -110,6 +115,18 @@ before its body is read).
 --allow-unsigned is the owner's explicit consent to apply a bundle with no
 verified signature, which then carries the unsigned H1. It is not a signing
 requirement and needs no trust store: a missing trust directory is normal.
+
+`migrate` replaces one catalogued legacy install with a managed package in one
+journaled plan: the catalog digest must match --catalog-sha256, exactly one
+complete captured set must match, the legacy unit is stopped and verified
+quiesced, the patched host QML is restored from the mapped host_variants[]
+entry, the exact legacy files are retired and the `battery` receipt records the
+migration. It is not apply: a managed receipt for the package, a live package
+under the catalog's legacy id, a recorded migration, a reserved manager unit, a
+pending transaction or an existing marker all stop it; an existing A1 adoption
+of the legacy install is reused, never refused. Without --approve it is a dry
+run that prints the warnings, consent fingerprint, set id, catalog hash and
+resolved variant; with it, `--json` prints the receipt alone.
 
 `self` keeps the manager in one selected generation. `status` reports the
 selector, the current generation and the factory baseline. `install` verifies a
@@ -704,6 +721,57 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                     } else {
                         ""
                     }
+                );
+            }
+            Ok(0)
+        }
+        "migrate" => {
+            let required = |name: &str| -> Result<String> {
+                args.flag(name)
+                    .map(|value| value.to_string())
+                    .ok_or_else(|| manager::usage(format!("--{name} is required for migrate")))
+            };
+            let request = MigrationRequest {
+                legacy_id: required("legacy")?,
+                bundle: required("bundle")?,
+                catalog: required("catalog")?,
+                catalog_sha256: required("catalog-sha256")?,
+                allow_unsigned: args.bool("allow-unsigned"),
+                restore_source: args.flag("restore-source").map(|value| value.to_string()),
+                restore_sha256: args.flag("restore-sha256").map(|value| value.to_string()),
+                approve: args.bool("approve"),
+            };
+            let gates = gates_from_args(&args)?;
+            let plan = migrate::plan(&paths, &gates, &request)?;
+            if !request.approve {
+                // The dry run is the consent document. An approved run prints
+                // the receipt and nothing else, so `--json` is always exactly
+                // one document: the same shape `apply --json` and
+                // `POST /migrate` return.
+                if args.bool("json") {
+                    print_json(&migrate::view(&plan)?)?;
+                } else {
+                    print!("{}", plan.summary());
+                }
+                eprintln!(
+                    "dry run: pass --approve and accept every hard warning to migrate"
+                );
+                return Ok(0);
+            }
+            let consent = consent_from_args(&args, &plan)?;
+            plan.validate_consent(&consent, &paths).map_err(|e| {
+                anyhow::anyhow!(
+                    "{e:#}; re-run migrate and pass --accept-warning for every hard warning"
+                )
+            })?;
+            let receipt = migrate::apply(&paths, &gates, &request, &consent)?;
+            netpolicy_refresh(&paths);
+            if args.bool("json") {
+                print_json(&receipt)?;
+            } else {
+                println!(
+                    "status={} package={} version={} transaction={}",
+                    receipt.status, receipt.package, receipt.version, receipt.transaction
                 );
             }
             Ok(0)
@@ -2369,6 +2437,74 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             netpolicy_refresh(paths);
             Ok(Response::json(200, &with_state_revision(&receipt, paths)))
         }
+        ("POST", "/migrate") => {
+            // CLI/HTTP parity: the same request builds the same plan, the same
+            // consent rules apply, and a dry run returns the same document the
+            // CLI prints. Without `approve` nothing is written and no guard is
+            // taken.
+            #[derive(serde::Deserialize)]
+            struct Body {
+                legacy: String,
+                bundle: String,
+                catalog: String,
+                catalog_sha256: String,
+                #[serde(default)]
+                allow_unsigned: bool,
+                #[serde(default)]
+                restore_source: Option<String>,
+                #[serde(default)]
+                restore_sha256: Option<String>,
+                #[serde(default)]
+                approve: bool,
+                #[serde(default)]
+                plan_id: String,
+                #[serde(default)]
+                consent_fp: String,
+                #[serde(default)]
+                accept_warnings: Vec<String>,
+                #[serde(default)]
+                accepted_warning_ids: Vec<String>,
+                #[serde(default)]
+                confirm_h1: bool,
+            }
+            let body: Body = req.json()?;
+            let request = MigrationRequest {
+                legacy_id: body.legacy,
+                bundle: body.bundle,
+                catalog: body.catalog,
+                catalog_sha256: body.catalog_sha256,
+                allow_unsigned: body.allow_unsigned,
+                restore_source: body.restore_source,
+                restore_sha256: body.restore_sha256,
+                approve: body.approve,
+            };
+            let plan = migrate::plan(paths, gates, &request)?;
+            if !request.approve {
+                return Ok(Response::json(
+                    200,
+                    &with_state_revision(&migrate::view(&plan)?, paths),
+                ));
+            }
+            let mut consent = match request_consent(
+                &plan.warnings,
+                &body.accept_warnings,
+                &body.accepted_warning_ids,
+                body.confirm_h1,
+            ) {
+                Ok(consent) => consent,
+                Err(e) => {
+                    return Ok(Response::error(403, &format!("consent rejected: {e:#}")));
+                }
+            };
+            consent.plan_id = body.plan_id;
+            consent.consent_fp = body.consent_fp;
+            if let Err(e) = validate_accepted(&plan.warnings, &consent) {
+                return Ok(Response::error(403, &format!("consent rejected: {e:#}")));
+            }
+            let receipt = migrate::apply(paths, gates, &request, &consent)?;
+            netpolicy_refresh(paths);
+            Ok(Response::json(200, &with_state_revision(&receipt, paths)))
+        }
         ("GET", "/netpolicy") => Ok(Response::json(200, &netpolicy_json(paths))),
         ("GET", "/jobs") => {
             let jobs = Job::list(paths)?;
@@ -2921,6 +3057,195 @@ mod tests {
                 .map(|value| serde_json::to_vec(&value).unwrap())
                 .unwrap_or_default(),
         }
+    }
+
+    /// A complete migration fixture for the HTTP surface: a legacy Battery
+    /// install, a schema-2 catalog and one schema-2 bundle.
+    fn migrate_fixture(root: &Path, paths: &Paths) -> (String, String) {
+        let host_qml = "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml";
+        let restore = "/rw_data/battery/backup/latest/Advanced.qml";
+        let write = |path: &str, data: &[u8], mode: u32| {
+            let host = root.join(path.trim_start_matches('/'));
+            fs::create_dir_all(host.parent().unwrap()).unwrap();
+            fs::write(&host, data).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&host, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        write(host_qml, b"patched-advanced-qml\n", 0o644);
+        write(restore, b"restored-advanced-qml\n", 0o644);
+        write("/rw_data/battery/battery_daemon", b"legacy-daemon", 0o755);
+        write("/etc/systemd/system/battery-daemon.service", b"legacy-unit", 0o644);
+        let catalog = root.join("legacy_catalog.json");
+        let document = json!({
+            "schema": 2,
+            "packages": [{
+                "legacy_id": "battery.legacy",
+                "package": "battery",
+                "lineage": "scourge.legacy.battery",
+                "inventory_path": "/rw_data/battery",
+                "service": "",
+                "service_probe": null,
+                "sets": [{
+                    "set_id": "s2-b16a",
+                    "set_source": format!("owner-asset:{}", "a".repeat(64)),
+                    "capture_status": "captured",
+                    "files": [{
+                        "path": "/rw_data/battery/battery_daemon",
+                        "sha256": util::sha256_bytes(b"legacy-daemon"),
+                        "size": 13,
+                        "mode": 0o755,
+                    }],
+                    "external_files": [],
+                    "owner_links": [],
+                    "owner_data": ["/rw_data/battery"],
+                    "accounts": [],
+                }],
+                "host_variants": [{
+                    "patched_sha256": util::sha256_bytes(b"patched-advanced-qml\n"),
+                    "restore_sha256": util::sha256_bytes(b"restored-advanced-qml\n"),
+                    "restore_source": restore,
+                    "size": 22,
+                    "mode": 0o644,
+                }],
+                "restore_source": "/rw_data/battery/backup/latest",
+                "migration": {},
+                "provides": [],
+            }],
+        });
+        let bytes = serde_json::to_vec_pretty(&document).unwrap();
+        fs::write(&catalog, &bytes).unwrap();
+        test_bundle(root, "battery");
+        let marker = scourge_core::migrate::marker_path(paths, "battery").unwrap();
+        assert!(!marker.exists());
+        (
+            catalog.to_string_lossy().to_string(),
+            util::sha256_bytes(&bytes),
+        )
+    }
+
+    fn migrate_body(catalog: &str, digest: &str, bundle: &Path) -> Value {
+        json!({
+            "legacy": "battery.legacy",
+            "bundle": bundle.to_string_lossy(),
+            "catalog": catalog,
+            "catalog_sha256": digest,
+            "allow_unsigned": true,
+        })
+    }
+
+    #[test]
+    fn migrate_dry_run_matches_the_planner_and_writes_nothing() {
+        let root = test_root("migrate-dry");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let (catalog, digest) = migrate_fixture(&root, &paths);
+        let bundle = root.join("bundle-battery");
+        let body = migrate_body(&catalog, &digest, &bundle);
+
+        let response = handle_http_inner(&request("POST", "/migrate", Some(body.clone())), &paths, &gates)
+            .unwrap();
+        assert_eq!(response.status, 200);
+        let document: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(document["status"], json!("planned"));
+        assert_eq!(document["set_id"], json!("s2-b16a"));
+        assert_eq!(document["catalog_sha256"], json!(digest));
+        assert_eq!(document["variant"]["path"], json!(scourge_core::migrate::LEGACY_HOST_QML));
+        assert!(document["warnings"].as_array().unwrap().len() >= 7);
+        assert!(!document["consent_fp"].as_str().unwrap().is_empty());
+
+        // The CLI and the HTTP surface both call the same planner, so the
+        // consent document is the same one.
+        let planned = scourge_core::migrate::plan(
+            &paths,
+            &gates,
+            &MigrationRequest {
+                legacy_id: "battery.legacy".into(),
+                bundle: bundle.to_string_lossy().to_string(),
+                catalog: catalog.clone(),
+                catalog_sha256: digest.clone(),
+                allow_unsigned: true,
+                restore_source: None,
+                restore_sha256: None,
+                approve: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(document["consent_fp"], json!(planned.consent_fp));
+        assert_eq!(document["plan_sha256"], json!(planned.plan_sha256));
+        assert_eq!(document["accept_required"], json!(acceptance(&planned)));
+        // A dry run writes nothing.
+        assert!(!scourge_core::migrate::marker_path(&paths, "battery").unwrap().exists());
+        assert!(Installed::load(&paths, "battery").unwrap().is_none());
+    }
+
+    #[test]
+    fn migrate_http_requires_every_warning_and_rejects_a_stale_plan() {
+        let root = test_root("migrate-consent");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let (catalog, digest) = migrate_fixture(&root, &paths);
+        let bundle = root.join("bundle-battery");
+        let body = migrate_body(&catalog, &digest, &bundle);
+
+        let dry = handle_http_inner(&request("POST", "/migrate", Some(body.clone())), &paths, &gates)
+            .unwrap();
+        let document: Value = serde_json::from_slice(&dry.body).unwrap();
+        let consent_fp = document["consent_fp"].as_str().unwrap().to_string();
+        let plan_id = document["plan_id"].as_str().unwrap().to_string();
+
+        // Missing consent: rejected with the warning that is missing.
+        let mut approve = body.clone();
+        approve["approve"] = json!(true);
+        approve["plan_id"] = json!(plan_id);
+        approve["consent_fp"] = json!(consent_fp);
+        let response = handle_http_inner(&request("POST", "/migrate", Some(approve.clone())), &paths, &gates)
+            .unwrap();
+        assert_eq!(response.status, 403);
+        let text = String::from_utf8_lossy(&response.body).to_string();
+        assert!(text.contains("consent rejected"), "{text}");
+        assert!(Installed::load(&paths, "battery").unwrap().is_none());
+
+        // Every hard warning, the typed confirmation and a stale fingerprint:
+        // the plan is refused before any write.
+        let mut complete = approve.clone();
+        complete["confirm_h1"] = json!(true);
+        complete["accept_warnings"] = json!(document["accept_required"]);
+        complete["consent_fp"] = json!("d".repeat(64));
+        let response = handle_http(&request("POST", "/migrate", Some(complete.clone())), &paths, &gates);
+        assert_eq!(response.status, 409);
+        let text = String::from_utf8_lossy(&response.body).to_string();
+        assert!(text.contains("stale_plan"), "{text}");
+        assert!(!scourge_core::migrate::marker_path(&paths, "battery").unwrap().exists());
+
+        // The current fingerprint applies and records the migration.
+        complete["consent_fp"] = json!(consent_fp);
+        let response = handle_http(&request("POST", "/migrate", Some(complete)), &paths, &gates);
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        let receipt: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(receipt["status"], json!("ok"));
+        let installed = Installed::load(&paths, "battery").unwrap().unwrap();
+        let record = installed.migration.as_ref().expect("the migration record");
+        assert_eq!(record.legacy_id, "battery.legacy");
+        assert_eq!(record.catalog_sha256, digest);
+        assert_eq!(installed.replaced_receipts.len(), 1);
+        assert!(scourge_core::migrate::marker_path(&paths, "battery").unwrap().exists());
+        // A second migration of the same legacy install is refused.
+        let error = scourge_core::migrate::plan(
+            &paths,
+            &gates,
+            &MigrationRequest {
+                legacy_id: "battery.legacy".into(),
+                bundle: bundle.to_string_lossy().to_string(),
+                catalog,
+                catalog_sha256: digest,
+                allow_unsigned: true,
+                restore_source: None,
+                restore_sha256: None,
+                approve: false,
+            },
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("already has a receipt"), "{error:#}");
     }
 
     #[test]
@@ -3834,6 +4159,7 @@ mod tests {
             legacy_service: None,
             legacy_service_active: false,
             legacy_service_enabled: None,
+            migration: None,
         };
         receipt.save(paths).unwrap();
         let revision = paths.bump_registry_rev().unwrap();

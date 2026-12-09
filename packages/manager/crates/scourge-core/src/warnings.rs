@@ -45,11 +45,39 @@ pub const CATALOG_UNSIGNED: &str = "catalog.unsigned";
 /// Stable warning code for removing a package whose recorded trust decision
 /// is unsigned.
 pub const REMOVE_UNSIGNED_BUNDLE: &str = "remove.unsigned-bundle";
+/// Stable code for restoring the patched HomeScreen host QML from the owner's
+/// legacy backup. The host file is platform-owned, so the migration restores
+/// it rather than letting the package rewrite it (docs/25 §2.6).
+pub const MIGRATION_HOST_QML_RESTORE: &str = "migration.host-qml-restore";
+/// Stable code for stopping and disabling the legacy unit before any write.
+pub const MIGRATION_LEGACY_SERVICE_STOP: &str = "migration.legacy-service-stop";
+/// Stable code for retiring the exact catalogued legacy files.
+pub const MIGRATION_LEGACY_FILES_RETIRE: &str = "migration.legacy-files-retire";
+/// Stable code for installing the package's tile/page QML during a migration.
+pub const MIGRATION_PACKAGE_UI: &str = "migration.package-ui";
+/// Stable code for snapshotting owner data (listed, never hash-gated).
+pub const MIGRATION_OWNER_DATA_SNAPSHOT: &str = "migration.owner-data-snapshot";
+/// Stable code for the manifest's hash-pinned vendor copy.
+pub const MIGRATION_VENDOR_COPY: &str = "migration.vendor-copy";
+/// Stable code for a migration plan being a multi-step sequence.
+pub const MIGRATION_MULTI_STEP: &str = "migration.multi-step";
 
 /// Every stable code this build understands. An `--accept-warning` value is
 /// resolved as a code exactly when it appears here; everything else must be a
-/// warning ID.
-pub const STABLE_CODES: [&str; 3] = [BUNDLE_UNSIGNED, CATALOG_UNSIGNED, REMOVE_UNSIGNED_BUNDLE];
+/// warning ID. Codes are added, never renamed; a code absent from the current
+/// plan is an unknown code, not an unknown ID.
+pub const STABLE_CODES: [&str; 10] = [
+    BUNDLE_UNSIGNED,
+    CATALOG_UNSIGNED,
+    REMOVE_UNSIGNED_BUNDLE,
+    MIGRATION_HOST_QML_RESTORE,
+    MIGRATION_LEGACY_SERVICE_STOP,
+    MIGRATION_LEGACY_FILES_RETIRE,
+    MIGRATION_PACKAGE_UI,
+    MIGRATION_OWNER_DATA_SNAPSHOT,
+    MIGRATION_VENDOR_COPY,
+    MIGRATION_MULTI_STEP,
+];
 
 /// Which kind of plan is being classified. It only selects the stable code of
 /// the unsigned H1: the warning itself, its severity and its ID are unchanged.
@@ -164,6 +192,33 @@ pub struct SourceTrustFact {
     pub first_install: bool,
 }
 
+/// The migration facts the platform classifies itself. They are derived from
+/// the verified catalog and the bundle, never from the catalog's prose, so a
+/// catalog can explain a consequence but cannot suppress a warning family.
+///
+/// The H1 families are the irreversible ones: a host QML restore overwrites
+/// the owner's patched file, the legacy unit is stopped and disabled, the
+/// catalogued legacy files are deleted, and package UI code runs with
+/// AppHomeScreen's privilege. The catalog digest is recorded but never
+/// authenticated, so `catalog.unsigned` is H1 for the same reason as
+/// `bundle.unsigned`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MigrationFacts {
+    pub legacy_id: String,
+    /// Host QML paths whose patched bytes are replaced by the restore variant.
+    pub host_qml: Vec<String>,
+    /// The legacy unit that is stopped/disabled and verified quiesced.
+    pub legacy_service: String,
+    /// Exact legacy file paths retired by the plan.
+    pub legacy_files: Vec<String>,
+    /// Owner data listed and snapshotted but never hash-gated.
+    pub owner_data: Vec<String>,
+    /// Hash-pinned vendor copies the manifest declares.
+    pub vendor_copy: Vec<String>,
+    /// True when the catalog digest is only recorded, never authenticated.
+    pub catalog_unsigned: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WarningFacts {
     pub scope: String,
@@ -188,6 +243,10 @@ pub struct WarningFacts {
     /// the caller has no source information and no repo-trust warning is
     /// invented either way.
     pub source: Option<SourceTrustFact>,
+    /// The verified migration facts, when the plan is an A2 `migrate`. `None`
+    /// (the default) means this is an ordinary apply/remove plan and no
+    /// migration family is invented.
+    pub migration: Option<MigrationFacts>,
 }
 
 impl WarningFacts {
@@ -541,10 +600,41 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         );
     }
 
+    // A migration plan classifies the vendor copies under its own stable code,
+    // and a stable code must name exactly one warning: `--accept-warning`
+    // resolves a code to one warning and refuses an ambiguous one. So the
+    // family is aggregated into a single warning that lists every destination,
+    // and the per-change loop below skips it. The destinations come from the
+    // same verified manifest the per-change facts do.
+    if let Some(migration) = facts.migration.as_ref() {
+        let destinations = unique_sorted(migration.vendor_copy.clone());
+        if !destinations.is_empty() {
+            push_warning(
+                &mut out,
+                &mut seen,
+                MIGRATION_VENDOR_COPY,
+                "vendor-copy",
+                WarningSeverity::Hard,
+                false,
+                "Copies vendor/OEM files",
+                "The plan copies hash-pinned package files into platform paths. Every destination must match the recorded prior state.".into(),
+                destinations
+                    .iter()
+                    .map(|destination| format!("vendor-copy: {destination}"))
+                    .collect(),
+                "Rollback removes or restores every destination from the transaction backup.",
+                destinations,
+            );
+        }
+    }
+
     for change in &facts.system_changes {
         let affected = vec![change.affected.clone()];
         let changes = vec![format!("{}: {}", change.kind, change.affected)];
         match change.family {
+            // A migration already aggregated the family above; classifying it
+            // again would produce a second warning with the same stable code.
+            "vendor-copy" if facts.migration.is_some() => continue,
             "vendor-copy" => push_warning(
                 &mut out,
                 &mut seen,
@@ -711,7 +801,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         );
     }
 
-    if facts.is_multi_step() {
+    if facts.is_multi_step() || facts.migration.is_some() {
         let mut affected = unique_sorted(
             facts
                 .system_changes
@@ -720,14 +810,25 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
                 .chain(facts.operations.iter().cloned())
                 .collect(),
         );
+        if let Some(migration) = facts.migration.as_ref() {
+            // A migration is always multi-step: quiesce, snapshot, install,
+            // restore, retire and commit. Naming the legacy id keeps the ID
+            // stable for the same legacy install.
+            affected.push(format!("legacy: {}", migration.legacy_id));
+        }
         if affected.is_empty() {
             affected.push("plan".into());
         }
+        let (code, family) = if facts.migration.is_some() {
+            (MIGRATION_MULTI_STEP, "migration-multi-step")
+        } else {
+            ("", "multi-step")
+        };
         push_warning(
             &mut out,
             &mut seen,
-            "",
-            "multi-step",
+            code,
+            family,
             WarningSeverity::Hard,
             false,
             "Multi-step plan",
@@ -749,19 +850,117 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         ));
         items.sort();
         items.dedup();
+        let (code, family) = if facts.migration.is_some() {
+            (MIGRATION_PACKAGE_UI, "migration-package-ui")
+        } else {
+            ("", "package-ui")
+        };
         push_warning(
             &mut out,
             &mut seen,
-            "",
-            "package-ui",
+            code,
+            family,
             WarningSeverity::Hard,
-            false,
+            facts.migration.is_some(),
             "Installs package UI code",
             "Tile, page and settings-control code runs with AppHomeScreen privilege. Only approve bundles from a source you trust (repo trust plus hash pinning is the phase-1 mode); the manager still enforces consent and Park on its own API.".into(),
             items.clone(),
             "Rollback removes the tile, page, assets and control descriptors and restores the previous layout generation.",
             items,
         );
+    }
+
+    if let Some(migration) = facts.migration.as_ref() {
+        if migration.catalog_unsigned {
+            push_warning(
+                &mut out,
+                &mut seen,
+                CATALOG_UNSIGNED,
+                "catalog-unsigned",
+                WarningSeverity::Hard,
+                true,
+                "Unsigned migration catalog",
+                "The catalog digest is recorded in the plan and only proves these bytes are the ones you approved; nothing authenticates them. A catalog decides what is retired, so approve only a catalog you produced or verified yourself.".into(),
+                vec![format!("catalog: {}", migration.legacy_id)],
+                "Rollback re-runs from the same catalog; the digest is part of the recorded consent.",
+                vec![migration.legacy_id.clone()],
+            );
+        }
+        if !migration.host_qml.is_empty() {
+            push_warning(
+                &mut out,
+                &mut seen,
+                MIGRATION_HOST_QML_RESTORE,
+                "migration-host-qml-restore",
+                WarningSeverity::Hard,
+                true,
+                "Restores patched HomeScreen host QML",
+                "The legacy installer patched a HomeScreen host file in place. The migration writes the adapter-compatible restore variant over it, which discards the legacy patch and any hand edit. The restored bytes are hash-gated by the catalog and the manager never searches for them.".into(),
+                migration
+                    .host_qml
+                    .iter()
+                    .map(|path| format!("restore host QML: {path}"))
+                    .collect(),
+                "Rollback writes the exact patched bytes back from the transaction backup.",
+                migration.host_qml.clone(),
+            );
+        }
+        if !migration.legacy_service.is_empty() {
+            push_warning(
+                &mut out,
+                &mut seen,
+                MIGRATION_LEGACY_SERVICE_STOP,
+                "migration-legacy-service-stop",
+                WarningSeverity::Hard,
+                true,
+                "Stops and disables the legacy service",
+                format!(
+                    "The legacy unit {} is stopped and disabled before the first write, and the daemon must leave its declared port closed and its declared process gone. The legacy service is unavailable from that point until the new unit starts. If the migration fails, the captured active/enabled state is restored.",
+                    migration.legacy_service
+                ),
+                vec![format!("legacy service: {}", migration.legacy_service)],
+                "Rollback restores the captured active/enabled state of the legacy unit.",
+                vec![migration.legacy_service.clone()],
+            );
+        }
+        if !migration.legacy_files.is_empty() {
+            push_warning(
+                &mut out,
+                &mut seen,
+                MIGRATION_LEGACY_FILES_RETIRE,
+                "migration-legacy-files-retire",
+                WarningSeverity::Hard,
+                true,
+                "Retires the exact legacy files",
+                "The catalogued legacy files are deleted after their bytes are verified. Only the files this catalog set declares are removed; an unlisted file stops the migration instead of being deleted.".into(),
+                migration
+                    .legacy_files
+                    .iter()
+                    .map(|path| format!("retire: {path}"))
+                    .collect(),
+                "Rollback restores every retired file from the transaction backup.",
+                migration.legacy_files.clone(),
+            );
+        }
+        if !migration.owner_data.is_empty() {
+            push_warning(
+                &mut out,
+                &mut seen,
+                MIGRATION_OWNER_DATA_SNAPSHOT,
+                "migration-owner-data-snapshot",
+                WarningSeverity::Hard,
+                false,
+                "Snapshots owner data",
+                "Owner data is copied into the migration snapshot so a failed migration can be inspected. It is listed but never hash-gated, and it is not retired: the new package keeps using it.".into(),
+                migration
+                    .owner_data
+                    .iter()
+                    .map(|path| format!("snapshot: {path}"))
+                    .collect(),
+                "Rollback removes the snapshot; the owner data itself is unchanged.",
+                migration.owner_data.clone(),
+            );
+        }
     }
 
     for conflict in unique_sorted(facts.soft_conflicts.clone()) {
@@ -984,8 +1183,12 @@ pub fn resolve_acceptance(warnings: &[PlanWarning], values: &[String]) -> Result
                     matches.len()
                 ),
             };
-            if warning.severity != WarningSeverity::Hard || !warning.h1 {
-                bail!("warning code {value} does not name an H1 warning");
+            // A stable code names one Hard warning. It may or may not be an
+            // H1: a coded Hard warning still has to be listed separately, and
+            // `validate_accepted` still demands the boolean confirmation for
+            // every H1. Accepting by code is never weaker than by ID.
+            if warning.severity != WarningSeverity::Hard {
+                bail!("warning code {value} does not name a hard warning");
             }
             if !ids.insert(warning.id.as_str()) {
                 bail!("warning {} was accepted more than once", warning.id);

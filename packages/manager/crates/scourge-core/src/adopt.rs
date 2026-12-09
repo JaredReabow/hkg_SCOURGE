@@ -99,7 +99,7 @@ where
     Option::<ServiceProbe>::deserialize(deserializer)
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceProbe {
     #[serde(default)]
@@ -186,15 +186,21 @@ pub struct AdoptResult {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct CapacityNeed {
+pub(crate) struct CapacityNeed {
     bytes: u64,
     inodes: u64,
 }
 
 impl CapacityNeed {
-    fn add(&mut self, bytes: u64, inodes: u64) {
+    pub(crate) fn add(&mut self, bytes: u64, inodes: u64) {
         self.bytes = self.bytes.saturating_add(bytes);
         self.inodes = self.inodes.saturating_add(inodes);
+    }
+
+    /// The bytes this need accounts for. A2 `migrate` asserts its preflight
+    /// counts the patched host file it copies, not the restore variant.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
     }
 }
 
@@ -273,7 +279,10 @@ fn validate_catalog_id(value: &str, what: &str) -> Result<()> {
 
 /// A legacy service is a systemd unit name: `^[A-Za-z0-9:_.@-]+\.service$`,
 /// no leading `-`, no separator and no whitespace. Empty means "no unit".
-fn validate_service_unit(unit: &str) -> Result<()> {
+///
+/// Shared with A2 `migrate`, which stops the same unit and must apply the same
+/// name gate before it probes anything.
+pub(crate) fn validate_service_unit(unit: &str) -> Result<()> {
     if unit.is_empty() {
         return Ok(());
     }
@@ -333,7 +342,7 @@ fn validate_contract_path(value: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_restore_source(source: &str, inventory: &str, what: &str) -> Result<()> {
+pub(crate) fn validate_restore_source(source: &str, inventory: &str, what: &str) -> Result<()> {
     validate_contract_path(source, what)?;
     reject_app_path(source, what)?;
     if !under(source, inventory) && !under(source, "/media") {
@@ -720,7 +729,11 @@ fn systemd_disabled() -> bool {
 /// A catalog that names a manager or recovery unit would hand a package the
 /// daemon that authorises it, so the name is refused before any probe: the
 /// basename is checked, because `systemctl` accepts a unit or a unit path.
-fn reject_reserved_service(service: &str) -> Result<()> {
+///
+/// A2 `migrate` stops the same unit, so it applies this refusal too: without
+/// it a catalogued `service: "scourged.service"` would let the migration
+/// stop and disable the manager that authorises it.
+pub(crate) fn reject_reserved_service(service: &str) -> Result<()> {
     if service.is_empty() {
         return Ok(());
     }
@@ -731,7 +744,7 @@ fn reject_reserved_service(service: &str) -> Result<()> {
     Ok(())
 }
 
-fn service_active(unit: &str) -> Result<bool> {
+pub(crate) fn service_active(unit: &str) -> Result<bool> {
     if unit.is_empty() || systemd_disabled() {
         return Ok(false);
     }
@@ -853,14 +866,14 @@ pub fn restore_service_state(unit: &str, active: bool, enabled: Option<bool>) ->
     Ok(())
 }
 
-fn port_is_open(port: u16) -> bool {
+pub(crate) fn port_is_open(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
 }
 
 /// Find a running process by `/proc/<pid>/comm`. The kernel truncates `comm`
 /// to 15 bytes, so a longer declared name is compared on that prefix.
-fn find_process(name: &str) -> Result<Option<u32>> {
+pub(crate) fn find_process(name: &str) -> Result<Option<u32>> {
     let wanted = name.as_bytes();
     let wanted = &wanted[..wanted.len().min(15)];
     let self_pid = std::process::id();
@@ -889,7 +902,7 @@ fn find_process(name: &str) -> Result<Option<u32>> {
     Ok(None)
 }
 
-fn verify_quiesced(package: &LegacyPackage) -> Result<()> {
+pub(crate) fn verify_quiesced(package: &LegacyPackage) -> Result<()> {
     if !package.service.is_empty() && service_active(&package.service)? {
         bail!("legacy service {} is still active", package.service);
     }
@@ -941,7 +954,7 @@ fn walk(root: &Path, out: &mut Vec<(PathBuf, WalkEntry)>) -> Result<()> {
     Ok(())
 }
 
-fn measure(path: &Path, need: &mut CapacityNeed) -> Result<()> {
+pub(crate) fn measure(path: &Path, need: &mut CapacityNeed) -> Result<()> {
     let meta =
         fs::symlink_metadata(path).with_context(|| format!("cannot stat {}", path.display()))?;
     if meta.file_type().is_symlink() {
@@ -991,7 +1004,7 @@ fn verify_declared_xattrs(
 /// Host path for a contract path whose components are already checked. The
 /// managed destination allowlist does not cover intermediate directories such
 /// as `/rw_data`, so this joins the fs root directly instead of `Paths::host`.
-fn host_path(paths: &Paths, path: &str) -> PathBuf {
+pub(crate) fn host_path(paths: &Paths, path: &str) -> PathBuf {
     let relative = path.trim_start_matches('/');
     if relative.is_empty() {
         paths.fs_root.clone()
@@ -1035,6 +1048,91 @@ fn reject_symlinked_parents(paths: &Paths, path: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The inventory and manager-territory gate shared by A1 `adopt` and A2
+/// `migrate`. It runs before a file is verified or a unit is probed, so a
+/// catalog that names manager territory stops on the path alone.
+///
+/// Manager territory is never adoptable: a receipt that owns the daemon's
+/// binary or unit could later "restore" it on removal. The catalog is
+/// owner-installed and [`select_set`] hash-gates every declared file, so this
+/// refusal only compares paths.
+pub(crate) fn check_inventory(paths: &Paths, entry: &LegacyPackage) -> Result<PathBuf> {
+    validate_destination(&entry.inventory_path)?;
+    if is_reserved_manager_path(&entry.inventory_path) {
+        bail!(
+            "legacy inventory {} is manager territory; refusing adoption",
+            entry.inventory_path
+        );
+    }
+    let inventory = checked_host(paths, &entry.inventory_path)?;
+    let inventory_meta = fs::symlink_metadata(&inventory)
+        .with_context(|| format!("legacy inventory {} is missing", entry.inventory_path))?;
+    if inventory_meta.file_type().is_symlink() || !inventory_meta.is_dir() {
+        bail!(
+            "legacy inventory {} is a symlink or not a real directory",
+            entry.inventory_path
+        );
+    }
+    for set in &entry.sets {
+        for file in set.files.iter().chain(set.external_files.iter()) {
+            validate_destination(&file.path)?;
+            if is_reserved_manager_path(&file.path) {
+                bail!(
+                    "managed file {} is manager territory; refusing adoption",
+                    file.path
+                );
+            }
+        }
+        for path in &set.owner_data {
+            validate_destination(path)?;
+            if is_reserved_manager_path(path) {
+                bail!("owner data {path} is manager territory; refusing adoption");
+            }
+        }
+        for link in &set.owner_links {
+            if is_reserved_manager_path(&link.path) {
+                bail!(
+                    "owner link {} is manager territory; refusing adoption",
+                    link.path
+                );
+            }
+        }
+    }
+    Ok(inventory)
+}
+
+/// Verify every declared owner link is a symlink with the exact relative
+/// target the catalog records. The link object is captured, never followed.
+pub(crate) fn verify_owner_links(paths: &Paths, set: &LegacySet) -> Result<Vec<OwnerLinkRecord>> {
+    let mut owner_links = Vec::new();
+    for link in &set.owner_links {
+        reject_symlinked_parents(paths, &link.path)?;
+        let host = paths.host(&link.path)?;
+        let meta = fs::symlink_metadata(&host)
+            .with_context(|| format!("declared owner link {} is missing", link.path))?;
+        if !meta.file_type().is_symlink() {
+            bail!(
+                "declared owner link {} is not a symlink; refusing to adopt a regular file as a link",
+                link.path
+            );
+        }
+        let target = fs::read_link(&host)?;
+        if target != Path::new(&link.target) {
+            bail!(
+                "declared owner link {} points at {:?} (catalog {}); refusing adoption",
+                link.path,
+                target,
+                link.target
+            );
+        }
+        owner_links.push(OwnerLinkRecord {
+            path: link.path.clone(),
+            target: link.target.clone(),
+        });
+    }
+    Ok(owner_links)
 }
 
 fn verify_file(paths: &Paths, file: &LegacyFile) -> Result<()> {
@@ -1082,7 +1180,7 @@ fn verify_file(paths: &Paths, file: &LegacyFile) -> Result<()> {
 /// Select exactly one complete captured set. Zero complete sets and two or
 /// more complete sets are both stops; a mixture of files from different sets is
 /// named explicitly.
-fn select_set<'a>(paths: &Paths, package: &'a LegacyPackage) -> Result<&'a LegacySet> {
+pub(crate) fn select_set<'a>(paths: &Paths, package: &'a LegacyPackage) -> Result<&'a LegacySet> {
     let mut complete = Vec::new();
     let mut partial: Vec<&LegacySet> = Vec::new();
     let mut failures = Vec::new();
@@ -1164,28 +1262,29 @@ fn select_set<'a>(paths: &Paths, package: &'a LegacyPackage) -> Result<&'a Legac
     }
 }
 
-fn check_capacity(
+pub(crate) fn check_capacity(
     need: CapacityNeed,
     limits: &crate::gates::Limits,
     log_headroom: u64,
     available: (u64, u64),
+    what: &str,
 ) -> Result<()> {
-    if need.bytes > limits.max_total_backup_bytes {
+    if need.bytes() > limits.max_total_backup_bytes {
         bail!(
-            "adoption snapshot needs {} bytes, above max_total_backup_bytes {}",
-            need.bytes,
+            "{what} needs {} bytes, above max_total_backup_bytes {}",
+            need.bytes(),
             limits.max_total_backup_bytes
         );
     }
     let required_bytes = need
-        .bytes
+        .bytes()
         .saturating_add(limits.free_space_margin_bytes)
         .saturating_add(log_headroom);
     if available.0 < required_bytes {
         bail!(
-            "not enough free space for the adoption snapshot: need {required_bytes} bytes \
+            "not enough free space for {what}: need {required_bytes} bytes \
              ({} snapshot + {} reserve + {} log headroom), {} available",
-            need.bytes,
+            need.bytes(),
             limits.free_space_margin_bytes,
             log_headroom,
             available.0
@@ -1194,7 +1293,7 @@ fn check_capacity(
     let required_inodes = need.inodes.saturating_add(INODE_RESERVE);
     if available.1 < required_inodes {
         bail!(
-            "not enough free inodes for the adoption snapshot: need {required_inodes} inodes \
+            "not enough free inodes for {what}: need {required_inodes} inodes \
              ({} snapshot + {INODE_RESERVE} reserve), {} available",
             need.inodes,
             available.1
@@ -1209,7 +1308,7 @@ fn snapshot_file(source: &Path, snapshot: &Path, rel: &str) -> Result<PathBuf> {
     Ok(destination)
 }
 
-fn snapshot_owner(source: &Path, snapshot: &Path, rel: &str) -> Result<()> {
+pub(crate) fn snapshot_owner(source: &Path, snapshot: &Path, rel: &str) -> Result<()> {
     let destination = snapshot.join("owner").join(rel.trim_start_matches('/'));
     let meta = fs::symlink_metadata(source)?;
     if meta.is_dir() {
@@ -1340,80 +1439,9 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
     }
     // Before the dry run probes the unit and before an approved run stops it.
     reject_reserved_service(&entry.service)?;
-    validate_destination(&entry.inventory_path)?;
-    if is_reserved_manager_path(&entry.inventory_path) {
-        bail!(
-            "legacy inventory {} is manager territory; refusing adoption",
-            entry.inventory_path
-        );
-    }
-    let inventory = checked_host(paths, &entry.inventory_path)?;
-    let inventory_meta = fs::symlink_metadata(&inventory)
-        .with_context(|| format!("legacy inventory {} is missing", entry.inventory_path))?;
-    if inventory_meta.file_type().is_symlink() || !inventory_meta.is_dir() {
-        bail!(
-            "legacy inventory {} is a symlink or not a real directory",
-            entry.inventory_path
-        );
-    }
-    // Manager territory is never adoptable: a receipt that owns the daemon's
-    // binary or unit could later "restore" it on removal. The catalog is
-    // owner-installed and `select_set` hash-gates every declared file, so this
-    // refusal only compares paths - and it runs over every set before a file is
-    // verified or a unit is probed.
-    for set in &entry.sets {
-        for file in set.files.iter().chain(set.external_files.iter()) {
-            validate_destination(&file.path)?;
-            if is_reserved_manager_path(&file.path) {
-                bail!(
-                    "managed file {} is manager territory; refusing adoption",
-                    file.path
-                );
-            }
-        }
-        for path in &set.owner_data {
-            validate_destination(path)?;
-            if is_reserved_manager_path(path) {
-                bail!("owner data {path} is manager territory; refusing adoption");
-            }
-        }
-        for link in &set.owner_links {
-            if is_reserved_manager_path(&link.path) {
-                bail!(
-                    "owner link {} is manager territory; refusing adoption",
-                    link.path
-                );
-            }
-        }
-    }
+    let inventory = check_inventory(paths, entry)?;
     let set = select_set(paths, entry)?;
-
-    let mut owner_links = Vec::new();
-    for link in &set.owner_links {
-        reject_symlinked_parents(paths, &link.path)?;
-        let host = paths.host(&link.path)?;
-        let meta = fs::symlink_metadata(&host)
-            .with_context(|| format!("declared owner link {} is missing", link.path))?;
-        if !meta.file_type().is_symlink() {
-            bail!(
-                "declared owner link {} is not a symlink; refusing to adopt a regular file as a link",
-                link.path
-            );
-        }
-        let target = fs::read_link(&host)?;
-        if target != Path::new(&link.target) {
-            bail!(
-                "declared owner link {} points at {:?} (catalog {}); refusing adoption",
-                link.path,
-                target,
-                link.target
-            );
-        }
-        owner_links.push(OwnerLinkRecord {
-            path: link.path.clone(),
-            target: link.target.clone(),
-        });
-    }
+    let owner_links = verify_owner_links(paths, set)?;
     for account in &set.accounts {
         let host = checked_host(paths, &account.path)?;
         if !host.exists() {
@@ -1534,7 +1562,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         });
     let log_headroom = crate::state::Config::load(paths)?.log_total_max_bytes;
     let available = free_space(&paths.backups())?;
-    check_capacity(need, &limits, log_headroom, available)?;
+    check_capacity(need, &limits, log_headroom, available, "the adoption snapshot")?;
 
     // The pending record is written before the unit is stopped: once the
     // owner's service is down, recovery must either finish the adoption or put
@@ -1661,6 +1689,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
             },
             legacy_service_active: active,
             legacy_service_enabled: enabled,
+            migration: None,
             // An adopted legacy inventory has no source pin: it was not
             // installed from a repository by this manager.
             source: None,
@@ -3375,16 +3404,16 @@ mod tests {
             bytes: 500,
             inodes: 4,
         };
-        check_capacity(need, &limits, 200, (800, 1024)).unwrap();
-        let err = check_capacity(need, &limits, 200, (700, 1024)).unwrap_err();
+        check_capacity(need, &limits, 200, (800, 1024), "the adoption snapshot").unwrap();
+        let err = check_capacity(need, &limits, 200, (700, 1024), "the adoption snapshot").unwrap_err();
         assert!(format!("{err:#}").contains("need 800 bytes"), "{err:#}");
-        let err = check_capacity(need, &limits, 200, (800, 10)).unwrap_err();
+        let err = check_capacity(need, &limits, 200, (800, 10), "the adoption snapshot").unwrap_err();
         assert!(format!("{err:#}").contains("need 20 inodes"), "{err:#}");
         let big = CapacityNeed {
             bytes: 2048,
             inodes: 1,
         };
-        let err = check_capacity(big, &limits, 0, (1 << 30, 1 << 20)).unwrap_err();
+        let err = check_capacity(big, &limits, 0, (1 << 30, 1 << 20), "the adoption snapshot").unwrap_err();
         assert!(
             format!("{err:#}").contains("max_total_backup_bytes"),
             "{err:#}"

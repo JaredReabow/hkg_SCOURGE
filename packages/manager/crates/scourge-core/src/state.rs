@@ -474,6 +474,35 @@ pub struct OwnerLinkRecord {
     pub target: String,
 }
 
+/// One host QML file an A2 migration restored, and the exact bytes it
+/// replaced. `snapshot` in [`MigrationRecord`] holds the patched copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostQmlRecord {
+    pub path: String,
+    pub patched_sha256: String,
+    pub restore_sha256: String,
+    pub restore_source: String,
+}
+
+/// The A2 migration record a migrated receipt carries (docs/25 §4). It is the
+/// audit trail of what was replaced: the legacy id and set the catalog
+/// selected, the digest the owner approved, where the pre-migration bytes were
+/// snapshotted, and the host QML variants that were restored.
+///
+/// `id` is the migrated package id, so a receipt can answer "which legacy
+/// install did this replace" without a second lookup. The legacy receipt
+/// itself is retained in `Installed::replaced_receipts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationRecord {
+    pub id: String,
+    pub legacy_id: String,
+    pub set_id: String,
+    pub catalog_sha256: String,
+    pub snapshot: String,
+    #[serde(default)]
+    pub host_qml: Vec<HostQmlRecord>,
+}
+
 /// The trust label a receipt carries before this field existed. It is a
 /// disclosure ("no trust decision was recorded"), never a claim about bytes.
 pub const TRUST_UNKNOWN: &str = "unknown";
@@ -594,6 +623,15 @@ pub struct Installed {
     /// turned into an active enable/disable.
     #[serde(default)]
     pub legacy_service_enabled: Option<bool>,
+    /// Set when this receipt was written by A2 `migrate`. It replaces the
+    /// legacy install the record names and keeps that install's receipt in
+    /// `replaced_receipts` for audit. `legacy_id` stays empty: a migrated
+    /// receipt is an install, not an adoption. `Engine::remove` refuses a
+    /// receipt that carries this record — the generic path would re-start the
+    /// deleted legacy unit — until the ordered inverse (`remove_migrated`)
+    /// lands (docs/25 §4.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration: Option<MigrationRecord>,
 }
 
 impl Installed {
@@ -624,6 +662,42 @@ impl Installed {
                 .with_context(|| format!("cannot remove {}", path.display()))?;
         }
         Ok(())
+    }
+
+    /// Every backup path this receipt still needs: its own file records and
+    /// adoption snapshot, the snapshot a migration recorded, and the same for
+    /// every receipt it retains in `replaced_receipts` (a migration keeps the
+    /// legacy receipt, which keeps its own adoption snapshot).
+    ///
+    /// Backup pruning and package removal consult this so a restore point a
+    /// live receipt names is never deleted underneath it.
+    pub fn backup_references(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        // A retained adoption can carry the same id as the receipt that
+        // retains it (a migration replaces `battery` and keeps the adopted
+        // `battery` receipt), so the walk is by value, never by id.
+        let mut queue: Vec<&Installed> = vec![self];
+        while let Some(receipt) = queue.pop() {
+            if let Some(backup) = receipt.adoption_backup.as_deref() {
+                out.push(backup.to_string());
+            }
+            if let Some(snapshot) = receipt
+                .migration
+                .as_ref()
+                .map(|migration| migration.snapshot.as_str())
+            {
+                out.push(snapshot.to_string());
+            }
+            for file in &receipt.files {
+                if let Some(backup) = file.backup.as_deref() {
+                    out.push(backup.to_string());
+                }
+            }
+            queue.extend(receipt.replaced_receipts.iter());
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 
     pub fn all(paths: &Paths) -> Result<Vec<Installed>> {
