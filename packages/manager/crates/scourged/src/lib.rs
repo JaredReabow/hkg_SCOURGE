@@ -11,6 +11,7 @@ use scourge_core::index::{Channel, Index, IndexEntry, SourceRef};
 use scourge_core::http::{self, Request, Response};
 use scourge_core::manager;
 use scourge_core::migrate::{self, MigrationRequest};
+use scourge_core::remove_migrated::{self, RemoveRequest};
 use scourge_core::manifest::{sign_bundle, Bundle};
 use scourge_core::source::{self, PinRequest, SourceLock, SourceProvenance};
 use scourge_core::state::{new_job_id, Config, Installed, Job, Paths, Receipt, UiSeen};
@@ -45,7 +46,8 @@ usage:
   scourge-pkg verify <package> [--json]
   scourge-pkg netpolicy [--render] [--apply] [--json]
       exit 0 = applied + clean, 2 = audit-only, 3 = violation/apply failed
-  scourge-pkg remove <package> --approve
+  scourge-pkg remove <package> [--approve] [--json] [--allow-unsigned]
+      [--consent-fp FP] [--accept-warning CODE|ID]... [--confirm-h1]
   scourge-pkg transfer <host> <id> --to <package> --generation N --approve
   scourge-pkg registry [--host tweaks|network] [--json]
   scourge-pkg adopt <legacy-id> [--approve] [--json]
@@ -126,7 +128,24 @@ under the catalog's legacy id, a recorded migration, a reserved manager unit, a
 pending transaction or an existing marker all stop it; an existing A1 adoption
 of the legacy install is reused, never refused. Without --approve it is a dry
 run that prints the warnings, consent fingerprint, set id, catalog hash and
-resolved variant; with it, `--json` prints the receipt alone.
+resolved variant; with it, `--consent-fp` must repeat that fingerprint (a
+missing or stale one is `stale plan`, exactly like the HTTP surface) and
+`--json` prints the receipt alone.
+
+`remove` of a package installed by `migrate` is the ordered inverse, not generic
+removal: the new unit is stopped and disabled and verified quiescent, the package
+files are removed (owner data and the shared unit file stay), the previous unit
+is written back from the migration snapshot, `daemon-reload` runs, the patched
+host QML and the legacy QML/daemon/helpers are restored, and only then is the
+legacy unit enabled and started as the migration captured it. The legacy receipt
+is restored, the marker is removed and the registry and layout are published in
+the same commit. It needs the same consent as `migrate` (`--approve`,
+`--consent-fp` repeating the dry run's fingerprint — required, never defaulted
+— every `remove.*` hard code and `--confirm-h1`), plus `--allow-unsigned` when
+the receipt's trust decision is `unsigned`. Without
+`--approve` it is a dry run that prints the dry-run document with `--json`: the
+migration id, the snapshot hash, the warnings and the consent fingerprint. A
+generic removal keeps its `--approve`-only path.
 
 `self` keeps the manager in one selected generation. `status` reports the
 selector, the current generation and the factory baseline. `install` verifies a
@@ -345,9 +364,17 @@ fn confirm_h1_flag(args: &Args) -> Result<bool> {
 /// Resolve `--accept-warning` values (stable codes or uncoded warning IDs)
 /// against the current plan and fill both the paired record and the
 /// compatibility ID list from that one resolution.
+///
+/// `require_fingerprint` binds the consent to the dry run the owner read: a
+/// surface that promises `409 stale_plan` must not fall back to a freshly
+/// rebuilt plan's fingerprint behind the caller's back, because a registry or
+/// catalog change between the two would then be accepted silently. `migrate`
+/// and the migrated-removal inverse require it; the `apply` flags keep their
+/// historical default so existing invocations do not change meaning.
 fn consent_from_args(
     args: &Args,
     plan: &scourge_core::transaction::Plan,
+    require_fingerprint: bool,
 ) -> Result<Consent> {
     let mut consent = warnings::consent_for(
         &plan.warnings,
@@ -355,10 +382,17 @@ fn consent_from_args(
         confirm_h1_flag(args)?,
     )?;
     consent.plan_id = plan.plan_id.clone();
-    consent.consent_fp = args
-        .flag("consent-fp")
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| plan.consent_fp.clone());
+    consent.consent_fp = match args.flag("consent-fp") {
+        Some(value) => value.to_string(),
+        None if require_fingerprint => {
+            return Err(stale_plan(format!(
+                "--consent-fp is required: pass the consent fingerprint the dry run printed \
+                 (current plan {})",
+                plan.consent_fp
+            )))
+        }
+        None => plan.consent_fp.clone(),
+    };
     Ok(consent)
 }
 
@@ -475,7 +509,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                 print!("{}", plan.summary());
                 bail!("refusing to apply without --approve");
             }
-            let consent = consent_from_args(&args, &plan)?;
+            let consent = consent_from_args(&args, &plan, false)?;
             plan.validate_consent(&consent, &paths)
                 .map_err(|e| anyhow::anyhow!("{e:#}; re-run plan and pass --accept-warning for every hard warning"))?;
             let receipt = engine.apply_consented(&plan, &consent)?;
@@ -540,7 +574,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             if plan.mutations.is_empty() && !plan.protected {
                 bail!("nothing to do for {}", plan.id);
             }
-            let consent = consent_from_args(&args, &plan)?;
+            let consent = consent_from_args(&args, &plan, false)?;
             plan.validate_consent(&consent, &paths).map_err(|e| {
                 anyhow::anyhow!("{e:#}; re-run plan and pass --accept-warning for every hard warning")
             })?;
@@ -598,10 +632,49 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
         }
         "remove" => {
             let id = require_bundle(&args)?;
-            if !args.bool("approve") {
-                bail!("refusing to remove {id} without --approve");
+            // One dispatch, two contracts. A migrated receipt goes through the
+            // ordered inverse and its consent document; an ordinary removal
+            // keeps the existing --approve-only path (docs/25 §4.2).
+            let installed = Installed::load(&paths, id)?;
+            let migrated = installed
+                .as_ref()
+                .is_some_and(|receipt| receipt.migration.is_some());
+            if !migrated {
+                if !args.bool("approve") {
+                    bail!("refusing to remove {id} without --approve");
+                }
+                let receipt = engine.remove(id)?;
+                netpolicy_refresh(&paths);
+                print_json(&receipt)?;
+                return Ok(0);
             }
-            let receipt = engine.remove(id)?;
+            let request = RemoveRequest {
+                package: id.to_string(),
+                allow_unsigned: args.bool("allow-unsigned"),
+                approve: args.bool("approve"),
+            };
+            let gates = gates_from_args(&args)?;
+            let plan = remove_migrated::plan(&paths, &gates, &request)?;
+            if !request.approve {
+                // The dry run is the consent document. An approved run prints
+                // the receipt, so `--json` is always exactly one document.
+                if args.bool("json") {
+                    print_json(&remove_migrated::view(&plan)?)?;
+                } else {
+                    print!("{}", plan.summary());
+                }
+                eprintln!(
+                    "dry run: pass --approve and accept every hard warning to undo the migration"
+                );
+                return Ok(0);
+            }
+            let consent = consent_from_args(&args, &plan, true)?;
+            plan.validate_consent(&consent, &paths).map_err(|e| {
+                anyhow::anyhow!(
+                    "{e:#}; re-run remove and pass --accept-warning for every hard warning"
+                )
+            })?;
+            let receipt = remove_migrated::apply(&paths, &gates, &request, &consent)?;
             netpolicy_refresh(&paths);
             print_json(&receipt)?;
             Ok(0)
@@ -758,7 +831,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                 );
                 return Ok(0);
             }
-            let consent = consent_from_args(&args, &plan)?;
+            let consent = consent_from_args(&args, &plan, true)?;
             plan.validate_consent(&consent, &paths).map_err(|e| {
                 anyhow::anyhow!(
                     "{e:#}; re-run migrate and pass --accept-warning for every hard warning"
@@ -2709,17 +2782,70 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             Ok(Response::json(200, &value))
         }
         ("POST", "/remove") => {
+            // CLI/HTTP parity: a migrated receipt goes through the same ordered
+            // inverse with the same consent document, and a dry run returns the
+            // document the CLI prints. An ordinary removal keeps its
+            // `approve`-only contract.
             #[derive(serde::Deserialize)]
             struct Body {
                 id: String,
                 #[serde(default)]
                 approve: bool,
+                #[serde(default)]
+                allow_unsigned: bool,
+                #[serde(default)]
+                plan_id: String,
+                #[serde(default)]
+                consent_fp: String,
+                #[serde(default)]
+                accept_warnings: Vec<String>,
+                #[serde(default)]
+                accepted_warning_ids: Vec<String>,
+                #[serde(default)]
+                confirm_h1: bool,
             }
             let body: Body = req.json()?;
-            if !body.approve {
-                return Ok(Response::error(403, "explicit approval is required"));
+            let installed = Installed::load(paths, &body.id)?;
+            let migrated = installed
+                .as_ref()
+                .is_some_and(|receipt| receipt.migration.is_some());
+            if !migrated {
+                if !body.approve {
+                    return Ok(Response::error(403, "explicit approval is required"));
+                }
+                let receipt = engine.remove(&body.id)?;
+                netpolicy_refresh(paths);
+                return Ok(Response::json(200, &with_state_revision(&receipt, paths)));
             }
-            let receipt = engine.remove(&body.id)?;
+            let request = RemoveRequest {
+                package: body.id,
+                allow_unsigned: body.allow_unsigned,
+                approve: body.approve,
+            };
+            let plan = remove_migrated::plan(paths, gates, &request)?;
+            if !request.approve {
+                return Ok(Response::json(
+                    200,
+                    &with_state_revision(&remove_migrated::view(&plan)?, paths),
+                ));
+            }
+            let mut consent = match request_consent(
+                &plan.warnings,
+                &body.accept_warnings,
+                &body.accepted_warning_ids,
+                body.confirm_h1,
+            ) {
+                Ok(consent) => consent,
+                Err(e) => {
+                    return Ok(Response::error(403, &format!("consent rejected: {e:#}")));
+                }
+            };
+            consent.plan_id = body.plan_id;
+            consent.consent_fp = body.consent_fp;
+            if let Err(e) = validate_accepted(&plan.warnings, &consent) {
+                return Ok(Response::error(403, &format!("consent rejected: {e:#}")));
+            }
+            let receipt = remove_migrated::apply(paths, gates, &request, &consent)?;
             netpolicy_refresh(paths);
             Ok(Response::json(200, &with_state_revision(&receipt, paths)))
         }
@@ -3248,6 +3374,125 @@ mod tests {
         assert!(format!("{error:#}").contains("already has a receipt"), "{error:#}");
     }
 
+    /// The inverse over HTTP: the same dry-run document the CLI prints, the same
+    /// consent rules, and one commit that puts the legacy install back.
+    #[test]
+    fn remove_of_a_migrated_package_is_the_ordered_inverse_over_http() {
+        let _seam = NoSystemd::set();
+        let root = test_root("remove-migrated-http");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let (catalog, digest) = migrate_fixture(&root, &paths);
+        let bundle = root.join("bundle-battery");
+        let body = migrate_body(&catalog, &digest, &bundle);
+
+        // Commit the migration first, through the same surface.
+        let dry = handle_http_inner(&request("POST", "/migrate", Some(body.clone())), &paths, &gates)
+            .unwrap();
+        let document: Value = serde_json::from_slice(&dry.body).unwrap();
+        let mut approve = body;
+        approve["approve"] = json!(true);
+        approve["plan_id"] = document["plan_id"].clone();
+        approve["consent_fp"] = document["consent_fp"].clone();
+        approve["confirm_h1"] = json!(true);
+        approve["accept_warnings"] = document["accept_required"].clone();
+        let response = handle_http(&request("POST", "/migrate", Some(approve)), &paths, &gates);
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        let marker = scourge_core::migrate::marker_path(&paths, "battery").unwrap();
+        assert!(marker.exists());
+
+        // The dry run is the consent document and writes nothing.
+        let dry = handle_http_inner(
+            &request("POST", "/remove", Some(json!({"id": "battery", "allow_unsigned": true}))),
+            &paths,
+            &gates,
+        )
+        .unwrap();
+        assert_eq!(dry.status, 200);
+        let document: Value = serde_json::from_slice(&dry.body).unwrap();
+        assert_eq!(document["status"], json!("planned"));
+        assert_eq!(document["migration_id"], json!("battery"));
+        assert_eq!(document["legacy_id"], json!("battery.legacy"));
+        assert_eq!(document["snapshot_sha256"].as_str().unwrap().len(), 64);
+        assert!(!document["consent_fp"].as_str().unwrap().is_empty());
+        assert!(Installed::load(&paths, "battery")
+            .unwrap()
+            .unwrap()
+            .migration
+            .is_some());
+
+        // Every hard code is required, and a stale fingerprint is a 409.
+        let mut approve = json!({"id": "battery", "approve": true, "allow_unsigned": true});
+        let response = handle_http_inner(&request("POST", "/remove", Some(approve.clone())), &paths, &gates)
+            .unwrap();
+        assert_eq!(response.status, 403);
+        let text = String::from_utf8_lossy(&response.body).to_string();
+        assert!(text.contains("consent rejected"), "{text}");
+        approve["confirm_h1"] = json!(true);
+        approve["accept_warnings"] = document["accept_required"].clone();
+        approve["plan_id"] = document["plan_id"].clone();
+        approve["consent_fp"] = json!("d".repeat(64));
+        let response = handle_http(&request("POST", "/remove", Some(approve.clone())), &paths, &gates);
+        assert_eq!(response.status, 409);
+        assert!(Installed::load(&paths, "battery")
+            .unwrap()
+            .unwrap()
+            .migration
+            .is_some());
+
+        // Changed live content is stale content, not a bad request: the same
+        // 409 stale_plan the fingerprint gets, before anything is written.
+        let host_qml = root.join(scourge_core::migrate::LEGACY_HOST_QML.trim_start_matches('/'));
+        let restored = fs::read(&host_qml).unwrap();
+        fs::write(&host_qml, b"owner-edited-qml\n").unwrap();
+        approve["consent_fp"] = document["consent_fp"].clone();
+        let response = handle_http(
+            &request("POST", "/remove", Some(approve.clone())),
+            &paths,
+            &gates,
+        );
+        assert_eq!(response.status, 409);
+        let stale: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(stale["error"], json!("stale_plan"));
+        assert!(
+            stale["message"]
+                .as_str()
+                .unwrap()
+                .contains("changed after the migration"),
+            "{stale}"
+        );
+        assert!(Installed::load(&paths, "battery")
+            .unwrap()
+            .unwrap()
+            .migration
+            .is_some());
+        fs::write(&host_qml, &restored).unwrap();
+
+        // The current fingerprint runs the inverse.
+        approve["consent_fp"] = document["consent_fp"].clone();
+        let response = handle_http(&request("POST", "/remove", Some(approve)), &paths, &gates);
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        let receipt: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(receipt["status"], json!("ok"));
+        assert_eq!(receipt["action"], json!("remove"));
+        assert!(Installed::load(&paths, "battery").unwrap().is_none());
+        let legacy = Installed::load(&paths, "battery.legacy")
+            .unwrap()
+            .expect("the legacy receipt is restored");
+        assert_eq!(legacy.provenance, "legacy-adopted");
+        assert!(!marker.exists());
+        assert!(root
+            .join("rw_data/battery/battery_daemon".trim_start_matches('/'))
+            .exists());
+        assert_eq!(
+            fs::read(root.join(
+                scourge_core::migrate::LEGACY_HOST_QML.trim_start_matches('/')
+            ))
+            .unwrap(),
+            b"patched-advanced-qml\n"
+        );
+    }
+
     #[test]
     fn health_reports_pending_recovery_as_degraded() {
         let root = test_root("health-pending");
@@ -3428,7 +3673,7 @@ mod tests {
                 value.to_string(),
             ])
             .unwrap();
-            let error = consent_from_args(&args, &plan).unwrap_err();
+            let error = consent_from_args(&args, &plan, false).unwrap_err();
             let refusal = manager::refusal_of(&error).expect("usage refusal");
             assert_eq!(refusal.exit, 64, "{value}");
             assert!(
@@ -3444,7 +3689,7 @@ mod tests {
                 text.to_string(),
             ])
             .unwrap();
-            let error = consent_from_args(&args, &plan).unwrap_err();
+            let error = consent_from_args(&args, &plan, false).unwrap_err();
             let refusal = manager::refusal_of(&error).expect("usage refusal");
             assert_eq!(refusal.exit, 64, "{text}");
             assert!(
@@ -3462,7 +3707,7 @@ mod tests {
             "--confirm-h1".to_string(),
         ])
         .unwrap();
-        let error = consent_from_args(&args, &plan).unwrap_err();
+        let error = consent_from_args(&args, &plan, false).unwrap_err();
         assert!(format!("{error:#}").contains("accept the code"), "{error:#}");
 
         // The stable code plus the boolean records both fields.
@@ -3474,7 +3719,7 @@ mod tests {
             "--confirm-h1".to_string(),
         ])
         .unwrap();
-        let consent = consent_from_args(&args, &plan).unwrap();
+        let consent = consent_from_args(&args, &plan, false).unwrap();
         assert_eq!(
             consent.accepted_warnings,
             vec![scourge_core::warnings::AcceptedWarning {
@@ -3492,7 +3737,7 @@ mod tests {
             "--confirm-h1".to_string(),
         ])
         .unwrap();
-        let consent = consent_from_args(&args, &plan).unwrap();
+        let consent = consent_from_args(&args, &plan, false).unwrap();
         assert!(consent.accepted_warnings.is_empty());
         assert!(plan.validate_consent(&consent, &paths).is_err());
 
@@ -3506,7 +3751,7 @@ mod tests {
             "--confirm-h1".to_string(),
         ])
         .unwrap();
-        let error = consent_from_args(&args, &plan).unwrap_err();
+        let error = consent_from_args(&args, &plan, false).unwrap_err();
         assert!(
             format!("{error:#}").contains("unknown warning code"),
             "{error:#}"
@@ -3521,7 +3766,7 @@ mod tests {
             "--confirm-h1".to_string(),
         ])
         .unwrap();
-        let error = consent_from_args(&args, &plan).unwrap_err();
+        let error = consent_from_args(&args, &plan, false).unwrap_err();
         assert!(format!("{error:#}").contains("more than once"), "{error:#}");
     }
 

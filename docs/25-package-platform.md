@@ -640,8 +640,9 @@ bookkeeping action against an owner-installed catalog
     restore runs. A restore that *fails* writes the record back, so a retry
     still has the snapshot and the captured service flags; a crash between the
     commit and that write loses the receipt. A1 removal is therefore not
-    crash-safe: it is internal/test-only until P1.16 `remove_migrated` closes
-    the window.
+    crash-safe: it stays internal/test-only. The A2 inverse (§4.2) is the
+    supported removal for a migrated package, and it keeps the migrated receipt
+    until its own commit record is durable, so a failed attempt is retryable.
 
 `replaces` is only for an installed/adopted receipt and is atomic: one plan,
 one journal, one active owner, destination overlap for the replaced package
@@ -735,18 +736,15 @@ scourge-pkg migrate --legacy <id> --bundle <dir> --catalog <json>
     `migration.multi-step` (Hard), plus `bundle.unsigned` and
     `catalog.unsigned` (H1). A changed catalog, set, live state or fingerprint
     is a stale plan (`409 stale_plan`); nothing is written.
-11. **WIP — `remove` of a migrated package refuses; `remove_migrated` is not
-    implemented yet.** Removal dispatches through the generic path, which
-    restores services from the receipt's captured state. A migrated receipt
-    records the legacy unit state in `replaced_service_states` with its captured
-    `active=true`, and the migration deleted the legacy daemon that unit runs,
-    so the restore would start a unit whose binary is gone, fail, and roll the
-    removal back — the package could never be removed. `remove` therefore
-    refuses a receipt that carries `migration`, before any plan, journal or
-    service action, naming the missing ordered inverse (`remove_migrated`, with
-    its own consent and H1). The package stays installed and unchanged; until
-    `remove_migrated` lands there is no supported removal path for a migrated
-    package.
+11. `remove` of a migrated package dispatches to the ordered inverse
+    (§4.2), never to the generic path. The generic path restores services from
+    `replaced_service_states`, where a migrated receipt records the legacy unit
+    with its captured `active=true`; the migration deleted the daemon that unit
+    runs, so the restore would start a unit whose binary is gone, fail, and roll
+    the removal back. `Engine::remove` therefore routes a receipt that carries
+    `migration` to `remove_migrated` before any plan, journal or service action.
+    That entry point has no owner consent, so it stops and names the exact
+    fingerprint and codes to approve; the CLI and `POST /remove` supply them.
 
 The CLI and `POST /migrate` call the same planner and the same consent
 validation; without `approve` the HTTP route returns the same dry-run document
@@ -754,13 +752,97 @@ validation; without `approve` the HTTP route returns the same dry-run document
 else (one document, like `apply --json`). Validation is offline only: **no car
 run has validated the A2 migration**, and the shipped `packages/battery` catalog
 example still carries `host_variants: []`, so a real Battery restore variant
-remains an owner capture. `scourge-pkg remove` of a migrated package is not an
-un-migration: it refuses outright until `remove_migrated` lands (item 11), and
-the marker stays afterwards until the package's data is archived and the legacy
-install is re-captured. The ordered inverse — not shipped — is what will restore
-the legacy receipt it replaced; the snapshot that receipt names is already kept
-by the backup pruning, so a later `remove` of the restored receipt still
+remains an owner capture. The ordered inverse (§4.2) is offline-validated only
+and car-pending; it restores the legacy receipt it replaced, so the marker — and
+the migration record — are gone afterwards. The snapshot that receipt names is
+kept by the backup pruning, so a later `remove` of the restored receipt still
 restores bytes from it.
+
+### 4.2 A2 `remove_migrated` (implemented, offline-validated, car-pending)
+
+Removing a package `migrate` installed is the migration's ordered inverse, not
+a generic removal plus a fix-up. It is one journaled plan and one commit:
+
+```text
+scourge-pkg remove <package> [--approve] [--json] [--allow-unsigned]
+  [--consent-fp <fp>] [--accept-warning <code|id> ...] [--confirm-h1]
+```
+
+The order is the contract, and the tests assert it:
+
+1. stop the new unit, then verify **every** unit the plan services is
+   inactive, the declared legacy port is closed and the declared legacy process
+   is gone (the probe the receipt recorded at migration time) — a `stop` that
+   reports success is not proof, and nothing is deleted while a writer is live;
+2. disable the new unit and verify it is disabled;
+3. remove the package files — owner data is preserved and every path the
+   snapshot also holds is left for step 4. A shared path may still hold the
+   package's own bytes (the migration wrote them over the legacy file); it is
+   restored from the snapshot, not rejected. A live file that is neither the
+   package's bytes nor the recorded prior is a stale plan and stops the
+   removal before the first write;
+4. write the previous unit back from the migration snapshot, with the mode,
+   owner and SMACK label the snapshot entry recorded — for every restored
+   legacy file, recreated files included, and applied before the unit starts. An
+   already-present file whose hash matches still gets the snapshot's metadata;
+5. `daemon-reload`;
+6. write the patched host QML and the legacy QML/daemon/helpers back from the
+   same snapshot;
+7. revoke the migrated package's grant — its unit is already stopped — and issue
+   the grant of the receipt being restored, the order the generic removal path
+   uses, so a restored service never starts before the grant it runs under
+   exists; then enable the legacy unit if the migration captured it enabled and
+   start it if it captured it active — never before its bytes and its grant are
+   back;
+8. restore the legacy receipt the migration replaced, and only then delete the
+   migrated receipt; publish the registry and layout. The migration marker is
+   removed **after** the commit record is durable, so a crash between the two
+   leaves the migrated receipt and its marker together; rollback restores both.
+
+**WIP — restoring an additional replaced package is not implemented.** A
+migration bundle may declare `replaces` for another installed package, and the
+migrated receipt merges that package's receipt into `replaced_receipts`. The
+inverse restores bytes only for the legacy install: writing that receipt back
+would leave it pointing at files, a unit and a captured service state nothing
+put back. A migrated receipt that retains one is therefore **refused at plan
+time** (the message names the package and says the capability is deferred), and
+the package stays installed. If a migration already merged one, the migrated
+package cannot be removed until that path lands.
+
+A failure before the commit inverts every journaled mutation and puts the
+migrated receipt, the migration snapshot and the marker back, so the removal can
+be retried; the migrated receipt is never dropped by a failed attempt. A
+post-commit `home-ui-refresh` is a Soft warning, never a success claim and never
+a rollback of restored bytes.
+
+Warning families are stable codes, accepted separately: `remove.unsigned-bundle`
+(the receipt's recorded trust decision is not a verified signature),
+`remove.migration-inverse`, `remove.host-qml-restore` and
+`remove.legacy-service-restore` (H1); `remove.receipt-restore` and
+`remove.marker-remove` (Hard); `remove.owner-data-preserve` (Soft), plus
+`remove.*` per-instance IDs. `--allow-unsigned` is required when the receipt's
+trust decision is `unsigned`. A changed **or missing** host hash, package file,
+snapshot document or directory, adoption snapshot, service state or registry is
+a stale plan (`409 stale_plan`, and the same error kind from the CLI); a missing
+token or a missing code is refused before the first write. The plan verifies the
+retained receipt on its own terms — an adoption a migration reused keeps the
+adoption snapshot, which need not equal the migration snapshot — and
+cross-checks the snapshot document against both that receipt's `files` and the
+host QML list the migration record carries: every expected entry must be present
+with the recorded hash (and, for the snapshot copy itself, the recorded size and
+mode), and an entry nobody expects also fails closed. Containment is proven on
+the resolved path, never on a lexical prefix: a copy or adoption backup with a
+`..` component, or one that resolves outside its snapshot, is refused. Backup
+pruning never runs on a receipt set it could not read, so a snapshot a live
+receipt names is never deleted by a fallback. The dry run prints the migration
+id, the snapshot hash, the restored unit (path, hash, size, mode), the captured
+service states, the warnings and `consent_fp`, and writes nothing; `--approve`
+requires that `consent_fp` (a fresh fingerprint is not assumed), matching the
+HTTP surface.
+
+`remove` keeps its `--approve`-only contract for every receipt that carries no
+migration record: the inverse is a separate dispatch, not a change to generic
+removal.
 
 ---
 
@@ -965,11 +1047,13 @@ Required scenario families: forward/reverse install order with identical
 registry/coordinates; remove-middle compaction; no-space All Apps; missing
 AllMenus host with/without overflow; duplicate tile/control; corrupt registry
 recovery; same-version QML reload; tile upgrade; daemon failure with `try` vs
-`start: require`; restart; real apply/remove; adoption; WiFi namespace
-migration/rollback; Tweaks split/rollback; Reboot independence; stale plan;
-missing warning token; 1280; loopback-only daemon policy (docs/28: a
-non-allowlisted `lan` declaration is rejected, the AirPlay media grant is
-accepted, and no unexpected non-loopback listener survives the audit).
+`start: require`; restart; real apply/remove; adoption; A2 `migrate` and
+`remove_migrated` (asserted order, stale snapshot, retry after a failed
+restore); WiFi namespace migration/rollback; Tweaks split/rollback; Reboot
+independence; stale plan; missing warning token; 1280; loopback-only daemon
+policy (docs/28: a non-allowlisted `lan` declaration is rejected, the AirPlay
+media grant is accepted, and no unexpected non-loopback listener survives the
+audit).
 
 Evidence matrix:
 

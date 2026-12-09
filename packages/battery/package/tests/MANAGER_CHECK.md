@@ -180,8 +180,12 @@ it; `/app` host QML stays A2 `migrate`, never A1 adoption.
   part of the remove commit, before the post-commit restore runs. A restore that
   *fails* writes the record back, so a retry still has the snapshot and the
   captured service flags; a **crash** between the commit and that write loses
-  the receipt. P1.16 `remove_migrated` closes the window. Do not describe A1
-  removal as crash-safe.
+  the receipt. The A2 inverse (`remove_migrated`) does not change this path: it
+  is a separate ordered dispatch for a receipt a migration wrote, and it keeps
+  the migrated receipt until its own commit record is durable — the migration
+  marker is removed only after that record lands, so a crash between the two
+  leaves the receipt and its marker together for recovery to roll back. Do not
+  describe A1 removal as crash-safe.
 - **Owner-link object xattrs are out of scope for A1.** A managed or external
   file carries its `security.SMACK64*` labels into the snapshot and back; a
   symlink object's own xattrs are neither captured nor restored, and no claim
@@ -196,7 +200,13 @@ it; `/app` host QML stays A2 `migrate`, never A1 adoption.
   path is therefore proven on this host; the plugin-level A1 flow on the car is
   still unproven.
 - Service stop, restart and the two-direction restore run against a fake
-  `systemctl`, not real systemd.
+  `systemctl`, not real systemd. The inverse proves every unit it services is
+  inactive before the first file is deleted, and a fake `systemctl` that ignores
+  `stop` stops it.
+- The inverse restores each file's mode, owner and `security.SMACK64*` labels
+  from the migration snapshot entry, before `daemon-reload` and before the
+  legacy unit starts; the unprivileged suite exercises the fail-closed branch
+  when a declared label cannot be applied.
 - `host_variants`, `restore_source`, `migration` and `provides` are parsed and
   validated only; consuming them is A2 `migrate`.
 

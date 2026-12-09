@@ -501,6 +501,13 @@ pub struct MigrationRecord {
     pub snapshot: String,
     #[serde(default)]
     pub host_qml: Vec<HostQmlRecord>,
+    /// The declared legacy probe (port, process) the migration verified
+    /// quiesced. The inverse re-verifies the same facts after stopping the new
+    /// unit, so the receipt — not a catalog that may be gone — carries them.
+    /// Receipts written before this field existed load as `None`: the inverse
+    /// then verifies the unit state it can, and claims nothing more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_probe: Option<crate::adopt::ServiceProbe>,
 }
 
 /// The trust label a receipt carries before this field existed. It is a
@@ -626,10 +633,11 @@ pub struct Installed {
     /// Set when this receipt was written by A2 `migrate`. It replaces the
     /// legacy install the record names and keeps that install's receipt in
     /// `replaced_receipts` for audit. `legacy_id` stays empty: a migrated
-    /// receipt is an install, not an adoption. `Engine::remove` refuses a
-    /// receipt that carries this record — the generic path would re-start the
-    /// deleted legacy unit — until the ordered inverse (`remove_migrated`)
-    /// lands (docs/25 §4.1).
+    /// receipt is an install, not an adoption. `Engine::remove` dispatches a
+    /// receipt carrying this record to the ordered inverse
+    /// (`remove_migrated`), never to the generic path: the generic one would
+    /// re-start the deleted legacy unit from `replaced_service_states`
+    /// (docs/25 §4.1–4.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migration: Option<MigrationRecord>,
 }

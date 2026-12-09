@@ -375,13 +375,22 @@ fn prior_legacy_receipt(
 /// manifest-adopt path and `remove` (present directory, every file backup
 /// inside it and readable), so plan time and commit time agree.
 fn verify_adoption_intact(adopted: &Installed) -> Result<()> {
+    verify_adoption_snapshot(adopted, "migrate")
+}
+
+/// The shared check above, named for the operation that is about to rely on the
+/// snapshot. The ordered inverse verifies the retained receipt with it too: a
+/// migration that reuses an A1 adoption keeps the adoption's own snapshot,
+/// which is a different directory from the migration snapshot, so equality is
+/// never the test — the restore point has to be present and complete.
+pub(crate) fn verify_adoption_snapshot(adopted: &Installed, action: &str) -> Result<()> {
     let snapshot = adopted
         .adoption_backup
         .as_deref()
         .filter(|path| Path::new(path).is_dir())
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "adoption snapshot for {} is missing; refusing to migrate an adoption whose \
+                "adoption snapshot for {} is missing; refusing to {action} an adoption whose \
                  restore point is gone",
                 adopted.id
             )
@@ -390,29 +399,27 @@ fn verify_adoption_intact(adopted: &Installed) -> Result<()> {
     for file in &adopted.files {
         let backup = file.backup.as_deref().ok_or_else(|| {
             anyhow::anyhow!(
-                "adoption backup for {} is missing; refusing to migrate an incomplete adoption \
+                "adoption backup for {} is missing; refusing to {action} an incomplete adoption \
                  snapshot",
                 file.destination
             )
         })?;
         let backup = Path::new(backup);
-        if !backup.starts_with(snapshot) {
-            bail!(
-                "adoption backup for {} is outside the snapshot {}; refusing to migrate",
-                file.destination,
-                snapshot.display()
-            );
-        }
         if !backup.is_file() {
             bail!(
-                "adoption snapshot for {} is missing: {}; refusing to migrate",
+                "adoption snapshot for {} is missing: {}; refusing to {action}",
                 file.destination,
                 backup.display()
             );
         }
+        resolve_inside_snapshot(
+            snapshot,
+            backup,
+            &format!("the adoption backup for {}", file.destination),
+        )?;
         if fs::File::open(backup).is_err() {
             bail!(
-                "adoption snapshot for {} is unreadable: {}; refusing to migrate",
+                "adoption snapshot for {} is unreadable: {}; refusing to {action}",
                 file.destination,
                 backup.display()
             );
@@ -735,6 +742,7 @@ pub fn plan(paths: &Paths, gates: &Gates, request: &MigrationRequest) -> Result<
             uid: meta.uid(),
             gid: meta.gid(),
             preserve_xattrs: true,
+            xattr_source: None,
             description: STEP_HOST_RESTORE.into(),
             remove: false,
         });
@@ -794,6 +802,7 @@ pub fn plan(paths: &Paths, gates: &Gates, request: &MigrationRequest) -> Result<
             uid: 0,
             gid: 0,
             preserve_xattrs: false,
+            xattr_source: None,
             description: format!("{STEP_LEGACY_RETIRE} {}", file.path),
             remove: true,
         });
@@ -810,6 +819,7 @@ pub fn plan(paths: &Paths, gates: &Gates, request: &MigrationRequest) -> Result<
         uid: 0,
         gid: 0,
         preserve_xattrs: false,
+        xattr_source: None,
         description: STEP_MARKER.into(),
         remove: false,
     });
@@ -1255,6 +1265,10 @@ pub fn prepare_commit(
                 restore_source: variant.restore_source.clone(),
             })
             .collect(),
+        // The inverse re-verifies the same quiesce facts after it stops the new
+        // unit, so the receipt carries the declared probe instead of relying on
+        // a catalog that may no longer be on the device.
+        service_probe: migration.service_probe.clone(),
     };
     Ok(MigrationCommit {
         record,
@@ -1281,8 +1295,366 @@ pub fn discard_snapshot(paths: &Paths, package: &str, txn: &str) {
     }
 }
 
+/// One file a completed migration snapshotted, as the ordered inverse restores
+/// it: where it belongs, the copy that holds the pre-migration bytes, and the
+/// metadata that copy carries.
+///
+/// `uid`/`gid` come from the copy, not from a catalog: `copy_file_with_metadata`
+/// preserved them, so the receipt is the only source needed for an exact
+/// restore. `mode` is the snapshotted mode, verified against the copy so a
+/// tampered snapshot cannot silently change a unit's mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotRestore {
+    pub path: String,
+    pub copy: String,
+    pub sha256: String,
+    pub size: u64,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// The verified contents of one migration snapshot.
+#[derive(Debug, Clone)]
+pub struct MigrationSnapshot {
+    /// SHA-256 of `snapshot.json` itself: the value the inverse's dry run
+    /// prints and its consent fingerprint covers, so a rewritten snapshot is a
+    /// stale plan rather than an inherited acceptance.
+    pub document_sha256: String,
+    pub package: String,
+    pub legacy_id: String,
+    pub set_id: String,
+    /// The legacy unit the snapshot describes, and its captured state.
+    pub service: String,
+    pub service_active: bool,
+    pub service_enabled: Option<bool>,
+    /// The legacy files, including the legacy unit's own file.
+    pub managed: Vec<SnapshotRestore>,
+    /// The patched host QML the migration replaced.
+    pub host_qml: Vec<SnapshotRestore>,
+    pub owner_data: Vec<String>,
+    pub owner_links: Vec<OwnerLinkRecord>,
+}
+
+impl MigrationSnapshot {
+    /// The one snapshot entry that restores the legacy unit.
+    ///
+    /// The exact `/etc/systemd/system/<service>` path wins. If it is absent,
+    /// a basename match is accepted only when it is unique: a catalog that
+    /// also ships an inventory file with the same name must not let the restore
+    /// pick one silently, because the unit has to be written before
+    /// `daemon-reload`.
+    pub fn unit_file(&self, service: &str) -> Option<&SnapshotRestore> {
+        if service.is_empty() {
+            return None;
+        }
+        let exact = format!("/etc/systemd/system/{service}");
+        if let Some(entry) = self.managed.iter().find(|entry| entry.path == exact) {
+            return Some(entry);
+        }
+        let mut matches = self.managed.iter().filter(|entry| {
+            Path::new(&entry.path).file_name().and_then(|name| name.to_str()) == Some(service)
+        });
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(first)
+    }
+}
+
+/// Prove `path` really is below `root`, after resolving every component.
+///
+/// `Path::starts_with` is lexical: `<root>/files/../../outside` starts with
+/// `<root>` and is not inside it. A restore point therefore rejects an explicit
+/// `..` component, canonicalizes both sides and requires the resolved path to
+/// stay under the resolved root, so a symlinked directory cannot smuggle a copy
+/// out either. A path that cannot be resolved fails closed.
+fn resolve_inside_snapshot(root: &Path, path: &Path, what: &str) -> Result<PathBuf> {
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(crate::transaction::stale_plan(format!(
+            "{what} names {} with a `..` component, which is outside the snapshot {}; refusing to \
+             restore it",
+            path.display(),
+            root.display()
+        )));
+    }
+    let resolved_root = fs::canonicalize(root).map_err(|error| {
+        crate::transaction::stale_plan(format!(
+            "the snapshot {} cannot be resolved ({error}); refusing to restore {what}",
+            root.display()
+        ))
+    })?;
+    let resolved = fs::canonicalize(path).map_err(|error| {
+        crate::transaction::stale_plan(format!(
+            "{what} names {}, which cannot be resolved ({error}); refusing to restore it",
+            path.display()
+        ))
+    })?;
+    if !resolved.starts_with(&resolved_root) {
+        return Err(crate::transaction::stale_plan(format!(
+            "{what} names {}, which is outside the snapshot {}; refusing to restore it",
+            path.display(),
+            root.display()
+        )));
+    }
+    Ok(resolved)
+}
+
+fn snapshot_restore(
+    snapshot: &Path,
+    entry: &SnapshotEntry,
+    label: &str,
+) -> Result<SnapshotRestore> {
+    let copy = PathBuf::from(&entry.copy);
+    let meta = match fs::symlink_metadata(&copy) {
+        Ok(meta) => meta,
+        Err(error) => {
+            return Err(crate::transaction::stale_plan(format!(
+                "migration snapshot for {label} {} is missing ({}): {error}",
+                entry.source,
+                copy.display()
+            )))
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(crate::transaction::stale_plan(format!(
+            "migration snapshot for {label} {} is not a regular file: {}",
+            entry.source,
+            copy.display()
+        )));
+    }
+    // Containment is proven on the resolved path, not on the lexical prefix.
+    resolve_inside_snapshot(
+        snapshot,
+        &copy,
+        &format!("the migration snapshot copy of {label} {}", entry.source),
+    )?;
+    if meta.len() != entry.size {
+        return Err(crate::transaction::stale_plan(format!(
+            "migration snapshot for {label} {} is {} bytes, the record says {}; the snapshot was \
+             rewritten",
+            entry.source,
+            meta.len(),
+            entry.size
+        )));
+    }
+    if meta.mode() & 0o7777 != entry.mode {
+        return Err(crate::transaction::stale_plan(format!(
+            "migration snapshot for {label} {} has mode {:o}, the record says {:o}; refusing to \
+             restore metadata the owner did not approve",
+            entry.source,
+            meta.mode() & 0o7777,
+            entry.mode
+        )));
+    }
+    let got = sha256_file(&copy)?;
+    if got != entry.sha256 {
+        return Err(crate::transaction::stale_plan(format!(
+            "migration snapshot for {label} {} was modified (want {}, got {got}); refusing to \
+             restore unverified bytes",
+            entry.source,
+            entry.sha256
+        )));
+    }
+    Ok(SnapshotRestore {
+        path: entry.source.clone(),
+        copy: copy.to_string_lossy().to_string(),
+        sha256: got,
+        size: meta.len(),
+        mode: entry.mode,
+        uid: meta.uid(),
+        gid: meta.gid(),
+    })
+}
+
+/// Read and verify one migration snapshot before anything is written.
+///
+/// The document must describe the package and legacy install the receipt names,
+/// and every copy must be inside the snapshot directory, readable, and still
+/// the size, mode and hash the document recorded. A snapshot that fails any of
+/// these is not a restore point, so the inverse stops instead of restoring
+/// unverified bytes.
+pub fn verify_snapshot(record: &MigrationRecord) -> Result<MigrationSnapshot> {
+    if record.snapshot.is_empty() {
+        bail!(
+            "the migration record for {} names no snapshot; refusing to remove without the \
+             restore point",
+            record.id
+        );
+    }
+    let snapshot = PathBuf::from(&record.snapshot);
+    let meta = fs::symlink_metadata(&snapshot).with_context(|| {
+        format!(
+            "migration snapshot {} is missing; refusing to remove {}",
+            snapshot.display(),
+            record.id
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        bail!(
+            "migration snapshot {} is not a directory; refusing to remove {}",
+            snapshot.display(),
+            record.id
+        );
+    }
+    let document_path = snapshot.join("snapshot.json");
+    let bytes = fs::read(&document_path)
+        .with_context(|| format!("cannot read {}", document_path.display()))?;
+    let document: SnapshotDocument = serde_json::from_slice(&bytes)
+        .with_context(|| format!("invalid snapshot document {}", document_path.display()))?;
+    if document.schema != SNAPSHOT_SCHEMA {
+        bail!(
+            "migration snapshot {} has schema {}, this manager build understands {}",
+            document_path.display(),
+            document.schema,
+            SNAPSHOT_SCHEMA
+        );
+    }
+    if document.package != record.id || document.legacy_id != record.legacy_id {
+        return Err(crate::transaction::stale_plan(format!(
+            "migration snapshot {} describes {} -> {}, the receipt says {} -> {}; refusing to \
+             restore a different migration",
+            document_path.display(),
+            document.legacy_id,
+            document.package,
+            record.legacy_id,
+            record.id
+        )));
+    }
+    if document.set_id != record.set_id {
+        return Err(crate::transaction::stale_plan(format!(
+            "migration snapshot {} records set {}, the receipt says {}",
+            document_path.display(),
+            document.set_id,
+            record.set_id
+        )));
+    }
+    let mut managed = Vec::new();
+    for entry in &document.managed {
+        managed.push(snapshot_restore(&snapshot, entry, "legacy file")?);
+    }
+    let mut host_qml = Vec::new();
+    for entry in &document.host_qml {
+        host_qml.push(snapshot_restore(&snapshot, entry, "host QML")?);
+    }
+    // The record's host variants and the snapshot's patched copies are two
+    // descriptions of the same restore; a disagreement is a rewritten record.
+    for variant in &record.host_qml {
+        let entry = host_qml
+            .iter()
+            .find(|entry| entry.path == variant.path)
+            .ok_or_else(|| {
+                crate::transaction::stale_plan(format!(
+                    "the migration record names host QML {}, the snapshot has no copy of it",
+                    variant.path
+                ))
+            })?;
+        if entry.sha256 != variant.patched_sha256 {
+            return Err(crate::transaction::stale_plan(format!(
+                "the migration record pins host QML {} at {}, the snapshot holds {}",
+                variant.path,
+                variant.patched_sha256,
+                entry.sha256
+            )));
+        }
+    }
+    // The reverse direction too: a snapshot entry the record never described
+    // would be restored without the owner having approved it.
+    for entry in &host_qml {
+        if !record.host_qml.iter().any(|variant| variant.path == entry.path) {
+            return Err(crate::transaction::stale_plan(format!(
+                "the migration snapshot holds host QML {}, the record describes no such restore",
+                entry.path
+            )));
+        }
+    }
+    Ok(MigrationSnapshot {
+        document_sha256: sha256_bytes(&bytes),
+        package: document.package,
+        legacy_id: document.legacy_id,
+        set_id: document.set_id,
+        service: document.service,
+        service_active: document.service_active,
+        service_enabled: document.service_enabled,
+        managed,
+        host_qml,
+        owner_data: document.owner_data,
+        owner_links: document.owner_links,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    fn restore(path: &str) -> SnapshotRestore {
+        SnapshotRestore {
+            path: path.into(),
+            copy: "files/000".into(),
+            sha256: "a".repeat(64),
+            size: 1,
+            mode: 0o644,
+            uid: 0,
+            gid: 0,
+        }
+    }
+
+    fn snapshot(managed: Vec<SnapshotRestore>) -> MigrationSnapshot {
+        MigrationSnapshot {
+            document_sha256: "d".repeat(64),
+            package: "battery".into(),
+            legacy_id: "battery.legacy".into(),
+            set_id: "s2".into(),
+            service: "battery-daemon.service".into(),
+            service_active: true,
+            service_enabled: Some(true),
+            managed,
+            owner_data: Vec::new(),
+            owner_links: Vec::new(),
+            host_qml: Vec::new(),
+        }
+    }
+
+    /// The unit must be the exact `/etc/systemd/system/<service>` entry. A
+    /// catalog that also ships an inventory file with the same basename must
+    /// not let the restore pick one silently, because the unit is written
+    /// before `daemon-reload`.
+    #[test]
+    fn the_unit_restore_is_unambiguous() {
+        let exact = snapshot(vec![
+            restore("/rw_data/battery/battery-daemon.service"),
+            restore("/etc/systemd/system/battery-daemon.service"),
+        ]);
+        assert_eq!(
+            exact
+                .unit_file("battery-daemon.service")
+                .unwrap()
+                .path,
+            "/etc/systemd/system/battery-daemon.service"
+        );
+
+        let ambiguous = snapshot(vec![
+            restore("/rw_data/a/battery-daemon.service"),
+            restore("/rw_data/b/cattery-daemon.service".replace("cattery", "battery").as_str()),
+        ]);
+        assert!(
+            ambiguous.unit_file("battery-daemon.service").is_none(),
+            "two basename matches must not pick one"
+        );
+
+        let single = snapshot(vec![restore("/rw_data/a/battery-daemon.service")]);
+        assert_eq!(
+            single
+                .unit_file("battery-daemon.service")
+                .unwrap()
+                .path,
+            "/rw_data/a/battery-daemon.service"
+        );
+    }
+
+
     use super::apply as migrate_apply;
     use super::plan as migrate_plan;
     use super::*;
@@ -1876,10 +2248,10 @@ mod tests {
         format!("{error:#}")
     }
 
-    /// Drop the migration audit record the way the not-yet-implemented
-    /// `remove_migrated` will, keeping the retained legacy receipt (and the
-    /// snapshot it names). `remove` refuses a receipt that carries the record,
-    /// so the restore half is exercised through this fixture surgery.
+    /// Drop the migration audit record, keeping the retained legacy receipt
+    /// (and the snapshot it names). Used only by the tests that exercise the
+    /// generic prune path on a receipt surgery has made non-migrated; the real
+    /// inverse is `crate::remove_migrated`.
     fn clear_migration_record(paths: &Paths) -> Installed {
         let mut installed = Installed::load(paths, PACKAGE).unwrap().unwrap();
         installed.migration = None;
@@ -2047,6 +2419,7 @@ mod tests {
             catalog_sha256: fixture.catalog_sha256.clone(),
             snapshot: "/backups/other/txn/migration".into(),
             host_qml: Vec::new(),
+            service_probe: None,
         });
         migrated.save(&fixture.paths).unwrap();
         let error = migrate_plan(&fixture.paths, &gates(), &fixture.request()).unwrap_err();
@@ -2374,15 +2747,15 @@ mod tests {
         assert!(snapshot.is_dir(), "the snapshot was deleted with its receipt");
     }
 
-    /// BLOCKING delta finding: removal of a migrated package cannot succeed
-    /// through the generic path. The legacy unit is in `retire_services`, so
-    /// its captured `active=true` makes `remove` start the unit before the
-    /// legacy daemon file is restored — the migration deleted that file — and
-    /// the failed start rolls the whole transaction back. `remove` therefore
-    /// refuses the migrated receipt before any plan, journal or service action,
-    /// and leaves the package exactly as the migration committed it.
+    /// Removal of a migrated package cannot succeed through the generic path.
+    /// The legacy unit is in `replaced_service_states`, so its captured
+    /// `active=true` makes generic removal start the unit before the legacy
+    /// daemon file is restored — the migration deleted that file — and the
+    /// failed start rolls the whole transaction back. `remove` therefore
+    /// dispatches the migrated receipt to the ordered inverse, which needs the
+    /// owner's consent; without it nothing is planned, journaled or touched.
     #[test]
-    fn removing_a_migrated_package_refuses_before_any_mutation() {
+    fn removing_a_migrated_package_dispatches_to_the_inverse_and_refuses_without_consent() {
         let fixture = Fixture::new("refuse-remove");
         let _seams = fixture.install_seams();
         fixture.legacy_unit_running();
@@ -2402,11 +2775,12 @@ mod tests {
 
         let error = crate::transaction::Engine::new(&fixture.paths)
             .remove(PACKAGE)
-            .expect_err("remove of a migrated package must refuse");
+            .expect_err("remove of a migrated package must stop for consent");
         let text = error_text(&error);
         assert!(text.contains("remove_migrated"), "{text}");
-        assert!(text.contains("not implemented"), "{text}");
+        assert!(text.contains("ordered inverse"), "{text}");
         assert!(text.contains(&record.legacy_id), "{text}");
+        assert!(text.contains("remove.migration-inverse"), "{text}");
 
         assert_eq!(
             fixture.machine_tree(),
@@ -2717,15 +3091,31 @@ mod tests {
         assert!(!fixture.marker().exists());
     }
 
-    /// Finding 7b: a migration bundle may declare `replaces` for another
-    /// installed package. Both the replaced package and the legacy receipt are
-    /// retained, so removal restores both.
+    /// Delta review finding 1: a migration bundle may declare `replaces` for
+    /// another installed package, and the migrated receipt merges that
+    /// package's receipt in. The inverse restores bytes only for the legacy
+    /// install, so restoring the other package is deferred (WIP, docs/25 §4.2):
+    /// the plan refuses and the migrated package stays installed instead of
+    /// being removed through a path that would lose the other receipt's files.
     #[test]
-    fn a_migration_that_replaces_another_package_restores_both() {
+    fn a_migration_that_replaces_another_package_is_refused_by_the_inverse() {
         let fixture = Fixture::new("replaces");
         let _seams = fixture.install_seams();
         let mut other = bare_receipt("tweaks");
         other.version = "1.4.0".into();
+        // A file the migration never touches, so removal must keep it and keep
+        // the record that names it.
+        let other_backup = fixture.paths.backups().join("tweaks/tweaks.conf");
+        fs::create_dir_all(other_backup.parent().unwrap()).unwrap();
+        write_file(&fixture.root, "/app/share/scourge/tweaks.conf", b"tweaks\n", 0o644);
+        fs::write(&other_backup, b"tweaks\n").unwrap();
+        other.files.push(crate::state::FileRecord {
+            destination: "/app/share/scourge/tweaks.conf".into(),
+            sha256: sha256_bytes(b"tweaks\n"),
+            operation: "write".into(),
+            prior_sha256: None,
+            backup: Some(other_backup.to_string_lossy().to_string()),
+        });
         other.save(&fixture.paths).unwrap();
         rewrite_manifest(&fixture.bundle, |manifest| {
             manifest["relations"]["replaces"] = json!([{"id": "tweaks", "range": ">=1.0.0"}]);
@@ -2746,20 +3136,37 @@ mod tests {
         assert!(ids.contains(&LEGACY_ID), "{ids:?}");
         assert!(Installed::load(&fixture.paths, "tweaks").unwrap().is_none());
 
-        // Removal of a migrated receipt refuses; the inverse is simulated so
-        // the restore half of the merge is still covered.
-        clear_migration_record(&fixture.paths);
-        crate::transaction::Engine::for_test(&fixture.paths)
-            .remove(PACKAGE)
-            .expect("the removal commits");
-        assert!(
-            Installed::load(&fixture.paths, "tweaks").unwrap().is_some(),
-            "the replaced package's receipt was lost"
+        // The inverse restores one legacy install, so the second retained
+        // receipt is refused before a plan exists: the migrated receipt, the
+        // snapshot and the marker all stay, and the other package's file and
+        // backup are untouched.
+        let request = crate::remove_migrated::RemoveRequest {
+            package: PACKAGE.into(),
+            allow_unsigned: true,
+            approve: true,
+        };
+        let before = fixture.machine_tree();
+        let error = crate::remove_migrated::plan(&fixture.paths, &gates(), &request)
+            .expect_err("the inverse refuses a second replaced package");
+        let text = error_text(&error);
+        assert!(text.contains("not implemented"), "{text}");
+        assert!(text.contains("tweaks"), "{text}");
+        assert!(text.contains("stays installed"), "{text}");
+        assert_eq!(
+            fixture.machine_tree(),
+            before,
+            "the refusal wrote something"
         );
-        assert!(
-            Installed::load(&fixture.paths, LEGACY_ID).unwrap().is_some(),
-            "the legacy receipt was lost"
+        assert!(fixture.marker().exists());
+        let installed = Installed::load(&fixture.paths, PACKAGE)
+            .unwrap()
+            .expect("the migrated receipt stays installed");
+        assert!(installed.migration.is_some());
+        assert_eq!(
+            fs::read(fixture.root.join("app/share/scourge/tweaks.conf")).unwrap(),
+            b"tweaks\n"
         );
+        assert!(other_backup.is_file(), "the retained backup was pruned");
     }
 
     /// Finding 8: the snapshot copies the patched host file, not the restore

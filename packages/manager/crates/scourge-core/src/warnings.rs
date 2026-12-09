@@ -61,12 +61,33 @@ pub const MIGRATION_OWNER_DATA_SNAPSHOT: &str = "migration.owner-data-snapshot";
 pub const MIGRATION_VENDOR_COPY: &str = "migration.vendor-copy";
 /// Stable code for a migration plan being a multi-step sequence.
 pub const MIGRATION_MULTI_STEP: &str = "migration.multi-step";
+/// Stable code for the ordered inverse of an A2 migration running as one plan:
+/// stopping the new writer, removing the package files, restoring the legacy
+/// unit and the legacy files are one executed sequence, never a generic
+/// removal followed by a fix-up.
+pub const REMOVE_MIGRATION_INVERSE: &str = "remove.migration-inverse";
+/// Stable code for writing the migration snapshot's patched HomeScreen host
+/// QML back over the restored variant. The host file is platform-owned, so the
+/// inverse restores it from its own snapshot instead of leaving the managed
+/// package's restore in place.
+pub const REMOVE_HOST_QML_RESTORE: &str = "remove.host-qml-restore";
+/// Stable code for restoring the legacy unit file and its captured
+/// active/enabled state after the package files are gone. The unit is enabled
+/// and started only once its bytes are back.
+pub const REMOVE_LEGACY_SERVICE_RESTORE: &str = "remove.legacy-service-restore";
+/// Stable code for restoring the legacy receipt the migration replaced.
+pub const REMOVE_RECEIPT_RESTORE: &str = "remove.receipt-restore";
+/// Stable code for removing the migration marker.
+pub const REMOVE_MARKER_REMOVE: &str = "remove.marker-remove";
+/// Soft code: owner data under the package's data directory is listed and
+/// preserved, never deleted.
+pub const REMOVE_OWNER_DATA_PRESERVE: &str = "remove.owner-data-preserve";
 
 /// Every stable code this build understands. An `--accept-warning` value is
 /// resolved as a code exactly when it appears here; everything else must be a
 /// warning ID. Codes are added, never renamed; a code absent from the current
 /// plan is an unknown code, not an unknown ID.
-pub const STABLE_CODES: [&str; 10] = [
+pub const STABLE_CODES: [&str; 16] = [
     BUNDLE_UNSIGNED,
     CATALOG_UNSIGNED,
     REMOVE_UNSIGNED_BUNDLE,
@@ -77,6 +98,12 @@ pub const STABLE_CODES: [&str; 10] = [
     MIGRATION_OWNER_DATA_SNAPSHOT,
     MIGRATION_VENDOR_COPY,
     MIGRATION_MULTI_STEP,
+    REMOVE_MIGRATION_INVERSE,
+    REMOVE_HOST_QML_RESTORE,
+    REMOVE_LEGACY_SERVICE_RESTORE,
+    REMOVE_RECEIPT_RESTORE,
+    REMOVE_MARKER_REMOVE,
+    REMOVE_OWNER_DATA_PRESERVE,
 ];
 
 /// Which kind of plan is being classified. It only selects the stable code of
@@ -219,6 +246,35 @@ pub struct MigrationFacts {
     pub catalog_unsigned: bool,
 }
 
+/// The facts the inverse of an A2 migration classifies itself. They come from
+/// the receipt and the migration snapshot, never from a catalog or a manifest:
+/// the removal has no bundle to read, so the platform's own record is the only
+/// description of what is being undone.
+///
+/// Every field names something the inverse actually does, so a removal that
+/// restores no host QML or no legacy unit cannot claim the family.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoveMigrationFacts {
+    /// The catalogued legacy install this package replaced.
+    pub legacy_id: String,
+    /// Host QML paths whose patched bytes are written back from the snapshot.
+    pub host_qml: Vec<String>,
+    /// The legacy unit that is restored and re-enabled/started.
+    pub legacy_service: String,
+    /// Exact legacy file paths written back from the snapshot.
+    pub legacy_files: Vec<String>,
+    /// Owner data listed and preserved, never deleted.
+    pub owner_data: Vec<String>,
+    /// The legacy receipt id restored by the commit.
+    pub receipt: String,
+    /// Every receipt id the commit writes back, the legacy one first: a
+    /// migration bundle that also declared `replaces` merged another installed
+    /// package's receipt into the same record.
+    pub receipts: Vec<String>,
+    /// The migration marker removed by the commit.
+    pub marker: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WarningFacts {
     pub scope: String,
@@ -247,6 +303,10 @@ pub struct WarningFacts {
     /// (the default) means this is an ordinary apply/remove plan and no
     /// migration family is invented.
     pub migration: Option<MigrationFacts>,
+    /// The inverse facts, when the plan is the ordered removal of a migrated
+    /// package. `None` (the default) means an ordinary removal, which has no
+    /// legacy restore to describe.
+    pub remove_migration: Option<RemoveMigrationFacts>,
 }
 
 impl WarningFacts {
@@ -963,6 +1023,150 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         }
     }
 
+    if let Some(inverse) = facts.remove_migration.as_ref() {
+        // One ordered plan, not a generic removal plus a fix-up: the owner
+        // accepts the sequence, so the family names the package, the legacy
+        // install and every file it touches.
+        let mut affected: Vec<String> = vec![
+            format!("remove: {}", inverse.legacy_id),
+            format!("restore: {}", inverse.legacy_id),
+        ];
+        affected.extend(inverse.host_qml.clone());
+        affected.extend(inverse.legacy_files.clone());
+        if !inverse.legacy_service.is_empty() {
+            affected.push(inverse.legacy_service.clone());
+        }
+        push_warning(
+            &mut out,
+            &mut seen,
+            REMOVE_MIGRATION_INVERSE,
+            "remove-migration-inverse",
+            WarningSeverity::Hard,
+            true,
+            "Undoes an A2 migration in one ordered plan",
+            format!(
+                "This package was installed by `migrate` of legacy install {}. Removing it stops and disables the new unit first, removes the package files, restores the previous unit and the legacy files from the migration snapshot, and only then restores the legacy receipt. Nothing is started until the legacy unit's bytes are back. The ordered inverse is the only supported removal path: generic removal would start a unit whose daemon is gone.",
+                inverse.legacy_id
+            ),
+            affected.clone(),
+            "A failure before the commit restores every file from this transaction's backups and leaves the migrated receipt, the migration snapshot and the marker in place, so the removal can be retried.",
+            affected,
+        );
+        if !inverse.host_qml.is_empty() {
+            let affected = unique_sorted(inverse.host_qml.clone());
+            push_warning(
+                &mut out,
+                &mut seen,
+                REMOVE_HOST_QML_RESTORE,
+                "remove-host-qml-restore",
+                WarningSeverity::Hard,
+                true,
+                "Writes the patched HomeScreen host QML back",
+                "The HomeScreen host file is platform-owned. The migration restored the unpatched variant from the catalog; removing the migrated package writes the exact patched bytes back from the migration snapshot, with their mode, owner and SMACK label.".into(),
+                affected
+                    .iter()
+                    .map(|path| format!("restore patched host QML: {path}"))
+                    .collect(),
+                "Rollback restores the restored variant from this transaction's backup.",
+                affected,
+            );
+        }
+        if !inverse.legacy_service.is_empty() {
+            push_warning(
+                &mut out,
+                &mut seen,
+                REMOVE_LEGACY_SERVICE_RESTORE,
+                "remove-legacy-service-restore",
+                WarningSeverity::Hard,
+                true,
+                "Restores and re-starts the legacy service",
+                format!(
+                    "The legacy unit {} is restored from the snapshot after `daemon-reload`, and only then enabled and started again when the migration captured it enabled and active. Its captured state is restored in both directions.",
+                    inverse.legacy_service
+                ),
+                vec![format!("legacy service: {}", inverse.legacy_service)],
+                "Rollback stops and disables the restored unit again, then puts the migrated state back.",
+                vec![inverse.legacy_service.clone()],
+            );
+        }
+        if !inverse.receipt.is_empty() {
+            let restored = if inverse.receipts.is_empty() {
+                vec![inverse.receipt.clone()]
+            } else {
+                unique_sorted(inverse.receipts.clone())
+            };
+            let also = restored
+                .iter()
+                .filter(|id| **id != inverse.receipt)
+                .cloned()
+                .collect::<Vec<String>>();
+            let extra = if also.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " The migration also replaced {}, so that receipt (and its captured service state) is written back in the same commit instead of being dropped.",
+                    also.join(", ")
+                )
+            };
+            push_warning(
+                &mut out,
+                &mut seen,
+                REMOVE_RECEIPT_RESTORE,
+                "remove-receipt-restore",
+                WarningSeverity::Hard,
+                false,
+                "Restores the legacy receipt",
+                format!(
+                    "The receipt {} that the migration replaced is written back as the live receipt for that package, and the migrated receipt is dropped in the same commit. The migration snapshot it names is kept, so the restored receipt can still be removed.{}",
+                    inverse.receipt, extra
+                ),
+                restored
+                    .iter()
+                    .map(|id| format!("restore receipt: {id}"))
+                    .collect(),
+                "Rollback restores the pre-removal receipt set from the transaction's state snapshot.",
+                restored,
+            );
+        }
+        if !inverse.marker.is_empty() {
+            push_warning(
+                &mut out,
+                &mut seen,
+                REMOVE_MARKER_REMOVE,
+                "remove-marker-remove",
+                WarningSeverity::Hard,
+                false,
+                "Removes the migration marker",
+                format!(
+                    "The marker {} records that this package was migrated once. It is removed with the receipt, so a later migration of the same legacy install is possible.",
+                    inverse.marker
+                ),
+                vec![format!("remove marker: {}", inverse.marker)],
+                "Rollback leaves the marker in place: the migrated receipt is back.",
+                vec![inverse.marker.clone()],
+            );
+        }
+        if !inverse.owner_data.is_empty() {
+            let affected = unique_sorted(inverse.owner_data.clone());
+            push_warning(
+                &mut out,
+                &mut seen,
+                REMOVE_OWNER_DATA_PRESERVE,
+                "remove-owner-data-preserve",
+                WarningSeverity::Soft,
+                false,
+                "Keeps owner data",
+                "Owner data is not part of the removal: the files the package installed are removed and the owner's data directory is left exactly as it is. Archive it by hand if it is no longer wanted.".into(),
+                affected
+                    .iter()
+                    .map(|path| format!("preserve: {path}"))
+                    .collect(),
+                "No rollback implication; the owner data is never touched.",
+                affected,
+            );
+        }
+    }
+
     for conflict in unique_sorted(facts.soft_conflicts.clone()) {
         push_warning(
             &mut out,
@@ -995,7 +1199,11 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         );
     }
 
-    if facts.validation_level != ValidationLevel::CarValidated {
+    // The evidence families describe the package being installed. A removal has
+    // no manifest to read, so it never invents a claim about the package's
+    // validation level.
+    let evidence_applies = facts.remove_migration.is_none();
+    if evidence_applies && facts.validation_level != ValidationLevel::CarValidated {
         let level = validation_level_name(facts.validation_level);
         push_warning(
             &mut out,
@@ -1012,7 +1220,8 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         );
     }
 
-    if facts.validation_level != ValidationLevel::CarValidated
+    if evidence_applies
+        && facts.validation_level != ValidationLevel::CarValidated
         && !facts
             .validation_facets
             .iter()

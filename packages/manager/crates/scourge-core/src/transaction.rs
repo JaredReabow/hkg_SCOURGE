@@ -79,6 +79,12 @@ pub struct Mutation {
     pub uid: u32,
     pub gid: u32,
     pub preserve_xattrs: bool,
+    /// Copy the SMACK labels from this file instead of from the live bytes the
+    /// write replaces. A restored snapshot entry carries the labels the legacy
+    /// install had, while the live file may carry the package's; the inverse
+    /// always restores from the copy it verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xattr_source: Option<PathBuf>,
     pub description: String,
     #[serde(skip)]
     pub remove: bool,
@@ -162,6 +168,14 @@ pub struct Plan {
     /// fingerprint, never an inherited acceptance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migration: Option<crate::migrate::PlanMigration>,
+    /// Set only by the ordered inverse of A2 `migrate` (`remove_migrated`). It
+    /// carries the migration id, the snapshot digest, the exact files the
+    /// inverse removes and restores, the captured service state and the legacy
+    /// receipt it restores. It is part of the canonical plan, so it is inside
+    /// `plan_sha256` and `consent_fp`: a rewritten snapshot or a changed host
+    /// file is a different fingerprint, never an inherited acceptance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remove_migration: Option<crate::remove_migrated::PlanRemoveMigrated>,
 }
 
 #[derive(Debug, Serialize)]
@@ -195,6 +209,8 @@ pub struct PlanView<'a> {
     pub files: Vec<PlanFileView<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migration: Option<&'a crate::migrate::PlanMigration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remove_migration: Option<&'a crate::remove_migrated::PlanRemoveMigrated>,
 }
 
 #[derive(Debug, Serialize)]
@@ -236,6 +252,7 @@ impl Plan {
             contributions: &self.contributions,
             tiles: &self.tiles,
             migration: self.migration.as_ref(),
+            remove_migration: self.remove_migration.as_ref(),
             files: self
                 .mutations
                 .iter()
@@ -282,7 +299,7 @@ impl Plan {
             .mutations
             .iter()
             .map(|m| {
-                serde_json::json!({
+                let mut value = serde_json::json!({
                     "destination": m.destination,
                     "expected": m.expected,
                     "result_sha256": m.result_sha256,
@@ -292,7 +309,18 @@ impl Plan {
                     "preserve_xattrs": m.preserve_xattrs,
                     "description": m.description,
                     "remove": m.remove,
-                })
+                });
+                // A named label source only enters consent when there is one,
+                // so no package plan's canonical bytes change.
+                if let Some(source) = &m.xattr_source {
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert(
+                            "xattr_source".to_string(),
+                            serde_json::Value::String(source.to_string_lossy().to_string()),
+                        );
+                    }
+                }
+                value
             })
             .collect();
         let tiles: Vec<serde_json::Value> = self
@@ -347,6 +375,17 @@ impl Plan {
         if let Some(migration) = &self.migration {
             if let Some(object) = value.as_object_mut() {
                 object.insert("migration".to_string(), serde_json::to_value(migration)?);
+            }
+        }
+        // The inverse facts are part of consent for the same reason: the
+        // snapshot digest, the restored files and the captured service state
+        // all enter the canonical plan.
+        if let Some(inverse) = &self.remove_migration {
+            if let Some(object) = value.as_object_mut() {
+                object.insert(
+                    "remove_migration".to_string(),
+                    serde_json::to_value(inverse)?,
+                );
             }
         }
         // Provenance is part of consent, so it is part of the canonical bytes
@@ -1086,9 +1125,9 @@ fn prune_backup_tree(root: &Path, keep: &[PathBuf], keep_name: &str) {
     }
 }
 
-fn prune_package_backups(paths: &Paths, id: &str, txn: &str, files: &[FileRecord]) {
+fn prune_package_backups(paths: &Paths, id: &str, txn: &str, files: &[FileRecord]) -> Result<()> {
     let Ok(root) = paths.backup_dir(id) else {
-        return;
+        return Ok(());
     };
     let mut keep: Vec<PathBuf> = files
         .iter()
@@ -1099,10 +1138,19 @@ fn prune_package_backups(paths: &Paths, id: &str, txn: &str, files: &[FileRecord
     // receipts' snapshots: an adopted legacy install and a migration snapshot
     // are restore points, never transaction scratch. The removed package's own
     // records are `files`; everything a retained receipt names is kept.
-    if let Ok(Some(installed)) = Installed::load(paths, id) {
-        keep.extend(installed.backup_references().into_iter().map(PathBuf::from));
+    //
+    // A receipt that cannot be read is not a receipt with no references: an
+    // empty keep set would delete a snapshot a live receipt still names, so the
+    // prune is skipped and the caller records why instead of guessing.
+    match Installed::load(paths, id) {
+        Ok(Some(installed)) => {
+            keep.extend(installed.backup_references().into_iter().map(PathBuf::from))
+        }
+        Ok(None) => {}
+        Err(error) => bail!("transaction backups were not pruned: {error:#}"),
     }
     prune_backup_tree(&root, &keep, txn);
+    Ok(())
 }
 
 /// Drop what a removed package leaves in `backups/<id>`, but keep every
@@ -1627,6 +1675,7 @@ fn wifi_composite_mutations(
                     uid: 0,
                     gid: 0,
                     preserve_xattrs: false,
+                    xattr_source: None,
                     description: "retire Wifi1b shared QML".into(),
                     remove: true,
                 });
@@ -1659,6 +1708,7 @@ fn wifi_composite_mutations(
             uid,
             gid,
             preserve_xattrs: true,
+            xattr_source: None,
             description: "restore pre-Wifi1b shared QML".into(),
             remove: false,
         });
@@ -1726,6 +1776,7 @@ fn wifi_composite_mutations(
             uid,
             gid,
             preserve_xattrs: true,
+            xattr_source: None,
             description: format!("rename wifi1b account in {path}"),
             remove: false,
         });
@@ -1792,6 +1843,7 @@ fn wifi_composite_mutations(
             uid,
             gid,
             preserve_xattrs: true,
+            xattr_source: None,
             description: format!("wifi data move {rel}"),
             remove: false,
         });
@@ -1804,6 +1856,7 @@ fn wifi_composite_mutations(
             uid: 0,
             gid: 0,
             preserve_xattrs: false,
+            xattr_source: None,
             description: format!("wifi data move source {rel}"),
             remove: true,
         });
@@ -1825,6 +1878,7 @@ fn wifi_composite_mutations(
         uid: 0,
         gid: 0,
         preserve_xattrs: false,
+        xattr_source: None,
         description: "wifi namespace marker".into(),
         remove: false,
     });
@@ -1927,6 +1981,7 @@ fn system_change_mutations(
                 uid: 0,
                 gid: 0,
                 preserve_xattrs: false,
+                xattr_source: None,
                 description: "enumerated vendor-copy".into(),
                 remove: false,
             }])
@@ -1958,6 +2013,7 @@ fn system_change_mutations(
                     uid: 0,
                     gid: 0,
                     preserve_xattrs: false,
+                    xattr_source: None,
                     description: "enumerated preserve-and-replace (create)".into(),
                     remove: false,
                 }]);
@@ -1980,6 +2036,7 @@ fn system_change_mutations(
                 uid,
                 gid,
                 preserve_xattrs: *preserve_xattrs,
+                xattr_source: None,
                 description: "enumerated preserve-and-replace".into(),
                 remove: false,
             }])
@@ -2019,6 +2076,7 @@ fn system_change_mutations(
                 uid,
                 gid,
                 preserve_xattrs: true,
+                xattr_source: None,
                 description: "enumerated qml-replace".into(),
                 remove: false,
             }])
@@ -2052,6 +2110,7 @@ fn system_change_mutations(
                 uid: 0,
                 gid: 0,
                 preserve_xattrs: false,
+                xattr_source: None,
                 description: "enumerated file-retire".into(),
                 remove: true,
             }])
@@ -2394,6 +2453,7 @@ pub fn sigfree_plan(gates: &Gates, paths: &Paths) -> Result<Plan> {
         plan_id: String::new(),
         consent_fp: String::new(),
         migration: None,
+        remove_migration: None,
     };
     seal_plan(&mut plan, paths)?;
     Ok(plan)
@@ -2615,6 +2675,7 @@ pub fn build_plan_ignoring(
                         uid,
                         gid,
                         preserve_xattrs: true,
+                        xattr_source: None,
                         description: format!("restore replaced package {}", receipt.id),
                         remove: false,
                     });
@@ -2630,6 +2691,7 @@ pub fn build_plan_ignoring(
                 uid: 0,
                 gid: 0,
                 preserve_xattrs: false,
+                xattr_source: None,
                 description: format!("retire replaced package {}", receipt.id),
                 remove: true,
             });
@@ -2697,6 +2759,7 @@ pub fn build_plan_ignoring(
             uid: spec.uid,
             gid: spec.gid,
             preserve_xattrs: spec.preserve_xattrs,
+            xattr_source: None,
             description: format!("payload {}", spec.payload),
             remove: false,
         });
@@ -2856,6 +2919,7 @@ pub fn build_plan_ignoring(
         plan_id: String::new(),
         consent_fp: String::new(),
         migration: None,
+        remove_migration: None,
     };
     seal_plan(&mut plan, paths)?;
     Ok(plan)
@@ -2975,6 +3039,24 @@ impl<'a> Engine<'a> {
     }
 
     fn restore_services(&self, states: &[ServicePriorState]) -> Result<()> {
+        let mut restored = Vec::new();
+        self.restore_services_tracked(states, &mut restored)
+    }
+
+    /// [`Engine::restore_services`], recording each unit as it is put back.
+    ///
+    /// A caller whose rollback has to retire what this call restored cannot wait
+    /// for it to return: a failure on the second unit would leave the first one
+    /// running with nothing recording it. Each state therefore enters
+    /// `restored` before the unit is touched — `retire_services` is idempotent,
+    /// so a unit this call never changed is simply stopped and disabled back to
+    /// the state the replacement left it in, while a unit it did start is never
+    /// missed.
+    fn restore_services_tracked(
+        &self,
+        states: &[ServicePriorState],
+        restored: &mut Vec<ServicePriorState>,
+    ) -> Result<()> {
         if self.no_systemd || states.is_empty() {
             return Ok(());
         }
@@ -2988,6 +3070,7 @@ impl<'a> Engine<'a> {
         }
         let _ = self.systemctl(&["daemon-reload"]);
         for state in states {
+            restored.push(state.clone());
             if state.active == Some(false) {
                 let _ = self.systemctl(&["stop", &state.unit]);
             }
@@ -3767,6 +3850,29 @@ impl<'a> Engine<'a> {
             .filter(|state| plan.retire_services.contains(&state.unit))
             .cloned()
             .collect();
+        // A migrated receipt always names the legacy unit's captured state,
+        // even when the capture itself is empty (`SCOURGE_NO_SYSTEMD`, or a
+        // run where systemd could not answer): the inverse cross-checks the
+        // snapshot against that entry and treats a missing one as a rewritten
+        // record, so the migration has to write the same pair the snapshot
+        // recorded — the captured state, defaulted exactly as the snapshot
+        // defaults it.
+        if let Some(migration) = &plan.migration {
+            if !migration.service.is_empty()
+                && !retired_state
+                    .iter()
+                    .any(|state| state.unit == migration.service)
+            {
+                let prior = service_prior
+                    .iter()
+                    .find(|state| state.unit == migration.service);
+                retired_state.push(ServicePriorState {
+                    unit: migration.service.clone(),
+                    enabled: prior.and_then(|state| state.enabled),
+                    active: Some(prior.and_then(|state| state.active).unwrap_or(false)),
+                });
+            }
+        }
         if !removing && replaced_receipts.is_empty() {
             // A repeated idempotent apply no longer sees the replaced
             // packages installed, but the receipt must keep the ownership
@@ -3979,7 +4085,10 @@ impl<'a> Engine<'a> {
                 // package next to the one that replaced it. A migration bundle
                 // may also declare `replaces` for another installed package,
                 // so the two sets merge instead of one overwriting the other:
-                // removal restores every receipt either edge recorded.
+                // the generic removal path restores every receipt either edge
+                // recorded, while the A2 inverse refuses a migrated receipt
+                // that retained more than the legacy adoption until that
+                // capability lands (docs/25 §4.2).
                 for replaced in &commit.replaced_receipts {
                     if !installed
                         .replaced_receipts
@@ -4064,7 +4173,13 @@ impl<'a> Engine<'a> {
                 let _ = fs::remove_dir_all(dir);
             }
         } else {
-            prune_package_backups(self.paths, &plan.id, &txn, &retained_files);
+            // The commit already landed: a receipt that cannot be read is a
+            // reason to skip the prune and say so, never a reason to fail a
+            // committed transaction.
+            if let Err(error) = prune_package_backups(self.paths, &plan.id, &txn, &retained_files) {
+                receipt.soft_warnings.push(format!("{error:#}"));
+                let _ = receipt.save(self.paths);
+            }
         }
         Ok(receipt)
     }
@@ -4195,6 +4310,28 @@ impl<'a> Engine<'a> {
     /// (`PlanMigration`), so recovery must keep that directory even for a
     /// package whose own receipt is not retained. An unreadable plan keeps its
     /// backups, like [`Engine::plan_removable`].
+    /// The legacy unit a half-done inverse restored, from its `plan.json`. A
+    /// removal that crashed after it started the legacy unit leaves that unit
+    /// running while the journal rollback takes its files away again, so
+    /// recovery stops and disables it first.
+    /// The inverse facts a crashed removal journaled, when this transaction is
+    /// one. Recovery needs them to put the migration marker back.
+    fn plan_inverse(txn_dir: &Path) -> Option<crate::remove_migrated::PlanRemoveMigrated> {
+        let bytes = fs::read(txn_dir.join("plan.json")).ok()?;
+        let plan: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        serde_json::from_value(plan.get("remove_migration")?.clone()).ok()
+    }
+
+    fn plan_inverse_unit(txn_dir: &Path) -> Option<String> {
+        let bytes = fs::read(txn_dir.join("plan.json")).ok()?;
+        let plan: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        plan.get("remove_migration")?
+            .get("service")?
+            .as_str()
+            .filter(|unit| !unit.is_empty())
+            .map(|unit| unit.to_string())
+    }
+
     fn plan_is_migration(txn_dir: &Path) -> bool {
         let Some(value) = fs::read(txn_dir.join("plan.json"))
             .ok()
@@ -4328,8 +4465,17 @@ impl<'a> Engine<'a> {
                     if receipt.action == "remove" {
                         // The removed package's own receipt is gone, so the
                         // snapshots to keep are read from what is installed now.
-                        let installed_now = Installed::all(self.paths).unwrap_or_default();
-                        prune_removed_backups(self.paths, &receipt.package, &installed_now);
+                        // An unreadable receipt set is never an empty keep set:
+                        // skipping the prune loses scratch, deleting it loses a
+                        // restore point.
+                        match Installed::all(self.paths) {
+                            Ok(installed_now) => {
+                                prune_removed_backups(self.paths, &receipt.package, &installed_now)
+                            }
+                            Err(error) => out.push(format!(
+                                "{txn}: committed, backups not pruned: {error:#}"
+                            )),
+                        }
                     } else if !Self::plan_removable(&dir) && !Self::plan_is_migration(&dir) {
                         if let Ok(txn_dir) = self.paths.backup_txn_dir(&receipt.package, &txn) {
                             let _ = fs::remove_dir_all(txn_dir);
@@ -4339,6 +4485,18 @@ impl<'a> Engine<'a> {
                 // The receipt is the commit point; registry and layout are
                 // derived. A crash between them must not leave them stale.
                 republish_registry(self.paths)?;
+                // A committed inverse removes the migration marker after its
+                // commit record. A crash in between leaves the marker behind,
+                // so the recovery finishes that step instead of leaving the
+                // restored legacy install carrying the migration's marker.
+                if commit_receipt
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.action == "remove")
+                {
+                    if let Some(inverse) = Self::plan_inverse(&dir) {
+                        crate::remove_migrated::remove_marker(self.paths, &inverse)?;
+                    }
+                }
                 atomic_write(&dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
                 crate::guard::clear_pending(&dir);
                 out.push(format!("{txn}: committed, registry republished"));
@@ -4437,6 +4595,20 @@ impl<'a> Engine<'a> {
                     .with_context(|| format!("cannot read {}", services_path.display()))?;
                 let states = serde_json::from_str::<Vec<ServicePriorState>>(&text)
                     .with_context(|| format!("malformed {}", services_path.display()))?;
+                // A crashed inverse may have started the legacy unit. Its files
+                // are back to the pre-removal state, so the unit has to be
+                // retired again before the captured state of this transaction's
+                // own units is restored. A shared unit name is one unit, and the
+                // captured state wins there.
+                if let Some(unit) = Self::plan_inverse_unit(&dir) {
+                    if !states.iter().any(|state| state.unit == unit) {
+                        self.retire_services(&[ServicePriorState {
+                            unit,
+                            enabled: Some(false),
+                            active: Some(false),
+                        }])?;
+                    }
+                }
                 self.restore_services(&states)?;
             }
             crate::guard::clear_pending(&dir);
@@ -4444,6 +4616,702 @@ impl<'a> Engine<'a> {
             out.push(format!("{txn}: rolled back"));
         }
         Ok(out)
+    }
+
+    /// The ordered inverse of A2 `migrate` (docs/25 §4.2): remove a package a
+    /// migration installed and put the legacy install back in one journaled
+    /// plan.
+    ///
+    /// The order is the contract, and it is asserted rather than inherited from
+    /// `apply_inner`:
+    ///
+    /// 1. stop the new unit(s) and verify inactive, declared port closed,
+    ///    declared process gone,
+    /// 2. disable them and verify disabled,
+    /// 3. remove the package files (owner data and the shared unit file stay),
+    /// 4. write the previous unit back from the migration snapshot,
+    /// 5. `daemon-reload`,
+    /// 6. write the patched host QML and the legacy QML/daemon/helpers back,
+    /// 7. revoke the migrated package's grant and issue the restored receipt's
+    ///    grant — grants before any service start, as on the generic removal
+    ///    path — then enable and start the legacy unit only once its bytes are
+    ///    back, and replay the captured state of every other unit the
+    ///    replacement retired,
+    /// 8. restore the receipt the migration replaced, remove the marker,
+    ///    publish registry and layout.
+    ///
+    /// A failure before the commit inverts every journaled mutation, so the
+    /// migrated receipt, the migration snapshot and the marker all stay and the
+    /// removal can be retried.
+    pub fn remove_migrated(&self, plan: &Plan, consent: &Consent) -> Result<Receipt> {
+        let inverse = crate::remove_migrated::facts(plan)?.clone();
+        let owned_guard;
+        let guard: &crate::guard::MutationGuard<'_> = match self.guard {
+            Some(guard) => guard,
+            None => {
+                owned_guard = crate::guard::MutationGuard::acquire(self.paths, "remove-migrated")?;
+                &owned_guard
+            }
+        };
+        self.remove_migrated_inner(plan, &inverse, consent, guard)
+    }
+
+    fn remove_migrated_inner(
+        &self,
+        plan: &Plan,
+        inverse: &crate::remove_migrated::PlanRemoveMigrated,
+        consent: &Consent,
+        guard: &crate::guard::MutationGuard<'_>,
+    ) -> Result<Receipt> {
+        // Reserved manager paths are refused before the first effect, exactly
+        // as on every other mutation.
+        reject_reserved_manager_plan(plan)?;
+        self.paths.ensure_dirs()?;
+        self.check_space(plan)?;
+        let _guard = guard;
+        // The Park gate is server-side and read under the mutation lock.
+        crate::vehicle::check_park(self.paths).map_err(anyhow::Error::new)?;
+        // Consent, plan content and the target live state are revalidated under
+        // the lock: a rewritten snapshot, host file, service state or registry
+        // is a stale plan and writes nothing.
+        plan.validate_consent(consent, self.paths)?;
+        // Every receipt the migration replaced, the legacy one first, re-read
+        // under the lock and checked against the digests the plan carries.
+        let restored = crate::remove_migrated::restored_receipts(self.paths, inverse)?;
+        let legacy = restored
+            .first()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("the inverse plan restores no receipt"))?;
+        let mut changed: Vec<String> = Vec::new();
+
+        let txn = new_transaction_id(&plan.id);
+        let txn_dir = self.paths.transactions().join(&txn);
+        fs::create_dir_all(&txn_dir)?;
+        let plan_json = serde_json::to_vec_pretty(&plan.view())?;
+        atomic_write(&txn_dir.join("plan.json"), &plan_json, 0o644, 0, 0, None)?;
+        // Only the units this removal stops are captured: the legacy unit's
+        // captured state comes from the migration snapshot, not from the device
+        // the migration already changed.
+        let units: Vec<String> = plan.services.iter().map(|spec| spec.unit.clone()).collect();
+        let service_prior = self.capture_units(&units)?;
+        atomic_write(
+            &txn_dir.join("services.json"),
+            &serde_json::to_vec_pretty(&service_prior)?,
+            0o600,
+            0,
+            0,
+            None,
+        )?;
+        snapshot_state(self.paths, &txn_dir.join("state-before"))?;
+        crate::guard::mark_pending(self.paths, &txn_dir, &txn, &plan.plan_sha256)?;
+        if let Err(error) = crate::audit::record_intent(
+            self.paths,
+            &txn,
+            "remove",
+            &plan.id,
+            &format!(
+                "version={} plan={} inverse-of={}",
+                plan.version, plan.plan_id, inverse.legacy_id
+            ),
+        ) {
+            crate::guard::clear_pending(&txn_dir);
+            let _ = fs::remove_dir_all(&txn_dir);
+            return Err(error);
+        }
+        let mut journal = OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .open(txn_dir.join("journal.jsonl"))?;
+        let mount = remount_root_rw(&self.paths.fs_root)?;
+        let mut applied: Vec<(Mutation, Option<PathBuf>)> = Vec::new();
+        let mut seq = 0u64;
+        let mut created_dirs: Vec<String> = Vec::new();
+        for mutation in &plan.mutations {
+            let host = self.paths.host(&mutation.destination)?;
+            record_missing_parents(self.paths, &host, &mut created_dirs);
+        }
+        Self::persist_created_dirs(&txn_dir, &mut created_dirs)?;
+        let mut legacy_restored = false;
+        let mut restored_services: Vec<ServicePriorState> = Vec::new();
+        let result = (|| -> Result<()> {
+            // 1 + 2: the new writer goes first, and the state is verified
+            // rather than assumed.
+            self.stop_new_units(plan, inverse)?;
+            // 3 + 4 + 5 + 6: the mutations in plan order, with the reload
+            // between the unit restore and the legacy files.
+            let mut reloaded = false;
+            for mutation in &plan.mutations {
+                if !reloaded
+                    && mutation
+                        .description
+                        .starts_with(crate::remove_migrated::STEP_RESTORE_FILE)
+                {
+                    self.daemon_reload()?;
+                    reloaded = true;
+                }
+                self.apply_ordered_mutation(
+                    &mut journal,
+                    &plan.id,
+                    &txn,
+                    &mut seq,
+                    mutation,
+                    &mut applied,
+                    &mut changed,
+                )?;
+            }
+            if !reloaded {
+                self.daemon_reload()?;
+            }
+            // 7a: grants and tokens first, the order the generic removal path
+            // uses. The new unit is already stopped, so the migrated package's
+            // grant is revoked here and every restored receipt's grant issued
+            // before any of their services is enabled or started: a restored
+            // service must never start before the grant it runs under exists.
+            // Only a receipt that records MICOM operations needs one, so a
+            // restored adoption — which never has any — leaves the broker alone.
+            if crate::micom::revoke(self.paths, &plan.id)? {
+                crate::micom::reload_broker();
+            }
+            for receipt in &restored {
+                if receipt.micom.is_empty() {
+                    continue;
+                }
+                let requests = [crate::manifest::MicomRequest {
+                    binary: String::new(),
+                    operations: receipt.micom.clone(),
+                    reason: "restore replaced package".into(),
+                }];
+                if crate::micom::issue(self.paths, &receipt.id, &requests)?.changed {
+                    crate::micom::reload_broker();
+                }
+            }
+            // 7b: the legacy unit is enabled and started here, after its bytes,
+            // the legacy files and its grant are back, never before.
+            legacy_restored = !inverse.service.is_empty();
+            self.restore_unit_state(&inverse.service, inverse.service_active, inverse.service_enabled)?;
+            // Captured owner links and SMACK labels come back from the
+            // snapshot the legacy receipt names.
+            crate::adopt::restore_after_remove(self.paths, &legacy)?;
+            // The rest of the replacement's captured service state, recorded as
+            // each unit goes back so a failure in a later one still retires the
+            // earlier ones on rollback.
+            self.restore_services_tracked(&inverse.service_states, &mut restored_services)?;
+            // 8: the receipts, then the marker, then the published state. A
+            // failure in any of these is still before the transaction's commit
+            // record, so the rollback puts the migrated state back and the
+            // receipts, snapshot and marker all stay.
+            // The restored legacy receipt is written back — the plan refused a
+            // receipt that merged another replaced package, so this is the one
+            // install the inverse restores — and only then is the migrated
+            // receipt deleted. The legacy receipt can carry the migrated
+            // package's own id (a retained adoption), in which case the write
+            // above is the removal of the migrated record.
+            for receipt in &restored {
+                receipt.save(self.paths)?;
+            }
+            if !restored.iter().any(|receipt| receipt.id == plan.id) {
+                Installed::remove_file(self.paths, &plan.id)?;
+            }
+            Ok(())
+        })();
+
+        let soft_warnings: Vec<String> = plan
+            .warnings
+            .iter()
+            .filter(|warning| !warning.accept_required)
+            .map(|warning| warning.id.clone())
+            .collect();
+        if let Err(error) = result {
+            let rollback_result = self.rollback(&txn_dir, &mut journal, &applied);
+            let retire_result = if legacy_restored {
+                self.retire_services(&[ServicePriorState {
+                    unit: inverse.service.clone(),
+                    enabled: Some(false),
+                    active: Some(false),
+                }])
+            } else {
+                Ok(())
+            };
+            // A restored unit of a replaced package is retired again first:
+            // the state the migration left it in is stopped and disabled, and
+            // its bytes are the pre-removal ones.
+            let retire_restored_result = self.retire_services(&restored_services);
+            let deactivate_result = self.deactivate_services(plan);
+            let restore_result = self.restore_services(&service_prior);
+            self.remove_created_dirs(&txn_dir);
+            let state_result = restore_state(self.paths, &txn_dir.join("state-before"));
+            let registry_result = publish_registry(self.paths);
+            let mount_result = mount.restore();
+            let mut note = format!("rolled back: {error}");
+            for (label, failed) in [
+                ("rollback incomplete", rollback_result.as_ref().err()),
+                ("legacy service retire incomplete", retire_result.as_ref().err()),
+                ("replaced service retire incomplete", retire_restored_result.as_ref().err()),
+                ("service deactivate incomplete", deactivate_result.as_ref().err()),
+                ("service restore incomplete", restore_result.as_ref().err()),
+                ("state restore incomplete", state_result.as_ref().err()),
+                ("registry republish incomplete", registry_result.as_ref().err()),
+                ("root remount restore incomplete", mount_result.as_ref().err()),
+            ] {
+                if let Some(failed) = failed {
+                    note.push_str(&format!("; {label}: {failed:#}"));
+                }
+            }
+            let complete = rollback_result.is_ok()
+                && retire_result.is_ok()
+                && retire_restored_result.is_ok()
+                && deactivate_result.is_ok()
+                && restore_result.is_ok()
+                && state_result.is_ok()
+                && registry_result.is_ok()
+                && mount_result.is_ok();
+            let mut receipt = Receipt {
+                status: "failed".into(),
+                package: plan.id.clone(),
+                version: plan.version.clone(),
+                transaction: txn.clone(),
+                action: "remove".into(),
+                changed: Vec::new(),
+                unchanged: Vec::new(),
+                rolled_back: applied
+                    .iter()
+                    .map(|(mutation, _)| mutation.destination.clone())
+                    .collect(),
+                operations: plan.operations.clone(),
+                requires_reboot: plan.requires_reboot,
+                plan_id: plan.plan_id.clone(),
+                consent_fp: plan.consent_fp.clone(),
+                trust: plan.trust_decision.clone(),
+                accepted_warnings: consent.accepted_warnings.clone(),
+                accepted_warning_ids: consent.accepted_warning_ids.clone(),
+                soft_warnings: soft_warnings.clone(),
+                note,
+                audit: crate::audit::OK.to_string(),
+                source: plan.source.clone(),
+                finished_at: util::now_epoch(),
+            };
+            if !crate::audit::record_outcome(
+                self.paths,
+                &txn,
+                "remove",
+                &receipt.package,
+                if complete {
+                    crate::audit::ROLLED_BACK
+                } else {
+                    crate::audit::FAILED
+                },
+                &receipt.note,
+            ) {
+                receipt.audit = crate::audit::DEGRADED.to_string();
+            }
+            let _ = receipt.save(self.paths);
+            if !complete {
+                // Keep the pending marker: startup recovery retries the
+                // rollback before any other mutation.
+                return Err(anyhow::anyhow!(
+                    "{error:#}; rollback incomplete, do not claim success"
+                ));
+            }
+            atomic_write(
+                &txn_dir.join("rolled-back"),
+                b"rolled-back\n",
+                0o644,
+                0,
+                0,
+                None,
+            )?;
+            crate::guard::clear_pending(&txn_dir);
+            return Err(error);
+        }
+        mount.restore()?;
+        let mut receipt = Receipt {
+            status: "ok".into(),
+            package: plan.id.clone(),
+            version: plan.version.clone(),
+            transaction: txn.clone(),
+            action: "remove".into(),
+            changed: changed.clone(),
+            unchanged: Vec::new(),
+            rolled_back: Vec::new(),
+            operations: plan.operations.clone(),
+            requires_reboot: plan.requires_reboot,
+            plan_id: plan.plan_id.clone(),
+            consent_fp: plan.consent_fp.clone(),
+            trust: plan.trust_decision.clone(),
+            accepted_warnings: consent.accepted_warnings.clone(),
+            accepted_warning_ids: consent.accepted_warning_ids.clone(),
+            soft_warnings,
+            note: format!(
+                "inverse of the migration of legacy install {}; receipt {} restored",
+                inverse.legacy_id, legacy.id
+            ),
+            audit: crate::audit::OK.to_string(),
+            source: plan.source.clone(),
+            finished_at: util::now_epoch(),
+        };
+        // The restored receipt is live and the migrated one is gone; the
+        // marker is removed. The registry and layout are derived state, so a
+        // failure here is a soft warning, never a rollback of restored bytes.
+        match self.paths.bump_registry_rev().and_then(|revision| {
+            crate::registry::publish(self.paths, revision)?;
+            crate::layout::publish(self.paths, revision)
+        }) {
+            Ok(()) => {}
+            Err(error) => receipt
+                .soft_warnings
+                .push(format!("removed, activation pending: {error:#}")),
+        }
+        if plan.system_steps.iter().any(|step| {
+            step == crate::remove_migrated::STEP_HOME_UI_REFRESH
+        }) {
+            // The patched host QML is back; the running HomeScreen only picks
+            // it up after its QML cache is dropped. A missing helper is a Soft
+            // warning, never a success claim and never a rollback.
+            if let Some(warning) = crate::homeui::refresh(self.paths).soft_warning() {
+                receipt.soft_warnings.push(warning);
+            }
+        }
+        crate::failpoint::crash_at("pre-receipt");
+        receipt.save(self.paths)?;
+        crate::failpoint::crash_at("post-receipt");
+        // The marker goes only once the receipt is durable: until then a
+        // failure or a crash keeps the migrated receipt and its marker
+        // together, and recovery either rolls the transaction back (marker
+        // still there) or finishes the committed removal by removing it. A
+        // failed unlink is a Soft warning, never a rollback of restored bytes.
+        if let Err(error) = crate::remove_migrated::remove_marker(self.paths, inverse) {
+            receipt
+                .soft_warnings
+                .push(format!("the migration marker was not removed: {error:#}"));
+            receipt.save(self.paths)?;
+        }
+        atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
+        crate::guard::clear_pending(&txn_dir);
+        self.record_commit_outcome(
+            &mut receipt,
+            &txn,
+            "remove",
+            crate::audit::REMOVED,
+        );
+        // The removed package's own transaction directories go; the snapshot
+        // the restored receipt names stays, because a later removal restores
+        // bytes from it. A receipt set that cannot be read is never treated as
+        // empty: an empty keep set would delete a snapshot a live receipt still
+        // names, so the prune is skipped instead and the receipt says so.
+        match Installed::all(self.paths) {
+            Ok(installed_now) => prune_removed_backups(self.paths, &plan.id, &installed_now),
+            Err(error) => receipt.soft_warnings.push(format!(
+                "transaction backups were not pruned: {error:#}"
+            )),
+        }
+        Ok(receipt)
+    }
+
+    /// Steps 1 and 2: stop the units the receipt lists, verify the state
+    /// (inactive, declared port closed, declared process gone), then disable
+    /// them and verify that too.
+    fn stop_new_units(
+        &self,
+        plan: &Plan,
+        inverse: &crate::remove_migrated::PlanRemoveMigrated,
+    ) -> Result<()> {
+        if self.no_systemd {
+            return Ok(());
+        }
+        for spec in &plan.services {
+            if util::is_reserved_unit(&spec.unit) {
+                bail!(
+                    "{} is a reserved manager unit; refusing to stop it",
+                    spec.unit
+                );
+            }
+            self.systemctl(&["stop", &spec.unit])?;
+        }
+        crate::remove_migrated::verify_stopped(plan, inverse)?;
+        for spec in &plan.services {
+            if spec.enable {
+                self.systemctl(&["disable", &spec.unit])?;
+                if self.systemctl_bool(&["is-enabled", "--quiet", &spec.unit])? {
+                    bail!("service {} is still enabled after disable", spec.unit);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn daemon_reload(&self) -> Result<()> {
+        if self.no_systemd {
+            return Ok(());
+        }
+        self.systemctl(&["daemon-reload"])
+    }
+
+    /// Step 7: put the captured active/enabled state of the legacy unit back,
+    /// in both directions, and verify it. An unknown captured enablement is
+    /// left alone, never replayed as a disable.
+    fn restore_unit_state(&self, unit: &str, active: bool, enabled: Option<bool>) -> Result<()> {
+        if unit.is_empty() || self.no_systemd {
+            return Ok(());
+        }
+        if let Some(want) = enabled {
+            if self.systemctl_bool(&["is-enabled", "--quiet", unit])? != want {
+                self.systemctl(&[if want { "enable" } else { "disable" }, unit])?;
+                if self.systemctl_bool(&["is-enabled", "--quiet", unit])? != want {
+                    bail!("legacy service {unit} did not return to enabled={want} after restore");
+                }
+            }
+        }
+        if self.systemctl_bool(&["is-active", "--quiet", unit])? != active {
+            self.systemctl(&[if active { "start" } else { "stop" }, unit])?;
+            if self.systemctl_bool(&["is-active", "--quiet", unit])? != active {
+                bail!("legacy service {unit} did not return to active={active} after restore");
+            }
+        }
+        Ok(())
+    }
+
+    /// One ordered mutation: back up, journal the intent, write, journal the
+    /// result. A mutation whose target already holds the planned bytes is
+    /// journaled as `already-present` and not written, so a retry after a
+    /// partial rollback lands on the same state.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_ordered_mutation(
+        &self,
+        journal: &mut File,
+        id: &str,
+        txn: &str,
+        seq: &mut u64,
+        mutation: &Mutation,
+        applied: &mut Vec<(Mutation, Option<PathBuf>)>,
+        changed: &mut Vec<String>,
+    ) -> Result<()> {
+        let host = self.paths.host(&mutation.destination)?;
+        reject_symlink_destination(&host)?;
+        let exists = host.exists();
+        let prior_sha = if exists {
+            Some(sha256_file(&host)?)
+        } else {
+            None
+        };
+        if let Some(current) = &prior_sha {
+            if let Some(result) = &mutation.result_sha256 {
+                if current == result {
+                    // The bytes are already the planned ones, but the metadata
+                    // may not be: a file left by an earlier partial restore can
+                    // have the right content with the wrong mode, owner or
+                    // SMACK label. A snapshot restore therefore applies its
+                    // recorded metadata here too — or fails, because the plan
+                    // promised the owner those bytes *and* that metadata.
+                    if let Some(source) = mutation.xattr_source.as_deref() {
+                        // Applying metadata is a change like any other, so it
+                        // gets the same rollback record as a write: a backup of
+                        // the file as it stands now, which carries the mode,
+                        // owner and labels a later failure has to put back, and
+                        // a journal step `recovery` can invert. Without it the
+                        // rollback would restore the bytes and leave metadata
+                        // the transaction never promised to keep.
+                        let backup =
+                            backup_path(self.paths, id, txn, *seq as usize, &mutation.destination)?;
+                        copy_file_with_metadata(&host, &backup)?;
+                        File::open(&backup)?.sync_all()?;
+                        util::fsync_dir(backup.parent().unwrap_or(&backup))?;
+                        *seq += 1;
+                        Self::write_journal(
+                            journal,
+                            &JournalStep {
+                                seq: *seq,
+                                destination: mutation.destination.clone(),
+                                backup: Some(backup.to_string_lossy().to_string()),
+                                prior_sha: Some(current.clone()),
+                                installed_sha: Some(current.clone()),
+                                created: false,
+                                status: "applied".into(),
+                            },
+                        )?;
+                        applied.push((mutation.clone(), Some(backup)));
+                        util::apply_file_metadata(
+                            &host,
+                            mutation.mode,
+                            mutation.uid,
+                            mutation.gid,
+                        )?;
+                        // The snapshot copy is the recorded label state. Clear
+                        // a live label it does not carry before copying, so a
+                        // package label cannot survive a restore.
+                        util::clear_smack_xattrs(&host).with_context(|| {
+                            format!(
+                                "cannot clear the live SMACK labels of {}",
+                                mutation.destination
+                            )
+                        })?;
+                        util::copy_smack_xattrs_strict(source, &host).with_context(|| {
+                            format!(
+                                "cannot restore the SMACK labels of {} from {}",
+                                mutation.destination,
+                                source.display()
+                            )
+                        })?;
+                    } else {
+                        *seq += 1;
+                        Self::write_journal(
+                            journal,
+                            &JournalStep {
+                                seq: *seq,
+                                destination: mutation.destination.clone(),
+                                backup: None,
+                                prior_sha: None,
+                                installed_sha: Some(current.clone()),
+                                created: false,
+                                status: "already-present".into(),
+                            },
+                        )?;
+                    }
+                    return Ok(());
+                }
+            }
+            match &mutation.expected {
+                Expected::Absent => bail!("{} appeared while removing", mutation.destination),
+                Expected::Sha256 { value } if value == current => {}
+                Expected::Sha256 { value } => bail!(
+                    "{} changed during the transaction (want {}, got {})",
+                    mutation.destination,
+                    value,
+                    current
+                ),
+            }
+        } else if matches!(mutation.expected, Expected::Sha256 { .. }) {
+            bail!("{} disappeared during the transaction", mutation.destination);
+        }
+        let backup = if exists {
+            let path = backup_path(self.paths, id, txn, *seq as usize, &mutation.destination)?;
+            copy_file_with_metadata(&host, &path)?;
+            File::open(&path)?.sync_all()?;
+            util::fsync_dir(path.parent().unwrap_or(&path))?;
+            Some(path)
+        } else {
+            None
+        };
+        *seq += 1;
+        Self::write_journal(
+            journal,
+            &JournalStep {
+                seq: *seq,
+                destination: mutation.destination.clone(),
+                backup: backup.as_ref().map(|p| p.to_string_lossy().to_string()),
+                prior_sha: prior_sha.clone(),
+                installed_sha: mutation.result_sha256.clone(),
+                created: !exists,
+                status: "intent".into(),
+            },
+        )?;
+        applied.push((mutation.clone(), backup.clone()));
+        if mutation.remove {
+            fs::remove_file(&host)
+                .with_context(|| format!("cannot remove {}", host.display()))?;
+            util::fsync_dir(host.parent().unwrap_or(&host))?;
+        } else {
+            let contents = mutation
+                .contents
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("write mutation has no contents"))?;
+            // A named label source wins over the live bytes: a restored
+            // snapshot entry carries the labels the legacy install had, and the
+            // live file holds the package's.
+            let preserve_from = match mutation.xattr_source.as_deref() {
+                Some(source) => Some(source),
+                None if mutation.preserve_xattrs => backup.as_deref(),
+                None => None,
+            };
+            atomic_write(
+                &host,
+                contents,
+                mutation.mode,
+                mutation.uid,
+                mutation.gid,
+                preserve_from,
+            )?;
+        }
+        if let Some(result) = &mutation.result_sha256 {
+            let got = sha256_file(&host)?;
+            if &got != result {
+                bail!(
+                    "{} did not verify after write (want {}, got {})",
+                    mutation.destination,
+                    result,
+                    got
+                );
+            }
+        } else if host.exists() {
+            bail!("{} still exists after remove", mutation.destination);
+        }
+        changed.push(mutation.destination.clone());
+        Self::write_journal(
+            journal,
+            &JournalStep {
+                seq: *seq,
+                destination: mutation.destination.clone(),
+                backup: backup.as_ref().map(|p| p.to_string_lossy().to_string()),
+                prior_sha,
+                installed_sha: mutation.result_sha256.clone(),
+                created: !exists,
+                status: "applied".into(),
+            },
+        )?;
+        Ok(())
+    }
+
+    /// The dispatch target for a migrated receipt on the no-consent entry
+    /// point ([`Engine::remove`]).
+    ///
+    /// Building the plan proves the retained receipt and every byte of the
+    /// snapshot are intact and names the exact codes the owner must accept. The
+    /// engine has no owner consent on this path, so it stops here instead of
+    /// running the inverse unapproved: nothing is written and the receipt, the
+    /// snapshot and the marker all stay.
+    fn remove_migrated_unconsented(&self, installed: &Installed) -> Result<Receipt> {
+        let record = installed
+            .migration
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("{} records no migration", installed.id))?;
+        let context = format!(
+            "{} was installed by `migrate` of legacy install {}, so removal runs the ordered \
+             inverse (`remove_migrated`) under the owner's consent",
+            installed.id, record.legacy_id
+        );
+        let gates = Gates::embedded()?;
+        let request = crate::remove_migrated::RemoveRequest {
+            package: installed.id.clone(),
+            allow_unsigned: false,
+            approve: true,
+        };
+        // The codes the inverse can ask for are a public contract, so a caller
+        // that cannot even build the plan (an unsigned receipt needs
+        // --allow-unsigned first) still learns what it will have to accept.
+        let inverse_codes: Vec<&str> = crate::warnings::STABLE_CODES
+            .iter()
+            .copied()
+            .filter(|code| code.starts_with("remove."))
+            .collect();
+        let plan = crate::remove_migrated::plan(self.paths, &gates, &request).map_err(|error| {
+            anyhow::anyhow!(
+                "{error:#}; {context} (--accept-warning for each of [{}]); nothing was written",
+                inverse_codes.join(", ")
+            )
+        })?;
+        let codes = crate::warnings::acceptance_values(&plan.warnings);
+        bail!(
+            "{context}. Re-run with --approve --consent-fp {} --confirm-h1 and --accept-warning for \
+             each of [{}]{}. Nothing was written: the package, its receipt, the snapshot at {} and \
+             the marker are unchanged",
+            plan.consent_fp,
+            codes.join(", "),
+            if installed.trust == "unsigned" {
+                ", plus --allow-unsigned (its recorded trust decision is `unsigned`)"
+            } else {
+                ""
+            },
+            record.snapshot
+        );
     }
 
     pub fn remove(&self, id: &str) -> Result<Receipt> {
@@ -4466,23 +5334,13 @@ impl<'a> Engine<'a> {
                 id
             );
         }
-        // A migrated package cannot be removed by this path. Its receipt
-        // carries the legacy unit in `retire_services`, so removal would
-        // restore (start) the legacy unit before the legacy daemon file is
-        // back — the migration deleted it — and the start would fail, roll the
-        // transaction back and leave the package unremovable. The ordered
-        // inverse needs its own consent and H1, so the refusal comes before
-        // any plan, journal or service action (docs/25 §4.1).
-        if let Some(migration) = &installed.migration {
-            bail!(
-                "{} was installed by `migrate` of legacy install {}; removing a migrated package \
-                 needs the migrated-remove path (`remove_migrated`), which is not implemented \
-                 yet. The package stays installed and unchanged, with its migration record and \
-                 the snapshot at {}",
-                id,
-                migration.legacy_id,
-                migration.snapshot
-            );
+        // A receipt that carries `migration` is dispatched to the ordered
+        // inverse, never to this generic path: the generic path restores
+        // services from `replaced_service_states`, so it would start the legacy
+        // unit before the legacy daemon file is back — the migration deleted
+        // it — fail the start and roll the removal back (docs/25 §4.1–4.2).
+        if installed.migration.is_some() {
+            return self.remove_migrated_unconsented(&installed);
         }
         if !installed.legacy_id.is_empty() {
             let snapshot = installed
@@ -4542,6 +5400,7 @@ impl<'a> Engine<'a> {
                         uid: meta.uid(),
                         gid: meta.gid(),
                         preserve_xattrs: true,
+                        xattr_source: None,
                         description: "restore replaced file".into(),
                         remove: false,
                     });
@@ -4582,6 +5441,7 @@ impl<'a> Engine<'a> {
                     uid: meta.uid(),
                     gid: meta.gid(),
                     preserve_xattrs: true,
+                    xattr_source: None,
                     description: "restore original".into(),
                     remove: false,
                 });
@@ -4595,6 +5455,7 @@ impl<'a> Engine<'a> {
                     uid: 0,
                     gid: 0,
                     preserve_xattrs: false,
+                    xattr_source: None,
                     description: "remove package-created file".into(),
                     remove: true,
                 });
@@ -4661,6 +5522,7 @@ impl<'a> Engine<'a> {
             plan_id: String::new(),
             consent_fp: String::new(),
             migration: None,
+            remove_migration: None,
         };
         let _ = seal_plan(&mut plan, self.paths);
         let receipt = self.apply_inner(&plan, None, &[], &[], Some(guard))?;
@@ -6993,6 +7855,7 @@ mod tests {
             catalog_sha256: "a".repeat(64),
             snapshot: snapshot.to_string_lossy().to_string(),
             host_qml: Vec::new(),
+            service_probe: None,
         });
         let mut legacy = installed_receipt(
             "demo.legacy",
@@ -7010,13 +7873,63 @@ mod tests {
         receipt.replaced_receipts = vec![legacy];
         receipt.save(&paths).unwrap();
 
-        prune_package_backups(&paths, "demo", "current-txn", &[]);
+        prune_package_backups(&paths, "demo", "current-txn", &[]).unwrap();
 
         assert!(
             snapshot.is_dir(),
             "the referenced migration snapshot was pruned"
         );
         assert!(!scratch.exists(), "an unreferenced transaction backup survived");
+    }
+
+    /// A receipt that cannot be read is not a receipt with no references. An
+    /// empty keep set would delete the migration snapshot the live receipt still
+    /// names, so the prune is skipped and the caller says why.
+    #[test]
+    fn pruning_is_skipped_when_the_receipt_cannot_be_read() {
+        let root = unique("prune-unreadable-receipt");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let mut receipt = installed_receipt(
+            "demo",
+            "1.0.0",
+            "scourge.demo",
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let snapshot = paths
+            .backup_txn_dir("demo", "migrate-txn")
+            .unwrap()
+            .join("migration");
+        fs::create_dir_all(&snapshot).unwrap();
+        fs::write(snapshot.join("snapshot.json"), b"{}\n").unwrap();
+        receipt.migration = Some(crate::state::MigrationRecord {
+            id: "demo".into(),
+            legacy_id: "demo.legacy".into(),
+            set_id: "s2-demo".into(),
+            catalog_sha256: "a".repeat(64),
+            snapshot: snapshot.to_string_lossy().to_string(),
+            host_qml: Vec::new(),
+            service_probe: None,
+        });
+        receipt.save(&paths).unwrap();
+
+        // A directory where the receipt document belongs: the path exists, the
+        // receipt does not read.
+        let path = paths.installed_path("demo").unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir_all(path.join("not-a-receipt")).unwrap();
+
+        let error = prune_package_backups(&paths, "demo", "current-txn", &[])
+            .expect_err("an unreadable receipt is not an empty one");
+        assert!(format!("{error:#}").contains("were not pruned"), "{error:#}");
+        assert!(
+            snapshot.is_dir(),
+            "the snapshot a live receipt names was pruned by a fallback"
+        );
     }
 
     /// The removal helper prunes the removed package's own backup tree against
@@ -7054,6 +7967,7 @@ mod tests {
             catalog_sha256: "a".repeat(64),
             snapshot: snapshot.to_string_lossy().to_string(),
             host_qml: Vec::new(),
+            service_probe: None,
         });
         receipt.save(&paths).unwrap();
 

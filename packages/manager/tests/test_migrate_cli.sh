@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 # SPDX-License-Identifier: AGPL-3.0-only
-# CLI surface for A2 `migrate`: the catalog digest gate, the dry-run document,
-# per-warning consent and the committed migration receipt and marker.
+# CLI surface for A2 `migrate` and its ordered inverse: the catalog digest gate,
+# the dry-run documents, per-warning consent, the committed migration receipt and
+# marker, and the removal that restores the legacy install in one plan.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 PKG=${1:-"$HERE/out/bin/scourge-pkg"}
@@ -255,17 +256,23 @@ expect_refused "changed catalog digest" "not the approved" \
 [ ! -e "$marker" ] || { echo "FAIL: a bad digest wrote the marker" >&2; exit 1; }
 echo "PASS: a changed catalog digest is refused"
 
-# 3. Every hard warning is accepted separately.
+# 3. Every hard warning is accepted separately. The fingerprint is supplied
+#    here so the missing acceptance is the refusal under test.
+FP=$(printf '%s' "$PLAN" | python3 -c '
+import json, sys
+print(json.load(sys.stdin)["consent_fp"])
+')
 CODE=$(printf '%s' "$PLAN" | python3 -c '
 import json, sys
 doc = json.load(sys.stdin)
 print([w["code"] for w in doc["warnings"] if w["severity"] == "hard" and w.get("code")][0])
 ')
 expect_refused "missing consent code" "must be accepted" \
-    --approve --confirm-h1 >/dev/null
+    --approve --confirm-h1 --consent-fp "$FP" >/dev/null
 echo "PASS: an unaccepted hard warning blocks the migration"
 
-# 4. A stale consent fingerprint is refused.
+# 4. A stale --consent-fp is refused, and so is a missing one: the CLI is bound
+#    to the dry run it printed, exactly like POST /migrate.
 expect_refused "stale consent fingerprint" "stale plan" \
     --approve --confirm-h1 --consent-fp "$(printf 'c%.0s' $(seq 64))" \
     $(printf '%s' "$PLAN" | python3 -c '
@@ -274,12 +281,20 @@ doc = json.load(sys.stdin)
 print(" ".join("--accept-warning " + v for v in doc["accept_required"]))
 ') >/dev/null
 [ ! -e "$marker" ] || { echo "FAIL: a stale plan wrote the marker" >&2; exit 1; }
-echo "PASS: a stale consent fingerprint is refused with no writes"
+expect_refused "missing consent fingerprint" "stale plan" \
+    --approve --confirm-h1 \
+    $(printf '%s' "$PLAN" | python3 -c '
+import json, sys
+doc = json.load(sys.stdin)
+print(" ".join("--accept-warning " + v for v in doc["accept_required"]))
+') >/dev/null
+[ ! -e "$marker" ] || { echo "FAIL: a missing fingerprint wrote the marker" >&2; exit 1; }
+echo "PASS: a stale or missing consent fingerprint is refused with no writes"
 
 # 5. The approved migration commits, records the migration and writes the
 #    marker. The approved output is one JSON document: the receipt, never the
 #    dry-run view followed by the receipt.
-set -- --approve --confirm-h1
+set -- --approve --confirm-h1 --consent-fp "$FP"
 for value in $(printf '%s' "$PLAN" | python3 -c '
 import json, sys
 print(" ".join(json.load(sys.stdin)["accept_required"]))
@@ -336,42 +351,182 @@ echo "PASS: the approved migration records the receipt, the snapshot and the mar
 expect_refused "second migration" "already has a receipt" --json >/dev/null
 echo "PASS: a second migration of the same legacy install is refused"
 
-# 7. Removing a migrated package refuses: the generic path would restore (start)
-#    the legacy unit before the legacy daemon it runs is back, and
-#    `remove_migrated` does not exist yet. The package, the receipt, the marker
-#    and every file stay exactly as the migration committed them.
+# 7. Removing a migrated package is the ordered inverse, and it is refused
+#    without the owner's consent tokens: the migrated receipt, the snapshot, the
+#    marker and every file stay exactly as the migration committed them.
 tree_of() {
     (cd "$FS" && find . -path ./rw_data/scourge -prune -o -type f -print |
         LC_ALL=C sort | xargs -r sha256sum)
 }
 BEFORE=$(tree_of)
-remove_out() {
-    "$PKG" remove battery --approve 2>&1
-}
-set +e
-out=$(remove_out)
-code=$?
-set -e
-if [ "$code" -eq 0 ]; then
-    echo "FAIL: remove of a migrated package was accepted" >&2
-    echo "$out" >&2
-    exit 1
-fi
-case "$out" in
-    *remove_migrated*) ;;
-    *)
-        echo "FAIL: the refusal does not name remove_migrated" >&2
+expect_remove_refused() {
+    # expect_remove_refused <label> <expected text> [extra args...]
+    label=$1
+    want=$2
+    shift 2
+    set +e
+    out=$("$PKG" remove battery "$@" 2>&1)
+    code=$?
+    set -e
+    if [ "$code" -eq 0 ]; then
+        echo "FAIL: $label was accepted" >&2
         echo "$out" >&2
         exit 1
-        ;;
-esac
-[ -e "$STATE/state/installed/battery.json" ] ||
-    { echo "FAIL: the migrated receipt was dropped" >&2; exit 1; }
-[ -e "$marker" ] || { echo "FAIL: the migration marker was dropped" >&2; exit 1; }
-[ -f "$FS/app/share/scourge/packages/battery/f" ] ||
-    { echo "FAIL: a package file was removed" >&2; exit 1; }
-[ "$(tree_of)" = "$BEFORE" ] ||
-    { echo "FAIL: the refused removal wrote to the tree" >&2; exit 1; }
-echo "PASS: removing a migrated package is refused and changes nothing"
+    fi
+    case "$out" in
+        *"$want"*) ;;
+        *)
+            echo "FAIL: $label did not say '$want'" >&2
+            echo "$out" >&2
+            exit 1
+            ;;
+    esac
+    [ -e "$STATE/state/installed/battery.json" ] ||
+        { echo "FAIL: $label dropped the migrated receipt" >&2; exit 1; }
+    [ -e "$marker" ] || { echo "FAIL: $label dropped the marker" >&2; exit 1; }
+    [ -f "$FS/app/share/scourge/packages/battery/f" ] ||
+        { echo "FAIL: $label removed a package file" >&2; exit 1; }
+    [ "$(tree_of)" = "$BEFORE" ] ||
+        { echo "FAIL: $label wrote to the tree" >&2; exit 1; }
+}
+
+# The receipt's recorded trust decision is `unsigned`, so the owner has to say
+# so before a plan exists at all.
+expect_remove_refused "a missing --allow-unsigned" "--allow-unsigned" --approve
+
+# The dry run is the consent document: the migration id, the snapshot hash, the
+# stable remove codes and the fingerprint. It writes nothing.
+REMOVE_PLAN=$("$PKG" remove battery --json --allow-unsigned 2>/dev/null)
+printf '%s' "$REMOVE_PLAN" | python3 -c '
+import hashlib, json, sys
+doc = json.load(sys.stdin)
+codes = [w["code"] for w in doc["warnings"] if w.get("code")]
+for code in ["remove.unsigned-bundle", "remove.migration-inverse",
+             "remove.host-qml-restore", "remove.legacy-service-restore",
+             "remove.receipt-restore", "remove.marker-remove",
+             "remove.owner-data-preserve"]:
+    assert code in codes, (code, codes)
+assert doc["status"] == "planned", doc
+assert doc["package"] == "battery", doc
+assert doc["migration_id"] == "battery", doc
+assert doc["legacy_id"] == "battery.legacy", doc
+assert doc["set_id"] == "s2-b16a", doc
+assert len(doc["snapshot_sha256"]) == 64, doc
+assert len(doc["consent_fp"]) == 64, doc
+assert doc["receipt"] == "battery.legacy", doc
+assert doc["marker"].endswith("/.scourge-battery-package"), doc
+assert doc["remove"], doc
+assert doc["restore"], doc
+# The restored legacy unit is shown with the bytes, size and mode the snapshot
+# entry recorded, so the owner approves what step 4 writes.
+unit = doc["unit"]
+assert unit["path"] == "/etc/systemd/system/battery-daemon.service", unit
+assert unit["sha256"] == hashlib.sha256(b"legacy-unit\n").hexdigest(), unit
+assert unit["size"] == len(b"legacy-unit\n"), unit
+assert unit["mode"] == 0o644, unit
+assert unit["copy"].startswith(doc["snapshot"] + "/"), unit
+# The captured state of the units the replacement retired, replayed after the
+# legacy unit: a single legacy install replaces nothing else, so the list is
+# present and empty.
+assert doc["service_states"] == [], doc["service_states"]
+'
+[ "$(tree_of)" = "$BEFORE" ] || { echo "FAIL: the dry run wrote to the tree" >&2; exit 1; }
+echo "PASS: the inverse dry run reports the consent document and writes nothing"
+
+# A missing code, a missing fingerprint and a stale fingerprint are refused
+# with no writes. The fingerprint is required: the CLI never falls back to a
+# freshly rebuilt plan's value, so a registry bump between the dry run and the
+# approval cannot be accepted silently.
+REMOVE_FP=$(printf '%s' "$REMOVE_PLAN" | python3 -c '
+import json, sys
+print(json.load(sys.stdin)["consent_fp"])
+')
+expect_remove_refused "a missing consent code" "must be accepted" \
+    --approve --allow-unsigned --confirm-h1 --consent-fp "$REMOVE_FP"
+expect_remove_refused "a missing consent fingerprint" "stale plan" \
+    --approve --allow-unsigned --confirm-h1 \
+    $(printf '%s' "$REMOVE_PLAN" | python3 -c '
+import json, sys
+doc = json.load(sys.stdin)
+print(" ".join("--accept-warning " + v for v in doc["accept_required"]))
+')
+expect_remove_refused "a stale consent fingerprint" "stale plan" \
+    --approve --allow-unsigned --confirm-h1 --consent-fp "$(printf 'c%.0s' $(seq 64))" \
+    $(printf '%s' "$REMOVE_PLAN" | python3 -c '
+import json, sys
+doc = json.load(sys.stdin)
+print(" ".join("--accept-warning " + v for v in doc["accept_required"]))
+')
+echo "PASS: an unaccepted hard warning and a missing or stale fingerprint are refused"
+
+# The approved inverse restores the legacy install: the unit, the daemon, the
+# patched host QML, the legacy receipt and no marker. Owner data is only listed,
+# never deleted, so a sentinel file inside the data directory must survive.
+OWNER_SENTINEL="$FS/rw_data/battery/state/owner.json"
+mkdir -p "$(dirname "$OWNER_SENTINEL")"
+printf 'owner\n' > "$OWNER_SENTINEL"
+set -- --approve --allow-unsigned --confirm-h1 --consent-fp "$REMOVE_FP"
+for value in $(printf '%s' "$REMOVE_PLAN" | python3 -c '
+import json, sys
+print(" ".join(json.load(sys.stdin)["accept_required"]))
+'); do
+    set -- "$@" --accept-warning "$value"
+done
+if ! "$PKG" remove battery --json "$@" >"$TMP/remove.json" 2>"$TMP/remove.err"; then
+    cat "$TMP/remove.err" >&2
+    exit 1
+fi
+python3 - "$TMP/remove.json" <<'PY'
+import json, sys
+
+# `json.load` rejects a second document, so an approved `--json` run that also
+# printed the dry-run view fails here.
+with open(sys.argv[1]) as handle:
+    receipt = json.load(handle)
+assert receipt["status"] == "ok", receipt
+assert receipt["action"] == "remove", receipt
+assert receipt["package"] == "battery", receipt
+assert receipt["transaction"], receipt
+PY
+[ ! -e "$marker" ] || { echo "FAIL: the marker survived the inverse" >&2; exit 1; }
+[ ! -e "$STATE/state/installed/battery.json" ] ||
+    { echo "FAIL: the migrated receipt survived the inverse" >&2; exit 1; }
+[ -e "$STATE/state/installed/battery.legacy.json" ] ||
+    { echo "FAIL: the legacy receipt was not restored" >&2; exit 1; }
+[ "$(cat "$FS/etc/systemd/system/battery-daemon.service")" = "legacy-unit" ] ||
+    { echo "FAIL: the legacy unit was not restored (found: $(cat "$FS/etc/systemd/system/battery-daemon.service"))" >&2; exit 1; }
+[ -f "$FS/rw_data/battery/battery_daemon" ] ||
+    { echo "FAIL: the legacy daemon was not restored" >&2; exit 1; }
+[ ! -e "$FS/app/share/scourge/packages/battery/f" ] ||
+    { echo "FAIL: a package file survived the inverse" >&2; exit 1; }
+grep -q "patched-advanced-qml" \
+    "$FS/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" ||
+    { echo "FAIL: the patched host QML was not restored" >&2; exit 1; }
+[ -f "$OWNER_SENTINEL" ] ||
+    { echo "FAIL: the inverse removed owner data" >&2; exit 1; }
+python3 - "$STATE/state/installed/battery.legacy.json" <<'PY'
+import json, sys
+
+receipt = json.load(open(sys.argv[1]))
+assert receipt["provenance"] == "legacy-adopted", receipt
+assert receipt["legacy_id"] == "battery.legacy", receipt
+assert receipt["adoption_backup"], receipt
+PY
+echo "PASS: the approved inverse restores the legacy install in one plan"
+
+# 8. The restored receipt is a normal adopted receipt again: it goes through the
+#    generic removal path (no migration record), with only --approve.
+if ! "$PKG" remove battery.legacy --approve --allow-unsigned \
+    >"$TMP/legacy.json" 2>"$TMP/legacy.err"; then
+    cat "$TMP/legacy.err" >&2
+    exit 1
+fi
+[ ! -e "$STATE/state/installed/battery.legacy.json" ] ||
+    { echo "FAIL: the restored receipt was not removed" >&2; exit 1; }
+# A generic removal of the adopted receipt restores the bytes it snapshotted; it
+# does not retire the legacy install (that is `migrate`'s job).
+[ "$(cat "$FS/rw_data/battery/battery_daemon")" = "legacy-daemon" ] ||
+    { echo "FAIL: the generic removal did not restore the legacy daemon" >&2; exit 1; }
+echo "PASS: the restored legacy receipt still uses the generic removal path"
 
 echo "ALL PASS: migrate CLI"

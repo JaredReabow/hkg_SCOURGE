@@ -572,6 +572,53 @@ pub fn write_xattr(path: &Path, name: &str, value: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Apply the mode and owner a write is meant to produce to a file that already
+/// holds the planned bytes. A mode or owner that cannot be applied is an error:
+/// the plan promised the owner that metadata, so silently keeping the old one
+/// would report a restore that did not happen.
+///
+/// Ownership is applied only when the process can actually do it (`root` in
+/// production); the test host runs unprivileged, exactly like `atomic_write`.
+pub fn apply_file_metadata(destination: &Path, mode: u32, uid: u32, gid: u32) -> Result<()> {
+    fs::set_permissions(destination, fs::Permissions::from_mode(mode & 0o7777))
+        .with_context(|| format!("cannot chmod {}", destination.display()))?;
+    if unsafe { libc::geteuid() } == 0 {
+        let path = CString::new(destination.as_os_str().as_bytes())?;
+        let rc = unsafe { libc::chown(path.as_ptr(), uid, gid) };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error())
+                .with_context(|| format!("cannot chown {}", destination.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Remove every `security.SMACK64*` attribute from `path`.
+///
+/// A restore that takes its labels from a snapshot copy must not leave a live
+/// label the snapshot does not carry: the snapshot is the recorded state, and
+/// a surviving package label is a policy change the plan never promised.
+pub fn clear_smack_xattrs(path: &Path) -> Result<()> {
+    for name in xattr_names(path)? {
+        let p = CString::new(path.as_os_str().as_bytes())?;
+        let rc = unsafe { libc::removexattr(p.as_ptr(), name.as_ptr()) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if matches!(err.raw_os_error(), Some(libc::ENODATA) | Some(libc::ENOTSUP)) {
+                continue;
+            }
+            return Err(err).with_context(|| {
+                format!(
+                    "cannot clear SMACK label {} on {}",
+                    name.to_string_lossy(),
+                    path.display()
+                )
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Copy every `security.SMACK64*` attribute from `source` to `destination`,
 /// failing closed instead of silently dropping one.
 pub fn copy_smack_xattrs_strict(source: &Path, destination: &Path) -> Result<()> {

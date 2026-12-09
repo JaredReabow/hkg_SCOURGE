@@ -16,6 +16,11 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
+[dev-dependencies]
+# The metadata test writes a real `security.SMACK64` label when it can, so the
+# restore is exercised with a declared label instead of only its plan.
+libc.workspace = true
+
 [features]
 default = []
 # Test-only crash hook (`SCOURGE_TEST_CRASH_AT`). Never enabled by a release

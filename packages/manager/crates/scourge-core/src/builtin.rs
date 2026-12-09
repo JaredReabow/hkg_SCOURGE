@@ -109,6 +109,7 @@ fn update_gates(gates: &Gates, fs_root: &Path) -> Result<BuiltinOutcome> {
             uid: meta.uid(),
             gid: meta.gid(),
             preserve_xattrs: true,
+            xattr_source: None,
             description: format!(
                 "{} ({} stubs, {})",
                 gate.label,
@@ -186,6 +187,7 @@ fn smack_permissive(gates: &Gates, fs_root: &Path) -> Result<BuiltinOutcome> {
                 uid: meta.uid(),
                 gid: meta.gid(),
                 preserve_xattrs: true,
+                xattr_source: None,
                 description: "smack_setup.sh DeSMACK patch".to_string(),
                 remove: false,
             });
@@ -219,6 +221,7 @@ fn smack_permissive(gates: &Gates, fs_root: &Path) -> Result<BuiltinOutcome> {
             uid: 0,
             gid: 0,
             preserve_xattrs: false,
+            xattr_source: None,
             description: "DeSMACK flag".to_string(),
             remove: false,
         });
