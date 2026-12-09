@@ -3,6 +3,7 @@
 //! Shared core for the SCOURGE package manager.
 
 pub mod adopt;
+pub mod audit;
 pub mod builtin;
 pub mod control;
 pub mod failpoint;
@@ -19,6 +20,7 @@ pub mod netpolicy;
 pub mod registry;
 pub mod source;
 pub mod state;
+pub mod support;
 pub mod transaction;
 pub mod upgrade;
 pub mod util;

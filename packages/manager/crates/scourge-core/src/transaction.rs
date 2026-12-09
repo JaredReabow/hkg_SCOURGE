@@ -3161,6 +3161,21 @@ impl<'a> Engine<'a> {
         // Ownership record first, then the marker: both are durable before the
         // first effect, and the boot id names the transaction's origin.
         crate::guard::mark_pending(self.paths, &txn_dir, &txn, &plan.plan_sha256)?;
+        // The audit intent precedes the first effect and blocks on failure
+        // (WS5 §1). Nothing has been touched yet, so undo the in-flight
+        // bookkeeping: leaving the pending marker would refuse every later
+        // mutation over a transaction that never started.
+        if let Err(error) = crate::audit::record_intent(
+            self.paths,
+            &txn,
+            if removing { "remove" } else { "apply" },
+            &plan.id,
+            &format!("version={} plan={}", plan.version, plan.plan_id),
+        ) {
+            crate::guard::clear_pending(&txn_dir);
+            let _ = fs::remove_dir_all(&txn_dir);
+            return Err(error);
+        }
         let mut journal = OpenOptions::new()
             .create_new(true)
             .append(true)
@@ -3484,7 +3499,7 @@ impl<'a> Engine<'a> {
                     note.push_str(&format!("; {label}: {e:#}"));
                 }
             }
-            let receipt = Receipt {
+            let mut receipt = Receipt {
                 status: "failed".into(),
                 package: plan.id.clone(),
                 version: plan.version.clone(),
@@ -3504,16 +3519,33 @@ impl<'a> Engine<'a> {
                 accepted_warning_ids: accepted_warning_ids.to_vec(),
                 soft_warnings,
                 note,
+                audit: crate::audit::OK.to_string(),
                 source: plan.source.clone(),
                 finished_at: util::now_epoch(),
             };
-            let _ = receipt.save(self.paths);
             let complete = rollback_result.is_ok()
                 && restore_result.is_ok()
                 && deactivate_result.is_ok()
                 && retire_result.is_ok()
                 && grant_result.is_ok()
                 && mount_result.is_ok();
+            // A failed transaction still gets its outcome line: the trail then
+            // shows intent → failed/rolled-back instead of a dangling intent.
+            if !crate::audit::record_outcome(
+                self.paths,
+                &txn,
+                if removing { "remove" } else { "apply" },
+                &receipt.package,
+                if complete {
+                    crate::audit::ROLLED_BACK
+                } else {
+                    crate::audit::FAILED
+                },
+                &receipt.note,
+            ) {
+                receipt.audit = crate::audit::DEGRADED.to_string();
+            }
+            let _ = receipt.save(self.paths);
             if grant_changed || !replaced_restored.is_empty() {
                 // `rollback` restored the policy from state-before; the broker
                 // must reload the grants it actually enforces now.
@@ -3625,6 +3657,7 @@ impl<'a> Engine<'a> {
             trust: plan.trust_decision.clone(),
             accepted_warning_ids: accepted_warning_ids.to_vec(),
             soft_warnings,
+            audit: crate::audit::OK.to_string(),
             source: plan.source.clone(),
             note: if plan.requires_reboot {
                 "installed; reboot required for replaced running binaries".into()
@@ -3649,6 +3682,16 @@ impl<'a> Engine<'a> {
                 crate::failpoint::crash_at("post-receipt");
                 atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
                 crate::guard::clear_pending(&txn_dir);
+                self.record_commit_outcome(
+                    &mut receipt,
+                    &txn,
+                    if removing { "remove" } else { "apply" },
+                    if removing {
+                        crate::audit::REMOVED
+                    } else {
+                        crate::audit::APPLIED
+                    },
+                );
                 return Ok(receipt);
             }
             let installed = Installed {
@@ -3735,12 +3778,53 @@ impl<'a> Engine<'a> {
         crate::failpoint::crash_at("post-receipt");
         atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
         crate::guard::clear_pending(&txn_dir);
+        self.record_commit_outcome(
+                    &mut receipt,
+                    &txn,
+                    if removing { "remove" } else { "apply" },
+                    if removing {
+                        crate::audit::REMOVED
+                    } else {
+                        crate::audit::APPLIED
+                    },
+                );
         if !retain {
             let _ = fs::remove_dir_all(self.paths.backups().join(&plan.id).join(&txn));
         } else {
             prune_package_backups(self.paths, &plan.id, &txn, &retained_files);
         }
         Ok(receipt)
+    }
+
+    /// Record the outcome of a committed transaction (WS5 §1).
+    ///
+    /// The commit already landed, so a failed append never undoes it: the
+    /// trail is marked degraded, the receipt carries `audit: degraded` and is
+    /// written again, and the caller still returns the receipt. Only the
+    /// *intent* can stop a mutation.
+    fn record_commit_outcome(
+        &self,
+        receipt: &mut Receipt,
+        txn: &str,
+        operation: &str,
+        result: &str,
+    ) {
+        let recorded = crate::audit::record_outcome(
+            self.paths,
+            txn,
+            operation,
+            &receipt.package,
+            result,
+            &receipt.note,
+        );
+        if recorded {
+            return;
+        }
+        receipt.audit = crate::audit::DEGRADED.to_string();
+        // The receipt is the commit record; re-saving it is how the missing
+        // outcome is visible after the fact. A failure here cannot lose the
+        // commit either — the first save already landed.
+        let _ = receipt.save(self.paths);
     }
 
     fn rollback(
@@ -4409,6 +4493,19 @@ impl<'a> Engine<'a> {
             "generation": generation,
         }))?);
         crate::guard::mark_pending(self.paths, &txn_dir, &txn, &plan_sha)?;
+        // A transfer moves an owner's tile between packages, so it records the
+        // same intent/outcome pair an apply does (WS5 §1).
+        if let Err(error) = crate::audit::record_intent(
+            self.paths,
+            &txn,
+            "transfer",
+            to,
+            &format!("{host}/{id} from {source}"),
+        ) {
+            crate::guard::clear_pending(&txn_dir);
+            let _ = fs::remove_dir_all(&txn_dir);
+            return Err(error);
+        }
         let mut journal = OpenOptions::new()
             .create_new(true)
             .append(true)
@@ -4441,7 +4538,7 @@ impl<'a> Engine<'a> {
                     note.push_str(&format!("; {label}: {failed:#}"));
                 }
             }
-            let failed = Receipt {
+            let mut failed = Receipt {
                 status: "failed".into(),
                 package: to.to_string(),
                 version: target.version.clone(),
@@ -4455,12 +4552,23 @@ impl<'a> Engine<'a> {
                 plan_id: String::new(),
                 consent_fp: plan_sha.clone(),
                 trust: "manager".into(),
+                audit: crate::audit::OK.to_string(),
                 source: None,
                 accepted_warning_ids: Vec::new(),
                 soft_warnings: Vec::new(),
                 note,
                 finished_at: util::now_epoch(),
             };
+            if !crate::audit::record_outcome(
+                self.paths,
+                &txn,
+                "transfer",
+                to,
+                crate::audit::FAILED,
+                &failed.note,
+            ) {
+                failed.audit = crate::audit::DEGRADED.to_string();
+            }
             let _ = failed.save(self.paths);
             if restore.is_err() || publish.is_err() {
                 // Keep the pending marker: recovery retries the receipt
@@ -4485,7 +4593,7 @@ impl<'a> Engine<'a> {
             );
             return Err(error);
         }
-        let receipt = Receipt {
+        let mut receipt = Receipt {
             status: "ok".into(),
             package: to.to_string(),
             version: target.version.clone(),
@@ -4499,6 +4607,7 @@ impl<'a> Engine<'a> {
             plan_id: String::new(),
             consent_fp: plan_sha,
             trust: "manager".into(),
+            audit: crate::audit::OK.to_string(),
             source: None,
             accepted_warning_ids: Vec::new(),
             soft_warnings: Vec::new(),
@@ -4508,6 +4617,7 @@ impl<'a> Engine<'a> {
         receipt.save(self.paths)?;
         atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
         crate::guard::clear_pending(&txn_dir);
+        self.record_commit_outcome(&mut receipt, &txn, "transfer", crate::audit::APPLIED);
         Ok(receipt)
     }
 
