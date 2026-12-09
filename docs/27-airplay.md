@@ -105,6 +105,12 @@ See `packages/airplay/artifacts/config/airplay.json.example`. Defaults:
   `mdns_fallback=true` opt-in because a second responder can disturb CarPlay's
   mdnsd.
 
+Network policy (`docs/28`): the media listener `tcp/7100` on `wlan0` is the
+only LAN exception the platform grants, pinned to this package, unit and
+executable. The status/policy API stays on `127.0.0.1:8096`; the daemon refuses
+a non-loopback `http_bind` and a `POST` without a loopback `Host` header.
+Offline/VM-validated only — car reachability from the AP is pending.
+
 `POST /set?policy=always` (or `park_only`) changes the policy at runtime and
 persists it; the normal package refuses `always` (`allow_policy_override` is
 false). Only the separate owner-override package enables it. The endpoint is bound to a

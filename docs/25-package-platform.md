@@ -303,7 +303,10 @@ Service entries declare lifecycle, not arbitrary unit control:
   "unit": "example-daemon.service",
   "enable": true,
   "start": "try",
-  "runtime_control": false
+  "runtime_control": false,
+  "listen": [
+    {"protocol": "tcp", "address": "127.0.0.1", "port": 9000, "scope": "loopback"}
+  ]
 }
 ```
 
@@ -318,6 +321,13 @@ Service entries declare lifecycle, not arbitrary unit control:
   failure records a Soft warning; the files and tile remain.
 - A package may only control a unit it installs. Toggling an arbitrary vendor
   unit is a privileged action and is not expressed in a data-only manifest.
+- `listen`: declared listeners, schema 2 only. `scope` defaults to `loopback`
+  and a loopback declaration must name a loopback address (`127.0.0.0/8`,
+  `::1`). Anything wider fails the plan unless it matches a pinned
+  AirPlay/CarPlay **media** grant for that exact `(package, unit)`; the
+  AirPlay control API stays loopback. A declaration is a request, never the
+  enforcement: the runtime ruleset is rendered from the manager inventory, not
+  from manifests. See `docs/28-daemon-network-policy.md`.
 
 ### 2.6 System changes
 
@@ -720,7 +730,7 @@ No package-manager path is car-validated. Labels must say `offline-only`,
 | Rust unit/integration | schema, planner, warnings, activation, transactions, jobs, adoption, replaces, layout, API |
 | Python | layout allocator, policy, build scripts, migrate, accepted QML, contribution validator |
 | Qt offscreen | 1920/1280, tiles/pages, controls, driving/foreground, warning/error states |
-| `tools/vm` | manager transactions, rollback, dependency removal, registry, migration |
+| `tools/vm` | manager transactions, rollback, dependency removal, registry, migration, daemon network policy (`package-netpolicy`) |
 | External stock-init VM | authentic Home/All Apps and page rendering; `/app` is read-only, so use a test binding/rebuilt image |
 | Policy | `leaks`, `spdx`, `oem`, `refs`, `ignore` |
 
@@ -730,7 +740,9 @@ AllMenus host with/without overflow; duplicate tile/control; corrupt registry
 recovery; same-version QML reload; tile upgrade; daemon failure with `try` vs
 `start: require`; restart; real apply/remove; adoption; WiFi namespace
 migration/rollback; Tweaks split/rollback; Reboot independence; stale plan;
-missing warning token; 1280.
+missing warning token; 1280; loopback-only daemon policy (docs/28: a
+non-allowlisted `lan` declaration is rejected, the AirPlay media grant is
+accepted, and no unexpected non-loopback listener survives the audit).
 
 Evidence matrix:
 
@@ -743,6 +755,7 @@ Evidence matrix:
 | Tweaks split | monolith tests | host/core/modules/reboot + legacy split/rollback | car |
 | WiFi rename | adoption/replaces + `wifi-namespace-migrate` implemented; synthetic fresh/migrate/reapply/rollback evidence | real-car migration + rollback | car |
 | Network pages | no loader spike | vendor Qt 5.4 spike or fixed-map fallback | car |
+| Daemon network policy | `scourge_net` ruleset + `/proc` audit + plan rejection, Rust and host/VM tests (docs/28) | car client-mode reachability per declared port; vendor systemd 225 has no `IPAddressAllow=` (residual) | car |
 
 Qt offscreen and V0.7/V0.3 boots do not close the vendor-UI adapter or package
 transaction gates. Screenshots and sidecars stay in `/tmp` until approved.
@@ -788,6 +801,10 @@ accepted warnings. No OEM captures or absolute host paths in git.
   WIP.
 - Network dynamic page QML needs its own vendor Qt 5.4 loader spike; if it
   fails, use the host-owned fixed component map.
+- Daemon network policy is offline/VM-validated only: reachability from a
+  second client on the car's AP, `ss`/`nft` behaviour on the vendor kernel and
+  the systemd-225 probe result are still open (docs/28 §7). The port-based drop
+  rules are not cgroup-scoped because the vendor kernel has no matcher.
 - §2.9 defines root-mode persistence and the terminal contract; gear-P source,
   terminal fixed-pitch rendering and All Apps host patch availability remain
   implementation work.

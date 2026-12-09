@@ -43,7 +43,8 @@ SCENARIO_NAMES = ('boot', 'usb-discovery', 'dbus-ready', 'dmclient-events',
                   'device-model',
                   'dmclient-fota-events',
                   'recovery-repeat-update',
-                  'rust-app')
+                  'rust-app',
+                  'package-netpolicy')
 
 
 def load_profile(name: str) -> dict:

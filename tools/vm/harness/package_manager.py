@@ -188,10 +188,13 @@ class BundleBuilder:
         return entry
 
     def add_service(self, unit: str, *, enable: bool = True,
-                    start: str | None = None) -> dict:
+                    start: str | None = None,
+                    listen: list[Mapping] | None = None) -> dict:
         spec = {"unit": unit, "enable": enable}
         if start is not None:
             spec["start"] = start
+        if listen:
+            spec["listen"] = [dict(entry) for entry in listen]
         self.services.append(spec)
         return spec
 

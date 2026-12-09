@@ -38,6 +38,8 @@ usage:
   scourge-pkg list [--json]
   scourge-pkg status <package> [--json]
   scourge-pkg verify <package> [--json]
+  scourge-pkg netpolicy [--render] [--apply] [--json]
+      exit 0 = applied + clean, 2 = audit-only, 3 = violation/apply failed
   scourge-pkg remove <package> --approve
   scourge-pkg adopt <legacy-id> [--approve] [--json]
   scourge-pkg layout [--rebuild] [--json]
@@ -248,6 +250,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             plan.validate_consent(&consent, &paths)
                 .map_err(|e| anyhow::anyhow!("{e:#}; re-run plan and pass --accept-warning for every hard warning"))?;
             let receipt = engine.apply_consented(&plan, &consent)?;
+            netpolicy_refresh(&paths);
             if args.bool("json") {
                 print_json(&receipt)?;
             } else {
@@ -279,6 +282,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                 confirm_h1: false,
             };
             let receipt = engine.apply_consented(&plan, &consent)?;
+            netpolicy_refresh(&paths);
             print_json(&receipt)?;
             Ok(0)
         }
@@ -367,6 +371,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                 bail!("refusing to remove {id} without --approve");
             }
             let receipt = engine.remove(id)?;
+            netpolicy_refresh(&paths);
             print_json(&receipt)?;
             Ok(0)
         }
@@ -483,6 +488,49 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                 return Ok(3);
             }
             Ok(0)
+        }
+        "netpolicy" => {
+            if args.bool("render") {
+                print!("{}", scourge_core::netpolicy::render_ruleset());
+                return Ok(0);
+            }
+            let report = if args.bool("apply") {
+                scourge_core::netpolicy::refresh(&paths)?
+            } else {
+                scourge_core::netpolicy::refresh_with(&paths, Path::new("/proc"), false)?
+            };
+            if args.bool("json") {
+                // The same document `GET /netpolicy` serves: the stored report
+                // plus the approved inventory, with `ok` derived rather than
+                // stored (a clean audit is not a pass unless the ruleset was
+                // applied by this invocation). The inventory is what makes the
+                // executable/interface pins checkable from a script.
+                print_json(&netpolicy_json(&paths))?;
+            } else {
+                println!(
+                    "table={} applied={} listeners={} violations={} detail={}",
+                    scourge_core::netpolicy::TABLE,
+                    report.ruleset_applied,
+                    report.listeners.len(),
+                    report.violations.len(),
+                    report.apply_detail
+                );
+                for violation in &report.violations {
+                    println!("VIOLATION {}", violation.detail);
+                }
+            }
+            // Fail closed: 0 only when this invocation applied the ruleset and
+            // the audit is clean; 2 means audit-only (ruleset not verified);
+            // 3 means a violation or a failed/missing nft.
+            if !report.violations.is_empty() {
+                Ok(3)
+            } else if report.ruleset_applied {
+                Ok(0)
+            } else if args.bool("apply") {
+                Ok(3)
+            } else {
+                Ok(2)
+            }
         }
         "recover" => {
             let recovered = engine.recover()?;
@@ -879,8 +927,10 @@ fn serve(_args: &Args, paths: Paths) -> Result<i32> {
         .flag("bind")
         .unwrap_or("127.0.0.1:8094")
         .to_string();
+    scourge_core::netpolicy::validate_bind(&bind)?;
     let paths = Arc::new(paths);
     let gates = Arc::new(Gates::load(None)?);
+    netpolicy_refresh(&paths);
     let worker_paths = Arc::clone(&paths);
     let worker_gates = Arc::clone(&gates);
     std::thread::spawn(move || job_worker(worker_paths, worker_gates));
@@ -915,6 +965,7 @@ fn job_worker(paths: Arc<Paths>, gates: Arc<Gates>) {
         if let Ok(jobs) = Job::list(&paths) {
             for job in jobs.into_iter().filter(|j| j.status == "pending") {
                 let _ = run_job(&paths, &gates, &job.id);
+                netpolicy_refresh(&paths);
             }
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1143,6 +1194,55 @@ fn with_state_revision<T: serde::Serialize>(value: &T, paths: &Paths) -> serde_j
     value
 }
 
+/// The owner-facing view of docs/28: what the platform approved, what the
+/// last audit saw, and whether the ruleset is actually loaded.
+fn netpolicy_json(paths: &Paths) -> serde_json::Value {
+    use scourge_core::netpolicy::{ListenScope, INVENTORY, PLATFORM_EXCEPTIONS, TABLE};
+    let report = scourge_core::netpolicy::load_report(paths);
+    let inventory: Vec<serde_json::Value> = INVENTORY
+        .iter()
+        .map(|entry| {
+            json!({
+                "owner": entry.owner,
+                "unit": entry.unit,
+                "executable": entry.executable,
+                "protocol": entry.protocol,
+                "interface": entry.interface,
+                "address": entry.address,
+                "port": entry.port,
+                "scope": match entry.scope {
+                    ListenScope::Loopback => "loopback",
+                    ListenScope::Lan => "lan",
+                },
+                "rationale": entry.rationale,
+            })
+        })
+        .collect();
+    let exceptions: Vec<serde_json::Value> = PLATFORM_EXCEPTIONS
+        .iter()
+        .map(|exception| {
+            json!({
+                "owner": exception.owner,
+                "protocol": exception.protocol,
+                "interface": exception.interface,
+                "port": exception.port,
+                "rationale": exception.rationale,
+            })
+        })
+        .collect();
+    json!({
+        // Fail closed: `ok` needs an applied ruleset and a clean audit.
+        "ok": report.as_ref().map(|r| r.ok()).unwrap_or(false),
+        "audit_clean": report.as_ref().map(|r| r.audit_clean()).unwrap_or(false),
+        "table": TABLE,
+        "ruleset_applied": report.as_ref().map(|r| r.ruleset_applied).unwrap_or(false),
+        "inventory": inventory,
+        "platform_exceptions": exceptions,
+        "report": report,
+        "state_revision": state_revision(paths),
+    })
+}
+
 fn origin_allowed(origin: &str) -> bool {
     origin.starts_with("http://127.0.0.1")
         || origin.starts_with("http://localhost")
@@ -1354,8 +1454,10 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             )
             .map_err(|e| anyhow::anyhow!("consent rejected: {e:#}"))?;
             let receipt = engine.apply_consented(&plan, &consent)?;
+            netpolicy_refresh(paths);
             Ok(Response::json(200, &with_state_revision(&receipt, paths)))
         }
+        ("GET", "/netpolicy") => Ok(Response::json(200, &netpolicy_json(paths))),
         ("GET", "/jobs") => {
             let jobs = Job::list(paths)?;
             Ok(Response::json(
@@ -1560,6 +1662,7 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                 return Ok(Response::error(403, "explicit approval is required"));
             }
             let receipt = engine.remove(&body.id)?;
+            netpolicy_refresh(paths);
             Ok(Response::json(200, &with_state_revision(&receipt, paths)))
         }
         ("GET", "/adopt") => {
@@ -1676,6 +1779,24 @@ pub fn ensure_owner_only(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(())
+}
+
+/// Re-render the loopback-only ruleset and re-audit the live listener table.
+/// Called at boot and after every commit. A failure is recorded and logged,
+/// never fatal: the transaction that triggered it has already committed and
+/// docs/28 keeps the residual visible instead of rolling back a good install.
+fn netpolicy_refresh(paths: &Paths) {
+    match scourge_core::netpolicy::refresh(paths) {
+        Ok(report) => {
+            if !report.ruleset_applied {
+                eprintln!("netpolicy: ruleset not applied ({})", report.apply_detail);
+            }
+            for violation in &report.violations {
+                eprintln!("netpolicy: {}", violation.detail);
+            }
+        }
+        Err(error) => eprintln!("netpolicy: refresh failed: {error:#}"),
+    }
 }
 
 pub fn version_line() -> String {
@@ -2110,6 +2231,55 @@ mod tests {
             .headers
             .iter()
             .any(|(name, _)| name == "X-SCOURGE-State-Revision"));
+    }
+
+    #[test]
+    fn netpolicy_serve_refuses_a_non_loopback_bind() {
+        let root = test_root("netpolicy-bind");
+        let paths = test_paths(&root);
+        let args = parse_args(vec![
+            "serve".to_string(),
+            "--bind".to_string(),
+            "0.0.0.0:8094".to_string(),
+        ])
+        .unwrap();
+        let error = serve(&args, paths).unwrap_err().to_string();
+        assert!(error.contains("0.0.0.0:8094"), "{error}");
+        assert!(error.contains("loopback"), "{error}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn netpolicy_endpoint_reports_inventory_and_defaults_to_not_ok() {
+        let root = test_root("netpolicy-endpoint");
+        let paths = test_paths(&root);
+        let value = netpolicy_json(&paths);
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["table"], scourge_core::netpolicy::TABLE);
+        let inventory = value["inventory"].as_array().unwrap();
+        assert!(inventory
+            .iter()
+            .any(|entry| entry["unit"] == "scourged.service"
+                && entry["address"] == "127.0.0.1"
+                && entry["port"] == 8094));
+        let exceptions = value["platform_exceptions"].as_array().unwrap();
+        assert!(exceptions.iter().any(|entry| entry["port"] == 5353));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn netpolicy_refresh_writes_the_ruleset_and_audits_live_listeners() {
+        let root = test_root("netpolicy-refresh");
+        let paths = test_paths(&root);
+        netpolicy_refresh(&paths);
+        let ruleset = fs::read_to_string(scourge_core::netpolicy::ruleset_path(&paths)).unwrap();
+        assert!(ruleset.contains("table inet scourge_net"), "{ruleset}");
+        let report = scourge_core::netpolicy::load_report(&paths).unwrap();
+        // The ruleset is written; the live audit result depends on the host.
+        assert!(!report.ruleset_applied || report.apply_detail.contains("nft"));
+        let value = netpolicy_json(&paths);
+        assert_eq!(value["ruleset_applied"], report.ruleset_applied);
+        fs::remove_dir_all(&root).ok();
     }
 
     fn guard_pending(paths: &Paths) -> String {

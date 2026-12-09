@@ -129,7 +129,15 @@
     {
       "unit": "reboot-daemon.service",
       "enable": true,
-      "start": "try"
+      "start": "try",
+      "listen": [
+        {
+          "protocol": "tcp",
+          "address": "127.0.0.1",
+          "port": 8092,
+          "scope": "loopback"
+        }
+      ]
     }
   ],
   "permissions": {

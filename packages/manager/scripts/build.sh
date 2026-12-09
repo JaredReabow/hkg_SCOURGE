@@ -75,9 +75,16 @@ cp -f "$HERE/release/systemd/scourged.service" "$OUT/systemd/"
 cp -f "$HERE/release/systemd/scourge-term.service" "$OUT/systemd/"
 cp -f "$HERE/release/systemd/scourge-micomd.service" "$OUT/systemd/"
 cp -f "$HERE/release/systemd/scourge-logd.service" "$OUT/systemd/"
+# docs/28: the systemd >= 235 drop-in ships as an example (the vendor 225
+# systemd fails to load an unknown lvalue) and the probe records whether it is
+# safe to install on this unit.
+mkdir -p "$OUT/share/netpolicy" "$OUT/scripts"
+cp -f "$HERE/release/systemd/netpolicy.conf.example" "$OUT/share/netpolicy/"
+cp -f "$HERE/scripts/netpolicy_probe.sh" "$OUT/scripts/netpolicy_probe.sh"
+chmod 0755 "$OUT/scripts/netpolicy_probe.sh"
 (
     cd "$OUT"
-    find bin share systemd -type f -print | LC_ALL=C sort | while IFS= read -r f; do
+    find bin share systemd scripts -type f -print | LC_ALL=C sort | while IFS= read -r f; do
         sha256sum "$f"
     done > manifest.sha256
     sha256sum -c manifest.sha256 >/dev/null

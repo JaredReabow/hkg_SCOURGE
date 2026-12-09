@@ -134,6 +134,11 @@ pub struct ServiceSpec {
     /// Schema 2 only.
     #[serde(default, skip_serializing_if = "is_false")]
     pub runtime_control: bool,
+    /// Schema 2: declared listeners. A declaration is a request, not
+    /// enforcement: docs/28 keeps everything on loopback unless the planner
+    /// matches a pinned AirPlay/CarPlay media grant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listen: Vec<crate::netpolicy::ListenSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -860,6 +865,7 @@ impl Manifest {
         self.validate_relations()?;
         self.validate_system_changes()?;
         self.validate_validation_facets()?;
+        crate::netpolicy::validate_declarations(&self.id, &self.services)?;
         Ok(())
     }
 
@@ -889,6 +895,12 @@ impl Manifest {
             if service.runtime_control {
                 bail!(
                     "schema 1 service {} may not declare runtime_control",
+                    service.unit
+                );
+            }
+            if !service.listen.is_empty() {
+                bail!(
+                    "schema 1 service {} may not declare listen",
                     service.unit
                 );
             }
@@ -2288,7 +2300,7 @@ fn reject_schema1_schema2_keys(value: &serde_json::Value) -> Result<()> {
     }
     if let Some(services) = object.get("services").and_then(|v| v.as_array()) {
         for (index, service) in services.iter().enumerate() {
-            for key in ["require_active", "runtime_control"] {
+            for key in ["require_active", "runtime_control", "listen"] {
                 if service.get(key).is_some() {
                     bail!("schema 1 service {index} may not declare `{key}`");
                 }

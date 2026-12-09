@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Loopback-only unit hardening for the SCOURGE control planes (docs/28).
+#
+# `IPAddressAllow=`/`IPAddressDeny=` need systemd >= 235. The vendor Gen5W
+# systemd is 225, which does not know either key, so this file is NOT installed
+# by default: an unknown lvalue makes systemd 225 fail to load the unit.
+#
+#   sh /app/share/scourge/scripts/netpolicy_probe.sh   # record support first
+#   install -D -m0644 netpolicy.conf \
+#       /etc/systemd/system/scourged.service.d/netpolicy.conf
+#   systemctl daemon-reload && systemctl restart scourged
+#
+# Only apply it when the probe reports `ipaddress-property=PASS`; otherwise the
+# runtime layer (the `scourge_net` nft table plus the bind audit) is the
+# guarantee, and docs/28 records that limit.
+
+[Service]
+IPAddressAllow=localhost
+IPAddressDeny=any

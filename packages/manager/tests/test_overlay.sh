@@ -24,6 +24,8 @@ SCOURGE_UI_OVERLAY="$TMP/ui/qml_eco3.0" \
 [ -f "$TMP/v07/etc/systemd/system/scourge-term.service" ]
 [ -f "$TMP/v07/app/share/AppHomeScreen/qml_eco3.0/component/ScourgeTile.qml" ]
 [ -f "$TMP/v07/app/share/AppHomeScreen/scourge/scourge_icon_n.png" ]
+[ -x "$TMP/v07/app/share/scourge/scripts/netpolicy_probe.sh" ]
+[ -f "$TMP/v07/app/share/scourge/netpolicy/netpolicy.conf.example" ]
 [ ! -e "$TMP/v07/app/share/scourge/bin/scourge-micomd" ]
 
 sh "$HERE/scripts/stage_overlay.sh" unsigned-v0.3 "$TMP/v03" >/dev/null

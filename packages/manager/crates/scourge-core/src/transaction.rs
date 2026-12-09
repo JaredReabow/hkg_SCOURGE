@@ -241,12 +241,23 @@ impl Plan {
             .services
             .iter()
             .map(|s| {
-                serde_json::json!({
+                let mut value = serde_json::json!({
                     "unit": s.unit,
                     "enable": s.enable,
                     "start": s.start,
                     "runtime_control": s.runtime_control,
-                })
+                });
+                // A declared listener only enters consent when there is one, so
+                // existing manifests keep their canonical bytes (docs/28).
+                if !s.listen.is_empty() {
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert(
+                            "listen".to_string(),
+                            serde_json::to_value(&s.listen).unwrap_or(serde_json::Value::Null),
+                        );
+                    }
+                }
+                value
             })
             .collect();
         let mutations: Vec<serde_json::Value> = self
@@ -2113,6 +2124,10 @@ pub fn build_plan_with(
         }
     }
     check_schema2_scope_and_ownership(m)?;
+    // Loopback-only daemon policy (docs/28). A LAN declaration is a request
+    // that must equal the pinned AirPlay/CarPlay media grant exactly; anything
+    // else fails the plan with the offending unit and address.
+    crate::netpolicy::authorize(m)?;
 
     let mut known = Installed::all(paths)?;
     if let Some(receipt) = installed {
@@ -3803,6 +3818,7 @@ impl<'a> Engine<'a> {
                     enable: true,
                     start: None,
                     runtime_control: false,
+                    listen: Vec::new(),
                 })
                 .collect(),
             operations: Vec::new(),

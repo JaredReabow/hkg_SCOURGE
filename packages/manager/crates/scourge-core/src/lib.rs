@@ -12,6 +12,7 @@ pub mod index;
 pub mod layout;
 pub mod manifest;
 pub mod micom;
+pub mod netpolicy;
 pub mod registry;
 pub mod source;
 pub mod state;
