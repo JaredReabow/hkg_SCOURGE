@@ -705,6 +705,10 @@ is WIP and not supported.
 
 ## 7. Package inventory
 
+Battery package ownership sits with the Battery session; this platform records
+only the integration result, never a second manifest. The `battery` row is
+integration evidence, not a platform-owned package.
+
 | Package | Class/scope | UI | Backend | Status |
 |---|---|---|---|---|
 | `battery` | `app` / `package` | one tile | `battery-daemon.service` | fresh install + runtime adoption implemented offline; stock QML/unit adoption pending |
@@ -715,6 +719,7 @@ is WIP and not supported.
 | `reboot` | `app` / `package` | one tile | port 8092 | schema-2 package implemented offline; car pending |
 | `scourge-ui` | `platform` / `system` | one tile | none | WIP |
 | `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
+| `java` | `runtime` / `package` | none | self-contained runtime under `/rw_data/java` | USB payload lane (docs/21); not a managed schema-2 package yet |
 | `airplay` | `app` / `package` | one tile (adapter) | receiver + helpers | Future; separate workstream |
 | Network host | `app` / `package` | Network tabs/pages | per provider | Future; shared `ui.contributions@1` |
 
