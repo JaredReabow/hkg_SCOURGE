@@ -189,19 +189,26 @@ if [ "$ROLLBACK" = 1 ]; then
     rmdir "$QML_DIR/HomeScreen/scourge-packages/wifi" \
           "$QML_DIR/component/scourge-packages/wifi/assets" \
           "$QML_DIR/component/scourge-packages/wifi" 2>/dev/null || true
-    # Legacy unit/drop-ins/QML from the snapshot.
-    [ -f "$SNAP_UNIT" ] && { cp -f "$SNAP_UNIT" "$UNIT_OLD" 2>/dev/null || fail "rollback-unit"; }
-    [ -f "$SNAP_MDNS" ] && { mkdir -p "$(dirname "$MDNS_OLD")"; cp -f "$SNAP_MDNS" "$MDNS_OLD" 2>/dev/null || fail "rollback-mdns"; }
-    [ -f "$SNAP_CONNMAN" ] && { mkdir -p "$(dirname "$CONNMAN_DROPIN")"; cp -f "$SNAP_CONNMAN" "$CONNMAN_DROPIN" 2>/dev/null || fail "rollback-connman"; }
+    # Legacy unit/drop-ins/QML from the snapshot. -p keeps the captured mode:
+    # the snapshot ran under umask 077, so a plain cp would leave 0600 files
+    # that the inventory mode gate refuses on reapply.
+    [ -f "$SNAP_UNIT" ] && { cp -p "$SNAP_UNIT" "$UNIT_OLD" 2>/dev/null || fail "rollback-unit"; }
+    [ -f "$SNAP_MDNS" ] && { mkdir -p "$(dirname "$MDNS_OLD")"; cp -p "$SNAP_MDNS" "$MDNS_OLD" 2>/dev/null || fail "rollback-mdns"; }
+    [ -f "$SNAP_CONNMAN" ] && { mkdir -p "$(dirname "$CONNMAN_DROPIN")"; cp -p "$SNAP_CONNMAN" "$CONNMAN_DROPIN" 2>/dev/null || fail "rollback-connman"; }
     for rel in $LEGACY_QML; do
-        [ -f "$JOURNAL/qml/$rel" ] && { mkdir -p "$(dirname "$QML_DIR/$rel")"; cp -f "$JOURNAL/qml/$rel" "$QML_DIR/$rel" 2>/dev/null || fail "rollback-qml"; }
+        [ -f "$JOURNAL/qml/$rel" ] && { mkdir -p "$(dirname "$QML_DIR/$rel")"; cp -p "$JOURNAL/qml/$rel" "$QML_DIR/$rel" 2>/dev/null || fail "rollback-qml"; }
     done
     for rel in $SHARED_QML; do
-        [ -f "$JOURNAL/qml/$rel" ] && { cp -f "$JOURNAL/qml/$rel" "$QML_DIR/$rel" 2>/dev/null || fail "rollback-shared-qml"; }
+        [ -f "$JOURNAL/qml/$rel" ] && { cp -p "$JOURNAL/qml/$rel" "$QML_DIR/$rel" 2>/dev/null || fail "rollback-shared-qml"; }
     done
+    # Generated Wifi1b icon assets (inventory `generated` rows).
+    if [ -d "$JOURNAL/qml-assets" ]; then
+        rm -rf "$QML_ROOT/wifi1b" 2>/dev/null || fail "rollback-qml-assets-remove"
+        cp -a "$JOURNAL/qml-assets" "$QML_ROOT/wifi1b" 2>/dev/null || fail "rollback-qml-assets"
+    fi
     # Account files from the snapshot.
     for name in passwd passwd.legacy passwd.secure shadow shadow.Global; do
-        [ -f "$JOURNAL/accounts/$name" ] && { cp -f "$JOURNAL/accounts/$name" "$(p /etc/$name)" 2>/dev/null || fail "rollback-account-$name"; }
+        [ -f "$JOURNAL/accounts/$name" ] && { cp -p "$JOURNAL/accounts/$name" "$(p /etc/$name)" 2>/dev/null || fail "rollback-account-$name"; }
     done
     # Data back to Wifi1b; old WiFi is never restored.
     [ -d "$RW_NEW" ] && { rm -rf "$RW_NEW" 2>/dev/null || fail "rollback-rw-remove"; }
@@ -394,6 +401,13 @@ install_file() {
 # ---- snapshot -------------------------------------------------------------
 STAMP=$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null || date +%s)
 JOURNAL_DIR="$BACKUP_ROOT/$STAMP"
+# One journal per migration: a reapply inside the same second must not reuse
+# (and nest a copy into) the previous snapshot.
+suffix=1
+while [ -e "$JOURNAL_DIR" ]; do
+    JOURNAL_DIR="$BACKUP_ROOT/$STAMP-$suffix"
+    suffix=$((suffix + 1))
+done
 mkdir -p "$JOURNAL_DIR/data" "$JOURNAL_DIR/accounts" "$JOURNAL_DIR/qml" 2>/dev/null || fail "snapshot-mkdir"
 LOG="$JOURNAL_DIR/migrate.log"
 say "migration start $(date -u 2>/dev/null || true) root=$ROOT"
@@ -408,6 +422,9 @@ done
 for rel in $LEGACY_QML $SHARED_QML; do
     [ -f "$QML_DIR/$rel" ] && { mkdir -p "$JOURNAL_DIR/qml/$(dirname "$rel")"; cp -p "$QML_DIR/$rel" "$JOURNAL_DIR/qml/$rel" 2>/dev/null || fail "snapshot-qml"; }
 done
+# Generated Wifi1b icon assets live outside the QML ledger; snapshot them so
+# rollback and the reapply inventory gate see the pre-migration files.
+[ -d "$QML_ROOT/wifi1b" ] && { cp -a "$QML_ROOT/wifi1b" "$JOURNAL_DIR/qml-assets" 2>/dev/null || fail "snapshot-qml-assets"; }
 [ -f "$REGISTRY_ROOT/registry.json" ] && cp -p "$REGISTRY_ROOT/registry.json" "$JOURNAL_DIR/registry.json" 2>/dev/null || true
 
 PRIOR_ENABLED=$(sc is-enabled wifi1b-daemon.service || true)

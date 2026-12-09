@@ -149,6 +149,104 @@ def build_fixture(tmp: Path) -> Path:
     return root
 
 
+DUAL_STAMP = "20260301T090000Z"
+OLD_WIFI_ARCHIVE = {
+    "wifi_daemon": ("#!/bin/sh\necho old-wifi\n", 0o755),
+    "config.conf": ("ssid=OldNetwork\n", 0o600),
+    "ssh/authorized_keys": ("ssh-rsa AAAAB3old-owner-key\n", 0o600),
+    "backup/latest/transaction/files": ("item0|1|custom\n", 0o600),
+}
+
+
+def build_dual_fixture(tmp: Path) -> Path:
+    """The dual case: old WiFi removed and archived, Wifi1b adopted.
+
+    Mirrors the legacy flow (packages/migrate): `/rw_data/wifi` is archived to
+    the owner's stick and the current shared QML preserved there, the
+    `wifi-daemon.service` unit, `WifiPage.qml` and `WifiTile.qml` are gone, and
+    the product `car` account stays. The Wifi1b install is adopted with a
+    `legacy-adopted` receipt, an adoption snapshot, the rebased restore point
+    and its QML transaction ledger.
+    """
+    root = build_fixture(tmp)
+    # The legacy flow rebases the Wifi1b restore point and repoints `latest`.
+    backup = root / "rw_data/wifi1b/backup"
+    rebased = backup / (DUAL_STAMP + "-migrate")
+    (backup / "latest").rename(rebased)
+    (backup / "latest").symlink_to(rebased)
+    write(root / "etc/passwd", "root:x:0:0:root:/root:/bin/sh\n"
+                              "car:x:0:0:SCOURGE:/home/car:/bin/sh\n"
+                              + ACCOUNT_LINES["passwd"] + "\n", 0o644)
+    write(root / "etc/passwd.legacy", "car:x:0:0:SCOURGE:/home/car:/bin/sh\n"
+                                      + ACCOUNT_LINES["passwd.legacy"] + "\n", 0o644)
+    write(root / "etc/shadow", "car:!:19000:0:99999:7:::\n"
+                               + ACCOUNT_LINES["shadow"] + "\n", 0o600)
+    # Manager-side adoption record (docs/25 §2.7, §4): receipt + snapshot.
+    state = root / "rw_data/scourge/state"
+    write(state / "installed/wifi1b.json", json.dumps({
+        "schema": 2,
+        "id": "wifi1b",
+        "version": "1.7.2",
+        "class": "app",
+        "scope": "system",
+        "provenance": "legacy-adopted",
+        "legacy_id": "wifi1b",
+        "lineage": "scourge.wifi1b",
+        "protected": False,
+        "removable": True,
+        "adoption_backup": "/rw_data/scourge/backups/wifi1b",
+        "legacy_service": "wifi1b-daemon.service",
+        "legacy_service_active": True,
+        "legacy_service_enabled": True,
+        "services": ["wifi1b-daemon.service"],
+        "data": ["/rw_data/wifi1b"],
+    }, indent=2, sort_keys=True) + "\n")
+    write(state / "receipts/last.json", json.dumps({
+        "schema": 2, "id": "wifi1b", "transaction": DUAL_STAMP,
+        "provenance": "legacy-adopted",
+    }, indent=2, sort_keys=True) + "\n")
+    snapshot = root / "rw_data/scourge/backups/wifi1b"
+    snapshot.mkdir(parents=True)
+    shutil.copyfile(root / "etc/systemd/system/wifi1b-daemon.service",
+                    snapshot / "unit")
+    (snapshot / "unit").chmod(0o644)
+    shutil.copyfile(root / "rw_data/wifi1b/config.conf", snapshot / "config")
+    (snapshot / "config").chmod(0o600)
+    # One-way old-WiFi archive and QML snapshot on the stick.
+    archive = tmp / "stick/backup" / ("wifi-pre-migration-" + DUAL_STAMP + ".dir") / "wifi"
+    for rel, (text, mode) in OLD_WIFI_ARCHIVE.items():
+        write(archive / rel, text, mode)
+    write(tmp / "stick/backup" / ("wifi-removal-qml-" + DUAL_STAMP)
+          / "HomeScreen/QHMI_HomeScreenMain_Advanced.qml",
+          "// pre-wifi1b base\nItem {}\n", 0o600)
+    return root
+
+
+def file_state(path: Path) -> tuple[str, int]:
+    return (sha256(path), path.stat().st_mode & 0o777)
+
+
+def tree_state(root: Path) -> dict[str, tuple[str, int]]:
+    """Hash and mode of every entry, so "exactly as before" is asserted."""
+    state: dict[str, tuple[str, int]] = {}
+    for path in sorted(root.rglob("*")):
+        rel = str(path.relative_to(root))
+        mode = path.lstat().st_mode & 0o777
+        if path.is_symlink():
+            state[rel] = ("link:" + os.readlink(path), mode)
+        elif path.is_file():
+            state[rel] = (sha256(path), mode)
+        else:
+            state[rel] = ("dir", mode)
+    return state
+
+
+def service_state(tmp: Path) -> dict[str, str]:
+    return {name: (tmp / "state" / name).read_text(encoding="utf-8").strip()
+            for name in ("active.wifi1b", "enabled.wifi1b",
+                         "active.wifi", "enabled.wifi")}
+
+
 def build_payload(tmp: Path, root: Path) -> Path:
     payload = tmp / "payload"
     qml = payload / "qml"
@@ -370,6 +468,212 @@ class MigrationTests(unittest.TestCase):
         self.assertIn("status=FAIL", proc.stdout, proc.stdout + proc.stderr)
         self.assertTrue((self.root / "rw_data/wifi1b").is_dir())
         self.assertFalse((self.root / "rw_data/wifi").exists())
+
+
+class DualMigrationTests(unittest.TestCase):
+    """Dual case: old WiFi archived, Wifi1b adopted, then rename and rollback."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="wifi-dual-", dir="/tmp/opencode"))
+        self.root = build_dual_fixture(self.tmp)
+        self.payload = build_payload(self.tmp, self.root)
+        root = self.root
+        self.data_before = tree_state(root / "rw_data/wifi1b")
+        self.accounts_before = {name: file_state(root / "etc" / name)
+                                for name in ACCOUNT_LINES}
+        self.unit_before = file_state(
+            root / "etc/systemd/system/wifi1b-daemon.service")
+        self.mdns_before = file_state(
+            root / "etc/systemd/system/carplay_mdnsd.service.d/"
+                   "60-wifi1b-foreground.conf")
+        self.connman_before = file_state(
+            root / "etc/systemd/system/connman.service.d/60-scourge-nodevice.conf")
+        qml = root / "app/share/AppHomeScreen/qml_eco3.0"
+        self.qml_before = {rel: file_state(qml / rel)
+                           for rel in LEGACY_QML_FILES + SHARED}
+        self.assets_before = tree_state(root / "app/share/AppHomeScreen/wifi1b")
+        self.state_before = tree_state(root / "rw_data/scourge/state")
+        self.backups_before = tree_state(root / "rw_data/scourge/backups")
+        self.services_before = service_state(self.tmp)
+        self.archive_before = tree_state(self.tmp / "stick")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def apply(self) -> subprocess.CompletedProcess:
+        proc = run_driver(self.tmp, self.root, self.payload, "--approve")
+        self.assertEqual(status(proc).get("status"), "OK", proc.stdout + proc.stderr)
+        return proc
+
+    def rollback(self) -> subprocess.CompletedProcess:
+        return run_driver(self.tmp, self.root, self.payload, "--rollback", "--approve")
+
+    def journal(self) -> Path:
+        marker = (self.root / "rw_data/wifi/.scourge-wifi-package").read_text(
+            encoding="utf-8")
+        line = [entry for entry in marker.splitlines()
+                if entry.startswith("journal=")][0]
+        return Path(line.split("=", 1)[1])
+
+    def assert_manager_untouched(self) -> None:
+        self.assertEqual(tree_state(self.root / "rw_data/scourge/state"),
+                         self.state_before)
+        self.assertEqual(tree_state(self.root / "rw_data/scourge/backups"),
+                         self.backups_before)
+
+    def old_wifi_hashes(self) -> set[str]:
+        return {sha256(path) for path in (self.tmp / "stick").rglob("*")
+                if path.is_file() and not path.is_symlink()}
+
+    def live_hashes(self) -> set[str]:
+        return {sha256(path) for path in self.root.rglob("*")
+                if path.is_file() and not path.is_symlink()}
+
+    def test_dual_apply_migrates_to_new_namespace(self) -> None:
+        root = self.root
+        self.assertFalse((root / "etc/systemd/system/wifi-daemon.service").exists())
+        self.assertFalse((root / "rw_data/wifi").exists())
+        self.assertFalse((root / "app/share/AppHomeScreen/qml_eco3.0/HomeScreen/"
+                                  "WifiPage.qml").exists())
+        self.assertEqual(self.old_wifi_hashes() & self.live_hashes(), set())
+        proc = self.apply()
+        self.assertEqual(status(proc).get("migrated_from"), "wifi1b")
+        self.assertTrue((root / "rw_data/wifi").is_dir())
+        self.assertFalse((root / "rw_data/wifi1b").exists())
+        marker = (root / "rw_data/wifi/.scourge-wifi-package").read_text(encoding="utf-8")
+        self.assertIn("package=wifi", marker)
+        self.assertIn("lineage=scourge.wifi", marker)
+        self.assertIn("migrated_from=wifi1b", marker)
+        self.assertTrue(self.journal().is_dir())
+        passwd = (root / "etc/passwd").read_text(encoding="utf-8")
+        self.assertIn("wifi:x:0:0:WiFi:/rw_data/wifi/home:/bin/sh", passwd)
+        self.assertNotIn("wifi1b:", passwd)
+        self.assertEqual(sum(line.startswith("car:") for line in passwd.splitlines()), 1)
+        shadow = (root / "etc/shadow").read_text(encoding="utf-8")
+        self.assertIn("wifi:!:19000:0:99999:7:::", shadow)
+        self.assertEqual(sum(line.startswith("car:") for line in shadow.splitlines()), 1)
+        unit = (root / "etc/systemd/system/wifi-daemon.service").read_text(encoding="utf-8")
+        self.assertIn("/rw_data/wifi/wifi_daemon", unit)
+        self.assertFalse((root / "etc/systemd/system/wifi1b-daemon.service").exists())
+        self.assertTrue((root / "etc/systemd/system/carplay_mdnsd.service.d/"
+                                 "60-wifi-foreground.conf").is_file())
+        self.assertFalse((root / "etc/systemd/system/carplay_mdnsd.service.d/"
+                                  "60-wifi1b-foreground.conf").exists())
+        qml = root / "app/share/AppHomeScreen/qml_eco3.0"
+        self.assertTrue((qml / "HomeScreen/scourge-packages/wifi/Page.qml").is_file())
+        for rel in LEGACY_QML_FILES:
+            self.assertFalse((qml / rel).exists(), rel)
+        for rel in SHARED:
+            self.assertNotIn("WIFI1B", (qml / rel).read_text(encoding="utf-8"), rel)
+        self.assertFalse((root / "app/share/AppHomeScreen/wifi1b").exists())
+        registry = json.loads((root / "rw_data/scourge/ui/registry.json").read_text(
+            encoding="utf-8"))
+        self.assertEqual(registry["manifests"][0]["id"], "wifi")
+        self.assertEqual(service_state(self.tmp), {
+            "active.wifi1b": "0", "enabled.wifi1b": "0",
+            "active.wifi": "1", "enabled.wifi": "1"})
+        # The adoption receipt/snapshot and the one-way archive are untouched.
+        self.assert_manager_untouched()
+        self.assertEqual(tree_state(self.tmp / "stick"), self.archive_before)
+
+    def test_dual_rollback_restores_only_wifi1b(self) -> None:
+        self.apply()
+        rollback = self.rollback()
+        result = status(rollback)
+        self.assertEqual(result.get("status"), "ROLLED_BACK", rollback.stdout + rollback.stderr)
+        self.assertEqual(result.get("restored"), "wifi1b")
+        self.assertEqual(result.get("old_wifi_restored"), "0")
+        root = self.root
+        # Owner data, account lines and effective unit state, exactly.
+        self.assertEqual(tree_state(root / "rw_data/wifi1b"), self.data_before)
+        for name, expected in self.accounts_before.items():
+            self.assertEqual(file_state(root / "etc" / name), expected, name)
+        passwd = (root / "etc/passwd").read_text(encoding="utf-8")
+        self.assertFalse([line for line in passwd.splitlines()
+                          if line.startswith("wifi:")])
+        self.assertEqual(sum(line.startswith("car:") for line in passwd.splitlines()), 1)
+        self.assertEqual(file_state(root / "etc/systemd/system/wifi1b-daemon.service"),
+                         self.unit_before)
+        self.assertEqual(file_state(root / "etc/systemd/system/carplay_mdnsd.service.d/"
+                                          "60-wifi1b-foreground.conf"), self.mdns_before)
+        self.assertFalse((root / "etc/systemd/system/carplay_mdnsd.service.d/"
+                                  "60-wifi-foreground.conf").exists())
+        self.assertEqual(file_state(root / "etc/systemd/system/connman.service.d/"
+                                          "60-scourge-nodevice.conf"), self.connman_before)
+        qml = root / "app/share/AppHomeScreen/qml_eco3.0"
+        for rel, expected in self.qml_before.items():
+            self.assertEqual(file_state(qml / rel), expected, rel)
+        self.assertEqual(tree_state(root / "app/share/AppHomeScreen/wifi1b"),
+                         self.assets_before)
+        # New namespace, marker and package tree are gone.
+        self.assertFalse((root / "rw_data/wifi").exists())
+        self.assertFalse((root / "etc/systemd/system/wifi-daemon.service").exists())
+        self.assertFalse((qml / "HomeScreen/scourge-packages/wifi").exists())
+        self.assertFalse((root / "app/share/scourge/packages/wifi").exists())
+        self.assertFalse((root / "rw_data/scourge/ui/registry.json").exists())
+        self.assertEqual(service_state(self.tmp), self.services_before)
+        self.assert_manager_untouched()
+        # Old WiFi is never resurrected: no bytes, unit, page or tile.
+        self.assertFalse((qml / "HomeScreen/WifiPage.qml").exists())
+        self.assertFalse((qml / "component/WifiTile.qml").exists())
+        for rel in SHARED:
+            self.assertNotIn("WIFI_PAYLOAD_260128",
+                             (qml / rel).read_text(encoding="utf-8"), rel)
+        self.assertEqual(self.old_wifi_hashes() & self.live_hashes(), set())
+        self.assertEqual(tree_state(self.tmp / "stick"), self.archive_before)
+
+    def test_dual_rollback_without_snapshot_fails_closed(self) -> None:
+        self.apply()
+        journal = self.journal()
+        migrated = tree_state(self.root / "rw_data/wifi")
+        accounts = {name: file_state(self.root / "etc" / name)
+                    for name in ACCOUNT_LINES}
+        shutil.rmtree(journal / "data/wifi1b")
+        rollback = self.rollback()
+        result = status(rollback)
+        self.assertEqual(rollback.returncode, 2, rollback.stdout + rollback.stderr)
+        self.assertEqual(result.get("status"), "BLOCKED")
+        self.assertEqual(result.get("reason"), "rollback-snapshot-missing")
+        # Nothing is restored or deleted: the migrated state stays whole.
+        self.assertEqual(tree_state(self.root / "rw_data/wifi"), migrated)
+        self.assertFalse((self.root / "rw_data/wifi1b").exists())
+        self.assertTrue((self.root / "rw_data/wifi/.scourge-wifi-package").is_file())
+        self.assertTrue((self.root / "etc/systemd/system/wifi-daemon.service").is_file())
+        self.assertFalse((self.root / "etc/systemd/system/wifi1b-daemon.service").exists())
+        for name, expected in accounts.items():
+            self.assertEqual(file_state(self.root / "etc" / name), expected, name)
+        self.assertEqual(service_state(self.tmp), {
+            "active.wifi1b": "0", "enabled.wifi1b": "0",
+            "active.wifi": "1", "enabled.wifi": "1"})
+        self.assertTrue((self.root / "app/share/AppHomeScreen/qml_eco3.0/HomeScreen/"
+                                       "scourge-packages/wifi/Page.qml").is_file())
+        self.assertFalse((self.root / "etc/systemd/system/"
+                                   "carplay_mdnsd.service.d/60-wifi1b-foreground.conf").exists())
+
+    def test_dual_reapply_after_rollback(self) -> None:
+        self.apply()
+        first = self.journal()
+        self.assertEqual(status(self.rollback()).get("status"), "ROLLED_BACK")
+        self.assertFalse((self.root / "rw_data/wifi").exists())
+        self.apply()
+        second = self.journal()
+        self.assertNotEqual(second, first)
+        self.assertTrue(second.is_dir())
+        self.assertFalse((self.root / "rw_data/wifi1b").exists())
+        self.assertEqual((self.root / "rw_data/wifi/wifi_daemon").read_bytes(),
+                         (self.payload / "bin/wifi_daemon").read_bytes())
+        self.assertNotIn("wifi1b:", (self.root / "etc/passwd").read_text(encoding="utf-8"))
+        self.assertEqual(service_state(self.tmp), {
+            "active.wifi1b": "0", "enabled.wifi1b": "0",
+            "active.wifi": "1", "enabled.wifi": "1"})
+        # The reapply snapshot is clean: rolling it back is exact again.
+        rollback = self.rollback()
+        self.assertEqual(status(rollback).get("status"), "ROLLED_BACK",
+                         rollback.stdout + rollback.stderr)
+        self.assertEqual(tree_state(self.root / "rw_data/wifi1b"), self.data_before)
+        self.assertEqual(service_state(self.tmp), self.services_before)
+        self.assertFalse((self.root / "rw_data/wifi").exists())
+        self.assertFalse((self.root / "etc/systemd/system/wifi-daemon.service").exists())
 
 
 if __name__ == "__main__":
