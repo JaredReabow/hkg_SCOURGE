@@ -1,0 +1,789 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:scourge:ui-contributions:1",
+  "title": "SCOURGE ui.contributions@1 descriptor",
+  "description": "Package source descriptor ui/contributions.json. The contract version is ui.contributions@1. The exact host ABI is ui.host.tweaks@1 for control contributions or ui.host.network@1 for page contributions. The build embeds this descriptor in the signed manifest (or references it by SHA-256); the manager derives the runtime registry from installed receipts, and hosts read only that registry. Cross-field ownership, duplicate (host,id), platform-owned apply service mappings, installed timezone catalog and state_revision are enforced by packages/common/ui_contributions.py.",
+  "$defs": {
+    "contract": {
+      "const": "ui.contributions@1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)[a-z0-9][a-z0-9.-]{0,63}$"
+    },
+    "optionId": {
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)[a-z0-9][a-z0-9._-]{0,63}$"
+    },
+    "host": {
+      "enum": [
+        "tweaks",
+        "network"
+      ]
+    },
+    "hostAbi": {
+      "enum": [
+        "ui.host.tweaks@1",
+        "ui.host.network@1"
+      ]
+    },
+    "controlKind": {
+      "enum": [
+        "toggle",
+        "slider",
+        "select",
+        "timezone",
+        "action"
+      ]
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "generation": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+    },
+    "stateRevision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "applyStatus": {
+      "enum": [
+        "applied",
+        "unchanged",
+        "error"
+      ]
+    },
+    "apply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "service"
+      ],
+      "description": "A platform-owned service mapping. The platform resolves the service to its declared loopback port and /control/<id>; descriptors never carry URLs, hosts, ports, paths or redirects.",
+      "properties": {
+        "kind": {
+          "const": "http"
+        },
+        "service": {
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
+    "option": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/optionId"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "import": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "description": "Receipt-owned QML/JS import. The hash is integrity, not trust; the package receipt/signature is the trust boundary.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^scourge-packages/(?!.*\\.\\.)[a-z0-9][a-z0-9.-]{0,63}/[A-Za-z0-9._/-]+\\.(qml|js)$",
+          "$comment": "The validator also requires the package segment to equal the descriptor package and rejects duplicate/self imports."
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "control": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "order",
+        "apply"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/controlKind"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "\\S"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "group": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "allow_driving": {
+          "type": "boolean"
+        },
+        "default": {},
+        "min": {
+          "type": "integer"
+        },
+        "max": {
+          "type": "integer"
+        },
+        "step": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "base": {
+          "type": "integer"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "\\S"
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/option"
+          }
+        },
+        "options_file": {
+          "type": "string",
+          "pattern": "^(?!.*\\.\\.)(?!/)[A-Za-z0-9._/-]+\\.json$",
+          "$comment": "The validator also requires this to match the package receipt hash."
+        },
+        "options_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "confirm": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "pattern": "\\S"
+        },
+        "danger": {
+          "type": "boolean"
+        },
+        "apply": {
+          "$ref": "#/$defs/apply"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "toggle"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "default"
+            ],
+            "properties": {
+              "default": {
+                "type": "boolean"
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "base"
+                  ]
+                },
+                {
+                  "required": [
+                    "confirm"
+                  ]
+                },
+                {
+                  "required": [
+                    "danger"
+                  ]
+                },
+                {
+                  "required": [
+                    "max"
+                  ]
+                },
+                {
+                  "required": [
+                    "min"
+                  ]
+                },
+                {
+                  "required": [
+                    "options"
+                  ]
+                },
+                {
+                  "required": [
+                    "options_file"
+                  ]
+                },
+                {
+                  "required": [
+                    "options_sha256"
+                  ]
+                },
+                {
+                  "required": [
+                    "step"
+                  ]
+                },
+                {
+                  "required": [
+                    "unit"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "slider"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "min",
+              "max",
+              "step",
+              "base",
+              "unit",
+              "default"
+            ],
+            "properties": {
+              "default": {
+                "type": "integer"
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "confirm"
+                  ]
+                },
+                {
+                  "required": [
+                    "danger"
+                  ]
+                },
+                {
+                  "required": [
+                    "options"
+                  ]
+                },
+                {
+                  "required": [
+                    "options_file"
+                  ]
+                },
+                {
+                  "required": [
+                    "options_sha256"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "select"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "options",
+              "default"
+            ],
+            "properties": {
+              "default": {
+                "type": "string"
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "base"
+                  ]
+                },
+                {
+                  "required": [
+                    "confirm"
+                  ]
+                },
+                {
+                  "required": [
+                    "danger"
+                  ]
+                },
+                {
+                  "required": [
+                    "max"
+                  ]
+                },
+                {
+                  "required": [
+                    "min"
+                  ]
+                },
+                {
+                  "required": [
+                    "options_file"
+                  ]
+                },
+                {
+                  "required": [
+                    "options_sha256"
+                  ]
+                },
+                {
+                  "required": [
+                    "step"
+                  ]
+                },
+                {
+                  "required": [
+                    "unit"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "timezone"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "default",
+              "options_file",
+              "options_sha256"
+            ],
+            "properties": {
+              "default": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "base"
+                  ]
+                },
+                {
+                  "required": [
+                    "confirm"
+                  ]
+                },
+                {
+                  "required": [
+                    "danger"
+                  ]
+                },
+                {
+                  "required": [
+                    "max"
+                  ]
+                },
+                {
+                  "required": [
+                    "min"
+                  ]
+                },
+                {
+                  "required": [
+                    "options"
+                  ]
+                },
+                {
+                  "required": [
+                    "step"
+                  ]
+                },
+                {
+                  "required": [
+                    "unit"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "action"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "confirm"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "base"
+                  ]
+                },
+                {
+                  "required": [
+                    "default"
+                  ]
+                },
+                {
+                  "required": [
+                    "max"
+                  ]
+                },
+                {
+                  "required": [
+                    "min"
+                  ]
+                },
+                {
+                  "required": [
+                    "options"
+                  ]
+                },
+                {
+                  "required": [
+                    "options_file"
+                  ]
+                },
+                {
+                  "required": [
+                    "options_sha256"
+                  ]
+                },
+                {
+                  "required": [
+                    "step"
+                  ]
+                },
+                {
+                  "required": [
+                    "unit"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "title",
+        "order",
+        "path",
+        "sha256",
+        "generation"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "page"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "\\S"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^scourge-packages/(?!.*\\.\\.)[a-z0-9][a-z0-9.-]{0,63}/Page\\.qml$",
+          "$comment": "The validator also requires the package segment to equal the descriptor package."
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "generation": {
+          "$ref": "#/$defs/generation"
+        },
+        "imports": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/import"
+          }
+        }
+      }
+    },
+    "applyResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "id",
+        "state_revision",
+        "status"
+      ],
+      "description": "Confirmed state returned after an apply. An ambiguous network failure is never auto-replayed; the host re-reads state.",
+      "properties": {
+        "host": {
+          "const": "tweaks",
+          "$comment": "v1 apply responses are Tweaks controls only."
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "state_revision": {
+          "$ref": "#/$defs/stateRevision"
+        },
+        "status": {
+          "$ref": "#/$defs/applyStatus"
+        },
+        "value": {},
+        "error": {
+          "type": "string"
+        }
+      }
+    },
+    "applyRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "state_revision"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "value"
+          ]
+        },
+        {
+          "required": [
+            "run"
+          ]
+        }
+      ],
+      "properties": {
+        "host": {
+          "const": "tweaks"
+        },
+        "state_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "value": {},
+        "run": {
+          "type": "boolean"
+        }
+      },
+      "description": "Wire body for POST /ui/contributions/<host>/<id>; the host is repeated in the body."
+    },
+    "registryDocument": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "schema",
+        "host",
+        "state_revision",
+        "descriptors"
+      ],
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/contract"
+        },
+        "schema": {
+          "const": 1
+        },
+        "host": {
+          "$ref": "#/$defs/host"
+        },
+        "state_revision": {
+          "$ref": "#/$defs/stateRevision"
+        },
+        "descriptors": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "$comment": "Validated as ordered descriptor documents by ui_contributions.validate_registry_document."
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "schema",
+        "host",
+        "host_abi",
+        "package",
+        "type",
+        "controls"
+      ],
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/contract"
+        },
+        "schema": {
+          "const": 1
+        },
+        "host": {
+          "const": "tweaks"
+        },
+        "host_abi": {
+          "const": "ui.host.tweaks@1"
+        },
+        "package": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "control"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "controls": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/control"
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "schema",
+        "host",
+        "host_abi",
+        "package",
+        "type",
+        "contributions"
+      ],
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/contract"
+        },
+        "schema": {
+          "const": 1
+        },
+        "host": {
+          "const": "network"
+        },
+        "host_abi": {
+          "const": "ui.host.network@1"
+        },
+        "package": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "page"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "contributions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "$ref": "#/$defs/page"
+          }
+        }
+      }
+    }
+  ]
+}

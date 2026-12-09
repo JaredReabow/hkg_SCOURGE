@@ -1,0 +1,477 @@
+# 26 — UI contributions contract (`ui.contributions@1`)
+
+TARGET: Ioniq 5 Gen5W_L (Linux), firmware `NE_E.EUR.S5W_L.001.001.260128`
+(EU), theme `qml_eco3.0`.
+
+**Status: contract definition only (TS0).** This document, the JSON Schema
+and `packages/common/ui_contributions.py` define and validate the shared
+`ui.contributions@1` contract. They do not install or render anything on the
+head unit. TS1+ (the Tweaks/Reboot split and the Network host wiring) are not
+started by this change.
+
+## 1. Why this contract exists
+
+The Tweaks settings host and the Network app are two hosts for package-owned
+UI. They must not fork into a Tweaks-specific registry and a Network-specific
+`provider.json`. One versioned contract defines:
+
+- a package-owned **control** contribution for the Tweaks settings page
+  (`ui.host.tweaks@1`);
+- a package-owned **page** contribution for the Network tab host
+  (`ui.host.network@1`).
+
+The contract is owned by the package platform. Hosts and provider packages
+consume a pinned version; a provider repository does not copy or fork the
+validator.
+
+## 2. Versioning and exact host ABI
+
+`ui.contributions@1` is the contract version. It is independent of the host
+ABI. A descriptor carries both:
+
+```json
+{"contract": "ui.contributions@1", "schema": 1, "host": "tweaks", "host_abi": "ui.host.tweaks@1"}
+```
+
+There are no capability ranges, wildcards or feature negotiation in v1. The
+host ABI must match exactly. A package that declares a contribution must
+`require` the matching host capability; the manager and the legacy host block
+a contribution whose host is not installed.
+
+| Host | Exact ABI | Accepts | Registry filename | Sort key |
+|---|---|---|---|---|
+| Tweaks | `ui.host.tweaks@1` | `control` only | `tweaks.json` | `(host, order, package, id)` |
+| Network | `ui.host.network@1` | `page` only | `network.json` | `(host, order, package, id)` |
+
+Inside one host the sort reduces to `(order, package, id)`. Ties never depend
+on install order. The canonical registry filenames are the only names a host
+loads.
+
+## 3. Descriptor source and registry generation
+
+There is one source of truth: the package source descriptor
+`ui/contributions.json` in the package tree. At build time it is **embedded
+into the signed `manifest.json`** (or referenced by its SHA-256); the signed
+manifest is authoritative at runtime. `docs/25` is the package-platform spec
+and the target schema-2 manifest; the embedded/referenced copy is not a
+second runtime source.
+
+The manager derives the runtime registry **from installed receipts**, never
+from a package file, a package URL or an arbitrary writable directory scan.
+The host reads the manager-derived registry, never a package file or URL
+directly. The legacy bridge writes the same descriptor shape and exposes the
+same registry shape; it does not invent a second schema.
+
+```text
+/rw_data/scourge/ui/registry/tweaks.json
+/rw_data/scourge/ui/registry/network.json
+```
+
+The serialized registry document is `{contract, schema, host, state_revision,
+descriptors[]}`; `validate_registry_document` checks it, its canonical order
+and its revision.
+
+- The **manager lane** publishes one coherent registry generation atomically
+  from installed receipts. A replacement/removal publishes a new generation;
+  a partially written or stale generation is never served.
+- The **legacy lane** writes the same descriptor shape and the same registry
+  filenames from its installed descriptors.
+- When a contribution disappears, the host unloads the active page (if any),
+  removes the control/tab, and invalidates pending writes for it. A pending
+  write for a vanished contribution is not replayed.
+
+The descriptor document has these top-level fields:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `contract` | yes | Exactly `ui.contributions@1`. |
+| `schema` | yes | Document schema `1`. |
+| `host` | yes | `tweaks` or `network`. |
+| `host_abi` | yes | Exact supported ABI for that host. |
+| `package` | yes | Owning package id. |
+| `type` | yes | `control` or `page`; must match the host. |
+| `description` | no | Human note, not a control title. |
+| `controls` | control host | Non-empty array of control objects. |
+| `contributions` | page host | Non-empty array of page objects. |
+
+Unknown top-level fields are rejected. A package cannot claim another
+package's descriptor; the manager checks ownership from the installed receipt,
+and the legacy lane checks the descriptor path and package id.
+
+## 4. Descriptor shape
+
+### 4.1 Tweaks control descriptor
+
+```json
+{
+  "contract": "ui.contributions@1",
+  "schema": 1,
+  "host": "tweaks",
+  "host_abi": "ui.host.tweaks@1",
+  "package": "tweaks.night-mode",
+  "type": "control",
+  "controls": [
+    {
+      "id": "night-mode.cluster",
+      "kind": "toggle",
+      "title": "Cluster night mode",
+      "description": "Keeps the cluster amber while projection is active.",
+      "group": "Night mode",
+      "order": 10,
+      "default": true,
+      "allow_driving": false,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    }
+  ]
+}
+```
+
+Control objects have `id`, `kind`, `title`, `order` and `apply`; `description`,
+`group` and `allow_driving` are optional. `allow_driving` defaults to `false`.
+`apply.service` names a package-declared loopback service; the control id
+determines the `/control/<control-id>` endpoint. The descriptor never carries
+a URL, host, port, path, query, fragment or redirect target.
+
+### 4.2 Network page descriptor
+
+```json
+{
+  "contract": "ui.contributions@1",
+  "schema": 1,
+  "host": "network",
+  "host_abi": "ui.host.network@1",
+  "package": "scourge-wifi-client",
+  "type": "page",
+  "contributions": [
+    {
+      "id": "wifi",
+      "type": "page",
+      "title": "WiFi",
+      "order": 10,
+      "path": "scourge-packages/scourge-wifi-client/Page.qml",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "generation": "2026-12-09T00:00:00Z",
+      "imports": [
+        {
+          "path": "scourge-packages/scourge-wifi-client/component/Row.qml",
+          "sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+        }
+      ]
+    }
+  ]
+}
+```
+
+A page contribution has `id`, `type: "page"`, `title`, `order`, `path`,
+`sha256` and `generation`; `imports` is optional. The path is fixed and
+package-owned: `scourge-packages/<package>/Page.qml`. The page and import
+hashes are lowercase SHA-256 over the exact bytes. The generation is an
+opaque, non-secret identifier that must change when the page or its import
+closure changes.
+
+**SHA-256 is integrity, not trust.** A page hash does not authenticate an
+import. In-process QML/JS is trusted only when it belongs to an installed,
+trusted package receipt; the host verifies every receipt-owned import and
+rejects any import outside the package. No arbitrary paths or URLs are
+loaded. The dynamic Network page loader remains **disabled** until the vendor
+Qt 5.4.1 loader spike passes; the shipping fallback is a host-owned fixed
+component map.
+
+## 5. Control kinds and strict types
+
+| Kind | Value | Required fields | Notes |
+|---|---|---|---|
+| `toggle` | boolean | `default` | Strict JSON boolean; no `0`/`1` coercion. |
+| `slider` | bounded integer | `min`, `max`, `step`, `base`, `unit`, `default` | All integers. `step > 0`; `base` is the alignment origin; default and applied values must be `base + n*step` and inside `min..max`. |
+| `select` | stable option id | `options`, `default` | Options are `{id,label}`; `id` is the stable identifier, `label` may change. Values unique; default present. |
+| `timezone` | IANA string | `default`, `options_file`, `options_sha256` | The manager/host must supply the installed IANA catalog; a zone outside it is rejected. Options file is package-owned and hash-pinned. |
+| `action` | none | `confirm` | Explicit no-value action; applies with `run: true`. `danger` optional. |
+
+`id` is exactly `^(?!.*\.\.)[a-z0-9][a-z0-9.-]{0,63}$` and is unique per
+host across controls and pages. `order` is an integer `0..10000`.
+
+### Disclaimer mismatch (resolved for the contract)
+
+The legacy sources disagree: `docs/07-packages.md` says 1–10 s,
+`packages/tweaks/SPEC.md` says 0–10 s, and `packages/tweaks/README.md` /
+the legacy API table say 1,000–10,000 ms plus a separate `disclaimer_auto`
+flag. The contract resolves this without a sentinel:
+
+- `disclaimer.enabled` is a `toggle`; it is the only enable/disable flag.
+- `disclaimer.timeout` is a `slider` with `min: 1000`, `max: 10000`,
+  `step: 250`, `base: 1000`, `unit: "ms"`, `default: 2000`.
+- `0` is **not** a valid slider value and no longer means “immediate”. The
+  legacy `0 = immediate` alias is not part of `ui.contributions@1`; TS1 must
+  either remove it or expose it as a separate explicit option, never as a
+  slider sentinel.
+- TS1 must reconcile `docs/25`'s wording with this contract before the split
+  ships.
+
+## 6. State, apply and `state_revision`
+
+A host reads the serialized registry document
+`{contract, schema, host, state_revision, descriptors[]}` (validated by
+`validate_registry_document`), including an opaque `state_revision` string. The
+revision covers **registration and authoritative writable state**: descriptor
+installation/removal, package replacement, backend restart, and any backend
+configuration change that affects the host. It is not just a file mtime.
+
+Apply requests carry the host explicitly in the body (`validate_apply_request`
+checks `{host, state_revision, value|run}`). The canonical route is:
+
+```text
+POST /ui/contributions/<id>
+```
+
+and the body carries the host (repeated for defense in depth):
+
+```json
+{"host": "tweaks", "value": true, "state_revision": "<last seen>"}
+```
+
+For an action: `{"host": "tweaks", "run": true, "state_revision": "<last seen>"}`.
+
+Rules:
+
+- A missing or empty `state_revision` is rejected; a stale revision returns
+  `409` with **no side effects**. The UI drops pending edits and re-reads.
+- The server re-validates the exact host ABI, package ownership, control id,
+  value schema, current revision and gear state at the actual mutation
+  boundary. It re-checks after queueing, immediately before the write/commit;
+  a state change while queued aborts instead of applying.
+- The response returns the **confirmed** state and the new revision:
+  `{host, id, state_revision, status, value?, error?}`. Never report success
+  from the request alone.
+- An ambiguous action result (timeout/connection loss after sending) is not
+  auto-replayed. Re-read state/receipt and let the owner decide; the host must
+  not silently duplicate a reboot-like or system-changing action.
+
+## 7. Parked/gear gate and apply authorization
+
+Mutating controls are parked-gated by default (`allow_driving: false`):
+
+- `parked` → allowed;
+- `driving` → `403`;
+- `unknown` or unavailable vehicle state → `403`, fail closed with
+  **“Vehicle state unknown — changes locked.”**
+
+The check is enforced at the mutation boundary, not only when the page loads.
+If the gear/vehicle source is unavailable, the legacy bridge is **read-only**;
+it does not fall back to “probably parked.” `allow_driving: true` is an
+explicit, reviewed exception. Reboot keeps its documented while-driving
+exception in its own service; it is not a contribution and does not use this
+flag.
+
+**Loopback is transport, not authorization.** A descriptor never supplies an
+apply URL or redirect. It names a service; the control id names the endpoint;
+the platform resolves the installed service package's declared HTTP port and
+constructs:
+
+```text
+http://127.0.0.1:<declared-port>/control/<control-id>
+```
+
+The manager must supply each package's service grants, installed packages and
+declared ports; `validate_apply` requires them, so a descriptor cannot target
+an unrelated installed service. It must enforce loopback
+`127.0.0.1` only, reject redirects, use a per-package capability token for the
+package call, bound response size/time, and refuse an undeclared service/port.
+The UI cannot point the manager at an arbitrary host, DNS name or port.
+
+## 8. Duplicate and ownership blocking
+
+A duplicate `(host, id)` is a mechanical install block, whether it is a
+control or a page, inside one descriptor or across packages. There is no
+“last one wins” and no order-dependent override.
+
+Also blocked:
+
+- a package contributing to a host ABI it does not own;
+- a host that is not installed or does not provide the exact capability;
+- a package that is not installed;
+- a descriptor whose `package` does not match its installed receipt;
+- a `control` descriptor on `network`, or a `page` descriptor on `tweaks`;
+- a page path outside `scourge-packages/<package>/Page.qml`;
+- more than one page per package, duplicate page ids, duplicate import paths
+  or a page importing itself;
+- a page/import hash that does not match the receipt (the manager checks
+  the generation when publishing);
+- a timezone not in the installed catalog;
+- an apply service/port not declared by the installed service package.
+
+## 9. Adapter and host contract
+
+The HomeScreen adapter owns the viewport and input, not the package page:
+
+- `open()`/`close()` are idempotent; repeated calls do not stack overlays.
+- The adapter owns `y: 90`, `height: 630`, the input shield and focus. A page
+  is clipped to that viewport and cannot draw under the status bar.
+- Reload is **generation-based**. A `state_revision` change alone is not proof
+  that executable QML changed; the adapter compares the contribution
+  generation and reloads the whole page/import generation when it changes.
+- Advanced and All Apps surfaces are supported separately at 1280 and 1920;
+  Basic home remains unsupported for custom tiles per `docs/25`. A failed
+  surface does not silently fall back to a different layout; it reports its
+  own state.
+
+## 10. Network host and repositories
+
+The Network host consumes the same contract with `host: "network"` and
+`type: "page"`. Each network subpackage is a SCOURGE package with its own
+repository, manifest, legacy USB payload, and one `Page.qml` tab. The Network
+host owns the tab bar, visibility, focus, Exit, popup and error handling; the
+provider owns only its page and backend.
+
+Dynamic page loading is a **security boundary**, not a registry convenience:
+
+- fixed package id to fixed `/app` path; never arbitrary registry URLs;
+- validate the complete QML/JS/qmldir/plugin import closure, ownership,
+  modes and non-writable ancestors;
+- host-sized clipped viewport; only the active tab loads and polls;
+- `Loader.Error` isolates load failure only, not runtime JS faults or native
+  crashes;
+- prove good load, relative imports, resize, switch/unload, missing/bad page,
+  and same-path update on vendor Qt 5.4.1.
+
+Until that spike PASSes, dynamic Network pages stay disabled and the host
+uses its fixed component map. Mark the dynamic path **BLOCKED**, not PASS.
+
+Repositories: core SCOURGE owns the contract, schema, validator, manager,
+adapter, shared validators and integration tests, plus `docs/25` and this
+document. A shippable package (or a host suite with a `packages/` directory,
+if the owner chooses) gets a dedicated repo. The split/porting plan is
+prepared here but **not executed**: do not create or push GitHub repositories
+until the package content is ready and the personal-account/visibility policy
+is confirmed.
+
+Every package repo carries:
+
+- `README.md`, `SPEC.md`, `AGENTS.md` contributor standards, `.gitignore`;
+- `LICENSE` `AGPL-3.0-only` for first-party files and `NOTICE` for
+  third-party components;
+- SPDX headers on every first-party file;
+- a schema-2 `manifest.json` (TS1 target; the manager currently
+  implements schema 1 while `docs/25` specifies schema 2), `ui/contributions.json` where
+  applicable, build/test scripts, policy checks, and fetch-not-vendor scripts
+  for any third-party/OEM input;
+- no OEM/vendor binaries, firmware images, keys or personal data. The build
+  produces a signed `.scpkg` + `manifest.sig`; the core manager consumes it;
+- a pinned `ui.contributions@1` version and a pinned `docs/25`/`docs/26`
+  contract revision. Do not fork the validator.
+
+Porting order (prepared, not started): keep the core manager/adapter/contract
+in SCOURGE; port `tweaks-core`, the Tweaks host suite and each tweak module;
+port `reboot`; then port the Network host and each provider repo per the
+networking program. Each port gets its own review, license/provenance gate,
+signed bundle and integration test before the next one starts.
+
+## 11. Legacy split constraints (TS6 acceptance)
+
+TS0 records these requirements for the later split; it does not implement
+them.
+
+- **Two backup classes.** The pre-split monolith snapshot is separate from
+  stock/prior-layer backups. Never use a pre-split patched QML/standby file as
+  the stock restore point.
+- **Quiesce and verify.** Stop/disable the old service, verify the process and
+  port are gone, and release cluster/front overrides before starting the new
+  core.
+- **Config migration.** Migrate v2 → v3 preserving values and owner data.
+- **Marker limitation.** The split marker is advisory, not a security
+  boundary; a root legacy stick can still write. Guard the legacy installer
+  and restore, and document the limitation.
+- **Legacy restore removes `config.conf`.** The current monolith restore
+  script deletes configuration. After a split, rollback must restore config
+  from the snapshot and the old restore stick must be blocked or explicitly
+  redirected.
+- **Reboot independence.** Reboot has its own service/port/data. Prove
+  removing Tweaks leaves Reboot working and removing Reboot leaves Tweaks
+  working.
+
+## 12. Validator and tests
+
+`packages/common/ui_contributions.py` is the stdlib-only executable validator.
+It validates contract/host ABI, host/type capability, control kinds, strict
+types, duplicate `(host,id)`, platform-owned apply mappings, declared
+service grants and installed-package/host membership, page path/hash/
+generation and import closure, installed timezone catalog, `state_revision`,
+the parked gate and the confirmed response. Receipt ownership and the exact
+installed host ABI remain manager checks.
+
+```sh
+python3 packages/common/ui_contributions.py path/to/ui/contributions.json
+python3 packages/common/ui_contributions.py descriptor.json \
+    --ports ports.json --files files.json --timezones zones.txt
+python3 packages/common/test_ui_contributions.py
+```
+
+The JSON Schema is `packages/common/ui-contributions.schema.json`. The Python
+validator is authoritative for cross-field rules the schema cannot express
+(package ownership, service ports, duplicate keys, timezone catalog, gear
+state).
+
+## 13. Package repository standard and split/porting plan (preparation only)
+
+The owner directive is to port shippable packages into dedicated repositories.
+This is preparation only: **do not create or push GitHub repositories** until
+the package content is ready and the owner confirms.
+
+**GitHub account policy:** personal account `nickles-lee` only; **never attach
+a repo to an organization**. Private repos are preferred. If the free account
+tier cannot create private repos, a public personal repo is acceptable.
+Create with:
+
+```sh
+gh repo create nickles-lee/<name> --private
+# public only as the free-tier fallback, after the source/provenance audit
+```
+
+Create/push only when the package content is ready. The source/provenance
+audit applies to either visibility.
+
+**Core SCOURGE repo owns:** `docs/25`, `docs/26`, the manager, the HomeScreen
+adapter, the shared `ui.contributions@1` validator/schema, and integration
+tests. It consumes signed `.scpkg` bundles; it does not vendor package source
+from the dedicated repos.
+
+**Dedicated repo per shippable package**, or a host suite repo with a
+`packages/` directory if the owner chooses. Proposed mapping:
+
+| Repo | Contents | Notes |
+|---|---|---|
+| core SCOURGE | contract, manager, adapter, shared validators, integration tests | no package source copies |
+| `scourge-tweaks` | host suite: `packages/tweaks`, `tweaks-core`, `tweaks.night-mode`, `tweaks.deep-red`, `tweaks.disclaimer`, `tweaks.auto-dst`, `tweaks.ota-block` | owner may split modules into individual repos |
+| `scourge-reboot` | `reboot` package | independent service/port/data |
+| `scourge-networking` | Network host and tab host | consumes provider pages |
+| provider repos | WiFi client, SSH, USB-SSH, mDNS, AirPlay, CarPlay, CarPlay-LIVI | per the networking program |
+
+Every dedicated repo carries:
+
+- `README`, `SPEC`, `AGENTS.md` contributor standards, `.gitignore`;
+- `LICENSE` `AGPL-3.0-only` for first-party files and `NOTICE` for
+  third-party components with their own licenses;
+- SPDX headers on first-party files;
+- schema-2 `manifest.json` (TS1 target; the manager remains schema 1 until
+  its schema-2 support lands) and the `ui/contributions.json` descriptor;
+- build/test scripts, policy checks, and fetch-not-vendor scripts for any
+  third-party/OEM input;
+- a signed `.scpkg` (`manifest.sig`) produced by the build; the core manager
+  consumes the signed bundle;
+- a pinned `ui.contributions@1` version and docs/25–26 contract revision;
+- no OEM/vendor binaries, firmware, keys, personal data or validator fork.
+
+Porting sequence (per package): inventory and ownership; extract the package
+tree without changing its behavior; add repo metadata and pin the contract;
+reproduce the build and signed bundle; add host/integration tests; confirm the
+package content is ready and the personal-account/visibility policy; then
+create/push. Until then, the package stays in this worktree and is not
+represented as a published repo.
+
+## 14. Out of scope for TS0
+
+TS0 does not implement the Tweaks host, core daemon, package manifests,
+adapter registry, legacy migration, Reboot split, or Network page loader. It
+defines and tests the contract those changes will consume.
