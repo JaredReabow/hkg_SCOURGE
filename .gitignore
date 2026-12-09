@@ -11,7 +11,8 @@ config/update_gates.json
 *.local
 
 # --- fetched third-party dependencies (pinned, never committed) --------------
-third_party/
+# No trailing slash: a locally symlinked checkout must be ignored too.
+/third_party
 
 # --- owner stock QML bases (read by build_artifacts.py at build time; -------
 # --- OEM-derived, never committed) -------------------------------------------
@@ -61,7 +62,8 @@ tools/vm/compat/initramfs-linux.img
 # --- firmware inputs & build outputs ------------------------------------------
 # The official firmware package, decrypted plaintexts, and all built artifacts
 # are OEM-derived. They are generated locally and never committed.
-input/
+# No trailing slash on input: a locally symlinked tree must be ignored too.
+/input
 work/
 out/
 binroot/

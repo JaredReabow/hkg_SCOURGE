@@ -59,7 +59,53 @@ done
 cmp -s "$FS/etc/job-demo.conf" "$TMP/new.conf"
 echo "PASS: detached job completed under scourged"
 
-"$BIN/scourge-term" --bind 127.0.0.1:18095 --state-root "$STATE" >"$TMP/term.log" 2>&1 &
+PARK="$TMP/vehicle.json"
+printf '{"gear":"P","known":true,"age_ms":0}\n' > "$PARK"
+
+# The root shell gate is server-side: park_confirmed alone must never open a
+# session. Refuse with 403 on missing, malformed, unknown, stale or non-P
+# vehicle state, and on a missing acknowledgement.
+expect_refused() {
+    label=$1; port=$2; park=$3; body=${4:-'{"park_confirmed":true}'}
+    "$BIN/scourge-term" --bind "127.0.0.1:$port" --state-root "$STATE" \
+        --park-file "$park" >"$TMP/term-$label.log" 2>&1 &
+    pid=$!
+    up=0
+    for _ in $(seq 1 50); do
+        curl -fsS "http://127.0.0.1:$port/health" >/dev/null 2>&1 && { up=1; break; }
+        sleep 0.1
+    done
+    if [ "$up" != 1 ]; then
+        cat "$TMP/term-$label.log" >&2
+        kill "$pid" 2>/dev/null || true
+        exit 1
+    fi
+    code=$(curl -sS -o "$TMP/refused-$label.json" -w '%{http_code}' \
+        -X POST "http://127.0.0.1:$port/open" -d "$body")
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    [ "$code" = 403 ] || {
+        echo "FAIL: $label expected 403, got $code" >&2
+        cat "$TMP/refused-$label.json" >&2 2>/dev/null || true
+        cat "$TMP/term-$label.log" >&2
+        exit 1
+    }
+}
+
+printf '{not json\n' > "$TMP/vehicle-malformed.json"
+printf '{"gear":"P","known":false,"age_ms":0}\n' > "$TMP/vehicle-unknown.json"
+printf '{"gear":"P","known":true,"age_ms":60000}\n' > "$TMP/vehicle-stale.json"
+printf '{"gear":"D","known":true,"age_ms":0}\n' > "$TMP/vehicle-drive.json"
+expect_refused missing 18096 "$TMP/no-such-vehicle.json"
+expect_refused malformed 18097 "$TMP/vehicle-malformed.json"
+expect_refused unknown 18098 "$TMP/vehicle-unknown.json"
+expect_refused stale 18099 "$TMP/vehicle-stale.json"
+expect_refused notp 18100 "$TMP/vehicle-drive.json"
+expect_refused no-ack 18101 "$PARK" '{}'
+echo "PASS: root terminal refuses a missing, malformed, unknown, stale or non-P vehicle state"
+
+SCOURGE_PARK_FILE="$PARK" "$BIN/scourge-term" --bind 127.0.0.1:18095 \
+    --state-root "$STATE" >"$TMP/term.log" 2>&1 &
 TERM_PID=$!
 for _ in $(seq 1 50); do curl -fsS http://127.0.0.1:18095/health >/dev/null 2>&1 && break; sleep 0.1; done
 curl -fsS -X POST http://127.0.0.1:18095/open -d '{"park_confirmed":true}' >/dev/null

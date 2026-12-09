@@ -255,8 +255,12 @@ PAYLOAD_ID=$(cd "$STAGE" && find combo -type f \( -name manifest.md5 -o -name st
     -o -name runtime_cleanup.sh -o -name standalone -o -name scourge-pkg -o -name scourged \
     -o -name scourge-term -o -name update_gates.json -o -name prestage.sh \) -print0 \
     | LC_ALL=C sort -z | xargs -0 md5sum | md5sum | cut -c1-16)
+# Digest of the staged sigfree tree for the runtime integrity gate. Both
+# sides hash paths relative to combo/ (`sigfree/...`), so the build-time and
+# on-stick digests are identical. Keep the `cd "$STAGE/combo"` root in sync
+# with run_stuff.sh's `cd "$COMBO"`.
 if [ "$SIGFREE" = 1 ]; then
-    SIGFREE_MD5=$(cd "$STAGE" && find combo/sigfree -type f \
+    SIGFREE_MD5=$(cd "$STAGE/combo" && find sigfree -type f \
         ! -name run_stuff_result.txt ! -name install.log \
         ! -name sigfree_result.json ! -name sigfree_verify.txt -print0 \
         | LC_ALL=C sort -z | xargs -0 md5sum | md5sum | cut -d' ' -f1)

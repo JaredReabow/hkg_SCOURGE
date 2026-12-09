@@ -35,6 +35,36 @@ with tempfile.TemporaryDirectory(prefix="combo-regression-", dir="/tmp/opencode"
     shutil.copyfile(PACKAGES / "common/check_layout.py", packages / "common/check_layout.py")
     shutil.copyfile(PACKAGES / "common/install_io.sh", packages / "common/install_io.sh")
     shutil.copyfile(PACKAGES / "common/runtime_cleanup.sh", packages / "common/runtime_cleanup.sh")
+
+    # Minimal sigfree/manager fixtures. The composer only stages and copies
+    # these; the generated run_stuff.sh integrity gate is what the test below
+    # exercises (the sigfree payload itself is covered by sigfree/tests).
+    manager_bin = packages / "manager/out/bin"
+    manager_bin.mkdir(parents=True)
+    for name in ("scourge-pkg", "scourged", "scourge-term"):
+        tool = manager_bin / name
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+    (packages / "manager/out/share").mkdir(parents=True)
+    (packages / "manager/out/share/update_gates.json").write_text("{}\n")
+    (packages / "manager/out/systemd").mkdir(parents=True)
+    for name in ("scourged.service", "scourge-term.service"):
+        (packages / "manager/out/systemd" / name).write_text("[Service]\n")
+    (packages / "sigfree/out/sigfree.scpkg").mkdir(parents=True)
+    (packages / "sigfree/out/sigfree.scpkg/manifest.json").write_text(
+        '{"schema":1,"id":"sigfree"}\n')
+    (packages / "sigfree/scripts").mkdir(parents=True)
+    (packages / "sigfree/scripts/stage.sh").write_text('''#!/bin/sh
+echo "sigfree:install" >> "$ORDER"
+printf 'status=OK\\n' > "$USB_DIR/run_stuff_result.txt"
+exit 0
+''')
+    (packages / "sigfree/scripts/restore.sh").write_text('''#!/bin/sh
+echo "sigfree:restore" >> "$ORDER"
+printf 'status=OK\\n' > "$USB_DIR/run_stuff_result.txt"
+exit 0
+''')
+
     bin_dir = root / "bin"
     bin_dir.mkdir()
     for name in ("sleep", "chsmack", "chown", "sync"):
@@ -147,6 +177,7 @@ exit 0
     tree_bt.mkdir()
     subprocess.run(["sh", str(packages / "compose.sh"), str(tree_bt), "battery,tweaks"], env=env, check=True, capture_output=True)
     assert 'STOPS_WIFI="0"' in (tree_bt / "run_stuff.sh").read_text()
+
     (tree / "wifi.txt").write_text("ssid=Fixture\npsk=fixture-key\n")
     stick = root / "stick"
     stick.mkdir()
@@ -187,9 +218,43 @@ exit 0
     def stage_status(name):
         return (stick / f"{name}_result.txt").read_text()
 
+    # sigfree is a protected pre-stage. Its runtime integrity digest must be
+    # computed against the same combo-relative paths the staged tree uses,
+    # and a real byte change must still stop the bundle before any stage runs.
+    tree_sigfree = root / "tree-sigfree"
+    tree_sigfree.mkdir()
+    subprocess.run(["sh", str(packages / "compose.sh"), str(tree_sigfree),
+                    "sigfree,battery"], env=env, check=True, capture_output=True)
+    valid_mounts = root / "mounts"
+    valid_mounts.write_text('/dev/root / ext4 rw 0 0\n')
+    sigfree_env = dict(env, INSTALL_IO_MOUNTS=str(valid_mounts),
+                       USB_DIR=str(tree_sigfree),
+                       COMBO_LEDGER_DIR=str(root / "ledger-sigfree"))
+    (root / "order").write_text("")
+    passed = subprocess.run(["sh", str(tree_sigfree / "run_stuff.sh")],
+                            env=sigfree_env, capture_output=True, text=True)
+    assert passed.returncode == 0, (
+        passed.stdout + passed.stderr +
+        (tree_sigfree / "run_stuff_result.txt").read_text())
+    assert order() == ["sigfree:install", "battery:install"], order()
+    sigfree_result = (tree_sigfree / "run_stuff_result.txt").read_text()
+    assert "stage_sigfree=status=OK rc=0" in sigfree_result
+    assert "stage_battery=status=OK" in sigfree_result
+    assert "status=OK" in (tree_sigfree / "sigfree_result.txt").read_text()
+    # Corrupt one staged sigfree payload byte: fail closed, run no stage.
+    (root / "order").write_text("")
+    corrupt = tree_sigfree / "combo/sigfree/payload/bin/scourge-pkg"
+    corrupt.write_text(corrupt.read_text() + "corrupt\n")
+    blocked_sigfree = subprocess.run(["sh", str(tree_sigfree / "run_stuff.sh")],
+                                     env=sigfree_env, capture_output=True, text=True)
+    assert blocked_sigfree.returncode != 0
+    assert order() == [], order()
+    assert "stage_sigfree=status=FAIL error=integrity" in (
+        tree_sigfree / "run_stuff_result.txt").read_text()
+
     # 1. First run: every stage installs.
     assert run().returncode == 0
-    assert order() == ["battery:install", "wifi:install", "tweaks:install", "wifi1b:install"]
+    assert order() == ["battery:install", "wifi:install", "tweaks:install", "wifi1b:install"], order()
     for name in ("battery", "wifi", "tweaks", "wifi1b"):
         assert f"STUB_{name}" in stage_status(name)
     assert (stick / "combo.log").exists()
@@ -313,4 +378,4 @@ exit 0
     archive.write_bytes(archive.read_bytes() + b"corrupt")
     assert subprocess.run(["sh", str(wrapper)], env=env, capture_output=True).returncode != 0
     assert (root / "order").read_bytes() == before
-print("PASS: real combo/wrapper order, credentials, per-stage results, beeps, reverse restore, false-success rejection, stale-result cleanup, REBOOT_REQUIRED, archive binding, unchanged-stage skip and revalidation")
+print("PASS: real combo/wrapper order, credentials, per-stage results, beeps, reverse restore, false-success rejection, stale-result cleanup, REBOOT_REQUIRED, archive binding, sigfree integrity gate, unchanged-stage skip and revalidation")

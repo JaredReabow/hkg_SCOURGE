@@ -26,7 +26,8 @@ scourge-term — local root shell backend
 
 usage:
   scourge-term [--bind 127.0.0.1:8095] [--state-root /rw_data/scourge]
-               [--shell /bin/sh] [--idle 600] [--park-file PATH]
+               [--shell /bin/sh] [--idle 600]
+               [--park-file /rw_data/scourge/vehicle.json]
 
 endpoints:
   POST /open    {\"park_confirmed\": true}
@@ -34,7 +35,39 @@ endpoints:
   GET  /output?since=N
   POST /close
   GET  /health
+
+/open requires both the park_confirmed acknowledgement and a fresh,
+server-side vehicle state file (SCOURGE_PARK_FILE or --park-file):
+  {\"gear\":\"P\",\"known\":true,\"age_ms\":0}
+Missing, malformed, stale, unknown, or non-P state is refused with 403.
 ";
+
+/// Default vehicle state published by the platform for the server-side gate.
+const DEFAULT_PARK_FILE: &str = "/rw_data/scourge/vehicle.json";
+/// Reject a vehicle state older than this; a stale P is not a trusted P.
+const PARK_MAX_AGE_MS: u64 = 30_000;
+
+#[derive(Deserialize)]
+struct VehicleState {
+    gear: String,
+    known: bool,
+    age_ms: u64,
+}
+
+fn vehicle_park_ok(text: &str) -> std::result::Result<(), &'static str> {
+    let state: VehicleState =
+        serde_json::from_str(text).map_err(|_| "malformed vehicle state")?;
+    if !state.known {
+        return Err("vehicle state is unknown");
+    }
+    if state.gear != "P" {
+        return Err("vehicle gear is not P");
+    }
+    if state.age_ms > PARK_MAX_AGE_MS {
+        return Err("vehicle state is stale");
+    }
+    Ok(())
+}
 
 pub struct TermBuffer {
     data: VecDeque<u8>,
@@ -81,7 +114,7 @@ struct State {
     session: Option<Session>,
     shell: String,
     idle: Duration,
-    park_file: Option<PathBuf>,
+    park_file: PathBuf,
     paths: Paths,
 }
 
@@ -98,19 +131,19 @@ fn audit(paths: &Paths, action: &str, detail: &str) {
     let _ = scourge_core::util::append_bounded(&path, &line.to_string(), 1024 * 1024);
 }
 
-fn park_ok(state: &State, confirmed: bool) -> bool {
-    match &state.park_file {
-        Some(path) => match fs::read_to_string(path) {
-            Ok(text) => {
-                text.contains("\"park\":true")
-                    || text.contains("\"park\": true")
-                    || text.contains("\"gear\":\"P\"")
-                    || text.contains("\"gear\": \"P\"")
-            }
-            Err(_) => false,
-        },
-        None => confirmed,
+/// Server-side parked gate. `park_confirmed` is only an additional UI
+/// acknowledgement; the authoritative state comes from the vehicle file.
+fn park_gate(state: &State, confirmed: bool) -> std::result::Result<(), String> {
+    if !confirmed {
+        return Err("park_confirmed acknowledgement is missing".to_string());
     }
+    let text = fs::read_to_string(&state.park_file).map_err(|e| {
+        format!(
+            "cannot read vehicle state {}: {e}",
+            state.park_file.display()
+        )
+    })?;
+    vehicle_park_ok(&text).map_err(|reason| reason.to_string())
 }
 
 fn spawn_shell(shell: &str) -> Result<(RawFd, i32)> {
@@ -198,7 +231,10 @@ fn run() -> Result<()> {
     let mut state_root = PathBuf::from("/rw_data/scourge");
     let mut shell = "/bin/sh".to_string();
     let mut idle = 600u64;
-    let mut park_file: Option<PathBuf> = None;
+    let mut park_file = std::env::var_os("SCOURGE_PARK_FILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_PARK_FILE));
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -209,7 +245,7 @@ fn run() -> Result<()> {
             "--shell" => shell = args.next().context("--shell needs a path")?,
             "--idle" => idle = args.next().context("--idle needs seconds")?.parse()?,
             "--park-file" => {
-                park_file = Some(PathBuf::from(args.next().context("--park-file needs a path")?))
+                park_file = PathBuf::from(args.next().context("--park-file needs a path")?)
             }
             "-h" | "--help" => {
                 print!("{USAGE}");
@@ -304,10 +340,11 @@ fn handle_inner(req: Request, state: &Arc<Mutex<State>>) -> Result<Response> {
             {
                 return Ok(Response::error(409, "a terminal session is already open"));
             }
-            if !park_ok(&guard, body.park_confirmed) {
+            if let Err(reason) = park_gate(&guard, body.park_confirmed) {
+                audit(&guard.paths, "open-refused", &reason);
                 return Ok(Response::error(
                     403,
-                    "park confirmation is required before opening the root shell",
+                    "a fresh parked vehicle state (gear P) and park_confirmed are required before opening the root shell",
                 ));
             }
             let (master, pid) = spawn_shell(&guard.shell)?;
@@ -409,6 +446,27 @@ fn handle_inner(req: Request, state: &Arc<Mutex<State>>) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vehicle_park_requires_fresh_known_p() {
+        assert!(vehicle_park_ok(r#"{"gear":"P","known":true,"age_ms":0}"#).is_ok());
+        assert!(vehicle_park_ok(
+            r#"{"gear":"P","known":true,"age_ms":30000}"#
+        )
+        .is_ok());
+        for bad in [
+            r#"{"gear":"P","known":true,"age_ms":30001}"#,
+            r#"{"gear":"P","known":false,"age_ms":0}"#,
+            r#"{"gear":"D","known":true,"age_ms":0}"#,
+            r#"{"gear":"p","known":true,"age_ms":0}"#,
+            r#"{"gear":"P","known":true}"#,
+            r#"{"gear":"P","known":true,"age_ms":-1}"#,
+            r#"{"gear":"P","known":true,"age_ms":"0"}"#,
+            "not json",
+        ] {
+            assert!(vehicle_park_ok(bad).is_err(), "accepted {bad}");
+        }
+    }
 
     #[test]
     fn buffer_offsets() {

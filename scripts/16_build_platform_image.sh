@@ -15,8 +15,9 @@
 # not replace the default build-5 runbook.
 #
 # Requires the normal build inputs (01_stage_inputs.sh / 02_decrypt_rootfs.sh)
-# and sudo/loop support for 08_build_usb_image.sh. The output is copied under
-# out/<release>/ so the build-5 artifacts are not overwritten.
+# and sudo/loop support for 08_build_usb_image.sh. build_all.sh runs with a
+# release-scoped OUT_DIR (out/<release>/), so the build-5 artifacts in out/
+# are never overwritten.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 source "$HERE/lib.sh"
@@ -26,13 +27,16 @@ for arg in "$@"; do
     case "$arg" in
         --no-usb-image) SKIP_USB=1 ;;
         toctou-v0.7) RELEASE="$arg" ;;
-        *) echo "usage: $0 <toctou-v0.7|unsigned-v0.3> [--no-usb-image]" >&2; exit 2 ;;
+        unsigned-v0.3)
+            echo "ERROR: unsigned-v0.3 is built by scripts/17_build_unsigned_v0_3.sh" >&2
+            exit 2 ;;
+        *) echo "usage: $0 <toctou-v0.7> [--no-usb-image]" >&2; exit 2 ;;
     esac
 done
 RELEASE="${RELEASE:-toctou-v0.7}"
 case "$RELEASE" in
-    toctou-v0.7|unsigned-v0.3) ;;
-    *) echo "usage: $0 <toctou-v0.7|unsigned-v0.3>" >&2; exit 2 ;;
+    toctou-v0.7) ;;
+    *) echo "usage: $0 <toctou-v0.7> [--no-usb-image]" >&2; exit 2 ;;
 esac
 
 [ -f "$WORK_DIR/stock-plain.tar.gz" ] || {
@@ -48,16 +52,19 @@ SCOURGE_ROOTFS_OVERLAY="$OVERLAY" \
     sh "$SCOURGE_ROOT/packages/manager/scripts/stage_overlay.sh" "$RELEASE" "$OVERLAY"
 # stage_overlay prints the overlay list; keep it in the build log.
 
-echo "== full stage-1 build with $RELEASE overlay"
-SCOURGE_RELEASE="$RELEASE" SCOURGE_SKIP_USB_IMAGE="$SKIP_USB" \
+# Release-scoped output: the inner build writes stage1.te2,
+# AppUpgrade.patched.te2, the normal-USB packages, usb.img and regions.json
+# under out/<release>/, leaving an existing build-5 out/ tree byte-identical.
+DEST="$OUT_DIR/$RELEASE"
+# A previous release directory is generated output; start clean so a skipped
+# USB-image step cannot leave a stale image looking current.
+rm -rf "$DEST"
+mkdir -p "$DEST"
+
+echo "== full stage-1 build with $RELEASE overlay (out=$DEST)"
+OUT_DIR="$DEST" SCOURGE_RELEASE="$RELEASE" SCOURGE_SKIP_USB_IMAGE="$SKIP_USB" \
     SCOURGE_ROOTFS_OVERLAY="$OVERLAY" bash "$HERE/build_all.sh"
 
-DEST="$OUT_DIR/$RELEASE"
-mkdir -p "$DEST"
-for item in stage1.te2 usb.img regions.json package_second package_wrapper; do
-    [ -e "$OUT_DIR/$item" ] || continue
-    cp -a "$OUT_DIR/$item" "$DEST/"
-done
 sha256sum "$DEST"/stage1.te2 "$DEST"/usb.img 2>/dev/null || true
 echo
 echo "Built $RELEASE under $DEST"

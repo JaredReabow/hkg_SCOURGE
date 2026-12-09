@@ -10,7 +10,7 @@
 # still build 5.
 #
 # Prerequisite: a completed TOCTOU V0.7 build (work/stage1.padded.tar.gz and
-# out/AppUpgrade.patched.te2). The result is written under
+# out/toctou-v0.7/AppUpgrade.patched.te2). The result is written under
 # out/unsigned-v0.3/ and its own hash table is printed.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -20,7 +20,14 @@ need_fetched
 load_te2_key
 
 SRC="$WORK_DIR/stage1.padded.tar.gz"
-WRAPPER="$OUT_DIR/AppUpgrade.patched.te2"
+WRAPPER="$OUT_DIR/toctou-v0.7/AppUpgrade.patched.te2"
+# Pre-release-scoped builders left the wrapper directly under out/; keep
+# reading that layout for an existing V0.7 tree, but never write there.
+if [ ! -f "$WRAPPER" ] && [ -f "$OUT_DIR/AppUpgrade.patched.te2" ]; then
+    echo "WARNING: using legacy $OUT_DIR/AppUpgrade.patched.te2;" >&2
+    echo "  re-run scripts/16_build_platform_image.sh to populate out/toctou-v0.7/." >&2
+    WRAPPER="$OUT_DIR/AppUpgrade.patched.te2"
+fi
 OVERLAY="$WORK_DIR/platform-overlay-unsigned-v0.3"
 DEST="$OUT_DIR/unsigned-v0.3"
 WORK="$WORK_DIR/unsigned-v0.3"
