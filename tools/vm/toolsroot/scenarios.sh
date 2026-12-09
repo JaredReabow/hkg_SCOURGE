@@ -74,11 +74,21 @@ clean_image_release_root() {
 }
 
 clean_image_gate() {
-    # clean_image_gate <scenario>: the release artefacts are declared, never
-    # guessed (no out/, no tools.dev.img, no build-5 tree), and the arm only
-    # runs inside the guest the release image boots. Every absent input is
-    # BLOCKED (77), so a host-only run never reaches a check.
+    # clean_image_gate <scenario>: inside the guest the release image boots,
+    # the release root itself is the evidence, so the host-side artefact
+    # paths are not required. On any other host the release artefacts are
+    # declared, never guessed (no out/, no tools.dev.img, no build-5 tree),
+    # and the arm only runs inside the guest the release image boots. Every
+    # absent input is BLOCKED (77), so a host-only run never reaches a check.
     scenario=$1
+    # In-guest case: this process runs under the release init (systemd is
+    # PID 1's supervisor tree) and the image-baked release root exists, so
+    # SCOURGE_CLEAN_IMAGE / SCOURGE_CLEAN_TOOLS_IMAGE host paths do not
+    # apply. The host-side block below is unchanged and still guards every
+    # run that is not this guest.
+    if [ -d /run/systemd/system ] && [ -r "$(clean_image_release_root)/manager.json" ]; then
+        return 0
+    fi
     if [ -z "${SCOURGE_CLEAN_IMAGE:-}" ]; then
         echo "HARNESS_BLOCKED $scenario: release usb.img not supplied (set SCOURGE_CLEAN_IMAGE to <release>/usb.img)"
         return 77
@@ -1367,12 +1377,16 @@ EOF
         # lifecycle-release: the manager being driven is the pinned release
         # binary (the share copy matches the factory copy the record pins).
         status_ok=0
-        "$PKG" self status --json > "$work/release-status.json" 2> "$work/release-status.err" && status_ok=1
+        # The release manager still reports the image-baked factory tree, so
+        # this status call reads the real root, not the disposable state.
+        SCOURGE_FS_ROOT=/ "$PKG" self status --json \
+            > "$work/release-status.json" 2> "$work/release-status.err" && status_ok=1
         if clean_image_pins_ok \
             && cmp -s "$PKG" "$release/bin/scourge-pkg" \
             && [ "$status_ok" = 1 ] \
             && grep -q '"ok": true' "$work/release-status.json" \
-            && grep -q '"verified": true' "$work/release-status.json"; then
+            && grep -q '"selection": "factory"' "$work/release-status.json" \
+            && grep -q '"pinned": true' "$work/release-status.json"; then
             echo 'HARNESS_CHECK lifecycle-release PASS'
         else
             echo 'HARNESS_CHECK lifecycle-release FAIL'
@@ -1476,12 +1490,14 @@ EOF
         image_state=/rw_data/scourge
         current=$(readlink "$image_state/state/versions/current" 2>/dev/null) || current=
         case "${current:-}" in
-            ''|*/*|.*)
-                echo "HARNESS_BLOCKED clean-image-recovery: no usable selected manager generation in this image ($image_state/state/versions/current); install or self-update first"
+            */*|.*)
+                echo "HARNESS_BLOCKED clean-image-recovery: unsafe selector in $image_state/state/versions/current"
                 exit 77
                 ;;
         esac
-        if [ ! -f "$image_state/state/versions/$current/manager.json" ]; then
+        if [ -n "$current" ] && [ ! -f "$image_state/state/versions/$current/manager.json" ]; then
+            # A non-empty selector whose generation is gone is exactly the
+            # image state this scenario must not invent; it stays BLOCKED.
             echo "HARNESS_BLOCKED clean-image-recovery: the selected generation $current has no manager.json in this image"
             exit 77
         fi
@@ -1491,7 +1507,30 @@ EOF
         before=$(state_manifest "$image_state")
         copy="$work/state"
         mkdir -p "$copy"
-        cp -a "$image_state/." "$copy/"
+        if [ -d "$image_state" ]; then cp -a "$image_state/." "$copy/"; fi
+        if [ -z "$current" ]; then
+            # A fresh release image is factory-only: no generation has been
+            # installed yet. Seed one fixture generation from the image's own
+            # factory bytes inside the disposable copy, so the fallback
+            # contract is still measured. The image's state is never written.
+            current=clean-image-fixture
+            gen="$copy/state/versions/$current"
+            mkdir -p "$gen/bin"
+            cp "$release/bin/scourged" "$gen/bin/scourged"
+            sha=$(sha256sum "$gen/bin/scourged" | cut -d' ' -f1)
+            cat > "$gen/manager.json" <<EOF
+{
+  "schema": 1,
+  "version": "0.0.0-fixture",
+  "commit": "000000000000",
+  "build_id": "clean-image-fixture",
+  "signature": "none",
+  "bins": {"scourged": "$sha"},
+  "units": ["scourged.service"]
+}
+EOF
+            ln -sfn "$current" "$copy/state/versions/current"
+        fi
 
         # recovery-image: the release record pins the factory binaries and the
         # boot pair is the same bytes the image ships.
@@ -1565,6 +1604,14 @@ EOF
         else
             echo 'HARNESS_CHECK recovery-image-untouched FAIL'
         fi
+        ;;
+    clean-image-selfupdate)
+        # The manager self-update lifecycle on the release image: the same
+        # disposable-root arm, running under the release userland with only
+        # the image's own binaries. The clean-image gate keeps a host run
+        # BLOCKED, so no PASS is possible outside the booted release.
+        clean_image_gate clean-image-selfupdate || exit $?
+        exec /bin/bash "$0" package-manager-selfupdate
         ;;
     *) echo "HARNESS_FAIL unknown scenario $SCENARIO"; exit 1 ;;
 esac

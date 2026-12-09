@@ -559,7 +559,9 @@ def resolve_rootfs(path: Path | None) -> Path:
 
 
 def _vendor_cmdline(noapic: bool, init_override: str | None = None,
-                    root_partition: str | None = None) -> str:
+                    root_partition: str | None = None,
+                    vendor_scenario: str | None = None,
+                    vendor_tools_id: str | None = None) -> str:
     cmdline = CMDLINE if noapic else CMDLINE.replace(" noapic", "")
     if init_override:
         cmdline = cmdline.replace("init=/init", f"init={init_override}")
@@ -567,6 +569,18 @@ def _vendor_cmdline(noapic: bool, init_override: str | None = None,
         if not re.fullmatch(r'/dev/mmcblk0p\d+', root_partition):
             raise ValueError(f'unsupported root partition: {root_partition!r}')
         cmdline = cmdline.replace("root=/dev/mmcblk0", f"root={root_partition}", 1)
+    if vendor_scenario:
+        # The in-guest oneshot (/init-clean-image-check.sh) reads these tokens
+        # and runs exactly /media/tools/scenarios.sh <name>, but only from the
+        # tools image whose manifest build id the host declared.
+        if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', vendor_scenario):
+            raise ValueError(f'invalid vendor scenario name: {vendor_scenario!r}')
+        if not vendor_tools_id or not re.fullmatch(r'[0-9a-f]{64}',
+                                                   vendor_tools_id):
+            raise ValueError(
+                'a vendor_command scenario needs the tools image build id')
+        cmdline += (f' scourge.scenario={vendor_scenario}'
+                    f' scourge.tools_id={vendor_tools_id}')
     return cmdline
 
 
@@ -583,6 +597,8 @@ def qemu_argv(run_dir: Path, usb: Path | None = None,
               noapic: bool = True,
               kernel_target: str = "vendor",
               init_override: str | None = None,
+              vendor_scenario: str | None = None,
+              vendor_tools_id: str | None = None,
               root_partition: str | None = None,
               kernel_image: Path | None = None,
               share: Path | None = None,
@@ -669,7 +685,8 @@ def qemu_argv(run_dir: Path, usb: Path | None = None,
             "-drive", drive('rootfs', ROOTFS),
             "-device", "sdhci-pci,id=sdhci0",
             "-device", "sd-card,drive=rootfs",
-            "-append", _vendor_cmdline(noapic, init_override, root_partition),
+            "-append", _vendor_cmdline(noapic, init_override, root_partition,
+                                       vendor_scenario, vendor_tools_id),
         ]
     argv += ["-serial", "stdio", "-monitor", "none", "-no-reboot"]
     if display_device == "std":
@@ -1038,8 +1055,10 @@ def _run_impl(cmd: str | None, interactive: bool, timeout: float,
                     raise ValueError(f'scenario {scenario_name} requires --{requirement}')
             if scenario.get('requires_storage') and scenario['requires_storage'] != storage_mode:
                 raise ValueError(f'{scenario_name} requires --storage {scenario["requires_storage"]}')
+        tools_id = None
         if tools is not None:
             tools_status = check_tools(tools)
+            tools_id = tools_status.get('build_id')
             result['tools_manifest'] = tools_status
             if not tools_status['ok']:
                 message = (f"tools image {tools} is {tools_status['state']}: "
@@ -1124,10 +1143,17 @@ def _run_impl(cmd: str | None, interactive: bool, timeout: float,
             for name, path in inputs.items():
                 overlays.update(create_overlays(run_dir, {name: path}))
         result['overlays'] = overlays
+        vendor_scenario = (scenario.get('name')
+                           if scenario and scenario.get('vendor_command')
+                           else None)
+        if vendor_scenario and not tools_id:
+            raise ValueError(
+                f'{vendor_scenario} requires a manifest-backed --tools image')
         argv = qemu_argv(run_dir, usb, tools, patched, inputs.get('payload'), overlays,
                          artifact_serial, qmp_socket, display_device, display_size,
                          smp, memory_mb, not apic, kernel_target,
                          scenario.get('init_override') if scenario else None,
+                         vendor_scenario, tools_id,
                          root_partition, kernel_image, share, display, vnc_display,
                          network, audio, usb_host, cache)
         (run_dir / 'command.json').write_text(json.dumps(argv, indent=2) + '\n')
@@ -1157,15 +1183,34 @@ def _run_impl(cmd: str | None, interactive: bool, timeout: float,
             result['patch'] = patch_sdhci(run_dir, proc, remaining())
         if boot_only:
             marker = str(scenario.get('boot_marker', 'Reached target Multi-User System'))
+            vendor_command = bool(scenario.get('vendor_command'))
             text = ''
             try:
                 ser.read_until(marker.encode(), remaining(), fatal=True)
-                # Brief settle so unit failures around the target are captured.
-                time.sleep(float(scenario.get('settle_seconds', 2)))
+                if vendor_command:
+                    # The in-guest oneshot reports completion with a whole
+                    # CLEAN_IMAGE_DONE rc=<n> line. The serial stream splits
+                    # at arbitrary byte boundaries, so wait for the complete
+                    # line rather than the bare token; the wait stays bounded
+                    # by the run timeout and a hung unit fails closed.
+                    ser.read_match(rb'CLEAN_IMAGE_DONE rc=\d+\r?\n',
+                                   remaining())
+                else:
+                    # Brief settle so unit failures around the target are captured.
+                    time.sleep(float(scenario.get('settle_seconds', 2)))
                 text = bytes(ser.log).decode(errors='replace')
             except (TimeoutError, EOFError):
                 text = bytes(ser.log).decode(errors='replace')
             boot = evaluate_boot_only(scenario, text)
+            done = (re.search(r'CLEAN_IMAGE_DONE rc=(\d+)', text)
+                    if vendor_command else None)
+            if vendor_command and not done:
+                # The markers cannot stand in for a wrapper that never
+                # reported completion: fail closed, never PASS.
+                boot['verdict'] = 'FAIL'
+                boot['rc'] = 1
+                boot['failures'] = list(boot.get('failures') or []) + [
+                    'CLEAN_IMAGE_DONE rc=<n> missing']
             failed_units = re.findall(r'Failed to start ([^\r\n]+)', text)
             result.update(
                 checks=boot['checks'],
@@ -1181,6 +1226,11 @@ def _run_impl(cmd: str | None, interactive: bool, timeout: float,
             print(f"[vm] boot-only marker "
                   f"{'found' if boot['marker_present'] else 'missing'}: "
                   f"{boot['boot_marker']}", flush=True)
+            if vendor_command:
+                print(f"[vm] vendor command "
+                      f"{'completed' if done else 'did not complete'}: "
+                      f"{done.group(0) if done else 'no CLEAN_IMAGE_DONE line'}",
+                      flush=True)
             return result['rc']
         if interactive:
             written = 0

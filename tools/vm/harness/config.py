@@ -49,7 +49,8 @@ SCENARIO_NAMES = ('boot', 'usb-discovery', 'dbus-ready', 'dmclient-events',
                   'package-manager-selfupdate',
                   'package-manager-lifecycle', 'adapter-package',
                   'package-manager-health', 'clean-image-boot',
-                  'clean-image-lifecycle', 'clean-image-recovery')
+                  'clean-image-lifecycle', 'clean-image-recovery',
+                  'clean-image-selfupdate')
 
 
 def load_profile(name: str) -> dict:

@@ -191,6 +191,18 @@ def _debugfs_exists(image: Path, guest_path: str) -> bool:
     return "Inode:" in proc.stdout
 
 
+def _debugfs_symlink(image: Path, guest_path: str, target: str) -> None:
+    for value in (guest_path, target):
+        if any(char.isspace() for char in value):
+            raise ValueError(f"debugfs path contains whitespace: {value!r}")
+    _run(["debugfs", "-w", "-R", f"rm {guest_path}", str(image)], check=False)
+    _run(["debugfs", "-w", "-R", f"symlink {guest_path} {target}", str(image)])
+    proc = subprocess.run(["debugfs", "-R", f"stat {guest_path}", str(image)],
+                          capture_output=True, text=True, check=False)
+    if "Type: symlink" not in proc.stdout:
+        raise RuntimeError(f"debugfs symlink did not persist: {guest_path} -> {target}")
+
+
 def inject_fidelity_helpers(partition_image: Path,
                             install_weston_wrapper: bool = False,
                             install_micom_standin: bool = False,
@@ -204,13 +216,28 @@ def inject_fidelity_helpers(partition_image: Path,
     warnings: list[str] = []
     helper = VM / "fidelity" / "init-esinit-spi.sh"
     modprobe = VM / "fidelity" / "no-lge-usb.conf"
+    clean_wrapper = VM / "fidelity" / "init-clean-image-check.sh"
+    clean_unit = VM / "fidelity" / "clean-image-check.service"
     for directory in ("/etc", "/etc/modprobe.d", "/usr", "/usr/bin",
-                      "/etc/systemd", "/etc/systemd/system"):
+                      "/etc/systemd", "/etc/systemd/system",
+                      "/etc/systemd/system/multi-user.target.wants"):
         _run(["debugfs", "-w", "-R", f"mkdir {directory}",
               str(partition_image)], check=False)
     _debugfs_write(partition_image, helper, "/init-esinit-spi.sh", "0100755")
     _debugfs_write(partition_image, modprobe,
                    "/etc/modprobe.d/zz-vm-research-no-lge-usb.conf")
+    # Clean-image check runner: a oneshot unit that runs only
+    # /media/tools/scenarios.sh for the scourge.scenario= cmdline scenario.
+    _debugfs_write(partition_image, clean_wrapper,
+                   "/init-clean-image-check.sh", "0100755")
+    _debugfs_write(partition_image, clean_unit,
+                   "/etc/systemd/system/scourge-clean-image-check.service",
+                   "0100644")
+    _debugfs_symlink(
+        partition_image,
+        "/etc/systemd/system/multi-user.target.wants/"
+        "scourge-clean-image-check.service",
+        "../scourge-clean-image-check.service")
 
     if install_weston_wrapper:
         if vendor_weston is None or not vendor_weston.is_file():
@@ -241,7 +268,11 @@ def inject_fidelity_helpers(partition_image: Path,
         warnings.append(
             "micom stand-in is a lab substitute for the SPI MICOM handshake")
     required = ["/init-esinit-spi.sh",
-                "/etc/modprobe.d/zz-vm-research-no-lge-usb.conf"]
+                "/etc/modprobe.d/zz-vm-research-no-lge-usb.conf",
+                "/init-clean-image-check.sh",
+                "/etc/systemd/system/scourge-clean-image-check.service",
+                "/etc/systemd/system/multi-user.target.wants/"
+                "scourge-clean-image-check.service"]
     if install_weston_wrapper:
         required += ["/usr/bin/weston", "/usr/bin/weston.vendor"]
     if install_micom_standin:
