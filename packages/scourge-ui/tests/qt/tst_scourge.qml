@@ -4,83 +4,299 @@ import QtQuick 6.0
 import QtTest 1.0
 
 Item {
-    id: root
-    width: 1280
+    id: testRoot
+    width: 1920
     height: 720
 
     Component { id: pageComponent; ScourgePage {} }
     Component { id: tileComponent; ScourgeTile {} }
 
     TestCase {
-        name: "ScourgeRuntime"
+        name: "ScourgeAppOverlay"
         when: windowShown
 
-        function test_page_and_tile_render() {
-            var page = pageComponent.createObject(root, {"x": 0, "y": 0})
+        function test_five_rail_shell_and_screens() {
+            var page = pageComponent.createObject(testRoot, {"x": 0, "y": 90})
             verify(page !== null)
-            page.requested = true
-            page.config = {"package_mode": "root", "root_shell": true}
-            wait(80)
-            verify(page.visible)
-            compare(page.width, 1280)
-            compare(page.height, 630)
-            page.tab = 0
-            wait(80)
-            var list = findChild(page, "pkgList")
-            verify(list !== null)
-            list.model.append({id: "battery", version: "1.0.0",
-                display_name: "Battery", status: "ok",
-                provenance: "manager", protected: false, removable: true})
-            list.model.append({id: "tweaks", version: "1.0.0",
-                display_name: "Tweaks / Reboot", status: "ok",
-                provenance: "manager", protected: false, removable: true})
-            list.model.append({id: "sigfree", version: "1.0.0",
-                display_name: "Signatureless Updates + DeSMACK",
-                status: "image-baked", provenance: "image-baked",
-                protected: true, removable: false})
-            page.selectedPackage = "battery"
-            page.selectedProtected = false
-            page.packageDetail = "battery  1.0.0\n" +
-                "/rw_data/battery/bin/battery_daemon  [ok]  static\n" +
-                "battery-daemon.service  [ok]  active\n" +
-                "MICOM grants: battery.preheat, battery.charge_door"
-            page.status = "3 package(s)"
-            wait(80)
-            capture(page, "/tmp/opencode/scourge-page-packages.png")
-            page.tab = 1
-            page.logText = "2026-11-23T17:00:01Z [scourged] installed sigfree\n2026-11-23T17:00:02Z [scourge-micomd] grant issued for battery: battery.preheat\n2026-11-23T17:01:12Z [scourge-term] session opened (pid 688)\n2026-11-23T17:01:20Z [scourge-term] session closed"
-            page.logSource = "scourged"
-            wait(80)
-            capture(page, "/tmp/opencode/scourge-page-logs.png")
-            page.tab = 3
-            wait(80)
-            capture(page, "/tmp/opencode/scourge-page-settings.png")
-            page.tab = 2
-            wait(80)
-            capture(page, "/tmp/opencode/scourge-page-terminal.png")
-            page.parkPopup = true
-            wait(80)
-            verify(page.parkPopup)
-            capture(page, "/tmp/opencode/scourge-page-park-popup.png")
-            page.parkPopup = false
-            page.close()
-            page.destroy()
+            page.width = 1920
+            page.height = 630
+            page.open()
+            wait(160)
 
-            var tile = tileComponent.createObject(root, {"x": 0, "y": 0})
+            verify(page.visible)
+            compare(page.railCount, 5)
+            compare(page.railWidth, 336)
+            compare(page.contentWidth, 1584)
+            compare(page.contentOriginY, 0)
+            compare(page.height, 630)
+            compare(page.needsYouCount, 3)
+
+            var expected = ["Overview", "Packages", "Layout", "Diagnostics", "Settings"]
+            for (var i = 0; i < 5; i++) {
+                var label = findChild(page, "railLabel_" + i)
+                verify(label !== null)
+                compare(label.text, expected[i])
+            }
+            verify(findChild(page, "overviewInbox") !== null)
+            verify(findChild(page, "inboxCard_0") !== null)
+            verify(findChild(page, "overviewSystemStrip") !== null)
+            verify(findChild(page, "overviewQuickActions") !== null)
+            capture(page, "overview-1920")
+
+            // Packages list: 108 px rows, counts reconcile, filters/search/sort.
+            page.selectDestination(1)
+            wait(120)
+            compare(page.screen, "root")
+            compare(page.packageRowCount, 10)
+            verify(findChild(page, "packageList") !== null)
+            verify(findChild(page, "packageRow_0") !== null)
+            verify(findChild(page, "packageInstallButton") !== null)
+            verify(findChild(page, "packageSearch") !== null)
+            capture(page, "packages-1920")
+
+            // Detail at 1920 is the 560/960 two-pane, not a pushed column.
+            page.openPackage("wifi")
+            wait(120)
+            compare(page.screen, "detail")
+            compare(page.detailPushed, false)
+            var identity = findChild(page, "detailIdentity")
+            verify(identity !== null)
+            verify(identity.text.indexOf("WiFi") >= 0)
+            verify(findChild(page, "detailValidation") !== null)
+            verify(findChild(page, "detailTiles") !== null)
+            verify(findChild(page, "detailServices") !== null)
+            verify(findChild(page, "detailCapabilities") !== null)
+            verify(findChild(page, "detailRelations") !== null)
+            verify(findChild(page, "detailRollback") !== null)
+            verify(findChild(page, "detailDanger") !== null)
+            capture(page, "detail-1920")
+
+            // Inline plan: two hard warnings, one-by-one consent, stable Apply.
+            page.openPlanForKey("sigfree", "detail")
+            wait(120)
+            compare(page.screen, "plan")
+            verify(page.planNeedsWarningsScreen === false)
+            verify(page.planApplyEnabled === false)
+            var applyInline = findChild(page, "planApplyButton")
+            verify(applyInline !== null)
+            verify(applyInline.enabled === false)
+            var inlineWarnings = page.plan.hardWarnings
+            for (var w = 0; w < inlineWarnings.length; w++) page.acceptWarning(inlineWarnings[w].id)
+            wait(120)
+            verify(page.planApplyEnabled === true)
+            verify(applyInline.enabled === true)
+            compare(findChild(page, "planConsentSummary").text,
+                    "2 of 2 warnings accepted")
+            capture(page, "plan-inline-1920")
+            page.simulateStalePlan()
+            wait(80)
+            verify(page.planApplyEnabled === false)
+
+            // Multi-step WiFi plan must use the separate warnings screen.
+            page.openPlanFromOverview()
+            wait(120)
+            compare(page.screen, "plan")
+            verify(page.planNeedsWarningsScreen === true)
+            verify(page.planApplyEnabled === false)
+            capture(page, "plan-wifi-1920")
+            page.reviewWarnings()
+            wait(120)
+            compare(page.screen, "warnings")
+            verify(findChild(page, "warningsList") !== null)
+            var wifiWarnings = page.plan.hardWarnings
+            for (var k = 0; k < wifiWarnings.length; k++) page.acceptWarning(wifiWarnings[k].id)
+            wait(120)
+            verify(page.warningApplyEnabled === true)
+            verify(findChild(page, "warningApplyButton").enabled === true)
+            capture(page, "warnings-1920")
+
+            // One morphing job screen: all five result shapes.
+            page.previewJob("success")
+            wait(100)
+            compare(page.jobState, "success")
+            verify(findChild(page, "jobStateTitle").text.indexOf("Installed") >= 0)
+            capture(page, "job-success-1920")
+            page.previewJob("success_soft")
+            wait(100)
+            capture(page, "job-success-soft-1920")
+            page.previewJob("failed_rolled_back")
+            wait(100)
+            verify(findChild(page, "jobStateTitle").text.indexOf("rolled back") >= 0)
+            capture(page, "job-failed-1920")
+            page.previewJob("failed_rollback_incomplete")
+            wait(100)
+            verify(findChild(page, "jobStateTitle").text.indexOf("incomplete") >= 0)
+            capture(page, "job-incomplete-1920")
+            page.previewJob("finished_away")
+            wait(100)
+            verify(findChild(page, "jobStateTitle").text.indexOf("away") >= 0)
+            verify(findChild(page, "jobReboot") !== null)
+            capture(page, "job-away-1920")
+
+            // Adoption is blocked by one modified managed file; no writes.
+            page.openAdoption()
+            wait(120)
+            compare(page.screen, "adoption")
+            verify(findChild(page, "adoptionSummary").text.indexOf("1 modified") >= 0)
+            var adoptButton = findChild(page, "adoptionBlockedButton")
+            verify(adoptButton !== null)
+            verify(adoptButton.label.indexOf("Adopt blocked") >= 0)
+            verify(findChild(page, "adoptionNotice") !== null)
+            capture(page, "adoption-1920")
+
+            // WiFi migration map and its three one-way/intermediate steps.
+            page.openMigration()
+            wait(120)
+            compare(page.screen, "migration")
+            verify(findChild(page, "migrationMap") !== null)
+            verify(findChild(page, "migrationSteps") !== null)
+            verify(findChild(page, "migrationOneWay").text.indexOf("one-way") >= 0)
+            capture(page, "migration-1920")
+
+            // Layout: fixed pages, registry table, explicit All Apps fallback.
+            page.selectDestination(2)
+            wait(120)
+            verify(findChild(page, "layoutPages") !== null)
+            verify(findChild(page, "layoutRegistry") !== null)
+            verify(findChild(page, "layoutFallback") !== null)
+            verify(findChild(page, "layoutRebuild") !== null)
+            capture(page, "layout-1920")
+
+            // Diagnostics: health facets and bounded logs; terminal is a tool.
+            page.selectDestination(3)
+            wait(120)
+            verify(findChild(page, "diagnosticsHealth") !== null)
+            verify(findChild(page, "diagnosticsLogs") !== null)
+            verify(findChild(page, "terminalToolButton") !== null)
+            capture(page, "diagnostics-1920")
+
+            // Terminal: acknowledgement then 650 ms hold; closes on leave.
+            page.openTerminalGate()
+            wait(120)
+            compare(page.diagnosticsTool, "terminal")
+            verify(findChild(page, "terminalGate") !== null)
+            page.terminalAck = true
+            page.beginTerminalHold()
+            wait(760)
+            verify(page.terminalOpen === true)
+            verify(findChild(page, "terminalConsole") !== null)
+            capture(page, "terminal-1920")
+            page.closeTerminal("test")
+            wait(80)
+            verify(page.terminalOpen === false)
+
+            // Settings: six domains and danger zone; root mode persistence copy.
+            page.selectDestination(4)
+            wait(120)
+            verify(findChild(page, "settingsGroups") !== null)
+            verify(findChild(page, "settingsDanger") !== null)
+            verify(findChild(page, "settingsRootModeRow") !== null)
+            capture(page, "settings-1920")
+
+            // Six named safe-state cards; signature failure never offers install.
+            page.showError("signature_failure")
+            wait(120)
+            compare(page.errorTitle, "Signature verification failed")
+            verify(page.errorCard.next.indexOf("never offered") >= 0)
+            verify(findChild(page, "errorScreen") !== null)
+            capture(page, "error-signature-1920")
+            page.dismissError()
+            wait(80)
+
+            // Driving locks mutations, not browsing.
+            page.selectDestination(1)
+            page.vehicleState = "moving"
+            wait(120)
+            compare(page.vehicleText, "Vehicle moving — changes locked")
+            verify(page.installEnabled === false)
+            verify(page.planApplyEnabled === false)
+            verify(page.packageRowCount > 0)
+            capture(page, "driving-moving-1920")
+
+            page.vehicleState = "unknown"
+            wait(120)
+            compare(page.vehicleText, "Vehicle state unknown — changes locked")
+            verify(page.installEnabled === false)
+            capture(page, "driving-unknown-1920")
+            page.vehicleState = "parked"
+
+            // 1280: rail 300 + content 980; detail pushes; plan stacks.
+            page.width = 1280
+            page.height = 630
+            wait(140)
+            compare(page.railWidth, 300)
+            compare(page.contentWidth, 980)
+            compare(page.detailPushed, true)
+            compare(page.planStacked, true)
+            compare(page.warningsPerScreen, 1)
+
+            page.selectDestination(0)
+            wait(120)
+            capture(page, "overview-1280")
+            page.selectDestination(1)
+            wait(120)
+            capture(page, "packages-1280")
+            page.openPackage("wifi")
+            wait(120)
+            verify(page.detailPushed === true)
+            capture(page, "detail-1280")
+
+            page.openPlanFromOverview()
+            wait(120)
+            verify(page.planStacked === true)
+            capture(page, "plan-wifi-1280")
+            page.reviewWarnings()
+            wait(120)
+            verify(page.warningsPerScreen === 1)
+            verify(findChild(page, "warningCard") !== null)
+            capture(page, "warnings-1280")
+
+            page.selectDestination(2)
+            wait(120)
+            capture(page, "layout-1280")
+            page.selectDestination(4)
+            wait(120)
+            capture(page, "settings-1280")
+            page.showError("daemon_unavailable")
+            wait(120)
+            capture(page, "error-1280")
+            page.dismissError()
+
+            assertNoDrawingAbove(page, 0)
+            page.destroy()
+        }
+
+        function test_tile_still_renders() {
+            var tile = tileComponent.createObject(testRoot, {"x": 0, "y": 0})
             verify(tile !== null)
-            wait(50)
+            wait(80)
             compare(tile.width, 306)
             compare(tile.height, 249)
-            capture(tile, "/tmp/opencode/scourge-tile.png")
+            capture(tile, "tile")
             tile.destroy()
         }
 
-        function capture(item, path) {
+        function capture(item, name) {
             var done = false
             item.grabToImage(function(result) {
-                done = result.saveToFile(path)
+                done = result.saveToFile("/tmp/opencode/" + name + ".png")
             })
-            tryVerify(function() { return done }, 3000)
+            tryVerify(function() { return done }, 5000)
+        }
+
+        // The overlay begins at the adapter's content origin (page y=90 on the
+        // panel). Nothing in the page may paint above its own y=0.
+        function assertNoDrawingAbove(item, depth) {
+            if (depth > 8) return
+            var kids = item.children
+            if (!kids) return
+            for (var i = 0; i < kids.length; i++) {
+                var child = kids[i]
+                if (child.visible === false) continue
+                if (child.y < -0.5) fail("drawing above content origin: y=" + child.y)
+                if (child.children && child.children.length > 0)
+                    assertNoDrawingAbove(child, depth + 1)
+            }
         }
     }
 }

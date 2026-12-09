@@ -8,6 +8,8 @@ QtObject {
     property bool isAtOtherApp: false
     property bool sysPopupShowing: false
     property bool requestHomeByPP: false
+    property string dayLightSuffix: "#GUI_NIGHT"
+    property bool drivingRestriction: false
     property int currentScreen: 0
     property int currentHomeAdvancedPageIdx: 0
     signal buttonBackClicked()
