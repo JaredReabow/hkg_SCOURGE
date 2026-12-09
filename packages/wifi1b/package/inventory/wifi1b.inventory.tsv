@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Wifi1b adoption inventory template.
+#
+# Columns are tab-separated: kind, path, spec, mode, note.
+#   managed    exact managed file; spec is one or more comma-separated sha256
+#              values, or @AUTO_<name>@ filled from the shipped Wifi1b source
+#              tree, or __PRIOR_<name>__ filled from the owner's capture.
+#   generated  product-generated file; verified as a regular non-symlink file,
+#              not hash-gated (icon bytes vary with the first-party renderer).
+#   account    exact account line; verified in each existing templated file.
+#   owner      owner data moved or snapshotted; never hash-gated.
+#
+# A managed file with an unresolved __PRIOR_*__ placeholder blocks adoption.
+# Unknown extra managed files are not silently accepted: the driver only
+# enumerates the rows below; everything else under /rw_data/wifi1b is owner
+# data and is moved with the directory.
+managed	/rw_data/wifi1b/wifi1b_daemon	__PRIOR_WIFI1B_DAEMON__	755	built daemon; compiler/build-id variants require a capture
+managed	/rw_data/wifi1b/bin/wifi1b_qmlpatch	__PRIOR_WIFI1B_QMLPATCH__	755	legacy shared-QML patcher
+managed	/rw_data/wifi1b/bin/dropbearmulti	__PRIOR_WIFI1B_DROPBEAR__	755	owner-built static dropbear
+managed	/etc/systemd/system/wifi1b-daemon.service	@AUTO_LEGACY_UNIT@	644	legacy unit
+managed	/etc/systemd/system/carplay_mdnsd.service.d/60-wifi1b-foreground.conf	@AUTO_LEGACY_MDNS_DROPIN@	644	legacy mdns foreground drop-in
+managed	/etc/systemd/system/connman.service.d/60-scourge-nodevice.conf	@AUTO_LEGACY_CONNMAN_DROPIN@	644	legacy ConnMan drop-in
+managed	/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/Wifi1bPage.qml	@AUTO_LEGACY_QML_PAGE@	644	legacy page
+managed	/app/share/AppHomeScreen/qml_eco3.0/component/Wifi1bTile.qml	@AUTO_LEGACY_QML_TILE@	644	legacy tile
+managed	/app/share/AppHomeScreen/qml_eco3.0/component/Wifi1bSwitch.qml	@AUTO_LEGACY_QML_SWITCH@	644	legacy switch
+managed	/app/share/AppHomeScreen/qml_eco3.0/component/Wifi1bButton.qml	@AUTO_LEGACY_QML_BUTTON@	644	legacy button
+generated	/app/share/AppHomeScreen/wifi1b/wifi1b_icon_n.png	-	644	legacy normal icon
+generated	/app/share/AppHomeScreen/wifi1b/wifi1b_icon_d.png	-	644	legacy disabled icon
+account	/etc/passwd	wifi1b:x:0:0:WiFi2:/rw_data/wifi1b/home:/bin/sh	644	UID 0 product account
+account	/etc/passwd.legacy	wifi1b:x:0:0:WiFi2:/rw_data/wifi1b/home:/bin/sh	644	optional firmware template
+account	/etc/passwd.secure	wifi1b:x:0:0:WiFi2:/rw_data/wifi1b/home:/bin/sh	644	optional firmware template
+account	/etc/shadow	wifi1b:!:19000:0:99999:7:::	600	UID 0 shadow entry
+account	/etc/shadow.Global	wifi1b:!:19000:0:99999:7:::	600	optional firmware template
+owner	/rw_data/wifi1b/config.conf	-	600	owner configuration and secrets
+owner	/rw_data/wifi1b/wifi.txt	-	600	imported credentials
+owner	/rw_data/wifi1b/ssh	-	700	owner keys and dropbear host keys
+owner	/rw_data/wifi1b/home	-	700	account home
+owner	/rw_data/wifi1b/backup	-	700	legacy transaction ledger and backups
+owner	/rw_data/wifi1b/status.json	-	600	runtime status
+owner	/rw_data/wifi1b/daemon.log	-	600	runtime log
+owner	/rw_data/wifi1b/dhcp.leases	-	600	DHCP state
+owner	/rw_data/wifi1b/wpa_supplicant.conf	-	600	supplicant state
+owner	/rw_data/wifi1b/bin/opi-usb0-up.sh	-	755	generated USB helper

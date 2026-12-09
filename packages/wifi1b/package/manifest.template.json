@@ -1,0 +1,119 @@
+{
+  "schema": 2,
+  "id": "wifi",
+  "version": "0.9.0",
+  "lineage": "scourge.wifi",
+  "display_name": "WiFi",
+  "description": "WiFi client, CarPlay access point and SSH manager for the owner's Gen5W head unit. Replaces the deprecated WiFi app and migrates Wifi1b in place.",
+  "class": "app",
+  "scope": "system",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.8.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": true,
+  "default_install": false,
+  "ui": {
+    "tiles": [
+      {
+        "tile_id": "wifi",
+        "order": 30,
+        "display_name": "WiFi",
+        "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/Tile.qml",
+        "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/wifi/Page.qml",
+        "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/assets/wifi_icon_n.png"
+      }
+    ]
+  },
+  "relations": {
+    "provides": [
+      {
+        "name": "wifi.radio",
+        "version": 1
+      }
+    ],
+    "requires": [],
+    "conflicts": [
+      {
+        "name": "wifi.legacy.old",
+        "version": 1,
+        "severity": "hard"
+      }
+    ],
+    "replaces": [
+      "wifi1b"
+    ]
+  },
+  "system_changes": [
+    {
+      "kind": "wifi-namespace-migrate",
+      "version": 1
+    },
+    {
+      "kind": "home-ui-refresh"
+    }
+  ],
+  "payload": [],
+  "files": [],
+  "permissions": {
+    "micom": []
+  },
+  "services": [
+    {
+      "unit": "wifi-daemon.service",
+      "enable": false,
+      "start": "try",
+      "runtime_control": true
+    }
+  ],
+  "data": [
+    {
+      "path": "/rw_data/wifi",
+      "purge_on_remove": false
+    }
+  ],
+  "adopt": {
+    "legacy_id": "wifi1b",
+    "inventory_path": "/rw_data/wifi1b"
+  },
+  "validation": {
+    "level": "offline-validated",
+    "facets": [
+      {
+        "name": "manifest-build",
+        "level": "offline-validated",
+        "note": "deterministic generator and payload hashes"
+      },
+      {
+        "name": "adapter-qml-contract",
+        "level": "offline-validated",
+        "note": "textual Tile/Page contract checks"
+      },
+      {
+        "name": "daemon-rename-status",
+        "level": "offline-validated",
+        "note": "host gcc build and --status identity"
+      },
+      {
+        "name": "legacy-migration",
+        "level": "offline-validated",
+        "note": "fake-root dry-run, apply, rollback and collision blocks"
+      },
+      {
+        "name": "vendor-qt5-adapter",
+        "level": "wip",
+        "note": "no vendor Qt5 runtime in this worktree"
+      },
+      {
+        "name": "car",
+        "level": "unvalidated",
+        "note": "not deployed"
+      }
+    ]
+  }
+}

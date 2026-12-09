@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# TARGET: Gen5W_L EU 260128
+[Unit]
+Description=WiFi manager daemon (static supplicant + DHCP + SSH)
+After=Dbuslaunch.service
+ConditionPathExists=/rw_data/wifi/wifi_daemon
+
+[Service]
+Type=simple
+UMask=0077
+Environment=PATH=/bin:/sbin:/usr/bin:/usr/sbin
+ExecStart=/bin/sh -c 'exec /rw_data/wifi/wifi_daemon --port @HTTP_PORT@ --status-file /rw_data/wifi/status.json >> /rw_data/wifi/daemon.log 2>&1'
+Restart=always
+RestartSec=3
+TimeoutStopSec=25
+
+[Install]
+WantedBy=multi-user.target
