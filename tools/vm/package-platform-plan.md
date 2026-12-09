@@ -160,13 +160,21 @@ with the build instruction when they are absent.
 | service `start: require` failure rolls back files and prior enabled/active state | implemented with a stateful fake `systemctl` |
 | duplicate tile id across installed packages | implemented (planner refuses before writes) |
 | exact legacy adoption dry-run/approve, snapshot, removal restore, unknown-file refusal | implemented against a synthetic catalog/inventory; no real firmware hashes are shipped |
+| adoption of an active legacy service | implemented: dry-run reports it active, approve stops and records `legacy_service_active`, removal restores it |
+| adoption snapshot loss or tamper | implemented: removal fails closed, keeps the adopted receipt and leaves managed bytes unchanged |
+| replaces / removal restore | implemented: a replacement retires the old layer, removing it restores the old receipt, bytes and mode, and removing the old package restores the stock layer |
 | forward/reverse install order receipt projection | implemented for receipt metadata and sorted list; placement is not asserted |
 | HomeScreen placement sort and remove-middle compaction | implemented: manager sorts `(order, package, tile_id)`, fills the first free OEM cell and compacts after removal |
 | corrupt layout-registry recovery | implemented: `scourge-pkg layout --rebuild` republishes a coherent registry generation and bumps the revision |
+| layout overflow with `all_apps=false` | implemented: plan and apply refuse before writes, and `layout` refuses to publish an overflowing document |
+| `ui.contributions@1` registry output | implemented: canonical sorted single-control descriptors for `tweaks` and `network`, with `state_revision`; rebuild clears entries after uninstall |
+| contribution/layout API | implemented: `/ui/contributions`, `/layout/rev`, `/layout/tiles` and `/layout/rebuild`, including revision headers |
+| recovery/pending fail-closed | implemented: a missing rollback backup refuses recovery, keeps the pending marker, reports degraded health and blocks another mutation; a valid intent rolls back |
 | 1280x720 advanced/all-apps adapter contract | implemented by running the existing `packages/ui-adapter-spike/tests/test_adapter.sh` gate when Qt 6 `qmltestrunner` is available; not a manager registry test |
 | All Apps no-space fallback | implemented in both the manager layout (overflow listed in `all_apps`) and the adapter gate (blocked or routed) |
 
-These are host fixtures, not VM boots and not car/OEM validation. A guest
-scenario JSON is intentionally not added until the manager and layout probe
-can run in a guest without OEM fixtures; adding one now would advertise a
-scenario the harness could not execute.
+These are host fixtures, not VM boots and not car/OEM validation. The current
+host suite has 23 package-manager cases and stays green against the real
+manager binary; a guest scenario JSON is intentionally not added until the
+manager and layout probe can run in a guest without OEM fixtures, because
+adding one now would advertise a scenario the harness could not execute.

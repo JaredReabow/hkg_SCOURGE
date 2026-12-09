@@ -145,6 +145,16 @@ class BundleBuilder:
         self.files: list[dict] = []
         self.services: list[dict] = []
         self.tiles: list[dict] = []
+        self.contributions: list[dict] = []
+        self.relations: dict = {}
+
+    def add_relations(self, **relations) -> dict:
+        self.relations.update(relations)
+        return self.relations
+
+    def add_contribution(self, descriptor: Mapping) -> dict:
+        self.contributions.append(dict(descriptor))
+        return self.contributions[-1]
 
     def add_file(
         self,
@@ -215,8 +225,15 @@ class BundleBuilder:
         }
         if self.services:
             manifest["services"] = self.services
+        ui: dict = {}
         if self.tiles:
-            manifest["ui"] = {"tiles": self.tiles}
+            ui["tiles"] = self.tiles
+        if self.contributions:
+            ui["contributions"] = self.contributions
+        if ui:
+            manifest["ui"] = ui
+        if self.relations:
+            manifest["relations"] = self.relations
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "manifest.json").write_text(
             json.dumps(manifest, indent=2) + "\n")
@@ -439,15 +456,21 @@ class Fixture:
             return None
         return json.loads(path.read_text())
 
-    def write_oem_layout(self, occupied: list[tuple[int, int]]) -> None:
+    def write_oem_layout(self, occupied: list[tuple[int, int]], *,
+                         pages: int = 3, cells_per_page: int = 12,
+                         all_apps: bool = True) -> None:
         path = self.state / "ui" / "oem_layout.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
-            "pages": 3,
-            "cells_per_page": 12,
+            "pages": pages,
+            "cells_per_page": cells_per_page,
             "occupied": [{"page": page, "cell": cell} for page, cell in occupied],
-            "all_apps": True,
+            "all_apps": all_apps,
         }) + "\n")
+
+    def write_legacy_catalog(self, packages: list[Mapping]) -> None:
+        (self.state / "legacy_catalog.json").write_text(
+            json.dumps({"schema": 1, "packages": packages}, indent=2) + "\n")
 
     def layout(self, *, rebuild: bool = False) -> dict:
         args = ["layout", "--json"]
@@ -518,6 +541,11 @@ class ManagerServer:
 
     def request(self, method: str, path: str,
                 body: Mapping | None = None) -> tuple[int, dict]:
+        status, payload, _ = self.request_full(method, path, body)
+        return status, payload
+
+    def request_full(self, method: str, path: str,
+                     body: Mapping | None = None) -> tuple[int, dict, dict]:
         data = json.dumps(body).encode() if body is not None else None
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.port}{path}",
@@ -527,13 +555,19 @@ class ManagerServer:
         )
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
-                return response.status, json.loads(response.read().decode())
+                headers = {name.lower(): value
+                           for name, value in response.headers.items()}
+                return (response.status,
+                        json.loads(response.read().decode()), headers)
         except urllib.error.HTTPError as error:
+            headers: dict = {}
             try:
                 payload = error.read().decode()
+                headers = {name.lower(): value
+                           for name, value in error.headers.items()}
             finally:
                 error.close()
             try:
-                return error.code, json.loads(payload)
+                return error.code, json.loads(payload), headers
             except json.JSONDecodeError:
-                return error.code, {"raw": payload}
+                return error.code, {"raw": payload}, headers
