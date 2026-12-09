@@ -75,6 +75,9 @@ cp -f "$GATES" "$OUT/share/update_gates.json"
 UNITS="scourged.service scourge-term.service scourge-micomd.service scourge-logd.service
 scourge-recover.service scourge-manager-healthcheck.service scourge-manager-rollback.service"
 for unit in $UNITS; do
+    # `out/` survives between builds; a stale directory or symlink at the unit
+    # path must not turn a rebuild into a hard failure.
+    rm -rf "$OUT/systemd/$unit"
     cp -f "$HERE/release/systemd/$unit" "$OUT/systemd/"
 done
 # docs/28: the systemd >= 235 drop-in ships as an example (the vendor 225
@@ -143,6 +146,7 @@ for bin in $GEN_BINS; do
     chmod 0755 "$GEN/bin/$bin"
 done
 for unit in $UNITS; do
+    rm -rf "$GEN/systemd/$unit"
     cp -f "$OUT/systemd/$unit" "$GEN/systemd/$unit"
 done
 cp -f "$OUT/share/update_gates.json" "$GEN/share/update_gates.json"
@@ -162,6 +166,7 @@ for bin in $FACTORY_BINS; do
     chmod 0755 "$FACTORY_OUT/bin/$bin"
 done
 for unit in $UNITS; do
+    rm -rf "$FACTORY_OUT/systemd/$unit"
     cp -f "$OUT/systemd/$unit" "$FACTORY_OUT/systemd/$unit"
 done
 cp -f "$OUT/share/update_gates.json" "$FACTORY_OUT/share/update_gates.json"
