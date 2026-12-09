@@ -10,10 +10,10 @@ cell means not run, not "pass".
 | Area | Offline | Host | VM | Car | Notes |
 |---|---|---|---|---|---|
 | Rust unit tests | PASS (28) | — | — | — | config/variant first start, identity, park gate, renderer gate, exact ELD marker, always-fit video args, LOAS/ADTS, HTTP/Host, mDNS readiness, pipeline writer |
-| Schema-2 plan | PASS (both variants, manager 0.8.0) | — | — | — | Phase 1B `scourge-pkg plan`; 11 files normal / 12 owner; owner has hard/H1 `airplay-owner-override`; no apply/rollback |
+| Schema-2 plan | PASS (both variants, manager 0.9.0) | — | — | — | Phase 1B `scourge-pkg plan`; 11 files normal / 12 owner; owner has hard/H1 `airplay-owner-override`; no apply/rollback |
 | `/service` runtime control | PASS (manager core/route tests) | — | — | — | receipt-authoritative exact unit; `approve:true`; Start Park/verify; Stop receipt/guard/systemd; bounded deadline; no car |
 | Removal safety | PASS (manager core/fault/VM tests) | — | — | — | running declared unit refuses 409; file-only stop; journaled wants sweep; state record lifecycle; no car |
-| Manager test counts | PASS (235 core, 26 scourged, 24 harness) | — | — | — | full VM suite 733 tests with the reviewed 4F+2E environment-dependent baseline |
+| Manager test counts | PASS (335 core, 31 scourged, 24 harness) | — | — | — | targeted manager core/route/removal tests plus the Python harness |
 | Static-musl link | PASS | — | — | — | no `PT_INTERP`, no `DT_NEEDED`; 8.91 MB |
 | Vendor rootfs inventory | PASS | — | — | — | GStreamer 1.8.3, mfx 1.3.3, libdns_sd, libivi, asound.conf |
 | Vendor AAC-LC decode | PASS (manual) | — | — | — | manual `aacparse ! avdec_aac` under the vendor loader; not yet an in-repo test |

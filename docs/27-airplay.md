@@ -11,7 +11,7 @@ the remaining blockers close.
 The primary install lane is the schema-2 `.scpkg` draft in
 `packages/airplay/docs/PACKAGE.md`: normal `airplay` is park-only; the separate
 `airplay-owner-override` package is the explicit unsafe video-while-driving
-variant. The package is default Off and plans successfully with manager 0.8.0;
+variant. The package is default Off and plans successfully with manager 0.9.0;
 it ships adapter QML rather than patching the shared HomeScreen. Runtime
 Start/Stop uses the manager's receipt-authoritative `/service` with
 `approve:true`; Start is Park/verify-gated, Stop is receipt/guard/systemd
@@ -76,7 +76,7 @@ python3 packages/airplay/scripts/build_scpkg.py --allow-unsigned
 ```
 
 The package lane is documented in `packages/airplay/docs/PACKAGE.md`. Manager
-0.8.0 produces a successful `plan` for both variants (package-UI and
+0.9.0 produces a successful `plan` for both variants (package-UI and
 unsigned-smoke hard warnings, plus the owner bundle's
 `airplay-owner-override` hard/H1). `/service` Start/Stop, removal safety,
 wants sweep and service state have offline manager tests; apply/rollback of

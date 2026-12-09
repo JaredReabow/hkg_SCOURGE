@@ -66,7 +66,7 @@ Package outputs: `packages/airplay/out/scpkg/`. Legacy outputs:
 Build a draft schema-2 bundle with `scripts/build_scpkg.py`. The normal
 `airplay` package is park-only and default Off; the separate
 `airplay-owner-override` package is the explicit unsafe video-while-driving
-variant. Manager 0.8.0 supports schema-2 plan/apply/remove, but apply/rollback
+variant. Manager 0.9.0 supports schema-2 plan/apply/remove, but apply/rollback
 of these bundles is not exercised; it also provides the receipt-authoritative
 `/service` Start/Stop route (explicit `approve`, Start Park/verify, bounded
 deadline). The adapter host/registry is still pending, so the packaged page is

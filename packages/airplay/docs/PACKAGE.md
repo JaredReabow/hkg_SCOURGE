@@ -1,6 +1,6 @@
 # AirPlay package (schema-2 draft)
 
-Status: **WIP / offline-validated.** The schema-2 manager is 0.8.0; both
+Status: **WIP / offline-validated.** The schema-2 manager is 0.9.0; both
 bundles produce a successful `plan` (package-UI hard, unsigned-smoke hard/H1;
 the owner bundle adds the `airplay-owner-override` hard/H1 security-reduction
 warning). Runtime control is implemented receipt-first: the page posts
@@ -18,7 +18,7 @@ offline-validated only; nothing here is car-validated.
 | `airplay-0.1.0.scpkg` | `airplay` | `park_only` | Default, fail closed |
 | `airplay-owner-override-0.1.0.scpkg` | `airplay-owner-override` | `always` | **UNSAFE** owner override |
 
-Both variants have class `app`, scope `package` and manager minimum `0.8.0`.
+Both variants have class `app`, scope `package` and manager minimum `0.9.0`.
 The normal package has lineage `scourge.airplay`; the unsafe variant has
 lineage `scourge.airplay.owner-override`, its own id, adapter paths, unit and
 `/rw_data/airplay-owner-override` data. Their `relations.conflicts` entries
@@ -173,23 +173,22 @@ manager adoption path needs an exact inventory and is not in this draft.
 - `test_scpkg.py`: 23 checks pass (manifest shape, per-file prior, payload/file
   hashes/modes, distinct variant paths, service/unit, no legacy payload,
   deterministic build, Ed25519 envelope).
-- Manager tests: 235 core library, 26 scourged library and 24 Python manager
-  harness checks pass; the full `tools/vm` suite is 733 tests with the reviewed
-  four-failure/two-error environment-dependent baseline.
+- Manager tests: 335 core library, 31 scourged library and 24 Python manager
+  harness checks pass.
 - `test_package_qml.sh`: 15 Qt 6 offscreen checks, including the 1280x630 and
   1920x630 page render, Start/Stop request bodies with `approve:true`, Stop
   waiting for Off then `goHome`, and the real
   `AdapterTileDelegate`/`AdapterPageHost` contract: generation markers,
   adapter-owned tile geometry, `pageHost`/`closeRequested`, and the
   config-owned status port/data path.
-- Phase 1B planner (manager 0.8.0): `scourge-pkg plan` succeeds for both
+- Phase 1B planner (manager 0.9.0): `scourge-pkg plan` succeeds for both
   bundles, deterministically. The pinned evidence is the fixture-payload plan
   in `docs/plan-evidence.json` (fixed stand-in binaries;
   `tests/test_plan_evidence.py` recomputes it): normal `plan_id`
-  `plan-46b56b4c96443d54`, `plan_sha256`
-  `46b56b4c96443d547915aee751db9b488f535abc88a70afae5ee23793cec43c0`
-  writes 11 files; owner `plan_id` `plan-f935b8b7be5c2e4b`, `plan_sha256`
-  `f935b8b7be5c2e4bbe347bf81b7378595c32a073268a6f92140f0e4a6f0e8141`
+  `plan-819a54a52086b761`, `plan_sha256`
+  `819a54a52086b7616c46fd3a4fe0ab78f3a7eb9c4249b97220f8899d66ee18cd`
+  writes 11 files; owner `plan_id` `plan-21f21104e8398df1`, `plan_sha256`
+  `21f21104e8398df1cf45e850cbcc64e4a612c1dd7693b99462d8765be4d1e86b`
   writes 12 files. Both emit `package-ui` hard, `unsigned-bundle` hard/H1 (the
   smoke bundle is unsigned), `missing-car-evidence` soft and
   `validation-not-car` soft warnings. The owner plan also emits

@@ -7472,8 +7472,8 @@ mod tests {
             "{error:#}"
         );
         check_manager_min("0.8.0", &bundle.manifest).unwrap();
-        assert_eq!(crate::PLATFORM_VERSION, "0.8.0");
-        // The compiled platform is 0.8.0, so the real planner accepts it.
+        assert_eq!(crate::PLATFORM_VERSION, "0.9.0");
+        // The compiled platform is 0.9.0, so the real planner accepts it.
         assert!(build_plan(&bundle, &tiny_gates(), &paths, None).is_ok());
         fs::remove_dir_all(&root).ok();
     }

@@ -238,7 +238,7 @@ class ScpkgTest(unittest.TestCase):
                              else "scourge.airplay.owner-override")
             self.assertEqual(manifest["class"], "app")
             self.assertEqual(manifest["scope"], "package")
-            self.assertEqual(manifest["manager_min"], "0.8.0")
+            self.assertEqual(manifest["manager_min"], "0.9.0")
             self.assertIs(manifest["protected"], False)
             self.assertIs(manifest["removable"], True)
             self.assertIs(manifest["requires_reboot"], False)

@@ -13,7 +13,7 @@
   "arch": [
     "x86_64"
   ],
-  "manager_min": "0.8.0",
+  "manager_min": "0.9.0",
   "protected": false,
   "removable": true,
   "requires_reboot": false,
@@ -96,7 +96,7 @@
       {
         "name": "manager-plan-apply",
         "level": "offline-validated",
-        "note": "scourge-pkg plan PASS on Phase 1B (manager 0.8.0); apply/rollback not run"
+        "note": "scourge-pkg plan PASS on Phase 1B (manager 0.9.0); apply/rollback not run"
       },
       {
         "name": "car",

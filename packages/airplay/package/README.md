@@ -1,6 +1,6 @@
 # AirPlay schema-2 package scaffolding (WIP, draft)
 
-**Status: offline-validated scaffolding. Manager 0.8.0 supports the schema-2
+**Status: offline-validated scaffolding. Manager 0.9.0 supports the schema-2
 plan/apply/remove path, but apply/rollback of these bundles is not exercised;
 both bundles produce a successful `plan` (package-UI and unsigned-smoke hard
 warnings; the owner bundle adds the `airplay-owner-override` hard/H1). Runtime
@@ -140,7 +140,7 @@ an ephemeral Ed25519 signature round trip.
 
 ## Known blockers
 
-- Manager 0.8.0 plans the package and provides receipt-authoritative
+- Manager 0.9.0 plans the package and provides receipt-authoritative
   `/service` Start/Stop with `approve:true`, Start Park/verify, Stop
   receipt/guard/systemd and a bounded deadline. Apply/rollback of these
   bundles and trust-store key distribution remain deliverables.
