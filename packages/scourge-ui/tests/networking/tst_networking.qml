@@ -166,6 +166,7 @@ Item {
             verify(tile !== null)
             compare(tile.width, 306)
             compare(tile.height, 249)
+            compare(tile.qmlGeneration, 1)
             wait(50)
             capture(tile, outDir + "/networking-tile.png")
             tile.destroy()

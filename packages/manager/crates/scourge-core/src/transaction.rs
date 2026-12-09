@@ -96,6 +96,12 @@ pub struct PlanTile {
     pub order: u32,
     pub display_name: String,
     #[serde(default)]
+    pub tile_qml: String,
+    #[serde(default)]
+    pub page_qml: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
     pub allow_driving: bool,
 }
 
@@ -268,6 +274,9 @@ impl Plan {
                     "tile_id": t.tile_id,
                     "order": t.order,
                     "display_name": t.display_name,
+                    "tile_qml": t.tile_qml,
+                    "page_qml": t.page_qml,
+                    "icon": t.icon,
                     "allow_driving": t.allow_driving,
                 })
             })
@@ -2352,6 +2361,9 @@ pub fn build_plan_with(
             tile_id: t.tile_id.clone(),
             order: t.order,
             display_name: t.display_name.clone(),
+            tile_qml: t.tile_qml.clone(),
+            page_qml: t.page_qml.clone(),
+            icon: t.icon.clone(),
             allow_driving: t.allow_driving,
         })
         .collect();
@@ -3148,6 +3160,9 @@ impl<'a> Engine<'a> {
                         tile_id: t.tile_id.clone(),
                         order: t.order,
                         display_name: t.display_name.clone(),
+                        tile_qml: t.tile_qml.clone(),
+                        page_qml: t.page_qml.clone(),
+                        icon: t.icon.clone(),
                         allow_driving: t.allow_driving,
                     })
                     .collect(),
@@ -4217,6 +4232,9 @@ mod tests {
                     tile_id: (*tile_id).into(),
                     order: 0,
                     display_name: (*tile_id).into(),
+                    tile_qml: String::new(),
+                    page_qml: String::new(),
+                    icon: String::new(),
                     allow_driving: false,
                 })
                 .collect(),

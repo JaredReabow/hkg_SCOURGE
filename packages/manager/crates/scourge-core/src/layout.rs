@@ -41,6 +41,12 @@ pub struct PlacedTile {
     pub page: u32,
     pub cell: u32,
     #[serde(default)]
+    pub tile_qml: String,
+    #[serde(default)]
+    pub page_qml: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
     pub allow_driving: bool,
 }
 
@@ -130,18 +136,26 @@ pub fn document(paths: &Paths, revision: u64) -> Result<LayoutDocument> {
         .map(|cell| (cell.page, cell.cell))
         .collect();
     let mut receipts = Installed::all(paths)?;
-    let mut tiles: Vec<(u32, String, String, bool)> = receipts
+    let mut tiles: Vec<(u32, String, String, String, String, String, bool)> = receipts
         .drain(..)
         .flat_map(|receipt| {
             receipt.ui_tiles.into_iter().map(move |tile| {
-                (tile.order, receipt.id.clone(), tile.tile_id, tile.allow_driving)
+                (
+                    tile.order,
+                    receipt.id.clone(),
+                    tile.tile_id,
+                    tile.tile_qml,
+                    tile.page_qml,
+                    tile.icon,
+                    tile.allow_driving,
+                )
             })
         })
         .collect();
     tiles.sort();
     let mut placed = Vec::new();
     let mut all_apps = Vec::new();
-    for (order, package, tile_id, allow_driving) in tiles {
+    for (order, package, tile_id, tile_qml, page_qml, icon, allow_driving) in tiles {
         let mut slot = None;
         'pages: for page in 1..=oem.pages {
             for cell in 0..oem.cells_per_page {
@@ -158,6 +172,9 @@ pub fn document(paths: &Paths, revision: u64) -> Result<LayoutDocument> {
                 order,
                 page,
                 cell,
+                tile_qml,
+                page_qml,
+                icon,
                 allow_driving,
             }),
             None => {
@@ -171,6 +188,9 @@ pub fn document(paths: &Paths, revision: u64) -> Result<LayoutDocument> {
                     "tile_id": tile_id,
                     "package": package,
                     "order": order,
+                    "tile_qml": tile_qml,
+                    "page_qml": page_qml,
+                    "icon": icon,
                     "allow_driving": allow_driving,
                     "reason": "no free cell",
                 }));
@@ -188,11 +208,63 @@ pub fn document(paths: &Paths, revision: u64) -> Result<LayoutDocument> {
     })
 }
 
+fn adapter_path(path: &str, kind: &str) -> String {
+    const ROOT: &str = "/app/share/AppHomeScreen/qml_eco3.0/";
+    if path.starts_with(ROOT) {
+        return path.to_string();
+    }
+    if let Some(rest) = path.strip_prefix("scourge-packages/") {
+        let lane = if kind == "tile" { "component" } else { "HomeScreen" };
+        return format!("{ROOT}{lane}/scourge-packages/{rest}");
+    }
+    path.to_string()
+}
+
+fn adapter_registry(paths: &Paths, revision: u64) -> Result<serde_json::Value> {
+    let mut entries: Vec<(u32, String, String, serde_json::Value)> = Vec::new();
+    for receipt in Installed::all(paths)? {
+        for tile in receipt.ui_tiles {
+            if tile.tile_qml.is_empty() || tile.page_qml.is_empty() {
+                continue;
+            }
+            let tile_qml = adapter_path(&tile.tile_qml, "tile");
+            let page_qml = adapter_path(&tile.page_qml, "page");
+            let icon = adapter_path(&tile.icon, "tile");
+            entries.push((
+                tile.order,
+                receipt.id.clone(),
+                tile.tile_id.clone(),
+                json!({
+                    "id": receipt.id,
+                    "tile_id": tile.tile_id,
+                    "order": tile.order,
+                    "display_name": tile.display_name,
+                    "tile_qml": tile_qml,
+                    "page_qml": page_qml,
+                    "icon": icon,
+                    "qml_generation": 1,
+                    "allow_driving": tile.allow_driving,
+                }),
+            ));
+        }
+    }
+    entries.sort_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
+    Ok(json!({
+        "schema": 1,
+        "revision": revision.max(1),
+        "manifests": entries.into_iter().map(|(_, _, _, value)| value).collect::<Vec<_>>(),
+    }))
+}
+
 pub fn publish(paths: &Paths, revision: u64) -> Result<()> {
     let document = document(paths, revision)?;
     let bytes = serde_json::to_vec_pretty(&document)?;
     atomic_write(&paths.root.join("ui").join("layout.json"), &bytes, 0o644, 0, 0, None)
-        .context("cannot publish the layout registry")
+        .context("cannot publish the layout registry")?;
+    let registry = adapter_registry(paths, revision)?;
+    let bytes = serde_json::to_vec_pretty(&registry)?;
+    atomic_write(&paths.root.join("ui").join("registry.json"), &bytes, 0o644, 0, 0, None)
+        .context("cannot publish the adapter registry")
 }
 
 #[cfg(test)]
@@ -268,6 +340,9 @@ mod tests {
                 tile_id: tile.into(),
                 order,
                 display_name: tile.into(),
+                tile_qml: format!("scourge-packages/{id}/Tile.qml"),
+                page_qml: format!("scourge-packages/{id}/Page.qml"),
+                icon: format!("scourge-packages/{id}/icon.png"),
                 allow_driving,
             }],
             ui_contributions: Vec::new(),
@@ -296,6 +371,36 @@ mod tests {
         }
         let err = document(&paths, 1).unwrap_err();
         assert!(format!("{err:#}").contains("All Apps host is unavailable"), "{err:#}");
+    }
+
+    #[test]
+    fn publishes_adapter_registry_with_qml_and_driving() {
+        let root = unique("registry");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        write_oem(&paths);
+        add_tile(&paths, "demo", "tile-a", 10);
+        publish(&paths, 4).unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(paths.root.join("ui/registry.json")).unwrap())
+                .unwrap();
+        assert_eq!(doc["schema"], 1);
+        assert_eq!(doc["revision"], 4);
+        let manifest = &doc["manifests"][0];
+        assert_eq!(
+            manifest["tile_qml"],
+            "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/demo/Tile.qml"
+        );
+        assert_eq!(
+            manifest["page_qml"],
+            "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/demo/Page.qml"
+        );
+        assert_eq!(manifest["qml_generation"], 1);
+        assert_eq!(
+            manifest["icon"],
+            "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/demo/icon.png"
+        );
+        assert_eq!(manifest["allow_driving"], false);
     }
 
     #[test]

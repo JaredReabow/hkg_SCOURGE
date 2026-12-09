@@ -17,6 +17,7 @@ for f in \
     [ -f "$Q/$f" ] || { echo "missing $f" >&2; exit 1; }
 done
 grep -q 'signal activated()' "$Q/component/scourge-packages/tweaks/Tile.qml"
+grep -q 'property int qmlGeneration' "$Q/component/scourge-packages/tweaks/Tile.qml"
 grep -q 'property int qmlGeneration' "$Q/HomeScreen/scourge-packages/tweaks/Page.qml"
 grep -q 'signal closeRequested()' "$Q/HomeScreen/scourge-packages/tweaks/Page.qml"
 grep -q 'property var pageHost' "$Q/HomeScreen/scourge-packages/tweaks/Page.qml"

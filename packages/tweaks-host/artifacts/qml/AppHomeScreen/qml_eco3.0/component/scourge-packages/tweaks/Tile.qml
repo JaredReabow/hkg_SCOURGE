@@ -7,6 +7,7 @@ import HMIEVENTS 1.0
 
 Item {
     id: root
+    property int qmlGeneration: 1
     width: 306
     height: 249
     signal activated()

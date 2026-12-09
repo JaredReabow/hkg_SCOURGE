@@ -290,6 +290,12 @@ pub struct InstalledTile {
     #[serde(default)]
     pub display_name: String,
     #[serde(default)]
+    pub tile_qml: String,
+    #[serde(default)]
+    pub page_qml: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
     pub allow_driving: bool,
 }
 

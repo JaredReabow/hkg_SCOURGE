@@ -9,6 +9,8 @@ import AppHome_Enum 1.0
 
 Item {
     id: root
+    // Adapter handshake: must match the published qml_generation.
+    property int qmlGeneration: 1
     // Fallbacks for the legacy bootstrap. The adapter sets the real geometry.
     width: 306
     height: 249

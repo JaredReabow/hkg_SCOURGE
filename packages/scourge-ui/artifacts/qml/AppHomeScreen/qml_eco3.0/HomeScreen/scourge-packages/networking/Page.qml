@@ -8,6 +8,7 @@ import HMIEVENTS 1.0
 
 Item {
     id: root
+    property int qmlGeneration: 1
 
     width: parent && parent.width > 0 ? parent.width : 1280
     height: parent && parent.height > 0 ? parent.height : 630

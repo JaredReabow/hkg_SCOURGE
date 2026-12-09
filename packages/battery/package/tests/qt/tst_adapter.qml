@@ -33,6 +33,7 @@ Item {
             compare(page.requested, false)
             compare(page.visible, false)
             compare(page.detailsOpen, false)
+            compare(page.qmlGeneration, 1)
             page.close()
             compare(page.requested, false)
             page.destroy()
@@ -41,6 +42,7 @@ Item {
         function test_tile_activation_signal() {
             var tile = tileComponent.createObject(scene, {"x": 0, "y": 0})
             verify(tile !== null)
+            compare(tile.qmlGeneration, 1)
             var activated = 0
             var clicked = 0
             tile.activated.connect(function() { activated += 1 })

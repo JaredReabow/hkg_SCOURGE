@@ -201,6 +201,30 @@ def main() -> int:
             tile for tile in layout_after_reboot["tiles"]
             if tile["package"] == "tweaks")
         assert host_layout["allow_driving"] is True, host_layout
+        adapter = json.loads((root / "ui/registry.json").read_text())
+        assert adapter["schema"] == 1 and adapter["revision"] >= 1
+        reboot_manifest = next(
+            item for item in adapter["manifests"] if item["id"] == "reboot")
+        assert reboot_manifest["tile_qml"].startswith(
+            "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/reboot/")
+        assert reboot_manifest["page_qml"].startswith(
+            "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/reboot/")
+        assert reboot_manifest["qml_generation"] == 1
+        assert reboot_manifest["allow_driving"] is True
+        assert reboot_manifest["icon"].startswith(
+            "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/reboot/")
+        # Every published entry must point at installed QML that declares the
+        # adapter handshake; a missing property renders the tile disabled.
+        for item in adapter["manifests"]:
+            for key in ("tile_qml", "page_qml"):
+                rel = item[key].removeprefix("/")
+                target = fs / rel
+                assert target.is_file(), (item["id"], key, target)
+                text = target.read_text()
+                assert (
+                    f"property int qmlGeneration: {item['qml_generation']}"
+                    in text
+                ), (item["id"], key, item["qml_generation"])
         print(f"PASS: reboot plan {reboot_plan['plan_id']} applied")
 
         for package in MODULES:

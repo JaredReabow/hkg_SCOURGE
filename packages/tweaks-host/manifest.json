@@ -19,8 +19,8 @@
   "payload": [
     {
       "path": "qml/component/Tile.qml",
-      "sha256": "c586c43229c1d7381afd2c783f0a57a8a63437042d291741d2d6a838a37b6672",
-      "size": 1515
+      "sha256": "ec88e07b2ce403d629e517f1cd52b7ec48a846575d19c5c99bd7c849366be97c",
+      "size": 1549
     },
     {
       "path": "qml/component/ControlRow.qml",
@@ -77,8 +77,8 @@
     {
       "payload": "qml/component/Tile.qml",
       "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/Tile.qml",
-      "sha256": "c586c43229c1d7381afd2c783f0a57a8a63437042d291741d2d6a838a37b6672",
-      "size": 1515,
+      "sha256": "ec88e07b2ce403d629e517f1cd52b7ec48a846575d19c5c99bd7c849366be97c",
+      "size": 1549,
       "mode": 420,
       "uid": 0,
       "gid": 0,

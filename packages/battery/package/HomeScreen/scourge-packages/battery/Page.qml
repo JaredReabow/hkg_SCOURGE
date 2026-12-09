@@ -11,6 +11,8 @@ import AppHome_Enum 1.0
 
 Item {
     id: root
+    // Adapter handshake: must match the published qml_generation.
+    property int qmlGeneration: 1
     width: parent !== null ? parent.width
                            : (AppHomeModel.isWideScr ? DEVICE_WIDTH
                                                      : ConstantModel.SCREEN_WIDTH)

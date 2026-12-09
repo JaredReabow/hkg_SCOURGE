@@ -8,6 +8,7 @@ import "../../common"
 
 Item {
     id: root
+    property int qmlGeneration: 1
     width: 306
     height: 249
 
