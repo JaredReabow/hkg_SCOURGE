@@ -971,6 +971,12 @@ impl Manifest {
                     s.unit
                 );
             }
+            // Enable/restart is a manager action on a unit the package
+            // installs. It must never reach a manager unit, even one a
+            // manifest claims to install: the file gate rejects that too.
+            if util::is_reserved_unit(&s.unit) {
+                bail!("service {} is a reserved manager unit", s.unit);
+            }
         }
         Ok(())
     }
@@ -1274,6 +1280,11 @@ impl Manifest {
                             source,
                             unit
                         );
+                    }
+                    // Unit-replace installs to /etc/systemd/system/<unit>, so
+                    // the unit name decides the destination it reaches.
+                    if util::is_reserved_manager_path(&format!("/etc/systemd/system/{unit}")) {
+                        bail!("unit-replace may not replace reserved manager unit {unit}");
                     }
                 }
                 SystemChange::VendorCopy {
@@ -2084,6 +2095,9 @@ fn validate_data_path(path: &str) -> Result<()> {
     if !path.starts_with("/rw_data/") && !path.starts_with("/home/") {
         bail!("package data must live under /rw_data or /home: {path}");
     }
+    if util::is_reserved_manager_path(path) {
+        bail!("{path} is manager-owned and cannot be package data");
+    }
     Ok(())
 }
 
@@ -2587,6 +2601,111 @@ mod tests {
         m.protected = true;
         m.removable = true;
         assert!(m.validate().is_err());
+    }
+
+    fn file_spec(destination: &str) -> FileSpec {
+        FileSpec {
+            payload: "x".into(),
+            destination: destination.into(),
+            sha256: "0".repeat(64),
+            size: 1,
+            mode: 0o644,
+            uid: 0,
+            gid: 0,
+            prior: PriorState::Absent,
+            preserve_xattrs: false,
+        }
+    }
+
+    fn reject(text: &str) {
+        let mut m = minimal();
+        m.payload.push(PayloadFile {
+            path: "x".into(),
+            sha256: "0".repeat(64),
+            size: 1,
+        });
+        m.files.push(file_spec(text));
+        let error = format!("{:#}", m.validate().unwrap_err());
+        assert!(error.contains(text), "{error}");
+    }
+
+    #[test]
+    fn schema1_rejects_descendants_of_platform_and_manager_paths() {
+        // The exact-match check passed all of these: files below the manager
+        // binary tree and the durable state the manager reads back.
+        reject("/app/share/scourge/bin/scourged");
+        reject("/app/share/scourge/update_gates.json");
+        reject("/rw_data/scourge/state/installed/demo.json");
+        reject("/rw_data/scourge/micom/tokens.json");
+    }
+
+    #[test]
+    fn schema1_rejects_manager_units_under_every_unit_root() {
+        reject("/etc/systemd/system/scourged.service");
+        reject("/etc/systemd/system/scourged.service.d/10-override.conf");
+        reject("/etc/systemd/system/scourge-manager-ctl.service");
+        reject("/etc/systemd/system/scourge-recover.service");
+        // systemd 225 also searches these roots, and they are allowlisted.
+        reject("/usr/lib/systemd/system/scourged.service.d/10-override.conf");
+        reject("/usr/local/lib/systemd/system/scourge-recover.service");
+        reject("/lib/systemd/system/scourged.service");
+    }
+
+    #[test]
+    fn schema1_accepts_vendor_and_package_payload_paths() {
+        let mut m = minimal();
+        m.payload.push(PayloadFile {
+            path: "x".into(),
+            sha256: "0".repeat(64),
+            size: 1,
+        });
+        m.files.push(file_spec("/usr/bin/demo-helper"));
+        m.files.push(file_spec("/app/share/scourge/packages/demo/bin/demo"));
+        m.files.push(file_spec("/etc/systemd/system/demo.service"));
+        m.validate().unwrap();
+    }
+
+    #[test]
+    fn schema2_rejects_reserved_system_change_targets() {
+        // A unit-replace installs to /etc/systemd/system/<unit>, so the unit
+        // name alone decides that it would replace the daemon.
+        let mut value = schema2_value();
+        value["files"].as_array_mut().unwrap().push(serde_json::json!({
+            "payload": "unit", "destination": "/rw_data/wifi/scourged.service",
+            "sha256": "a".repeat(64), "size": 1, "prior": {"kind": "absent"}
+        }));
+        value["system_changes"] = serde_json::json!([
+            {"kind": "unit-replace", "unit": "scourged.service",
+             "source": "/rw_data/wifi/scourged.service", "enable": true}
+        ]);
+        let unit_refusal = error(&value);
+        assert!(unit_refusal.contains("reserved manager unit"), "{unit_refusal}");
+
+        // An allowlisted /usr/lib drop-in overrides the same unit.
+        let mut value = schema2_value();
+        let drop_in = "/usr/lib/systemd/system/scourged.service.d/10-override.conf";
+        value["files"].as_array_mut().unwrap().push(serde_json::json!({
+            "payload": "unit", "destination": drop_in,
+            "sha256": "a".repeat(64), "size": 1, "prior": {"kind": "absent"}
+        }));
+        let refusal = error(&value);
+        assert!(refusal.contains(drop_in), "{refusal}");
+    }
+
+    #[test]
+    fn schema2_rejects_manager_data_paths_and_accepts_package_payloads() {
+        let mut value = schema2_value();
+        value["data"] = serde_json::json!([{"path": "/rw_data/scourge/micom"}]);
+        let error = error(&value);
+        assert!(error.contains("manager-owned"), "{error}");
+
+        let mut value = schema2_value();
+        value["files"].as_array_mut().unwrap().push(serde_json::json!({
+            "payload": "unit",
+            "destination": "/app/share/scourge/packages/wifi/bin/wifi-daemon",
+            "sha256": "a".repeat(64), "size": 1, "prior": {"kind": "absent"}
+        }));
+        parse(&value).unwrap();
     }
 
     #[test]

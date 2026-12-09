@@ -152,6 +152,101 @@ fn unfinishable_pending(paths: &Paths, txn: &str, destination: &str) {
     fs::write(dir.join("journal.jsonl"), format!("{step}\n")).unwrap();
 }
 
+/// A schema-1 bundle (no lineage/scope) that installs one vendor-path file.
+fn schema1_bundle(root: &Path, id: &str, destination: &str, data: &[u8]) -> PathBuf {
+    let dir = root.join(format!("bundle1-{id}"));
+    fs::create_dir_all(dir.join("payload")).unwrap();
+    fs::write(dir.join("payload/f"), data).unwrap();
+    let hash = scourge_core::util::sha256_bytes(data);
+    let manifest = json!({
+        "schema": 1,
+        "id": id,
+        "version": "1.0.0",
+        "class": "app",
+        "display_name": id,
+        "firmware": ["TEST"],
+        "arch": ["x86_64"],
+        "manager_min": "0.7.0",
+        "removable": true,
+        "payload": [{"path": "f", "sha256": hash, "size": data.len()}],
+        "files": [{
+            "payload": "f",
+            "destination": destination,
+            "sha256": hash,
+            "size": data.len(),
+            "mode": 420,
+            "prior": {"kind": "absent"}
+        }]
+    });
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn schema1_install_of_a_vendor_path_still_applies() {
+    let (root, paths) = fixture("schema1-ok", "boot-a");
+    let gates = gates();
+    let destination = "/usr/bin/demo-helper";
+    let dir = schema1_bundle(&root, "demo1", destination, b"v1");
+    let plan = plan(&paths, &dir, &gates);
+    apply(&paths, &plan).unwrap();
+    let written = root.join(destination.trim_start_matches('/'));
+    assert_eq!(fs::read_to_string(&written).unwrap(), "v1");
+    let receipt = Installed::load(&paths, "demo1").unwrap().unwrap();
+    assert!(receipt.files.iter().any(|f| f.destination == destination));
+}
+
+#[test]
+fn schema2_install_of_a_package_payload_still_applies() {
+    let (root, paths) = fixture("schema2-ok", "boot-a");
+    let gates = gates();
+    let dir = bundle(&root, "demo", "1.0.0", b"v1", json!({"kind": "absent"}));
+    let plan = plan(&paths, &dir, &gates);
+    apply(&paths, &plan).unwrap();
+    assert_eq!(fs::read_to_string(host(&root)).unwrap(), "v1");
+    let receipt = Installed::load(&paths, "demo").unwrap().unwrap();
+    assert!(receipt.files.iter().any(|f| f.destination == DEMO_DEST));
+    // The manager trees the reservations cover were not touched.
+    assert!(!root.join("app/share/scourge/bin").exists());
+    assert!(!root.join("rw_data/scourge/micom").exists());
+}
+
+#[test]
+fn removal_refuses_a_receipt_that_names_a_manager_drop_in() {
+    let (root, paths) = fixture("reserved-remove", "boot-a");
+    // A receipt written before the reservation: systemd 225 reads this
+    // /usr/lib drop-in, and /usr is on the destination allowlist.
+    let destination = "/usr/lib/systemd/system/scourged.service.d/10-override.conf";
+    let host = root.join(destination.trim_start_matches('/'));
+    fs::create_dir_all(host.parent().unwrap()).unwrap();
+    fs::write(&host, b"override").unwrap();
+    let receipt = json!({
+        "id": "demo",
+        "version": "1.0.0",
+        "display_name": "Demo",
+        "provenance": "legacy-adopted",
+        "removable": true,
+        "files": [{
+            "destination": destination,
+            "sha256": scourge_core::util::sha256_bytes(b"override")
+        }]
+    });
+    fs::write(
+        paths.installed().join("demo.json"),
+        serde_json::to_vec_pretty(&receipt).unwrap(),
+    )
+    .unwrap();
+    let error = Engine::for_test(&paths).remove("demo").unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("manager territory"), "{text}");
+    assert!(host.exists(), "removal must not touch a reserved unit drop-in");
+    assert!(Installed::load(&paths, "demo").unwrap().is_some());
+}
+
 #[test]
 fn concurrent_apply_is_refused_and_mutates_nothing() {
     let (root, paths) = fixture("concurrent", "boot-a");

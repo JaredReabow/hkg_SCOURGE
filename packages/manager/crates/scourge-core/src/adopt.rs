@@ -5,8 +5,8 @@
 
 use crate::state::{FileRecord, Installed, Paths};
 use crate::util::{
-    atomic_write, copy_file_with_metadata, now_epoch, reject_symlink_destination,
-    sha256_file, validate_destination,
+    atomic_write, copy_file_with_metadata, is_reserved_manager_path, is_reserved_unit, now_epoch,
+    reject_symlink_destination, sha256_file, validate_destination,
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -109,6 +109,21 @@ fn systemctl() -> PathBuf {
 fn systemd_disabled() -> bool {
     std::env::var_os("SCOURGE_SYSTEMCTL").is_none()
         && std::env::var_os("SCOURGE_NO_SYSTEMD").is_some()
+}
+
+/// Adoption stops, enables and later restores the service its inventory owns.
+/// A catalog that names a manager or recovery unit would hand a package the
+/// daemon that authorises it, so the name is refused before any probe: the
+/// basename is checked, because `systemctl` accepts a unit or a unit path.
+fn reject_reserved_service(service: &str) -> Result<()> {
+    if service.is_empty() {
+        return Ok(());
+    }
+    let unit = service.rsplit('/').next().unwrap_or(service);
+    if is_reserved_unit(unit) {
+        bail!("legacy service {service} is a reserved manager unit; refusing adoption");
+    }
+    Ok(())
 }
 
 fn service_active(unit: &str) -> Result<bool> {
@@ -237,7 +252,15 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
     if Installed::load(paths, &entry.package)?.is_some() {
         bail!("package {} already has a receipt", entry.package);
     }
+    // Before the dry run probes the unit and before an approved run stops it.
+    reject_reserved_service(&entry.service)?;
     validate_destination(&entry.inventory_path)?;
+    if is_reserved_manager_path(&entry.inventory_path) {
+        bail!(
+            "legacy inventory {} is manager territory; refusing adoption",
+            entry.inventory_path
+        );
+    }
     let inventory = checked_host(paths, &entry.inventory_path)?;
     let inventory_meta = fs::symlink_metadata(&inventory)
         .with_context(|| format!("legacy inventory {} is missing", entry.inventory_path))?;
@@ -252,6 +275,14 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         // Managed files may live outside the data inventory (the Wifi1b unit
         // and QML components are product-owned but not under /rw_data).
         // The catalog is owner-installed and every path is hash-gated below.
+        // Manager territory is never adoptable: a receipt that owns the
+        // daemon's binary or unit could later "restore" it on removal.
+        if is_reserved_manager_path(&file.path) {
+            bail!(
+                "managed file {} is manager territory; refusing adoption",
+                file.path
+            );
+        }
         if file.any_of.is_empty() {
             bail!("managed file {} has no known hash", file.path);
         }
@@ -273,6 +304,9 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         validate_destination(path)?;
         if !under(path, &entry.inventory_path) {
             bail!("owner data {path} is outside the inventory");
+        }
+        if is_reserved_manager_path(path) {
+            bail!("owner data {path} is manager territory; refusing adoption");
         }
     }
     for account in &entry.accounts {
@@ -543,6 +577,9 @@ pub fn recover_pending(paths: &Paths, dir: &Path) -> Result<String> {
         .with_context(|| format!("cannot read {}", record_path.display()))?;
     let record: AdoptionPending = serde_json::from_str(&text)
         .with_context(|| format!("malformed {}", record_path.display()))?;
+    // A pending record can predate the service gate in `adopt`; recovery
+    // restarts the recorded unit, so it applies the same reservation.
+    reject_reserved_service(&record.service)?;
     let txn = dir
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -1127,5 +1164,76 @@ mod tests {
         park(&paths);
         let err = adopt(&paths, "legacy", true).unwrap_err();
         assert!(format!("{err:#}").contains("unknown file"), "{err:#}");
+    }
+
+    fn set_catalog_service(paths: &Paths, service: &str) {
+        let mut catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(paths.legacy_catalog_path()).unwrap()).unwrap();
+        catalog["packages"][0]["service"] = serde_json::json!(service);
+        fs::write(
+            paths.legacy_catalog_path(),
+            serde_json::to_vec_pretty(&catalog).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_catalog_naming_a_manager_unit_is_refused_before_any_probe() {
+        let _env = env_lock();
+        let root = unique("reserved-service");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let hash = sha256_bytes(b"legacy");
+        write_catalog(&paths, &root, &hash);
+        park(&paths);
+        for service in [
+            "scourged.service",
+            "scourge-term.service",
+            "scourge-manager-ctl.service",
+            "scourge-recover.service",
+        ] {
+            set_catalog_service(&paths, service);
+            // The dry run probes the unit; the check must fire before that.
+            let err = adopt(&paths, "legacy", false).unwrap_err();
+            let text = format!("{err:#}");
+            assert!(text.contains("reserved manager unit"), "{service}: {text}");
+            // An approved run would stop the unit; it is refused too, with no
+            // receipt and no pending transaction written.
+            let err = adopt(&paths, "legacy", true).unwrap_err();
+            assert!(format!("{err:#}").contains("reserved manager unit"), "{service}");
+            assert!(Installed::load(&paths, "legacy-app").unwrap().is_none());
+            assert!(crate::transaction::pending_transaction(&paths)
+                .unwrap()
+                .is_none());
+        }
+        set_catalog_service(&paths, "legacy-daemon.service");
+        let verified = adopt(&paths, "legacy", false).unwrap();
+        assert_eq!(verified.status, "verified");
+    }
+
+    #[test]
+    fn recovery_refuses_a_pending_record_that_names_a_manager_unit() {
+        let _env = env_lock();
+        let root = unique("reserved-recovery");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let txn = "adopt-reserved";
+        let record = AdoptionPending {
+            package: "legacy-app".into(),
+            legacy_id: "legacy".into(),
+            snapshot: paths
+                .backups()
+                .join("legacy-app")
+                .join(txn)
+                .to_string_lossy()
+                .to_string(),
+            service: "scourged.service".into(),
+            active: true,
+        };
+        let dir = pending_adoption(&paths, txn, &record);
+        let err = recover_pending(&paths, &dir).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("reserved manager unit"), "{text}");
+        assert!(Path::new(&record.snapshot).starts_with(paths.backups()));
     }
 }
