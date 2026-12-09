@@ -17,7 +17,7 @@ packages under active development, not finished products.**
 | Tweaks | Cluster + infotainment amber/night-mode fixes (follow the vehicle's blue-light setting, Hyundai's own gamma table) | WIP — almost working |
 | Tweaks | Automatic DST (IANA zone → `APP_SETTING_CLOCK_DAYLIGHTSAVETIME`) | WIP — almost working |
 | Tweaks | Hyundai OTA block (vendor `setOFFlineMode`, keeps USB updates) | WIP — off by default |
-| Tweaks | **Reboot app** — fourth tile + stock Yes/No modal; clean `systemctl reboot` with a micom `SetETCCPUWDTReset` fallback after 20 s; update guard; driving allowed with a nav/media/camera warning; SMACK `_` hard gate | WIP — host-tested; VM/car pending |
+| Reboot | **Managed Reboot package** — own `RebootTile`/`RebootPage` and an independent daemon on `127.0.0.1:8092`; clean `systemctl reboot` with a micom `SetETCCPUWDTReset` fallback after 20 s; update interlock; own `/rw_data/reboot`; driving allowed with a warning; no settings-package dependency | WIP — offline plan/apply and host daemon tests only; VM/car pending. The legacy build-5 Tweaks installer still bundles the old Reboot endpoint at 8091; that bundle is historical, not the package-platform shape |
 | Battery | Tile + full-screen Sol-High overlay: 384/960/504 wide and 720/500 narrow, battery/SoC/outside cards, Canvas DC charge curve with red X (now) and red ring (21 °C), preheat ETA + Start/Stop, charge door, warnings; no main-page console | WIP — rewritten page passes host Qt Quick tests and vendor Qt 5.4 qmllint; on-car layout pending |
 | Battery | Local stats/models: sparse 1 °C x 5 % SoC DC charge histograms (two-session support, nearest-cell fallback, durable sequence dedupe, torn-tail recovery), 1 °C preheat buckets up to 21 °C split by ambient band, battery-care watt proxy trusted only while preheating at <=21 °C, compact journal + aggregate, periodic on-device model, `/model`/`/stats`, background USB stats export | WIP — host model tests pass; `0x30E` can1 decode and on-device model not yet car-validated |
 | Battery | Preconditioning start/stop — full WiCAN sequence mimicry: conditioning-mode enable/settle, `0x4ED` nav override at 5 Hz, `0x0C7` burst at 40 ms pacing + optional `0x4E8`/`0x4CC` cluster countdown; blocked at ≥ 21 °C min-cell temp; a no-status start is reported `requested_unconfirmed` after the 70 s timeout (never assumed active; `precond_confirmed` in `/status`); exhausted retries end with a cleanup stop burst | WIP — preheat car-validated 2026-12-08 in READY/gear 5 (0x2AD 0x10, 18 → 21 °C); Park and opt-in cluster countdown not car-validated |
@@ -44,17 +44,19 @@ Per-package detail: `packages/<pkg>/README.md` + `SPEC.md` + `docs/`.
 
 | | Battery | WiFi | Tweaks |
 |---|---|---|---|
-| QML | `BatteryTile` + Sol-High `BatteryPage` overlay (z 2000, y 90/h 630) with charge curve, preheat ETA and Details sheet | `WifiTile` + `WifiPage` (4 tabs) | `TweaksTile` + `TweaksPage`; `RebootTile` + `RebootPage` modal (z 2000, y 90/h 630); AppStandbyClock disclaimer patches |
-| Daemon | `battery_daemon` (static; I-CAN `0x2FC`/`0x326`, can1 `0x30E`, compact stats + on-device models, micom D-Bus commands incl. the WiCAN preheat sequence; HTTP :8088 + `status.json` mirror; `home_seq` watcher for steering-wheel Home/Star; version + send-health in `/status`) | `wifi_daemon` (static; WLAN/AP state machine; HTTP :8090) | `tweaks_daemon` (static; gamma/projection/DST/OTA/reboot; HTTP :8091; `home_seq` watcher) + `tweaks_persist` (vendor-dynamic) + `wrandr` wrapper |
+| QML | `BatteryTile` + Sol-High `BatteryPage` overlay (z 2000, y 90/h 630) with charge curve, preheat ETA and Details sheet | `WifiTile` + `WifiPage` (4 tabs) | `TweaksTile` + `TweaksPage`; AppStandbyClock disclaimer patches. The legacy bundle also carries `RebootTile` + `RebootPage`; the managed split ships those in the independent `reboot` package |
+| Daemon | `battery_daemon` (static; I-CAN `0x2FC`/`0x326`, can1 `0x30E`, compact stats + on-device models, micom D-Bus commands incl. the WiCAN preheat sequence; HTTP :8088 + `status.json` mirror; `home_seq` watcher for steering-wheel Home/Star; version + send-health in `/status`) | `wifi_daemon` (static; WLAN/AP state machine; HTTP :8090) | `tweaks_daemon` (static; legacy gamma/projection/DST/OTA/reboot; HTTP :8091; `home_seq` watcher) + `tweaks_persist` (vendor-dynamic) + `wrandr` wrapper; managed split: `tweaks-core` on 8091 and the independent `reboot` daemon on 8092 |
 | Service | `battery-daemon.service` | `wifi-daemon.service` | `tweaks-daemon.service` |
 | Extras | icons (generated) | static `dropbearmulti`, `car` user (UID 0), firewall rule, `wifi.txt`/`authorized_keys` import | IANA tzdata (fetched at build), `zoneinfo` tree |
 
 Tiles are placed by the shared first-empty-slot allocator with a fixed
 install ordinal (Battery=1, WiFi=2, Tweaks=3, Reboot=4) so they never fight
 over a page; installers detect the current base (stock / each other's previous
-installs) and pick the matching QML variant. Reboot ships inside the Tweaks
-package rather than as a fourth package, so selecting Tweaks also installs
-the Reboot tile and daemon endpoint.
+installs) and pick the matching QML variant. That ordinal and the shared QML
+shape are the legacy installer path. The managed package split ships Reboot as
+the independent `reboot` package with its own tile/page and an 8092 daemon;
+the legacy build-5 Tweaks installer still bundles the old Reboot endpoint at
+8091 and is historical.
 
 The optional **Java** package is a base runtime, not a UI app. It installs
 `/rw_data/java/{runtime-25.0.5.1+2,current,env.sh}`, creates

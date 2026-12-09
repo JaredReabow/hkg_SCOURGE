@@ -28,13 +28,11 @@ are not.
 - **Build 5** — the supported car-validated reference; it remains the default
   install runbook.
 
-This commit is intended to land independently of the WIP implementation branch;
-it changes only `AGENTS.md` and `docs/25-package-platform.md`. If the branch is
-merged as a whole, the WIP implementation lands with it. The shared
-UI-contribution contract **will be defined in `docs/26-ui-contributions.md`**
-(workstream TS0; not yet written at the time of this landing); the summary in
-§6 is provisional until that file lands. Schema/API, adapter/layout and TS0
-each have one owner.
+The shared UI-contribution contract is defined in
+`docs/26-ui-contributions.md`; §6 here summarizes the package side. The
+manager implements schema 2 (with schema-1 compatibility for existing
+fixtures), and the eight TS6 packages ship schema-2 manifests. No
+package-manager path is car-validated.
 
 ---
 
@@ -373,20 +371,48 @@ A mutating apply is a daemon-owned job:
 
 ### 2.8 Manager API
 
-Loopback-only, JSON, `state_revision` on every response. The core surface:
+Loopback-only, JSON, `state_revision` on every response. The table below is
+the shipped `scourged` surface in
+`packages/manager/crates/scourged/src/lib.rs`; planned routes are listed
+separately and are **not** served. `packages/common/test_manager_api_docs.py`
+fails when this table and the router disagree.
 
-- `GET /packages`, `GET /status?id=...`
-- `POST /plan`, `POST /jobs` (detached apply)
-- `GET /jobs`, `GET /jobs/{id}`, `POST /ui/seen`
-- `GET /layout/tiles`, `GET /layout/rev`, `POST /layout/rebuild`
-- `GET /ui/contributions?host=...`, `POST /ui/contributions/<id>`
-- `GET /config`, `POST /config`
-- `GET /trust`, key management as explicit owner actions
-- `GET /logs`, `POST /logs/dump`
-- `GET /vehicle` (`gear`, `known`, `age`); unknown means locked
-- `GET /receipts/last`
-- `POST /service` for package-owned runtime service control
-- `GET /bundles` for the USB bundle picker
+| Method | Path | Status | Notes |
+|---|---|---|---|
+| `GET` | `/` | shipped | index text |
+| `GET` | `/health` | shipped | liveness |
+| `GET` | `/packages` | shipped | installed packages |
+| `GET` | `/status?id=` | shipped | package receipt + verify |
+| `GET` | `/plan?bundle=` | shipped | read-only plan view |
+| `POST` | `/plan` | shipped | plan a bundle |
+| `POST` | `/apply` | shipped | synchronous apply with consent |
+| `POST` | `/jobs` | shipped | detached apply; `202` + job id |
+| `GET` | `/jobs` | shipped | list jobs + `completion_seq` |
+| `GET` | `/jobs/{id}` | shipped | job state |
+| `POST` | `/ui/seen` | shipped | UI last-seen sequence |
+| `GET` | `/ui/contributions?host=` | shipped | host registry (`tweaks`/`network`) |
+| `GET` | `/layout/tiles` | shipped | adapter registry |
+| `GET` | `/layout/rev` | shipped | registry revision |
+| `POST` | `/layout/rebuild` | shipped | rebuild registry/layout |
+| `GET` | `/config` | shipped | package mode/config |
+| `POST` | `/config` | shipped | parked-gated config change |
+| `GET` | `/vehicle` | shipped | `gear`, `known`, `age_ms`, `parked` |
+| `GET` | `/receipts/last` | shipped | last receipt |
+| `GET` | `/logs?source=` | shipped | bounded log tail |
+| `GET` | `/adopt?legacy_id=` | shipped | read-only adoption inventory |
+| `POST` | `/adopt` | shipped | explicit adoption |
+| `POST` | `/remove` | shipped | explicit removal |
+| `GET` | `/probe-smack` | shipped | read-only SMACK probe |
+| `POST` | `/ui/contributions/{id}` | planned | control write; not served |
+| `GET` | `/trust` | planned | key listing; not served |
+| `POST` | `/logs/dump` | planned | log export; not served |
+| `POST` | `/service` | planned | package runtime service control; not served |
+| `GET` | `/bundles` | planned | USB bundle picker; not served |
+
+Planned routes stay in the specification but must not appear in a runbook or
+UI as available behavior. `scourge-pkg` covers plan/apply/remove/adopt/verify/
+layout/config/list/status today; `/trust`, `/bundles` and `/service` have no
+CLI equivalent either.
 
 Loopback is transport, not authorization. Privileged mutations require
 server-side owner authorization and a fresh trusted Park at execution; a QML
@@ -595,19 +621,19 @@ The catch-all Tweaks monolith is retired. The target split:
 |---|---|
 | `tweaks` | settings host; one tile; standard contribution delegates |
 | `tweaks-core` | shared privileged backend on port 8091; sole writer of `/rw_data/tweaks`; owns the wrandr wrapper |
-| `tweaks.night-mode` | cluster/infotainment night-mode controls; config only |
-| `tweaks.deep-red` | deep-red toggle; config only |
-| `tweaks.disclaimer` | 0–10 s auto-accept slider; owns the StandbyClock patch |
-| `tweaks.auto-dst` | timezone select; owns the tzdata payload |
-| `tweaks.ota-block` | OTA block toggle |
+| `tweaks-night-mode` | cluster/infotainment night-mode controls; config only |
+| `tweaks-deep-red` | deep-red toggle; config only |
+| `tweaks-disclaimer` | 0–10 s auto-accept slider; owns the StandbyClock patch |
+| `tweaks-auto-dst` | timezone select; owns the tzdata payload |
+| `tweaks-ota-block` | OTA block toggle |
 | `reboot` | independent Reboot app, own tile/page/daemon on port 8092 |
 
-The shared UI contract will be defined in `docs/26-ui-contributions.md`
-(TS0; pending). The summary below is provisional and non-normative until that
-file lands. The package source descriptor is `ui/contributions.json`; at build
-time it is embedded into the signed manifest (or referenced by SHA-256), and
-the signed manifest is authoritative at runtime. The manager derives the
-registry; the legacy bridge writes the same descriptor shape. The host reads
+The shared UI contract is defined in `docs/26-ui-contributions.md` and is
+implemented by the five module manifests. The package source descriptor is
+`ui/contributions.json`; at build time it is embedded into the signed manifest
+(and must equal it), and the signed manifest is authoritative at runtime. The
+manager derives the registry; the legacy bridge writes the same descriptor
+shape. The host reads
 the registry, never a package-supplied URL or a package file directly.
 
 Contract requirements:
@@ -682,8 +708,12 @@ is WIP and not supported.
 | `battery` | `app` / `package` | one tile | `battery-daemon.service` | fresh install + runtime adoption implemented offline; stock QML/unit adoption pending |
 | `wifi` | `app` / `system` | one tile | `wifi-daemon.service` | Wifi1b adoption/rename implemented offline; car pending |
 | `tweaks` | `app` / `package` | one tile | host only | split implemented offline; car pending |
-| `tweaks-core` | `runtime` / `system` | none | port 8091 | split implemented offline; car pending |
-| `tweaks.*` | `mod` / `system` | contributions | core | split implemented offline; car pending |
+| `tweaks-core` | `runtime` / `package` | none | port 8091 | split implemented offline; car pending |
+| `tweaks-night-mode` | `mod` / `system` | contributions | core | split implemented offline; car pending |
+| `tweaks-deep-red` | `mod` / `system` | contributions | core | split implemented offline; car pending |
+| `tweaks-disclaimer` | `mod` / `system` | contributions | core | split implemented offline; car pending |
+| `tweaks-auto-dst` | `mod` / `system` | contributions | core | split implemented offline; car pending |
+| `tweaks-ota-block` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `reboot` | `app` / `package` | one tile | port 8092 | schema-2 package implemented offline; car pending |
 | `scourge-ui` | `platform` / `system` | one tile | none | WIP |
 | `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
@@ -700,7 +730,7 @@ No package-manager path is car-validated. Labels must say `offline-only`,
 | Layer | Proves |
 |---|---|
 | Rust unit/integration | schema, planner, warnings, activation, transactions, jobs, adoption, replaces, layout, API |
-| Python | layout allocator, policy, build scripts, migrate, accepted QML, contribution validator |
+| Python | layout allocator, policy, build scripts, migrate, accepted QML, contribution validator, `test_manifest_conformance.py` (eight artifacts + docs table) and `test_manager_api_docs.py` (§2.8 vs router) |
 | Qt offscreen | 1920/1280, tiles/pages, controls, driving/foreground, warning/error states |
 | `tools/vm` | manager transactions, rollback, dependency removal, registry, migration |
 | External stock-init VM | authentic Home/All Apps and page rendering; `/app` is read-only, so use a test binding/rebuilt image |
@@ -760,11 +790,12 @@ accepted warnings. No OEM captures or absolute host paths in git.
 
 ## 10. Open items
 
-- `docs/26-ui-contributions.md` TS0 is the shared contract; it may land with or
-  immediately after this spec. Its schema/validator must match this section.
+- `docs/26-ui-contributions.md` is the shared contract (landed); its
+  schema/validator must stay aligned with this section.
 - Exact legacy inventories and stock backup chains for Battery, Tweaks and
   Wifi1b must be captured before car adoption; unknown variants stop.
-- The manager currently implements schema 1; schema 2 is being implemented.
+- The manager implements schema 2; schema-1 fixtures remain accepted for
+  compatibility.
 - The vendor Qt 5.4 adapter spike must prove authenticated tile activation,
   page lifecycle, cache reload and All Apps; otherwise the adapter lane stays
   WIP.

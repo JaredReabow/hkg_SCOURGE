@@ -3,11 +3,13 @@
 TARGET: Ioniq 5 Gen5W_L (Linux), firmware `NE_E.EUR.S5W_L.001.001.260128`
 (EU), theme `qml_eco3.0`.
 
-**Status: contract definition only (TS0).** This document, the JSON Schema
-and `packages/common/ui_contributions.py` define and validate the shared
-`ui.contributions@1` contract. They do not install or render anything on the
-head unit. TS1+ (the Tweaks/Reboot split and the Network host wiring) are not
-started by this change.
+**Status: contract implemented in schema-2 manifests and the manager registry;
+offline-tested, car-pending.** The five Tweaks modules carry embedded
+`ui.contributions@1` descriptors, and the manager publishes the derived
+registry from installed receipts (`GET /ui/contributions?host=...`). The
+Tweaks control write route is still a target: the shipped manager does not
+serve `POST /ui/contributions/<id>` yet (docs/25 §2.8). The Network page host
+remains a separate WIP lane. Nothing here is car-validated.
 
 ## 1. Why this contract exists
 
@@ -21,7 +23,7 @@ UI. They must not fork into a Tweaks-specific registry and a Network-specific
   (`ui.host.network@1`).
 
 The contract is owned by the package platform. Hosts and provider packages
-consume a pinned version; a provider repository does not copy or fork the
+consume a pinned version; a provider package does not copy or fork the
 validator.
 
 ## 2. Versioning and exact host ABI
@@ -53,7 +55,7 @@ There is one source of truth: the package source descriptor
 `ui/contributions.json` in the package tree. At build time it is **embedded
 into the signed `manifest.json`** (or referenced by its SHA-256); the signed
 manifest is authoritative at runtime. `docs/25` is the package-platform spec
-and the target schema-2 manifest; the embedded/referenced copy is not a
+and the schema-2 manifest definition; the embedded/referenced copy is not a
 second runtime source.
 
 The manager derives the runtime registry **from installed receipts**, never
@@ -208,11 +210,9 @@ flag. The contract resolves this without a sentinel:
 - `disclaimer.timeout` is a `slider` with `min: 1000`, `max: 10000`,
   `step: 250`, `base: 1000`, `unit: "ms"`, `default: 2000`.
 - `0` is **not** a valid slider value and no longer means “immediate”. The
-  legacy `0 = immediate` alias is not part of `ui.contributions@1`; TS1 must
-  either remove it or expose it as a separate explicit option, never as a
-  slider sentinel.
-- TS1 must reconcile `docs/25`'s wording with this contract before the split
-  ships.
+  legacy `0 = immediate` alias is not part of `ui.contributions@1`.
+- The shipped `tweaks-disclaimer` manifest uses this slider (1000–10000 ms,
+  step 250, base 1000, default 2000).
 
 ## 6. State, apply and `state_revision`
 
@@ -230,7 +230,12 @@ checks `{host, state_revision, value|run}`). The canonical route is:
 POST /ui/contributions/<id>
 ```
 
-and the body carries the host (repeated for defense in depth):
+The shipped manager does not serve this mutating route yet; only the
+read-only `GET /ui/contributions?host=...` registry is implemented
+(docs/25 §2.8). The write contract below is the target for the host lane, not
+available behavior.
+
+The body carries the host (repeated for defense in depth):
 
 ```json
 {"host": "tweaks", "value": true, "state_revision": "<last seen>"}
@@ -325,9 +330,9 @@ The HomeScreen adapter owns the viewport and input, not the package page:
 
 The Network host consumes the same contract with `host: "network"` and
 `type: "page"`. Each network subpackage is a SCOURGE package with its own
-repository, manifest, legacy USB payload, and one `Page.qml` tab. The Network
-host owns the tab bar, visibility, focus, Exit, popup and error handling; the
-provider owns only its page and backend.
+manifest, legacy USB payload, and one `Page.qml` tab. The Network host owns
+the tab bar, visibility, focus, Exit, popup and error handling; the provider
+owns only its page and backend.
 
 Dynamic page loading is a **security boundary**, not a registry convenience:
 
@@ -343,39 +348,38 @@ Dynamic page loading is a **security boundary**, not a registry convenience:
 Until that spike PASSes, dynamic Network pages stay disabled and the host
 uses its fixed component map. Mark the dynamic path **BLOCKED**, not PASS.
 
-Repositories: core SCOURGE owns the contract, schema, validator, manager,
-adapter, shared validators and integration tests, plus `docs/25` and this
-document. A shippable package (or a host suite with a `packages/` directory,
-if the owner chooses) gets a dedicated repo. The split/porting plan is
-prepared here but **not executed**: do not create or push GitHub repositories
-until the package content is ready and the personal-account/visibility policy
-is confirmed.
+Repositories: the owner decision is **one repository, the main SCOURGE repo**.
+It owns the contract, schema, validator, manager, adapter, shared validators
+and integration tests, `docs/25` and this document, and the package sources
+(listed in docs/25 §7). There are no dedicated per-package repositories and no
+active step to create them; a future publish/split would be a separate owner
+decision.
 
-Every package repo carries:
+Every first-party package in this repo carries:
 
-- `README.md`, `SPEC.md`, `AGENTS.md` contributor standards, `.gitignore`;
-- `LICENSE` `AGPL-3.0-only` for first-party files and `NOTICE` for
-  third-party components;
+- `README.md`, `SPEC.md`, and a package `.gitignore`;
+- the repository-level `AGENTS.md` contributor standards;
+- `LICENSE` `AGPL-3.0-only` at the repo root and `NOTICE` for third-party
+  components;
 - SPDX headers on every first-party file;
-- a schema-2 `manifest.json` (TS1 target; the manager currently
-  implements schema 1 while `docs/25` specifies schema 2), `ui/contributions.json` where
-  applicable, build/test scripts, policy checks, and fetch-not-vendor scripts
-  for any third-party/OEM input;
+- a schema-2 `manifest.json` (implemented; `docs/25`), `ui/contributions.json`
+  where applicable, build/test scripts, policy checks, and fetch-not-vendor
+  scripts for any third-party/OEM input;
 - no OEM/vendor binaries, firmware images, keys or personal data. The build
   produces a signed `.scpkg` + `manifest.sig`; the core manager consumes it;
 - a pinned `ui.contributions@1` version and a pinned `docs/25`/`docs/26`
   contract revision. Do not fork the validator.
 
-Porting order (prepared, not started): keep the core manager/adapter/contract
-in SCOURGE; port `tweaks-core`, the Tweaks host suite and each tweak module;
-port `reboot`; then port the Network host and each provider repo per the
-networking program. Each port gets its own review, license/provenance gate,
-signed bundle and integration test before the next one starts.
+The package lane stays in the main repo: `tweaks-core`, the Tweaks host suite,
+each tweak module, `reboot`, then the Network host and each provider. Each
+package still needs its own review, license/provenance gate, signed bundle and
+integration test before it is treated as release-ready.
 
 ## 11. Legacy split constraints (TS6 acceptance)
 
-TS0 records these requirements for the later split; it does not implement
-them.
+TS0 recorded these requirements for the later split; the split implements the
+package side offline (docs/25 §6). They remain acceptance criteria for the car
+run.
 
 - **Two backup classes.** The pre-split monolith snapshot is separate from
   stock/prior-layer backups. Never use a pre-split patched QML/standby file as
@@ -417,68 +421,29 @@ validator is authoritative for cross-field rules the schema cannot express
 (package ownership, service ports, duplicate keys, timezone catalog, gear
 state).
 
-## 13. Package repository standard and split/porting plan (preparation only)
+## 13. Repository decision (owner, 2026-12)
 
-The owner directive is to port shippable packages into dedicated repositories.
-This is preparation only: **do not create or push GitHub repositories** until
-the package content is ready and the owner confirms.
+The earlier dedicated-repository plan is retired. The owner decision is to
+keep the package platform and all eight TS6 packages in the main SCOURGE
+repo. There is no active "create a repo" step; the former `gh repo create`
+sequence and per-package repository mapping are history, not instructions.
 
-**GitHub account policy:** personal account `nickles-lee` only; **never attach
-a repo to an organization**. Private repos are preferred. If the free account
-tier cannot create private repos, a public personal repo is acceptable.
-Create with:
+Consequences:
 
-```sh
-gh repo create nickles-lee/<name> --private
-# public only as the free-tier fallback, after the source/provenance audit
-```
+- One review/gate pipeline (`AGENTS.md`, `packages/common/test_*`,
+  `scripts/policy_check.py`, the VM suite) covers docs, manager, adapter and
+  packages.
+- Package boundaries stay enforceable in-tree: one package directory, one
+  schema-2 `manifest.json`, one source `ui/contributions.json`, one test entry
+  point.
+- Release bundles can still leave the repo as signed `.scpkg` artifacts; the
+  manager consumes them. Publication is a separate owner decision.
+- A future split, if any, must start from a fresh owner decision and cannot
+  cite this section as authorization.
 
-Create/push only when the package content is ready. The source/provenance
-audit applies to either visibility.
+## 14. Scope note
 
-**Core SCOURGE repo owns:** `docs/25`, `docs/26`, the manager, the HomeScreen
-adapter, the shared `ui.contributions@1` validator/schema, and integration
-tests. It consumes signed `.scpkg` bundles; it does not vendor package source
-from the dedicated repos.
-
-**Dedicated repo per shippable package**, or a host suite repo with a
-`packages/` directory if the owner chooses. Proposed mapping:
-
-| Repo | Contents | Notes |
-|---|---|---|
-| core SCOURGE | contract, manager, adapter, shared validators, integration tests | no package source copies |
-| `scourge-tweaks` | host suite: `packages/tweaks`, `tweaks-core`, `tweaks.night-mode`, `tweaks.deep-red`, `tweaks.disclaimer`, `tweaks.auto-dst`, `tweaks.ota-block` | owner may split modules into individual repos |
-| `scourge-reboot` | `reboot` package | independent service/port/data |
-| `scourge-networking` | Network host and tab host | consumes provider pages |
-| provider repos | WiFi client, SSH, USB-SSH, mDNS, AirPlay, CarPlay, CarPlay-LIVI | per the networking program |
-
-Every dedicated repo carries:
-
-- `README`, `SPEC`, `AGENTS.md` contributor standards, `.gitignore`;
-- `LICENSE` `AGPL-3.0-only` for first-party files and `NOTICE` for
-  third-party components with their own licenses;
-- SPDX headers on first-party files;
-- schema-2 `manifest.json` (TS1 target; the manager remains schema 1 until
-  its schema-2 support lands) and the `ui/contributions.json` descriptor;
-- build/test scripts, policy checks, and fetch-not-vendor scripts for any
-  third-party/OEM input;
-- a signed `.scpkg` (`manifest.sig`) produced by the build; the core manager
-  consumes the signed bundle;
-- a pinned `ui.contributions@1` version and docs/25–26 contract revision;
-- no OEM/vendor binaries, firmware, keys, personal data or validator fork.
-
-Porting sequence (per package): inventory and ownership; extract the package
-tree without changing its behavior; add repo metadata and pin the contract;
-reproduce the build and signed bundle; add host/integration tests; confirm the
-package content is ready and the personal-account/visibility policy; then
-create/push. Until then, the package stays in this worktree and is not
-represented as a published repo.
-
-## 14. Out of scope for TS0
-
-TS0 does not implement the Tweaks host, core daemon, package manifests,
-adapter registry, legacy migration, Reboot split, or Network page loader. It
-defines and tests the contract those changes will consume.
-
-
-> Writable controls use the **core's** revision, not the manager registry generation. The core re-checks a fresh Park before every mutation; a client-only acknowledgement is not authorization.
+TS0 introduced only the contract, schema and validator. The Tweaks/Reboot
+split, schema-2 manifests, manager registry publication and adapter host have
+since landed separately and are tracked in docs/25 §7–§8. The Network page
+loader remains out of scope here and is still WIP.
