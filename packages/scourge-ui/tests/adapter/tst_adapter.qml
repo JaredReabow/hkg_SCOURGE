@@ -241,6 +241,18 @@ Item {
             compare(home.pageHost.visible, false)
             compare(home.pageHost.pendingOpen, false)
             compare(home.pageHost.loadFailed, false)
+
+            // A transient registry/layout failure closes an open page instead
+            // of leaving it above a home surface that cannot place tiles.
+            baseSources()
+            home.currentPage = 1
+            openTiled(home.lane1, 0)
+            home.layoutSource = env.fixtures + "/layout-missing.json"
+            tryCompare(home.pageHost, "requested", false, 5000)
+            compare(home.layout.ready, false)
+            home.layoutSource = env.fixtures + "/layout.json"
+            tryVerify(function() { return home.layout.ready }, 5000)
+            home.pageHost.close()
         }
 
         function test_03_generation_mismatch_stays_pending() {
@@ -496,6 +508,83 @@ Item {
             waitVerified(home.lane1, 0)
             wait(100)
             captureItem(home, env.outDir + "/home-wide-final.png")
+        }
+
+        function test_10_page_contract_lifecycle() {
+            resetHome()
+            setSources("registry-contract.json", "layout-contract.json", 20)
+            home.currentPage = 1
+            compare(home.lane1.entries.length, 2)
+
+            var tile = waitVerified(home.lane1, 0)
+            mouseClick(tile, 40, 40)
+            tryCompare(home.pageHost, "requested", true, 5000)
+            tryCompare(home.pageHost, "generationVerified", true, 5000)
+            var page = home.pageHost.pageItem
+            verify(page !== null)
+            compare(home.pageHost.loadFailed, false)
+            // The docs/25 page carries no adapter-private state.
+            verify(page.entry === undefined, "contract page must not need entry")
+            verify(page.pageHost === undefined, "contract page must not need pageHost")
+            verify(page.qmlGeneration === undefined,
+                   "contract page must not need qmlGeneration")
+            compare(page.requested, true)
+            compare(page.visible, true)
+            compare(page.openCount, 1)
+            compare(page.closeCount, 0)
+            wait(120)
+            captureItem(home, env.outDir + "/page-contract.png")
+
+            var entry = home.lane1.entries[0]
+            var opens = home.pageHost.openTransitions
+            home.pageHost.open(entry)
+            compare(home.pageHost.openTransitions, opens)
+            compare(page.openCount, 1)
+
+            home.pageHost.close()
+            tryCompare(home.pageHost, "requested", false, 5000)
+            compare(page.requested, false)
+            compare(page.visible, false)
+            compare(page.closeCount, 1)
+
+            // Reopen the same loaded page. The page has no entry property, so
+            // the host must decide from its own loaded URL/entry and must not
+            // report a false generation mismatch.
+            home.pageHost.open(entry)
+            tryCompare(home.pageHost, "requested", true, 5000)
+            compare(home.pageHost.generationVerified, true)
+            compare(home.pageHost.loadFailed, false)
+            compare(page.requested, true)
+            compare(page.openCount, 2)
+            compare(page.closeCount, 1)
+
+            // A driving transition closes the visible page through close().
+            AppHomeModel.drivingRestriction = true
+            tryCompare(home.pageHost, "requested", false, 5000)
+            compare(page.requested, false)
+            compare(page.closeCount, 2)
+            compare(home.pageHost.drivingWarning, true)
+            compare(home.pageHost.drivingWarningMode, "blocked")
+            mouseClick(findChild(home.pageHost, "adapterDrivingCancel"), 20, 20)
+            compare(home.pageHost.drivingWarning, false)
+            AppHomeModel.drivingRestriction = false
+
+            // A page that opts into the handshake with the wrong generation
+            // stays closed and reports activation pending.
+            var tile2 = waitVerified(home.lane1, 1)
+            mouseClick(tile2, 40, 40)
+            tryCompare(home.pageHost, "activationPending", true, 5000)
+            compare(home.pageHost.requested, false)
+            compare(home.pageHost.loadFailed, true)
+            compare(home.pageHost.visible, true)
+            verify(home.pageHost.loadError.indexOf("generation") >= 0)
+            var mismatchPage = home.pageHost.pageItem
+            verify(mismatchPage !== null)
+            compare(mismatchPage.requested, false)
+            compare(mismatchPage.openCount, 0)
+            compare(mismatchPage.closeCount, 0)
+            home.pageHost.close()
+            resetHome()
         }
     }
 }

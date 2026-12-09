@@ -65,6 +65,48 @@ cmp "$TMP/advanced-adapter.qml" "$TMP/advanced-adapter-2.qml" || {
     exit 1
 }
 
+# A source pin stays meaningful across a re-run: the patch records the
+# unpatched file's hash, so the same pin verifies the no-op.
+STOCK_SHA=$(sha256sum "$TMP/advanced.qml" | cut -d' ' -f1)
+python3 "$HERE/scripts/patch_adapter.py" "$TMP/advanced.qml" "$TMP/pinned-ok.qml" \
+    --expected-sha256 "$STOCK_SHA" >/dev/null
+cmp "$TMP/advanced-adapter.qml" "$TMP/pinned-ok.qml" || {
+    echo "FAIL: a correct build pin changed the adapter output" >&2
+    exit 1
+}
+python3 "$HERE/scripts/patch_adapter.py" "$TMP/pinned-ok.qml" \
+    "$TMP/pinned-ok-2.qml" --expected-sha256 "$STOCK_SHA" >/dev/null
+cmp "$TMP/pinned-ok.qml" "$TMP/pinned-ok-2.qml" || {
+    echo "FAIL: adapter patcher changed an already patched pinned file" >&2
+    exit 1
+}
+
+# CRLF input must stay CRLF; inserted lines are not normalized to LF.
+python3 - "$TMP/advanced.qml" "$TMP/advanced-crlf.qml" <<'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+Path(sys.argv[2]).write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+PY
+python3 "$HERE/scripts/patch_adapter.py" "$TMP/advanced-crlf.qml" \
+    "$TMP/advanced-crlf-out.qml" >/dev/null
+python3 - "$TMP/advanced-crlf-out.qml" <<'PY'
+import sys
+from pathlib import Path
+data = Path(sys.argv[1]).read_bytes()
+assert b"\r\n" in data, "patched CRLF file lost its CRLF endings"
+assert b"\n" not in data.replace(b"\r\n", b""), "patched CRLF file gained a lone LF"
+PY
+python3 "$HERE/scripts/check_adapter_patch.py" "$TMP/advanced-crlf-out.qml" \
+    "$ADAPTER" >/dev/null
+CRLF_SHA=$(sha256sum "$TMP/advanced-crlf.qml" | cut -d' ' -f1)
+python3 "$HERE/scripts/patch_adapter.py" "$TMP/advanced-crlf-out.qml" \
+    "$TMP/advanced-crlf-out-2.qml" --expected-sha256 "$CRLF_SHA" >/dev/null
+cmp "$TMP/advanced-crlf-out.qml" "$TMP/advanced-crlf-out-2.qml" || {
+    echo "FAIL: CRLF adapter no-op changed bytes" >&2
+    exit 1
+}
+
 # Unknown stock variants must stop, not be best-effort patched.
 sed 's/id: menuPage2/id: menuPage9/' "$TMP/advanced.qml" > "$TMP/unknown.qml"
 if python3 "$HERE/scripts/patch_adapter.py" "$TMP/unknown.qml" "$TMP/unknown-out.qml" >/dev/null 2>&1; then
@@ -76,12 +118,20 @@ if python3 "$HERE/scripts/patch_adapter.py" "$STOCK" "$TMP/no-payload.qml" >/dev
     echo "FAIL: adapter patcher accepted QML without the SCOURGE payload" >&2
     exit 1
 fi
-# An explicit build pin must reject the wrong input.
+# An explicit build pin must reject the wrong input...
 if python3 "$HERE/scripts/patch_adapter.py" "$TMP/advanced.qml" "$TMP/pinned.qml" \
         --expected-sha256 0000000000000000000000000000000000000000000000000000000000000000 \
         >/dev/null 2>&1; then
     echo "FAIL: adapter patcher ignored the expected sha256 pin" >&2
     exit 1
 fi
+# ...and the wrong pin must not be accepted on an already patched file either.
+if python3 "$HERE/scripts/patch_adapter.py" "$TMP/pinned-ok.qml" \
+        "$TMP/pinned-bad.qml" \
+        --expected-sha256 0000000000000000000000000000000000000000000000000000000000000000 \
+        >/dev/null 2>&1; then
+    echo "FAIL: adapter patcher ignored the pin on an already patched file" >&2
+    exit 1
+fi
 
-echo "PASS: adapter patcher idempotent, rejects unknown stock and a wrong build pin"
+echo "PASS: adapter patcher idempotent, preserves CRLF, keeps the source pin verifiable, rejects unknown stock and a wrong build pin"

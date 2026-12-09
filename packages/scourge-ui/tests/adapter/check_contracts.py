@@ -87,6 +87,15 @@ def main():
             "AdapterPageHost.open() must be idempotent")
     require("if (!wasOpen)" in host,
             "AdapterPageHost.close() must be idempotent")
+    for needle in ("function pageLifecycleOpen", "function pageLifecycleClose",
+                   'typeof item.open === "function"',
+                   'typeof item.close === "function"',
+                   "if (item.entry !== undefined)",
+                   "if (item.pageHost !== undefined)",
+                   "loadedEntry", "loadedPageUrl"):
+        require(needle in host,
+                f"AdapterPageHost.qml must implement the docs/25 page contract: "
+                f"missing {needle!r}")
     require("/app/share/AppHomeScreen" not in host,
             "AdapterPageHost.qml must not derive or accept a QML path")
 

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "revision": 20,
+  "pages": 3,
+  "cells_per_page": 12,
+  "fallback_available": true,
+  "tiles": [
+    {
+      "tile_id": "contract",
+      "package": "contract",
+      "order": 10,
+      "page": 1,
+      "cell": 0,
+      "tile_qml": "component/scourge-packages/contract/Tile.qml",
+      "page_qml": "HomeScreen/scourge-packages/contract/Page.qml",
+      "icon": "",
+      "allow_driving": false
+    },
+    {
+      "tile_id": "contractgen",
+      "package": "contractgen",
+      "order": 20,
+      "page": 1,
+      "cell": 1,
+      "tile_qml": "component/scourge-packages/contractgen/Tile.qml",
+      "page_qml": "HomeScreen/scourge-packages/contractgen/Page.qml",
+      "icon": "",
+      "allow_driving": false
+    }
+  ],
+  "all_apps": []
+}

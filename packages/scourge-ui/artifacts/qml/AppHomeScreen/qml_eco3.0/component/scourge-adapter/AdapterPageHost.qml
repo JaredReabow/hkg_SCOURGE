@@ -18,10 +18,17 @@ Item {
     property bool pendingOpen: false
     property bool activationPending: false
     property bool generationVerified: false
-    property string loadedPageUrl: ""
     property string loadError: ""
     property bool loadFailed: false
-    property bool atOtherApp: homeModel ? !!homeModel.isAtOtherApp : false
+    // Live binding to the OEM foreground state, never a one-time snapshot.
+    property bool atOtherApp: homeModel
+                              ? (homeModel.isAtOtherApp ? true : false)
+                              : false
+    // The host owns the loaded-page identity. docs/25 pages do not have to
+    // expose the adapter-private entry/pageHost, so a reopen is decided from
+    // this URL + entry pair, never from page-private properties.
+    property var loadedEntry: null
+    property string loadedPageUrl: ""
     property var pageItem: loader.item
     property bool pageShown: loader.visible
     property int homeSeq: 0
@@ -52,12 +59,67 @@ Item {
     signal opened(var openedEntry)
     signal closed()
 
+    function sameEntry(a, b) {
+        return a !== null && a !== undefined && b !== null && b !== undefined &&
+               a.id === b.id &&
+               a.tile_id === b.tile_id &&
+               a.qml_generation === b.qml_generation &&
+               a.page_qml === b.page_qml
+    }
+
     function isSameEntry(candidate) {
-        return root.entry && candidate &&
-               root.entry.id === candidate.id &&
-               root.entry.tile_id === candidate.tile_id &&
-               root.entry.qml_generation === candidate.qml_generation &&
-               root.entry.page_qml === candidate.page_qml
+        return sameEntry(root.entry, candidate)
+    }
+
+    // The docs/25 page contract does not require qmlGeneration. A page that
+    // declares it is checked strictly; a minimal page is pinned by the
+    // registry's generation-keyed URL (#scourge-gen=N) instead.
+    function pageGenerationMatches(item, candidate) {
+        if (!item || !candidate || !(candidate.qml_generation > 0))
+            return false
+        var actual = item.qmlGeneration
+        if (actual === undefined || actual === null)
+            return true
+        return typeof actual === "number" && actual === candidate.qml_generation
+    }
+
+    function bindPage(item) {
+        if (!item)
+            return
+        if (item.entry !== undefined)
+            item.entry = root.entry
+        if (item.pageHost !== undefined)
+            item.pageHost = root
+    }
+
+    // docs/25 lifecycle hooks. They are idempotent; the host calls them only
+    // on a verified open and on a close of a page it actually opened.
+    function pageLifecycleOpen() {
+        var item = loader.item
+        if (!item)
+            return
+        if (typeof item.open === "function")
+            item.open()
+        else if (item.requested !== undefined)
+            item.requested = true
+    }
+
+    function pageLifecycleClose() {
+        var item = loader.item
+        if (!item)
+            return
+        if (typeof item.close === "function")
+            item.close()
+        else if (item.requested !== undefined)
+            item.requested = false
+    }
+
+    // Ends the visible session without counting it as a close transition.
+    function suspendPage() {
+        if (!root.requested)
+            return
+        root.requested = false
+        pageLifecycleClose()
     }
 
     function open(openedEntry) {
@@ -65,9 +127,9 @@ Item {
             return
         if (typeof openedEntry.qml_generation !== "number" ||
                 openedEntry.qml_generation < 1) {
+            root.suspendPage()
             root.entry = openedEntry
             root.allowDriving = openedEntry.allow_driving === true
-            root.requested = false
             root.pendingOpen = false
             root.activationPending = true
             root.loadFailed = true
@@ -80,22 +142,22 @@ Item {
         if (root.drivingRestricted) {
             if (openedEntry.allow_driving === true) {
                 if (!root.drivingAcknowledged) {
+                    root.suspendPage()
                     root.entry = openedEntry
                     root.pendingEntry = openedEntry
                     root.allowDriving = true
                     root.drivingWarningMode = "confirm"
                     root.drivingWarning = true
-                    root.requested = false
                     root.pendingOpen = false
                     return
                 }
             } else {
+                root.suspendPage()
                 root.entry = openedEntry
                 root.pendingEntry = openedEntry
                 root.allowDriving = false
                 root.drivingWarningMode = "blocked"
                 root.drivingWarning = true
-                root.requested = false
                 root.pendingOpen = false
                 return
             }
@@ -114,42 +176,47 @@ Item {
         root.drivingWarning = false
         root.pendingEntry = null
         root.loadFailed = false
-        var itemMatches = loader.item && loader.item.entry &&
-                          loader.item.entry.id === openedEntry.id &&
-                          loader.item.entry.tile_id === openedEntry.tile_id &&
-                          loader.item.entry.page_qml === openedEntry.page_qml &&
-                          openedEntry.qml_generation > 0 &&
-                          loader.item.qmlGeneration === openedEntry.qml_generation
-        root.entry = openedEntry
-        root.allowDriving = openedEntry.allow_driving === true
-        root.activationPending = false
-        root.loadError = ""
-        if (itemMatches) {
-            root.generationVerified = true
-            if (loader.item) {
-                loader.item.entry = openedEntry
-                loader.item.pageHost = root
+        var item = loader.item
+        var loaded = item && root.loadedPageUrl === openedEntry.pageUrl &&
+                     sameEntry(root.loadedEntry, openedEntry)
+        if (loaded) {
+            root.entry = openedEntry
+            root.allowDriving = openedEntry.allow_driving === true
+            if (!pageGenerationMatches(item, openedEntry)) {
+                // A loaded but unverified item must not be presented as active.
+                root.suspendPage()
+                root.generationVerified = false
+                root.activationPending = true
+                root.loadFailed = true
+                root.loadError = "page QML generation does not match the manifest"
+                return
             }
+            bindPage(item)
+            root.generationVerified = true
+            root.activationPending = false
+            root.loadError = ""
             root.requested = true
+            pageLifecycleOpen()
             root.openTransitions++
             root.opened(openedEntry)
             return
         }
-        var needsReload = root.loadedPageUrl !== openedEntry.pageUrl || !loader.item
-        if (needsReload) {
-            // Do not expose the old page while a new generation is loading.
-            root.requested = false
-            root.pendingOpen = true
-            root.generationVerified = false
-            root.loadedPageUrl = openedEntry.pageUrl
-            loader.source = openedEntry.pageUrl
-            return
+        // A different URL or generation (or no page at all) reloads. Close the
+        // visible page first; it must not stay open behind the loader.
+        root.suspendPage()
+        root.entry = openedEntry
+        root.allowDriving = openedEntry.allow_driving === true
+        root.activationPending = false
+        root.loadError = ""
+        root.pendingOpen = true
+        root.generationVerified = false
+        root.loadedEntry = null
+        root.loadedPageUrl = ""
+        if (String(loader.source) === openedEntry.pageUrl) {
+            // A failed load left the same URL; force a fresh read.
+            loader.source = ""
         }
-        // A loaded but unverified item must not be presented as active.
-        root.requested = false
-        root.activationPending = true
-        root.loadFailed = true
-        root.loadError = "page QML generation does not match the manifest"
+        loader.source = openedEntry.pageUrl
     }
 
     function confirmDriving() {
@@ -173,11 +240,15 @@ Item {
     function close() {
         var wasOpen = root.requested || root.pendingOpen || root.drivingWarning
                       || root.loadFailed
+        var wasRequested = root.requested
         root.requested = false
         root.pendingOpen = false
         root.drivingWarning = false
         root.pendingEntry = null
         root.loadFailed = false
+        // Only a page that was actually visible gets its close() hook.
+        if (wasRequested)
+            pageLifecycleClose()
         if (!wasOpen)
             return
         root.closeTransitions++
@@ -257,22 +328,23 @@ Item {
                 }
                 return
             }
-            item.entry = root.entry
-            item.pageHost = root
-            if (item.closeRequested !== undefined)
+            // Ignore a load that completed after the host moved to another URL.
+            if (!root.entry || root.entry.pageUrl !== String(loader.source))
+                return
+            root.loadedEntry = root.entry
+            root.loadedPageUrl = root.entry.pageUrl
+            bindPage(item)
+            if (item.closeRequested !== undefined &&
+                    typeof item.closeRequested.connect === "function")
                 item.closeRequested.connect(root.close)
 
-            var actual = item.qmlGeneration
-            root.generationVerified = (typeof actual === "number" &&
-                                       root.entry &&
-                                       root.entry.qml_generation > 0 &&
-                                       actual === root.entry.qml_generation)
+            root.generationVerified = pageGenerationMatches(item, root.entry)
             if (!root.generationVerified) {
                 root.activationPending = true
                 root.loadError = "page QML generation "
-                    + (typeof actual === "number" ? actual : "missing")
-                    + " != manifest generation "
-                    + (root.entry ? root.entry.qml_generation : -1)
+                    + (typeof item.qmlGeneration === "number"
+                       ? item.qmlGeneration : "missing")
+                    + " != manifest generation " + root.entry.qml_generation
                 root.requested = false
                 if (root.pendingOpen) {
                     root.pendingOpen = false
@@ -287,6 +359,7 @@ Item {
             if (root.pendingOpen) {
                 root.pendingOpen = false
                 root.requested = true
+                pageLifecycleOpen()
                 root.openTransitions++
                 root.opened(root.entry)
             }
@@ -294,6 +367,8 @@ Item {
 
         onStatusChanged: {
             if (status === Loader.Error) {
+                root.loadedEntry = null
+                root.loadedPageUrl = ""
                 root.generationVerified = false
                 root.activationPending = true
                 root.loadError = "page QML failed to load"

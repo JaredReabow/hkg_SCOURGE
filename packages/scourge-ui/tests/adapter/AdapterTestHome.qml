@@ -112,4 +112,20 @@ Item {
         x: 0
         homeModel: AppHomeModel
     }
+
+    // Production wiring: a reload or a fail-closed registry/layout state
+    // closes the page instead of leaving it above an empty home surface.
+    Connections {
+        target: adapterRegistry
+        onReloaded: pageHost.close()
+        onReadyChanged: if (!adapterRegistry.ready) pageHost.close()
+        onErrorChanged: if (adapterRegistry.error.length > 0) pageHost.close()
+    }
+
+    Connections {
+        target: adapterLayout
+        onReloaded: pageHost.close()
+        onReadyChanged: if (!adapterLayout.ready) pageHost.close()
+        onErrorChanged: if (adapterLayout.error.length > 0) pageHost.close()
+    }
 }

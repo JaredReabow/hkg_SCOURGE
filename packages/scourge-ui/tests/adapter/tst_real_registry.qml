@@ -90,7 +90,7 @@ Item {
                 verify(entry.qml_generation >= 1, entry.id)
                 verify(entry.tileUrl.indexOf("#scourge-gen=") > 0, entry.id)
                 verify(entry.pageUrl.indexOf("#scourge-gen=") > 0, entry.id)
-                verify(entry.allow_driving === true, entry.id)
+                verify(typeof entry.allow_driving === "boolean", entry.id)
                 verify(entry.x >= 0 && entry.y >= 0, entry.id)
             }
             wait(120)
@@ -107,14 +107,22 @@ Item {
                 mouseClick(tile, 40, 40)
                 tryCompare(home.pageHost, "requested", true, 8000)
                 tryCompare(home.pageHost, "generationVerified", true, 8000)
-                compare(home.pageHost.allowDriving, true)
+                compare(home.pageHost.allowDriving, entry.allow_driving)
                 compare(home.pageHost.entry.id, entry.id)
                 verify(home.pageHost.pageItem !== null)
                 compare(home.pageHost.pageItem.qmlGeneration,
                         entry.qml_generation)
+                if (entry.id === "battery") {
+                    // The real docs/25 page: visible only through its own flag,
+                    // and the host must have called open() on a verified load.
+                    compare(home.pageHost.pageItem.requested, true)
+                    compare(home.pageHost.pageItem.visible, true)
+                }
                 wait(150)
                 captureItem(home, env.outDir + "/page-" + entry.id + ".png")
                 home.pageHost.close()
+                if (entry.id === "battery")
+                    compare(home.pageHost.pageItem.requested, false)
             }
         }
     }

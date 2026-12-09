@@ -21,7 +21,10 @@ unknown stock QML is rejected, and ``--expected-sha256`` (or
 ``SCOURGE_ADVANCED_SHA256``) pins the exact input build when one is known. The
 patcher verifies that stripping its edits restores the input byte for byte, so
 bytes outside the enumerated injection points are unchanged. Re-running on an
-already patched file is a verified no-op.
+already patched file is a verified no-op; the patch records the unpatched
+source hash so the same pin still verifies. Line endings are preserved: an
+LF input stays LF and a CRLF input stays CRLF. A file with mixed endings is
+refused rather than silently normalized.
 """
 import argparse
 import hashlib
@@ -45,7 +48,16 @@ REQUIRED_IDS = (
     "adapterPageHost",
 )
 
+SOURCE_PIN_RE = re.compile(
+    r"(?m)^[ \t]*// adapter_source_sha256: ([0-9a-f]{64})$")
+
+
+def root_block(source_sha: str) -> str:
+    return ROOT_BLOCK.replace("__SOURCE_SHA__", source_sha)
+
+
 ROOT_BLOCK = """    // SCOURGE_ADAPTER_V1: platform-owned registry/layout sources.
+    // adapter_source_sha256: __SOURCE_SHA__
     // image-baked; packages never write this file or choose a QML path.
     property string adapterRegistrySource: "file:///rw_data/scourge/ui/registry.json"
     property string adapterLayoutSource: "file:///rw_data/scourge/ui/layout.json"
@@ -100,11 +112,15 @@ HOST_BLOCK = """    // SCOURGE_ADAPTER_V1: platform-owned package page host.
     Connections {
         target: adapterRegistry
         onReloaded: adapterPageHost.close()
+        onReadyChanged: if (!adapterRegistry.ready) adapterPageHost.close()
+        onErrorChanged: if (adapterRegistry.error.length > 0) adapterPageHost.close()
     }
 
     Connections {
         target: adapterLayout
         onReloaded: adapterPageHost.close()
+        onReadyChanged: if (!adapterLayout.ready) adapterPageHost.close()
+        onErrorChanged: if (adapterLayout.error.length > 0) adapterPageHost.close()
     }
 
     Connections {
@@ -148,10 +164,6 @@ def require(text: str, needle: str, label: str) -> None:
         raise SystemExit(f"unknown stock QML: missing {label}")
 
 
-def sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def page_anchors(text: str):
     pattern = re.compile(
         r"(?m)^([ \t]*)QMenuPageNoDrag\s*\{\s*\n[ \t]*id:\s*(menuPage[123]?)\b")
@@ -186,7 +198,7 @@ def verify_complete(text: str) -> None:
         raise SystemExit("already marked but page host is missing")
 
 
-def patch(text: str) -> str:
+def patch(text: str, source_sha: str) -> str:
     require(text, "QRootScreen {", "QRootScreen root")
     def count_id(name: str) -> int:
         return len(re.findall(r"(?m)^[ \t]*id:[ \t]*" + name + r"[ \t]*$", text))
@@ -237,7 +249,7 @@ def patch(text: str) -> str:
     edits.append((imports + len('import "../component/common"'),
                   imports + len('import "../component/common"'),
                   "\n" + IMPORT))
-    edits.append((plugin.start(), plugin.start(), ROOT_BLOCK + "\n"))
+    edits.append((plugin.start(), plugin.start(), root_block(source_sha) + "\n"))
     edits.append((helper.start(), helper_end, HELPER))
     for page in (1, 2, 3):
         match, menu = anchors[page]
@@ -278,33 +290,54 @@ def main() -> int:
 
     src = Path(args.source)
     dst = Path(args.output)
-    text = src.read_text(encoding="utf-8")
-    source_sha = sha256_text(text)
+    data = src.read_bytes()
+    try:
+        raw = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise SystemExit(f"stock QML is not UTF-8: {src}: {error}") from error
+    crlf = "\r\n" in raw
+    if crlf and "\n" in raw.replace("\r\n", ""):
+        raise SystemExit(
+            f"mixed line endings in {src}; refusing to normalize silently")
+    # Patch in LF space, then restore the input's line ending exactly.
+    text = raw.replace("\r\n", "\n") if crlf else raw
+    source_sha = hashlib.sha256(data).hexdigest()
     expected = (args.expected_sha256
                 or os.environ.get("SCOURGE_ADVANCED_SHA256", "")).strip().lower()
+
+    if MARKER in text:
+        verify_complete(text)
+        if expected:
+            recorded = SOURCE_PIN_RE.search(text)
+            if not recorded:
+                raise SystemExit(
+                    "already patched without a recorded source hash; cannot "
+                    "verify --expected-sha256")
+            if recorded.group(1) != expected:
+                raise SystemExit(
+                    f"adapter source hash mismatch: {recorded.group(1)} != "
+                    f"{expected} ({src}); refusing an unknown build")
+        if dst != src:
+            dst.write_bytes(data)
+        print(f"already patched: {dst}")
+        return 0
+
     if expected and source_sha != expected:
         raise SystemExit(
             f"stock QML hash mismatch: {source_sha} != {expected} "
             f"({src}); refusing to patch an unknown build")
 
-    if MARKER in text:
-        verify_complete(text)
-        if dst != src:
-            dst.write_text(text, encoding="utf-8")
-        print(f"already patched: {dst}")
-        return 0
-
-    output = patch(text)
+    output = patch(text, source_sha)
 
     # The output must carry the same known payload marker and exactly the
     # platform-owned additions; no package QML or OEM grid marker changes.
     if output.count("id: scourgePage") != 1:
         raise SystemExit("adapter patch lost the SCOURGE page")
-    with open(dst, "w", encoding="utf-8", newline="") as handle:
-        handle.write(output)
+    out_text = output.replace("\n", "\r\n") if crlf else output
+    dst.write_bytes(out_text.encode("utf-8"))
     print(f"patched: {dst}")
     print(f"source_sha256={source_sha}")
-    print(f"output_sha256={sha256_text(output)}")
+    print(f"output_sha256={hashlib.sha256(dst.read_bytes()).hexdigest()}")
     return 0
 
 

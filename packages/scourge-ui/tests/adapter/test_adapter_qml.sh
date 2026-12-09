@@ -114,6 +114,8 @@ else
     install_package beta2 TileV2.qml PageV1.qml
     install_package delta TileV1.qml PageV1.qml
     install_package nosignal TileNoSignal.qml PageV1.qml
+    install_package contract TileV1.qml PageContract.qml
+    install_package contractgen TileV2.qml PageContractGen.qml
     mkdir -p "$WORK/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/gamma/tiles/g" \
              "$WORK/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/gamma/pages/g"
     cp "$HERE/tests/adapter/fixtures/TileV1.qml" \
@@ -209,9 +211,9 @@ grep -q 'Totals:.*0 failed' "$OUT/runner.txt" || {
 if [ "$MODE" = fixture ]; then
     NAMES="home-wide page-wide-v1 page-generation-pending driving-blocked
            driving-confirm layout-missing allapps-blocked page-narrow-v1
-           home-wide-final"
+           page-contract home-wide-final"
 else
-    NAMES="home-real page-tweaks page-reboot"
+    NAMES="home-real page-tweaks page-battery page-reboot"
 fi
 python3 - "$OUT" "$NAMES" <<'PY'
 import sys

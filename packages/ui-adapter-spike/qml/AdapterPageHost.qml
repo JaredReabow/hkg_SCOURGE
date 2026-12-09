@@ -71,8 +71,10 @@ Item {
         if (itemMatches) {
             root.generationVerified = true
             if (loader.item) {
-                loader.item.entry = openedEntry
-                loader.item.pageHost = root
+                if (loader.item.entry !== undefined)
+                    loader.item.entry = openedEntry
+                if (loader.item.pageHost !== undefined)
+                    loader.item.pageHost = root
             }
             root.requested = true
             root.openTransitions++
@@ -150,9 +152,13 @@ Item {
         onLoaded: {
             if (!item)
                 return
-            item.entry = root.entry
-            item.pageHost = root
-            if (item.closeRequested !== undefined)
+            // docs/25 pages need not declare the adapter-private properties.
+            if (item.entry !== undefined)
+                item.entry = root.entry
+            if (item.pageHost !== undefined)
+                item.pageHost = root
+            if (item.closeRequested !== undefined &&
+                    typeof item.closeRequested.connect === "function")
                 item.closeRequested.connect(root.close)
 
             var actual = item.qmlGeneration

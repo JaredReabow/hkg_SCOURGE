@@ -85,6 +85,12 @@ def main() -> int:
         fail("page host must close the SCOURGE page on open")
     if text.count("target: scourgePage") != 1:
         fail("missing SCOURGE-page visibility handoff")
+    for needle in ("onReadyChanged: if (!adapterRegistry.ready)",
+                   "onErrorChanged: if (adapterRegistry.error.length > 0)",
+                   "onReadyChanged: if (!adapterLayout.ready)",
+                   "onErrorChanged: if (adapterLayout.error.length > 0)"):
+        if needle not in text:
+            fail(f"missing fail-closed page-host handler: {needle!r}")
     if text.count("id: scourgeTile1") != 1 or text.count("id: scourgeTile3") != 1:
         fail("the SCOURGE tiles must stay intact")
 
