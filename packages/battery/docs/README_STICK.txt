@@ -46,11 +46,16 @@ Notes
   of the vendor dbus-send installed as CANService. The vendor micom only
   accepts sends from a short process whitelist; see docs/MICOM_WHITELIST.md
   on the stick and in the app package.
-- On wide screens the overlay has a live Daemon/Install log console and a
-  Dump button. The header "Save logs" button works on every layout.
+- The main page uses the new three-column (wide) or two-column (narrow)
+  layout. Tap Details for the Daemon/Install live log, the debug footer, the
+  countdown toggle, "Export drive statistics" and "Save diagnostic logs".
+  The stats export is separate from the diagnostic log bundle.
 - A log bundle is also written automatically on a micom/preheat/charge-door
   error, at most once per 10 minutes. Bundles are named battery_logs_<UTC>
   and only the newest 5 are kept.
+- The statistics export is a battery_stats_<UTC> directory with the local DC
+  charge grid, preheat buckets and model files. No VIN, GPS or charger
+  location is recorded.
 - The battery temperature is read from 0x2FC byte 2 by default (byte 4 is
   available with --temp-byte 4 for a Gen2 car). A transient 0 is held at the
   last non-zero value.

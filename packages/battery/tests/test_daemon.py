@@ -111,10 +111,14 @@ def main():
     dbus_log = os.path.join(stub_dir, "dbus.log")
     dbus_fail = os.path.join(stub_dir, "fail")
     door_fail = os.path.join(stub_dir, "door_fail")
+    cache_sleep = os.path.join(stub_dir, "cache_sleep")
     with open(stub, "w") as f:
         f.write("#!/bin/sh\n"
                 "printf '%s\\n' \"$*\" >> \"$DBUS_LOG\"\n"
                 "case \"$*\" in\n"
+                "*AskCANMMCANMicomReq*)\n"
+                "  if [ -f \"$DBUS_CACHE_SLEEP\" ]; then sleep 5; fi\n"
+                "  ;;\n"
                 "*0x04,0xa2*|*0x04,0xc5*)\n"
                 "  # Charge-door frames fail only when the regression test\n"
                 "  # asks for it, so the dash/burst children keep succeeding.\n"
@@ -125,8 +129,10 @@ def main():
                 "exit 0\n")
     os.chmod(stub, 0o755)
     usb_dir = tempfile.mkdtemp(prefix="battery_usb_")
+    stats_dir = tempfile.mkdtemp(prefix="battery_stats_")
     env = dict(os.environ, DBUS_LOG=dbus_log, DBUS_FAIL=dbus_fail,
-               DBUS_DOOR_FAIL=door_fail, BATTERY_USB_ROOT=usb_dir)
+               DBUS_DOOR_FAIL=door_fail, DBUS_CACHE_SLEEP=cache_sleep,
+               BATTERY_USB_ROOT=usb_dir)
 
     # Private session bus standing in for the app-manager bus.  Dbuslaunch.sh
     # writes its address to /tmp/session_appmgr on the head unit; here the
@@ -155,6 +161,7 @@ def main():
          "--micom-send", stub,
          "--micom-bin", stub,
          "--temp-hold-ms", "1000",
+         "--stats-dir", stats_dir,
          "--session-bus-file", bus_file],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
@@ -275,6 +282,74 @@ def main():
         assert st["soc_pct"] == 78.5, st
         assert st["soc_valid"] is True, st
         print("baseline ok: 0x2FC b2 7 C, SoC", st["soc_pct"])
+
+        # Out-of-range pack data is rejected, not clamped into an edge cell.
+        stats_before = http("/stats")["stats_samples"]
+        send(s, 0x2FC, [0x0A, 0, 70, 8, 0, 0, 0x90, 0xFF])
+        time.sleep(0.2)
+        st = http("/status")
+        assert st["batt_valid"] is False, st
+        assert st["soc_valid"] is False, st
+        assert http("/stats")["stats_samples"] == stats_before, st
+        send(s, 0x2FC, [0x0A, 0, 7, 8, 0, 0, 0x90, 0x9D])
+        time.sleep(0.2)
+        print("out-of-range CAN values rejected ok")
+
+        # ---- stats: 0x30E DC power, /env heartbeat, trust, export ----
+        send(s, 0x30E, [0x00, 0x00, 0x30, 0x06, 0x21, 0x00, 0x61, 0x06])
+        send(s, 0x326, CABLE_CHARGING)
+        time.sleep(0.2)
+        st = http("/stats")
+        assert st["charge_kw"] == 97 and st["charge_kw_valid"] is True, st
+        r = http("/env?ambient_c=12.5&heat_w=1800", "POST")
+        assert r["ok"] is True, r
+        time.sleep(0.2)
+        st = http("/status")
+        assert st["stats"]["ambient_c"] == 12.5, st
+        assert st["stats"]["ambient_valid"] is True, st
+        assert st["stats"]["heat_w"] == 1800, st
+        assert st["stats"]["heat_w_valid"] is True, st
+        st = http("/model")
+        assert "charge_curve" in st and st["charge_model_valid"] is False, st
+        # Battery-care watts are trusted only while preheating at <=21 C.
+        send(s, 0x2FC, [0x0A, 0, 18, 8, 0, 0, 0x90, 0x9D])
+        send(s, 0x2AD, [0, 0x10, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
+        time.sleep(0.2)
+        st = http("/status")
+        assert st["precond_raw"] == 0x10, st
+        assert st["stats"]["heat_trusted"] is True, st
+        send(s, 0x2FC, [0x0A, 0, 22, 8, 0, 0, 0x90, 0x9D])
+        time.sleep(0.2)
+        st = http("/status")
+        assert st["stats"]["heat_trusted"] is False, st
+        r = http("/stats/export", "POST")
+        assert r.get("ok") is True, r
+        st = None
+        for _ in range(100):
+            st = http("/status")
+            if st.get("stats_export_state") in ("ok", "error"):
+                break
+            time.sleep(0.05)
+        assert st and st["stats_export_state"] == "ok", st
+        exports = sorted(glob.glob(os.path.join(usb_dir, "battery_stats_*")))
+        assert exports, "no stats export written"
+        assert os.path.isfile(os.path.join(exports[-1], "charge_model.tsv"))
+        assert os.path.isfile(os.path.join(exports[-1], "README.txt"))
+        print("stats 0x30E / env / trust heuristic / export ok")
+        # A cached-frame probe killed at its 2 s timeout must not be counted
+        # as a failed micom send or trigger an error dump.
+        before_fail = http("/status")["send_fail"]
+        open(cache_sleep, "w").close()
+        time.sleep(3.5)
+        os.unlink(cache_sleep)
+        time.sleep(0.5)
+        st = http("/status")
+        assert st["send_fail"] == before_fail, st
+        print("cache-child SIGTERM not counted as send failure ok")
+        send(s, 0x326, CABLE_NONE)
+        send(s, 0x2FC, [0x0A, 0, 7, 8, 0, 0, 0x90, 0x9D])
+        send(s, 0x2AD, [0, 0x01, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
+        time.sleep(0.1)
 
         # A single 0x2FC frame with b2=0 is held at the last non-zero value.
         send(s, 0x2FC, [0x0A, 0, 0, 8, 0, 0, 0x90, 0x9D])
@@ -510,6 +585,32 @@ def main():
         with open(os.path.join(newest, "state.txt")) as f:
             assert "reason=charge_door_failed" in f.read()
         print("door send-failed path ok + error dump")
+
+        # ---- a mid-sequence cable plug cancels the next retry ---------
+        send(s, 0x326, CABLE_NONE)
+        r = http("/chargedoor/close?park=1", "POST")
+        assert r["ok"] is True, r
+        wait_door("closed", timeout=4.0)
+        time.sleep(0.7)
+        open(door_fail, "w").close()
+        r = http("/chargedoor/open?park=1", "POST")
+        assert r["ok"] is True, r
+        time.sleep(0.7)                    # first send failed; retry due
+        send(s, 0x326, CABLE_PLUGGED)
+        st = wait_door("cable_plugged", timeout=3.0)
+        os.unlink(door_fail)
+        send(s, 0x326, CABLE_NONE)
+        for _ in range(50):
+            st = http("/status")
+            if st["cable_known"] and not st["cable"]:
+                break
+            time.sleep(0.05)
+        assert st["door_busy"] is False, st
+        time.sleep(0.6)                    # past the door-command cooldown
+        r = http("/chargedoor/open", "POST")
+        assert r["ok"] is True, r
+        wait_door("open", timeout=4.0)
+        print("door retry re-checks cable veto ok")
 
         # ---- unknown cable state no longer blocks the door ------------
         # Regression: 0x326 is invisible on the car, so "cable_unknown"

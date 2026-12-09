@@ -6,8 +6,8 @@ LDFLAGS ?= -static
 
 all: battery_daemon
 
-battery_daemon: battery_daemon.c
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+battery_daemon: battery_daemon.c battery_stats.c battery_stats.h
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ battery_daemon.c battery_stats.c -lm
 
 clean:
 	rm -f battery_daemon
