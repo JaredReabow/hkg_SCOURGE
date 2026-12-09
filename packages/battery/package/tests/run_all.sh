@@ -9,4 +9,6 @@ python3 "$HERE/test_bundle.py" -v
 python3 "$HERE/test_adapter_qt.py"
 python3 "$HERE/test_apply_fixture.py"
 python3 "$HERE/test_adopt_fixture.py"
+python3 "$HERE/test_legacy_assets.py" -v
+python3 "$HERE/test_legacy_payload.py" -v
 echo "PASS: Battery package offline tests"

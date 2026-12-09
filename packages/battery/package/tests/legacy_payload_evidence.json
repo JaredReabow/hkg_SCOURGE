@@ -1,0 +1,228 @@
+{
+  "schema": 1,
+  "status": "offline-validated",
+  "notes": "Rebuild evidence for the historical Battery payloads (P2.1a). Metadata only: no OEM bytes, no host paths, no personal data. Each artifact is reconstructed with `git show <commit>:<path>` into a disposable directory and compared against this record and package/legacy_priors.json. `in_legacy_priors` is bidirectional on purpose: a recorded prior that is missing from legacy_priors.json, or a hash that appears there without being acknowledged here, fails the test so the two records can never drift apart silently.",
+  "commits": {
+    "fec2db0fb11318a298d7ef8f8537ddca9d66cfcc": {
+      "label": "S1 — earlier Battery payload (pre on-device model refresh)",
+      "normalized_date": "2026-12-08",
+      "artifacts": [
+        {
+          "component": "BatteryPage.qml",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml",
+          "blob": "2275d3381f143ce3f95c2a4001e979a7ef92af67",
+          "sha256": "17fc8bf24569a0bc0a5b6fd1c8adaf46ef72f0563c921b063d9b443486c5fb86",
+          "size": 44523,
+          "mode": "100644",
+          "in_legacy_priors": false
+        },
+        {
+          "component": "BatteryTile.qml",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/component/BatteryTile.qml",
+          "blob": "19980f6a24665be92daf31af239b3d3e7861dc9a",
+          "sha256": "d25fb2c18587d0415b88586bd75f2cbd7ca58b000527a8d343ed8e4d1a05253d",
+          "size": 1643,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "BatterySwitch.qml",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/component/BatterySwitch.qml",
+          "blob": "d957ef799abfd5d7106fb503d3087dbe4d1358e3",
+          "sha256": "8325c8b012eb3e5816c466749f3083483f0c005116bc03c27521baaa24168cc2",
+          "size": 1544,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "Advanced.qml",
+          "variant": "plain",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml",
+          "blob": "fcbfb884e215e5a1002e9cceb7b57d70a5eb2dea",
+          "sha256": "d8271348ea6d9beec67fa080ff9faefadeafa00a075b5dfca68fdc8158c994cf",
+          "size": 23700,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "Advanced.qml",
+          "variant": "hello",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.hello.qml",
+          "blob": "4c01a58c52f7663f05a9cc88f0d46667a92f38f4",
+          "sha256": "918b86a5b8c864904bf8d4d458c556c0b75fa4bd57e115b9c710b4ba5314ae88",
+          "size": 26012,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "Advanced.qml",
+          "variant": "wifi",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.wifi.qml",
+          "blob": "dee1ae24dc1c6d92e237e8cce3cc7536698b00f5",
+          "sha256": "6cadb98011e4d052fc2d72cb5fcd880d7d467fec38a7842e0c7f5d83a3894af8",
+          "size": 25970,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "Advanced.qml",
+          "variant": "hello_wifi",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.hello_wifi.qml",
+          "blob": "3a6556d3a85d88ee16ed56f0fc0aa0a077e649f7",
+          "sha256": "a9583587de9f5b34d146397544fa2ea6f88394a3af8a797b5db4bf879f783963",
+          "size": 28146,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "battery_icon_n.png",
+          "path": "packages/battery/artifacts/assets/battery/battery_icon_n.png",
+          "blob": "4ef81601cf38c487fd412b8032f58e31e03342ca",
+          "sha256": "f894b3b0a3effcec6082ac6e7756fc0fd6ff4fac842f13992c56fea8f88c0fd9",
+          "size": 529,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "battery_icon_d.png",
+          "path": "packages/battery/artifacts/assets/battery/battery_icon_d.png",
+          "blob": "abeaaa8d09809331d407887c1d681ece9aa2b6be",
+          "sha256": "dd0c527e43cec2319dacd23b5f288c1c550b99d68501688ece6ce1acc3b880ee",
+          "size": 522,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "battery-daemon.service",
+          "path": "packages/battery/artifacts/systemd/battery-daemon.service",
+          "blob": "f3667de27d0a087c80f5d095a658a2710f089d02",
+          "sha256": "89a35bd4bd21d0e16ecb4f1404462f406a909c1d32126b9264c1a60d9304fd45",
+          "size": 1271,
+          "mode": "100644",
+          "in_legacy_priors": true
+        }
+      ]
+    },
+    "4ca7f8e3459897dddb432547bababb2d36fab0ad": {
+      "label": "S2 — current app/daemon refresh (on-device charge/preheat models)",
+      "normalized_date": "2026-12-09",
+      "artifacts": [
+        {
+          "component": "BatteryPage.qml",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml",
+          "blob": "3913fb287d7f064521ae969ff0f59bd03e90bb48",
+          "sha256": "bb55832936fad7bc4f8cbdc719c6d41ee5b11b29f921100801b90072b41c0cc0",
+          "size": 93386,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "BatteryTile.qml",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/component/BatteryTile.qml",
+          "blob": "19980f6a24665be92daf31af239b3d3e7861dc9a",
+          "sha256": "d25fb2c18587d0415b88586bd75f2cbd7ca58b000527a8d343ed8e4d1a05253d",
+          "size": 1643,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "BatterySwitch.qml",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/component/BatterySwitch.qml",
+          "blob": "d957ef799abfd5d7106fb503d3087dbe4d1358e3",
+          "sha256": "8325c8b012eb3e5816c466749f3083483f0c005116bc03c27521baaa24168cc2",
+          "size": 1544,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "Advanced.qml",
+          "variant": "plain",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml",
+          "blob": "fcbfb884e215e5a1002e9cceb7b57d70a5eb2dea",
+          "sha256": "d8271348ea6d9beec67fa080ff9faefadeafa00a075b5dfca68fdc8158c994cf",
+          "size": 23700,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "Advanced.qml",
+          "variant": "hello",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.hello.qml",
+          "blob": "4c01a58c52f7663f05a9cc88f0d46667a92f38f4",
+          "sha256": "918b86a5b8c864904bf8d4d458c556c0b75fa4bd57e115b9c710b4ba5314ae88",
+          "size": 26012,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "Advanced.qml",
+          "variant": "wifi",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.wifi.qml",
+          "blob": "dee1ae24dc1c6d92e237e8cce3cc7536698b00f5",
+          "sha256": "6cadb98011e4d052fc2d72cb5fcd880d7d467fec38a7842e0c7f5d83a3894af8",
+          "size": 25970,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "Advanced.qml",
+          "variant": "hello_wifi",
+          "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.hello_wifi.qml",
+          "blob": "3a6556d3a85d88ee16ed56f0fc0aa0a077e649f7",
+          "sha256": "a9583587de9f5b34d146397544fa2ea6f88394a3af8a797b5db4bf879f783963",
+          "size": 28146,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "battery_icon_n.png",
+          "path": "packages/battery/artifacts/assets/battery/battery_icon_n.png",
+          "blob": "4ef81601cf38c487fd412b8032f58e31e03342ca",
+          "sha256": "f894b3b0a3effcec6082ac6e7756fc0fd6ff4fac842f13992c56fea8f88c0fd9",
+          "size": 529,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "battery_icon_d.png",
+          "path": "packages/battery/artifacts/assets/battery/battery_icon_d.png",
+          "blob": "abeaaa8d09809331d407887c1d681ece9aa2b6be",
+          "sha256": "dd0c527e43cec2319dacd23b5f288c1c550b99d68501688ece6ce1acc3b880ee",
+          "size": 522,
+          "mode": "100644",
+          "in_legacy_priors": true
+        },
+        {
+          "component": "battery-daemon.service",
+          "path": "packages/battery/artifacts/systemd/battery-daemon.service",
+          "blob": "f3667de27d0a087c80f5d095a658a2710f089d02",
+          "sha256": "89a35bd4bd21d0e16ecb4f1404462f406a909c1d32126b9264c1a60d9304fd45",
+          "size": 1271,
+          "mode": "100644",
+          "in_legacy_priors": true
+        }
+      ]
+    }
+  },
+  "daemon_evidence": {
+    "id": "battery_daemon",
+    "sha256": "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b",
+    "size": 1165576,
+    "mode": "0755",
+    "env": "BATTERY_LEGACY_DAEMON",
+    "reproducible_from_source": false,
+    "notes": "The released legacy daemon is an owner-provided asset, not a build output. No tracked blob in the fec2db0, 4ca7f8e or current tree has this size, and no `battery_daemon` binary is tracked; only the C sources are. It is therefore taken from the owner's local file through BATTERY_LEGACY_DAEMON (package/legacy_assets.json), never from git.",
+    "lab_only": [
+      {
+        "sha256_prefix": "f1698951",
+        "size": 1166104,
+        "notes": "S1-era lab capture with no recorded full hash; never a production set_source."
+      },
+      {
+        "sha256": "d8aeac69860dcdccc2c70879ad0b050bb4a59227428d79b45929652e25f561af",
+        "size": 1199192,
+        "notes": "in-tree static build; provisional, never a production set_source."
+      }
+    ]
+  }
+}

@@ -22,7 +22,50 @@ installer. It defines:
 - `legacy_priors.json` / `adopt_inventory.json` — known legacy variants for the
   Phase 4 adoption catalog. The manifest itself carries only the Phase 1A
   single `{legacy_id, inventory_path}` descriptor.
-- `tests/` — manifest shape, signed bundle, and Qt offscreen adapter tests.
+- `legacy_assets.json` / `legacy_assets.py` — owner-provided legacy asset
+  intake (see below).
+- `tests/` — manifest shape, signed bundle, Qt offscreen adapter tests, plus
+  the legacy asset intake and historical payload rebuild gates.
+
+## Legacy asset intake (owner-provided, no car, no SSH)
+
+`legacy_assets.json` is the intake contract for the legacy Battery payload;
+`legacy_assets.py` is the tool. Every asset is a local file the owner names
+with an environment variable — the tool has no network, SSH or car path, and
+writes only one report into a caller-supplied directory outside the repository.
+
+```sh
+# structural check only; reads no asset
+python3 packages/battery/package/legacy_assets.py validate
+
+# verify what you supply (the released daemon is required)
+BATTERY_LEGACY_DAEMON=/path/to/battery_daemon \
+    python3 packages/battery/package/legacy_assets.py check
+
+# write one metadata report into a local directory
+BATTERY_LEGACY_DAEMON=/path/to/battery_daemon \
+    python3 packages/battery/package/legacy_assets.py record --out /tmp/battery-intake
+```
+
+Optional variables follow the same contract: `BATTERY_LEGACY_PAGE_QML`,
+`BATTERY_LEGACY_TILE_QML`, `BATTERY_LEGACY_SWITCH_QML`,
+`BATTERY_LEGACY_ADVANCED_QML`, `BATTERY_LEGACY_ICON_N`,
+`BATTERY_LEGACY_ICON_D`, `BATTERY_LEGACY_UNIT`,
+`BATTERY_LEGACY_CAN_SERVICE`, `BATTERY_LEGACY_MICOM_SEND`,
+`BATTERY_LEGACY_DBUS_MONITOR`, `BATTERY_LEGACY_INSTALLER_MANIFEST`. A supplied
+asset must match the recorded `sha256`/`size`/`mode` exactly; a missing
+required asset or any mismatch stops the intake and leaves no report.
+
+The released daemon (`b16ad049…0082b0b`, 1,165,576 bytes, mode `0755`) is
+never committed. `capture_status` separates what is actually held:
+`owner-provided` (that daemon), `installer-prior` (exact first-party installer
+artifact), `vendor-pin` (the unit's own `dbus-send` pin), `capture-pending`
+(nothing captured yet) and `lab-only` evidence (`f1698951…` prefix, `d8aeac…`
+in-tree build). S1/S2 stay `capture-pending`: `--require-production` fails
+until a captured installer payload pins one, and no set is derived by
+cross-producting known hashes. `tests/test_legacy_payload.py` rebuilds the
+`fec2db0`/`4ca7f8e` artifacts from git into a disposable directory and proves
+the released daemon is not reproducible from tracked source.
 
 ## Build
 
