@@ -286,6 +286,152 @@ class DescriptorTests(Base):
             "sort order",
         )
 
+    def manager_document(self, *, generation: int = 7, descriptors=None, tombstones=None) -> dict:
+        """A document in the exact shape the manager publishes (docs/26 §3)."""
+        descriptor = tweaks_descriptor()
+        descriptor["owner"] = {
+            "package": "tweaks.night-mode",
+            "manifest_sha256": HASH,
+            "generation": generation,
+        }
+        return {
+            "contract": contract.CONTRACT,
+            "schema": 1,
+            "host": "tweaks",
+            "state_revision": str(generation),
+            "descriptors": descriptors if descriptors is not None else [descriptor],
+            "tombstones": tombstones if tombstones is not None else [],
+        }
+
+    def check_document(self, document: dict, **kwargs) -> list[str]:
+        return contract.validate_registry_document(
+            document,
+            host=document.get("host", "tweaks"),
+            package_ports=kwargs.get("package_ports", PORTS),
+            service_grants=kwargs.get("service_grants", GRANTS),
+            installed_packages=kwargs.get("installed_packages", PACKAGES),
+            available_hosts=kwargs.get("available_hosts", {"tweaks"}),
+            package_files=kwargs.get("package_files", FILES),
+        )
+
+    def test_manager_published_document_with_owner_and_tombstones_validates(self) -> None:
+        tombstone = {
+            "host": "tweaks",
+            "id": "old.cluster",
+            "prior_package": "tweaks.night-mode",
+            "prior_generation": 6,
+            "reason": "transferred",
+        }
+        self.assertEqual(self.check_document(self.manager_document(tombstones=[tombstone])), [])
+
+    def test_owner_must_match_the_descriptor_package(self) -> None:
+        document = self.manager_document()
+        document["descriptors"][0]["owner"]["package"] = "tweaks.deep-red"
+        self.assert_error(
+            self.check_document(document), "is not the descriptor's package"
+        )
+
+    def test_owner_generation_must_match_state_revision(self) -> None:
+        document = self.manager_document()
+        document["descriptors"][0]["owner"]["generation"] = 6
+        self.assert_error(self.check_document(document), "does not match state_revision")
+        document["descriptors"][0]["owner"]["generation"] = "7"
+        self.assert_error(self.check_document(document), "non-negative integer")
+
+    def test_owner_manifest_hash_is_strict_but_may_be_legacy_empty(self) -> None:
+        document = self.manager_document()
+        document["descriptors"][0]["owner"]["manifest_sha256"] = "ABC"
+        self.assert_error(self.check_document(document), "lowercase sha256")
+        document["descriptors"][0]["owner"]["manifest_sha256"] = ""
+        self.assertEqual(self.check_document(document), [])
+        document["descriptors"][0]["owner"]["provider"] = "legacy"
+        self.assert_error(self.check_document(document), "owner: unknown field")
+
+    def test_manifest_descriptor_still_rejects_an_owner_block(self) -> None:
+        bad = tweaks_descriptor()
+        bad["owner"] = {
+            "package": "tweaks.night-mode",
+            "manifest_sha256": HASH,
+            "generation": 7,
+        }
+        # A package manifest keeps rejecting it; a published registry entry
+        # accepts the very same descriptor because the manager derived it.
+        self.assert_error(valid(bad), "unknown field")
+        self.assertEqual(
+            contract.validate_descriptor(
+                bad, expected_host="tweaks", registry=True, generation=7,
+            ),
+            [],
+        )
+
+    def test_tombstone_must_not_overlap_the_live_owner(self) -> None:
+        tombstone = {
+            "host": "tweaks",
+            "id": "night-mode.cluster",
+            "prior_package": "tweaks.night-mode",
+            "prior_generation": 6,
+            "reason": "removed",
+        }
+        self.assert_error(
+            self.check_document(self.manager_document(tombstones=[tombstone])),
+            "is live for 'tweaks.night-mode' and tombstoned",
+        )
+
+    def test_expired_tombstone_is_rejected(self) -> None:
+        tombstone = {
+            "host": "tweaks",
+            "id": "old.cluster",
+            "prior_package": "tweaks.old",
+            "prior_generation": 3,
+            "reason": "removed",
+        }
+        self.assert_error(
+            self.check_document(self.manager_document(generation=7, tombstones=[tombstone])),
+            "expired at generation 7",
+        )
+        tombstone["prior_generation"] = 5
+        self.assertEqual(
+            self.check_document(self.manager_document(generation=7, tombstones=[tombstone])),
+            [],
+        )
+
+    def test_tombstone_shape_is_strict(self) -> None:
+        good = {
+            "host": "tweaks",
+            "id": "old.cluster",
+            "prior_package": "tweaks.old",
+            "prior_generation": 6,
+            "reason": "removed",
+        }
+        for field, value, needle in (
+            ("host", "network", "does not match the requested host"),
+            ("id", "Bad Id", "invalid id"),
+            ("prior_package", "", "invalid prior_package"),
+            ("prior_generation", -1, "non-negative integer"),
+            ("reason", "expired", "reason must be one of"),
+        ):
+            bad = dict(good)
+            bad[field] = value
+            self.assert_error(
+                self.check_document(self.manager_document(tombstones=[bad])), needle
+            )
+        extra = dict(good)
+        extra["owner"] = "nope"
+        self.assert_error(
+            self.check_document(self.manager_document(tombstones=[extra])),
+            "tombstones[0]: unknown field",
+        )
+        missing = dict(good)
+        missing.pop("reason")
+        self.assert_error(
+            self.check_document(self.manager_document(tombstones=[missing])),
+            "missing field",
+        )
+        self.assert_error(
+            self.check_document(self.manager_document(tombstones=[good, good])),
+            "duplicate tombstone",
+        )
+
     def test_registry_filename_and_sort_key(self) -> None:
         self.assertEqual(contract.registry_filename("tweaks"), "tweaks.json")
         self.assertEqual(contract.registry_filename("network"), "network.json")

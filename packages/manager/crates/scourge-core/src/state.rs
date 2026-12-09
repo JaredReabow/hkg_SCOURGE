@@ -89,6 +89,10 @@ impl Paths {
     pub fn registry_path(&self, host: &str) -> PathBuf {
         self.registry_dir().join(format!("{host}.json"))
     }
+    /// Committed tombstone state, retained for two registry generations.
+    pub fn registry_tombstones_path(&self) -> PathBuf {
+        self.state().join("registry.tombstones.json")
+    }
     pub fn legacy_catalog_path(&self) -> PathBuf {
         self.root.join("legacy_catalog.json")
     }

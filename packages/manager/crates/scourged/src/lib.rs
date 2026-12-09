@@ -41,6 +41,8 @@ usage:
   scourge-pkg netpolicy [--render] [--apply] [--json]
       exit 0 = applied + clean, 2 = audit-only, 3 = violation/apply failed
   scourge-pkg remove <package> --approve
+  scourge-pkg transfer <host> <id> --to <package> --generation N --approve
+  scourge-pkg registry [--host tweaks|network] [--json]
   scourge-pkg adopt <legacy-id> [--approve] [--json]
   scourge-pkg layout [--rebuild] [--json]
   scourge-pkg source add <index.json|entry.json|inline-json> [--index FILE] [--replace] [--json]
@@ -373,6 +375,99 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             let receipt = engine.remove(id)?;
             netpolicy_refresh(&paths);
             print_json(&receipt)?;
+            Ok(0)
+        }
+        "transfer" => {
+            let host = args
+                .positional
+                .first()
+                .map(|s| s.as_str())
+                .ok_or_else(|| anyhow::anyhow!("missing contribution host"))?;
+            let id = args
+                .positional
+                .get(1)
+                .map(|s| s.as_str())
+                .ok_or_else(|| anyhow::anyhow!("missing contribution id"))?;
+            let to = args
+                .flag("to")
+                .ok_or_else(|| anyhow::anyhow!("--to <package> is required"))?;
+            let generation = args
+                .flag("generation")
+                .ok_or_else(|| anyhow::anyhow!("--generation <registry generation> is required"))
+                .and_then(|value| {
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| anyhow::anyhow!("--generation must be an integer"))
+                })?;
+            if !args.bool("approve") {
+                bail!("refusing to transfer {host} {id} to {to} without --approve");
+            }
+            let receipt = engine.transfer(host, id, to, generation)?;
+            print_json(&receipt)?;
+            Ok(0)
+        }
+        "registry" => {
+            let filter = args.flag("host");
+            if let Some(host) = filter {
+                if !scourge_core::registry::HOSTS.iter().any(|(name, _)| *name == host) {
+                    bail!("host must be `tweaks` or `network`");
+                }
+            }
+            let generation = paths.registry_rev()?;
+            let entries = scourge_core::registry::live_entries(&paths)?;
+            let tombstones = scourge_core::registry::tombstones(&paths)?;
+            let mut hosts = Vec::new();
+            for (host, abi) in scourge_core::registry::HOSTS {
+                if filter.is_some_and(|only| only != *host) {
+                    continue;
+                }
+                let live: Vec<serde_json::Value> = entries
+                    .iter()
+                    .filter(|entry| entry.host == *host)
+                    .map(|entry| {
+                        json!({
+                            "id": entry.id,
+                            "owner": entry.owner,
+                        })
+                    })
+                    .collect();
+                let retired: Vec<&scourge_core::registry::Tombstone> = tombstones
+                    .iter()
+                    .filter(|tombstone| tombstone.host == *host)
+                    .collect();
+                hosts.push(json!({
+                    "host": host,
+                    "host_abi": abi,
+                    "entries": live,
+                    "tombstones": retired,
+                }));
+            }
+            let value = json!({"generation": generation, "hosts": hosts});
+            if args.bool("json") {
+                print_json(&value)?;
+            } else {
+                println!("generation={generation}");
+                for host in value["hosts"].as_array().into_iter().flatten() {
+                    println!("{} ({})", host["host"].as_str().unwrap_or("?"), host["host_abi"].as_str().unwrap_or("?"));
+                    for entry in host["entries"].as_array().into_iter().flatten() {
+                        println!(
+                            "  {:<32} owner={} generation={}",
+                            entry["id"].as_str().unwrap_or("?"),
+                            entry["owner"]["package"].as_str().unwrap_or("?"),
+                            entry["owner"]["generation"].as_u64().unwrap_or(0)
+                        );
+                    }
+                    for tombstone in host["tombstones"].as_array().into_iter().flatten() {
+                        println!(
+                            "  {:<32} tombstone {} from {} (generation {})",
+                            tombstone["id"].as_str().unwrap_or("?"),
+                            tombstone["reason"].as_str().unwrap_or("?"),
+                            tombstone["prior_package"].as_str().unwrap_or("?"),
+                            tombstone["prior_generation"].as_u64().unwrap_or(0)
+                        );
+                    }
+                }
+            }
             Ok(0)
         }
         "adopt" => {
