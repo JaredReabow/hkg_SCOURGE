@@ -142,6 +142,7 @@ while [ $i -lt 60 ]; do
 done
 
 # --- a value apply goes mint -> redeem -> local apply ----------------------
+: > "$LOG"
 before=$(control_value night-mode.cluster)
 out=$(post '{"host":"tweaks","id":"night-mode.cluster","value":false,"state_revision":"7"}')
 status=${out%%	*}
@@ -161,8 +162,8 @@ lines = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
 assert lines, "the bridge did not reach the control route"
 mint = [l for l in lines if l["path"] == "/v1/control"]
 redeem = [l for l in lines if l["path"] == "/v1/control/redeem"]
-assert mint, "no mint request"
-assert redeem, "no redeem request"
+assert len(mint) == 1, "expected exactly one mint, got %d" % len(mint)
+assert len(redeem) == 1, "expected exactly one redeem, got %d" % len(redeem)
 body = mint[-1]["body"]
 assert body["host"] == "tweaks", body
 assert body["id"] == "night-mode.cluster", body
@@ -174,6 +175,24 @@ assert redeem_body["capability"]["nonce"], redeem_body
 assert redeem_body["value"] is False, redeem_body
 assert redeem_body["core_rev"] == body["core_rev"], redeem_body
 PY
+
+echo "PASS: bridge-minted-once"
+echo "PASS: bridge-applies-locally"
+
+# The listener must be loopback only: /proc/net/tcp names local address
+# 0100007F for 127.0.0.1:18092 and 00000000 for a wildcard bind.
+port_hex=$(printf '%04X' 18092)
+if awk -v p=":$port_hex" 'NR > 1 && index($2, p) > 0 && $2 !~ /^0100007F:/ { found = 1 } END { exit !found }' \
+    /proc/net/tcp; then
+    echo "FAIL: the bridge is listening on a non-loopback address" >&2
+    exit 1
+fi
+awk -v p=":$port_hex" 'NR > 1 && $2 == "0100007F" p { found = 1 } END { exit !found }' \
+    /proc/net/tcp || {
+    echo "FAIL: the bridge is not listening on 127.0.0.1:18092" >&2
+    exit 1
+}
+echo "PASS: bridge-loopback-only"
 
 # --- an action carries `run`, never a value ------------------------------
 out=$(post '{"host":"tweaks","id":"night-mode.identify-front","run":true,"state_revision":"7"}')
@@ -188,6 +207,15 @@ mint = [l for l in lines if l["path"] == "/v1/control"][-1]["body"]
 assert mint["run"] is True, mint
 assert "value" not in mint, mint
 PY
+
+echo "PASS: bridge-action-shape"
+
+# --- a well-formed but unregistered id is refused --------------------------
+out=$(post '{"host":"tweaks","id":"night-mode.unknown","value":true,"state_revision":"7"}')
+status=${out%%	*}
+body=${out#*	}
+check "$status" unknown-control "$body"
+echo "PASS: bridge-unknown-id"
 
 # --- malformed bodies are refused before anything is minted ---------------
 out=$(post '{"host":"tweaks","id":"night-mode.cluster","state_revision":"7"}')
@@ -211,6 +239,8 @@ status=${out%%	*}
 body=${out#*	}
 check "$status" invalid-request "$body"
 
+echo "PASS: bridge-malformed-refused"
+
 # --- a manager refusal is relayed and nothing is applied ------------------
 value_before=$(control_value night-mode.cluster)
 start_fake --refuse revoked --refuse-status 403
@@ -222,6 +252,8 @@ check "$status" revoked "$body"
     echo "FAIL: a refused apply changed local state" >&2
     exit 1
 }
+
+echo "PASS: bridge-refusal-relayed"
 
 # --- the registry counter is refused in both directions ------------------
 start_fake
@@ -243,6 +275,8 @@ status=${out%%	*}
 body=${out#*	}
 check "$status" future-generation "$body"
 
+echo "PASS: bridge-counter-direction"
+
 # --- a replayed capability nonce is refused ------------------------------
 start_fake --nonce replaynonce0000000000000000000001
 out=$(post '{"host":"tweaks","id":"night-mode.cluster","value":false,"state_revision":"7"}')
@@ -254,12 +288,16 @@ status=${out%%	*}
 body=${out#*	}
 check "$status" replayed-nonce "$body"
 
+echo "PASS: bridge-replay-refused"
+
 # --- an expired capability is refused ------------------------------------
 start_fake --ttl -5
 out=$(post '{"host":"tweaks","id":"night-mode.cluster","value":true,"state_revision":"7"}')
 status=${out%%	*}
 body=${out#*	}
 check "$status" expired-capability "$body"
+
+echo "PASS: bridge-expiry-refused"
 
 # --- an unreachable route is a refusal, not a local apply ----------------
 stop_fake
@@ -272,5 +310,6 @@ check "$status" control-route-unavailable "$body"
     echo "FAIL: an unreachable manager still applied the control" >&2
     exit 1
 }
+echo "PASS: bridge-route-unavailable"
 
 echo "PASS: loopback control bridge (WS1b)"
