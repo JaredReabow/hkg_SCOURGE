@@ -73,7 +73,7 @@ GATES="${SCOURGE_GATES_FILE:-$ROOT/config/update_gates.json}"
 [ -f "$GATES" ] || { echo "ERROR: gates file missing: $GATES" >&2; exit 1; }
 cp -f "$GATES" "$OUT/share/update_gates.json"
 UNITS="scourged.service scourge-term.service scourge-micomd.service scourge-logd.service
-scourge-recover.service scourge-manager-healthcheck.service"
+scourge-recover.service scourge-manager-healthcheck.service scourge-manager-rollback.service"
 for unit in $UNITS; do
     cp -f "$HERE/release/systemd/$unit" "$OUT/systemd/"
 done

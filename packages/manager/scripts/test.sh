@@ -26,4 +26,7 @@ if [ "$#" -eq 0 ]; then
     # The fence, the journal and boot accounting are CLI surfaces too.
     sh tests/test_manager_upgrade.sh "$CARGO_TARGET_DIR/debug/scourge-pkg" \
         "$CARGO_TARGET_DIR/debug/scourge-launch"
+    # The systemd half: the boot probe, the rollback unit and the 225 limits.
+    sh tests/test_manager_update.sh "$CARGO_TARGET_DIR/debug/scourge-pkg" \
+        "$CARGO_TARGET_DIR/debug/scourge-launch"
 fi

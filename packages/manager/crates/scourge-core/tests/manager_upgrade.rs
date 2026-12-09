@@ -688,3 +688,165 @@ fn the_selection_a_handoff_reports_matches_the_selector() {
     assert!(matches!(resolution.selection, Selection::Generation { .. }));
     assert_eq!(resolution.selection.generation_id(), Some(first.as_str()));
 }
+
+/// Rewrite one pinned binary of a published generation, so the readiness probe
+/// stops verifying it. The bytes are restored by the caller.
+fn tamper(fixture: &Fixture, generation: &str, role: &str) -> Vec<u8> {
+    let path = fixture
+        .paths
+        .manager_generation(generation)
+        .join("bin")
+        .join(role);
+    let original = fs::read(&path).unwrap();
+    write_exec(&path, b"not the pinned bytes");
+    original
+}
+
+#[test]
+fn a_readiness_clock_waits_for_a_candidate_that_is_not_up_yet() {
+    let fixture = fixture("budget-slow");
+    let first = install(&fixture, "0.7.0", "build-a", "one");
+    let dir = fixture.root.join("cand-build-b");
+    candidate(&dir, "0.7.0", "build-b", "two");
+    let guard = MutationGuard::acquire(&fixture.paths, "self-apply").unwrap();
+    let applied = upgrade::apply(&guard, &dir).unwrap();
+    drop(guard);
+    let second = applied.generation;
+    assert_ne!(second, first);
+
+    // A restart that takes a while: the tree is not ready when the probe
+    // starts, and becomes ready inside the budget.
+    let original = tamper(&fixture, &second, "scourged");
+    let repair = fixture.paths.manager_generation(&second).join("bin/scourged");
+    let helper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        write_exec(&repair, &original);
+    });
+    let health = upgrade::healthcheck_wait(
+        &fixture.paths,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_millis(50),
+    )
+    .unwrap();
+    helper.join().unwrap();
+    assert!(health.committed, "the clock expired before the tree came up: {health:?}");
+    assert_eq!(health.generation, second);
+    assert!(!upgrade::fence_held(&fixture.paths));
+    assert_eq!(current(&fixture).as_deref(), Some(second.as_str()));
+}
+
+#[test]
+fn a_readiness_clock_that_expires_reports_waiting_and_counts_one_boot() {
+    let fixture = fixture("budget-expired");
+    install(&fixture, "0.7.0", "build-a", "one");
+    let dir = fixture.root.join("cand-build-b");
+    candidate(&dir, "0.7.0", "build-b", "two");
+    let guard = MutationGuard::acquire(&fixture.paths, "self-apply").unwrap();
+    let applied = upgrade::apply(&guard, &dir).unwrap();
+    drop(guard);
+    let second = applied.generation;
+    let _original = tamper(&fixture, &second, "scourged");
+
+    let health = upgrade::healthcheck_wait(
+        &fixture.paths,
+        std::time::Duration::from_millis(300),
+        std::time::Duration::from_millis(25),
+    )
+    .unwrap();
+    assert!(!health.committed && !health.reverted, "{health:?}");
+    // However many polls ran, the boot spent exactly one attempt: the counter
+    // is per boot id, so a waiting probe cannot spend the three strikes itself.
+    assert_eq!(health.attempt.as_ref().unwrap().attempts, 1, "{health:?}");
+    assert_eq!(upgrade::attempts_for(&fixture.paths, &second), 1);
+    assert!(upgrade::fence_held(&fixture.paths), "a waiting probe keeps the fence");
+    assert!(!health.is_idle(), "a waiting handoff is not an idle boot");
+    assert!(
+        upgrade::load_health(&fixture.paths).is_none(),
+        "a waiting probe never writes a healthy record"
+    );
+}
+
+#[test]
+fn an_idle_boot_is_green_for_the_unit() {
+    let fixture = fixture("idle-green");
+    let guard = MutationGuard::acquire_selector(&fixture.paths, "self-healthcheck").unwrap();
+    let health = upgrade::healthcheck(&guard).unwrap();
+    drop(guard);
+    assert!(health.is_idle(), "{health:?}");
+    assert_eq!(health.exit_code(), 2, "the plain exit code still says degraded");
+}
+
+#[test]
+fn a_revert_drops_the_selector_and_keeps_the_reason() {
+    let fixture = fixture("revert");
+    let first = install(&fixture, "0.7.0", "build-a", "one");
+    let dir = fixture.root.join("cand-build-b");
+    candidate(&dir, "0.7.0", "build-b", "two");
+    let guard = MutationGuard::acquire(&fixture.paths, "self-apply").unwrap();
+    let applied = upgrade::apply(&guard, &dir).unwrap();
+    drop(guard);
+    let second = applied.generation;
+    assert!(upgrade::fence_held(&fixture.paths));
+    assert!(upgrade::attempts_for(&fixture.paths, &second) == 0);
+
+    // Reachable while the fence is held: the rollback unit is exactly the
+    // caller that must still work when the handoff is not healthy.
+    let guard = MutationGuard::acquire_selector(&fixture.paths, "self-revert").unwrap();
+    let outcome = upgrade::revert_to_factory(&guard, "the probe never came up").unwrap();
+    drop(guard);
+
+    assert_eq!(outcome.state, "reverted", "{outcome:?}");
+    assert_eq!(outcome.generation, second);
+    assert_eq!(outcome.step, Step::Renamed.name());
+    assert_eq!(current(&fixture), None, "the selector is gone, so the factory runs");
+    assert!(!upgrade::fence_held(&fixture.paths), "a revert releases the fence");
+    let degraded = upgrade::load_degraded(&fixture.paths).expect("a reason is recorded");
+    assert_eq!(degraded.generation, second);
+    assert_eq!(degraded.reason, "the probe never came up");
+    assert!(upgrade::load_health(&fixture.paths).is_none());
+    let journal = upgrade::load_journal(&fixture.paths).unwrap().unwrap();
+    assert_eq!(journal.step, Step::Released);
+    assert_eq!(
+        upgrade::probe(&fixture.paths).unwrap().generation,
+        upgrade::FACTORY
+    );
+    // Another generation's history is untouched.
+    assert_eq!(upgrade::attempts_for(&fixture.paths, &first), 0);
+}
+
+#[test]
+fn a_revert_on_the_factory_tree_changes_nothing() {
+    let fixture = fixture("revert-idle");
+    let guard = MutationGuard::acquire_selector(&fixture.paths, "self-revert").unwrap();
+    let outcome = upgrade::revert_to_factory(&guard, upgrade::REVERT_REASON).unwrap();
+    drop(guard);
+    assert_eq!(outcome.state, "already-factory", "{outcome:?}");
+    assert!(
+        upgrade::load_degraded(&fixture.paths).is_none(),
+        "an idle boot has nothing to record"
+    );
+    assert_eq!(current(&fixture), None);
+}
+
+#[test]
+fn a_revert_before_the_rename_names_the_candidate_that_never_ran() {
+    let fixture = fixture("revert-fence-only");
+    let first = install(&fixture, "0.7.0", "build-a", "one");
+    crashed_at(&fixture, Step::Fence, "0.7.0+build-b", &first);
+    let guard = MutationGuard::acquire_selector(&fixture.paths, "self-revert").unwrap();
+    let outcome = upgrade::revert_to_factory(&guard, upgrade::REVERT_REASON).unwrap();
+    drop(guard);
+    // The handoff in flight is what the probe gave up on, so the record names
+    // the candidate, not the healthy generation the selector still pointed at.
+    assert_eq!(outcome.state, "reverted", "{outcome:?}");
+    assert_eq!(outcome.generation, "0.7.0+build-b");
+    assert_eq!(outcome.step, Step::Fence.name());
+    assert_eq!(current(&fixture), None, "an explicit revert puts the factory tree back");
+    assert!(!upgrade::fence_held(&fixture.paths));
+    let degraded = upgrade::load_degraded(&fixture.paths).expect("a reason is recorded");
+    assert_eq!(degraded.generation, "0.7.0+build-b");
+    // The generation that never ran has no counters, and the previous
+    // generation's history is untouched.
+    assert_eq!(upgrade::attempts_for(&fixture.paths, "0.7.0+build-b"), 0);
+    assert_eq!(upgrade::attempts_for(&fixture.paths, &first), 0);
+}

@@ -436,6 +436,75 @@ EOF
             echo 'HARNESS_CHECK manager-rollback FAIL'
         fi
         ;;
+    package-manager-selfupdate)
+        # WS1a slice 3: the manager's boot probe and rollback units. The
+        # non-systemd half runs the real binary at the path the units exec; the
+        # start check needs a live init and blocks (77) without one, never PASS.
+        PKG=$(manager_bin scourge-pkg "${SCOURGE_PKG_BIN:-}") || PKG=
+        if [ -z "$PKG" ]; then
+            echo 'HARNESS_BLOCKED manager-selfupdate: scourge-pkg not found (SCOURGE_MANAGER_BIN_DIR, /media/tools or the installed path)'
+            exit 77
+        fi
+        work=/tmp/manager-selfupdate-scenario
+        rm -rf "$work"
+        mkdir -p "$work/state" "$work/fs/app/share/scourge/bin"
+        export SCOURGE_ROOT="$work/state" SCOURGE_FS_ROOT="$work/fs"
+        export SCOURGE_NO_SYSTEMD=1 SCOURGE_NO_REMOUNT=1
+        printf '{"gear":"P","known":true,"age_ms":0}\n' > "$work/state/vehicle.json"
+        # The factory binary the units exec, at the real path.
+        factory="$work/fs/app/share/scourge/bin/scourge-pkg"
+        cp "$PKG" "$factory"
+        chmod 0755 "$factory"
+
+        # manager-healthcheck-idle: a boot with no handoff in flight is green
+        # with --if-pending and still exits 2 without it (the stable code the
+        # healthcheck unit's handling depends on).
+        idle_ok=0
+        "$factory" self healthcheck --budget 0 --if-pending > "$work/idle.out" 2>&1 && idle_ok=1
+        plain_rc=0
+        "$factory" self healthcheck --budget 0 > "$work/idle-plain.out" 2>&1 || plain_rc=$?
+        if [ "$idle_ok" = 1 ] && [ "$plain_rc" = 2 ] \
+            && grep -q 'health=waiting' "$work/idle.out" \
+            && grep -q 'no upgrade journal' "$work/idle.out"; then
+            echo 'HARNESS_CHECK manager-healthcheck-idle PASS'
+        else
+            echo 'HARNESS_CHECK manager-healthcheck-idle FAIL'
+            sed -n '1,5p' "$work/idle.out" >&2 || true
+        fi
+
+        # manager-healthcheck-unit: the installed pair is factory-only, the
+        # probe carries the 120 s clock and is enabled, and the rollback is not.
+        healthcheck=/etc/systemd/system/scourge-manager-healthcheck.service
+        rollback=/etc/systemd/system/scourge-manager-rollback.service
+        if [ -f "$healthcheck" ] && [ -f "$rollback" ] \
+            && grep -q '/app/share/scourge/factory/bin/scourge-pkg' "$healthcheck" \
+            && grep -q -- '--budget 120' "$healthcheck" \
+            && grep -q 'start scourge-manager-rollback.service' "$healthcheck" \
+            && grep -q '/app/share/scourge/factory/bin/scourge-pkg self revert --approve' "$rollback" \
+            && ! grep -qE '(^|[^-])current' <(sed -e 's/#.*//' "$healthcheck" "$rollback") \
+            && [ -L /etc/systemd/system/multi-user.target.wants/scourge-manager-healthcheck.service ] \
+            && [ ! -e /etc/systemd/system/multi-user.target.wants/scourge-manager-rollback.service ]; then
+            echo 'HARNESS_CHECK manager-healthcheck-unit PASS'
+        else
+            echo 'HARNESS_CHECK manager-healthcheck-unit FAIL'
+        fi
+
+        # manager-healthcheck-start: only a live systemd can answer this. Without
+        # one the scenario blocks; it never reports the start as a pass.
+        if [ ! -d /run/systemd/system ] || ! command -v systemctl >/dev/null 2>&1; then
+            echo 'HARNESS_BLOCKED manager-selfupdate: systemd is not the running init'
+            exit 77
+        fi
+        start_ok=0
+        systemctl start scourge-manager-healthcheck > "$work/start.out" 2>&1 && start_ok=1
+        if [ "$start_ok" = 1 ] \
+            && ! systemctl is-failed --quiet scourge-manager-healthcheck; then
+            echo 'HARNESS_CHECK manager-healthcheck-start PASS'
+        else
+            echo 'HARNESS_CHECK manager-healthcheck-start FAIL'
+            sed -n '1,5p' "$work/start.out" >&2 || true
+        fi
+        ;;
     package-source)
         # docs/25 source client: add, first pin, trust gate, switch, CAS,
         # same-version update and offline, all against a local repository.

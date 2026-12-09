@@ -29,7 +29,7 @@ export SCOURGE_ROOT="$WORK/rw_data/scourge"
 export SCOURGE_FS_ROOT="$WORK"
 export SCOURGE_BOOT_ID=test-boot-ws1a
 FACTORY="$WORK/app/share/scourge"
-UNITS="scourged.service,scourge-logd.service,scourge-manager-healthcheck.service,scourge-micomd.service,scourge-recover.service,scourge-term.service"
+UNITS="scourged.service,scourge-logd.service,scourge-manager-healthcheck.service,scourge-manager-rollback.service,scourge-micomd.service,scourge-recover.service,scourge-term.service"
 
 fail() {
     echo "FAIL: $*" >&2

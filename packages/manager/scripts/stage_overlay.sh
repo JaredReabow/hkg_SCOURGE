@@ -91,17 +91,19 @@ toctou-v0.7)
     chmod 0755 "$OUT/app/share/scourge/scripts/netpolicy_probe.sh"
     cp -f "$HERE/release/systemd/netpolicy.conf.example" \
         "$OUT/app/share/scourge/netpolicy/netpolicy.conf.example"
-    stage_units scourged.service scourge-term.service
-    # WS1a §1: the recovery and health units are factory-fixed files that run
-    # the factory binary directly. They are installed, not enabled: the enable
-    # line and the boot hand-off land with the WS1a loop, so no unit here gates
-    # multi-user.target and nothing starts a service at build time.
-    for unit in scourge-recover.service scourge-manager-healthcheck.service; do
+    stage_units scourged.service scourge-term.service scourge-manager-healthcheck.service
+    # WS1a §1: the recovery and rollback units are factory-fixed files that run
+    # the factory binary directly. They are installed, not enabled: the
+    # rollback is started on demand by the healthcheck after a failed probe, and
+    # recover still waits for its validated enable line, so no unit here gates
+    # multi-user.target except the probe itself and nothing starts a service at
+    # build time.
+    for unit in scourge-recover.service scourge-manager-rollback.service; do
         mkdir -p "$OUT/etc/systemd/system"
         cp -f "$HERE/release/systemd/$unit" "$OUT/etc/systemd/system/$unit"
     done
     write_factory_record "scourged scourge-pkg scourge-term scourge-launch" \
-        "scourged.service scourge-term.service"
+        "scourged.service scourge-term.service scourge-manager-healthcheck.service scourge-recover.service scourge-manager-rollback.service"
     UI="${SCOURGE_UI_OVERLAY:-}"
     STOCK_TAR="${SCOURGE_STOCK_TAR:-$ROOT/work/stock-plain.tar.gz}"
     TMP_STOCK=""

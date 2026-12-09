@@ -45,6 +45,7 @@ SCENARIO_NAMES = ('boot', 'usb-discovery', 'dbus-ready', 'dmclient-events',
                   'recovery-repeat-update',
                   'rust-app',
                   'package-netpolicy', 'package-manager-install',
+                  'package-manager-selfupdate',
                   'package-source', 'package-recovery')
 
 

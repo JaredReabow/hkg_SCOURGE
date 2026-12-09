@@ -1,18 +1,41 @@
 # SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 # SPDX-License-Identifier: AGPL-3.0-only
 [Unit]
-Description=SCOURGE manager health check (factory binary, 45 s readiness clock)
-# WS1a §1/§4: the health check also runs the factory binary, so a candidate
-# generation cannot answer for itself. Readiness is proven by /ready naming
-# the selector's generation within the budget.
-ConditionPathExists=/app/share/scourge/factory/bin/scourge-recover
-After=local-fs.target
+Description=SCOURGE manager health check (factory binary, 120 s readiness clock)
+# WS1a §1/§4: the probe runs the image-baked factory binary, so a candidate
+# generation cannot answer for itself, and the path is spelled out instead of
+# being resolved through the selector. The binary is the implemented equivalent
+# of the spec's `scourge-recover --healthcheck`; there is no separate
+# scourge-recover binary in this release.
+#
+# `After=`/`Wants=` order the probe behind the daemon *start*, not behind its
+# readiness: the 120 s clock inside the command is what waits for readiness, so
+# a restart that takes most of the budget still commits.
+Wants=scourged.service
+After=scourged.service
+ConditionPathExists=/app/share/scourge/factory/bin/scourge-pkg
 
 [Service]
 Type=oneshot
-ExecStart=/app/share/scourge/factory/bin/scourge-recover --healthcheck --budget 120
-TimeoutStartSec=120s
+# The vendor systemd is 225 and has no OnFailure= (233+, docs/28 §6), so the
+# hand-off to the rollback unit is explicit. The probe's own stable line decides
+# it: `health=reverted` means the third failed boot already dropped the selector
+# and the reason must be recorded, and empty output means the probe could not
+# resolve the handoff at all. A `health=waiting` line is deliberately *not* a
+# rollback: that boot still has attempts left, and forcing the factory tree here
+# would turn three strikes into one.
+#
+# `$$` is a literal dollar sign for systemd, so the shell sees `$out`/`$rc`.
+# `--if-pending` keeps a boot with no handoff in flight green; the unit is only
+# red when a handoff genuinely failed.
+ExecStart=/bin/sh -c 'out=$(/app/share/scourge/factory/bin/scourge-pkg self healthcheck --budget 120 --if-pending); rc=$$?; echo "$$out"; case "$$out" in *health=reverted*|'') /bin/systemctl --no-block start scourge-manager-rollback.service ;; esac; exit $$rc'
+# Larger than the 120 s clock on purpose: the probe must be able to print its
+# verdict and start the rollback unit instead of being killed mid-write.
+TimeoutStartSec=135s
+# One probe per start. A restart policy here would re-probe in a loop inside the
+# same boot, which buys the candidate nothing: an attempt is counted once per
+# boot id, so the loop could never spend a second attempt.
 Restart=no
 
-# Inventory only: no [Install] yet. The health loop, the rollback OnFailure=
-# link and the boot-attempt counter are the next WS1a slice, not this one.
+[Install]
+WantedBy=multi-user.target
