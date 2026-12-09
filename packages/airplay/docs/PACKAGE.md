@@ -33,8 +33,8 @@ does not self-certify that warning.
   `Restart=always`.
 - The manifest declares `enable:false`, omits `start` (install without
   starting) and currently sets `runtime_control:false`. The page is wired to
-  the manager's `POST /service`, but that API is a Phase 1B deliverable; until
-  it exists the page reports "Package manager control unavailable" and does
+  the manager's `POST /service`, but that API is not in the Phase 1B planner
+  checkpoint; until it exists the page reports "control unavailable" and does
   not claim Start/Stop works. It never calls `systemctl`.
 - Start is labelled **On, May Interrupt**; Stop tears down the receiver,
   mDNS advertisement, helpers, pipelines and the ivi surface, then returns Home.
@@ -153,7 +153,7 @@ manager adoption path needs an exact inventory and is not in this draft.
   both bundles, deterministically:
   normal `plan_sha256` `ef8cad9180fa10f3597a50463af1b689c2c1336f6f202e7fbd5001992390c1ad`
   writes 11 files; owner
-  `f3ed004b11dab005e279d282972935123d8cdd72794c9407dc7636209888a4a9`
+  `8d3ffd5cb0f4e70198d2a20725ed653e4c8814dbf02718b8604e6ac4c53a60f8`
   writes 12. Both emit `package-ui` hard, `unsigned-bundle` hard/H1 (the
   smoke bundle is unsigned), `missing-car-evidence` soft and
   `validation-not-car` soft warnings. The owner plan has no

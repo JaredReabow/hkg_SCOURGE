@@ -5,8 +5,8 @@ TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware 260128 (EU).
 **Status: WIP. Offline/host validated; video mirror is car-observed, audio
 was car-observed silent (FAIL) and its ALSA/decoder isolation is pending, and
 the structured car round is pending.** The work
-is on the local-only `airplay/wip-m1-m3` branch and must not be merged into
-`main` before the structured car round and the required independent reviews.
+is a WIP checkpoint on `main`; it must not be treated as a finished release
+before the structured car round completes and the remaining blockers close.
 The primary install lane is the schema-2 `.scpkg` draft in
 `packages/airplay/docs/PACKAGE.md`: normal `airplay` is park-only; the separate
 `airplay-owner-override` package is the explicit unsafe video-while-driving

@@ -389,6 +389,8 @@ class ScpkgTest(unittest.TestCase):
             "UNSAFE-OWNER-OVERRIDE.txt"].decode()
         self.assertIn("UNSAFE", notice)
         self.assertIn("video_policy", notice)
+        self.assertIn("/rw_data/airplay-owner-override/config.json", notice)
+        self.assertNotIn("/rw_data/airplay/config.json", notice)
 
     def test_owner_override_page_targets_its_own_package_id(self) -> None:
         page = self.override_members[

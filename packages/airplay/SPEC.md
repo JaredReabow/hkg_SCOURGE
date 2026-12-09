@@ -84,8 +84,9 @@ ALAC is explicitly unsupported.
 The primary lane is the schema-2 `.scpkg` draft (`docs/PACKAGE.md`), with
 package-owned binaries under `/app/share/scourge/packages/airplay/bin/`, the
 adapter QML under `.../scourge-packages/airplay/`, and `/rw_data/airplay` for
-owner config/identity/logs. The unit is disabled/inactive and started by the
-package manager's runtime control; default state is Off.
+owner config/identity/logs. The unit is disabled/inactive; runtime Start/Stop
+through the package manager is not implemented yet (`runtime_control:false`,
+no `POST /service`), so the default state is Off.
 
 The legacy USB lane still installs:
 `/rw_data/airplay/bin/{airplay-receiver,airplay-helper}`,
@@ -105,8 +106,10 @@ Restore removes the binary/helper/unit and preserves data unless
 
 The package lane uses the adapter-owned `Tile.qml`/`Page.qml` under
 `.../scourge-packages/airplay/`; it never patches the shared HomeScreen. The
-page starts/stops the package-owned unit through the manager and shows
-Off/Starting/On/Streaming/Stopping/Error. The legacy lane still uses
+page shows Off/Starting/On/Streaming/Stopping/Error and is wired for Start/Stop
+through the manager's `POST /service`. That API and `runtime_control:true` are
+not implemented yet, so the page reports "Package manager control unavailable"
+and never calls `systemctl`. The legacy lane still uses
 `AirPlayTile.qml`/`AirPlayPage.qml` and the install-time patcher for old
 builds; that path is not in the `.scpkg`.
 

@@ -3,7 +3,7 @@
 #
 # UNSAFE OWNER OVERRIDE - AirPlay-owner-override package
 #
-# This package seeds /rw_data/airplay/config.json with:
+# This package seeds /rw_data/airplay-owner-override/config.json with:
 #
 #     "video_policy": "always"
 #

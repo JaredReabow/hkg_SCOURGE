@@ -79,8 +79,9 @@ path.
 The systemd unit has no `[Install]` section, no `Wants=carplay_mdnsd.service`,
 and no `Restart=always`. The manifest declares `enable:false`, omits `start`
 and currently sets `runtime_control:false`; default Off is therefore an
-install-without-start state. `POST /service` and `runtime_control:true` are
-Phase 1B deliverables. The package does not patch the shared HomeScreen QML;
+install-without-start state. `POST /service` and `runtime_control:true` remain
+unimplemented in the Phase 1B planner checkpoint. The package does not patch
+the shared HomeScreen QML;
 the adapter host owns tile placement and the page Loader. The legacy USB
 installer keeps its own `artifacts/systemd/airplay-receiver.legacy.service`
 copy so its `/rw_data` layout and enable-at-boot behaviour are not changed by

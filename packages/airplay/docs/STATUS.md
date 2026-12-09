@@ -1,6 +1,6 @@
 # AirPlay validation status
 
-Updated: 2026-12-09. Branch: `airplay/wip-m1-m3` (local only, not merged).
+Updated: 2026-12-09. Branch: `main` (WIP AirPlay checkpoint; not car-validated).
 
 Evidence levels: **offline** (unit/build checks), **host** (builder-side run),
 **VM** (vendor kernel/rootfs harness), **car** (parked vehicle). A blank car

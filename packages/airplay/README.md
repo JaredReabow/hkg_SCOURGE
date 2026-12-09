@@ -1,8 +1,10 @@
 # SCOURGE AirPlay receiver — experimental
 
-**Status: WIP. Offline/host validated; video mirror is car-observed, audio and
-the structured car round are pending.** This
-branch is deliberately local-only and is not merged into `main`. The primary
+**Status: WIP. Offline/host validated; video mirror is car-observed, audio was
+car-observed silent (FAIL) with ALSA/decoder isolation pending, and the
+structured car round is pending.** This
+WIP checkpoint is on `main`; it is not a finished release and must not be
+presented as car-validated. The primary
 install lane is the schema-2 `.scpkg` package (draft; see
 `docs/PACKAGE.md`); the legacy USB installer remains for old builds.
 
