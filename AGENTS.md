@@ -93,6 +93,7 @@ repo.
 | To root the car (first time) | docs/03 → docs/04 → docs/05 |
 | Setup warns about a hash/CRC on a correct official package | `scripts/01b_audit_inputs.py` (docs/11); fix the stale pin, never the download |
 | To install the apps | docs/06 → docs/07 → `packages/compose.sh` |
+| To build or review a managed package / HomeScreen adapter | docs/25 (docs/26 for UI contributions, once landed) |
 | To build a Rust app/daemon | docs/19 → `tools/rust/scripts/package_app.sh` |
 | To run a Java app/daemon | docs/21 → `packages/java` |
 | A custom firmware update on a rooted car | docs/08 (confirmed; docs/17 is the one-pager) |
@@ -161,7 +162,7 @@ repo.
     material never gets our header.
 - Package installers follow the docs/06 house rules (manifest, stock-hash
   guards, backups, idempotency, explicit status lines).
-- Docs are numbered `docs/01–24`; UI research lives in `docs/ui/`.
+- Docs are numbered `docs/01–25`; UI research lives in `docs/ui/`.
 - `tools/car-assets/` is a first-party capture/extraction lane. Its outputs
   (`captures/`, `car-assets/`) are local-only and gitignored; tests live under
   `tools/vm/tests/` so the VM gate covers them.

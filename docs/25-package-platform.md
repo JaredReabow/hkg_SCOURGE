@@ -1,0 +1,772 @@
+# 25 — Package platform, HomeScreen adapter and package specification
+
+TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
+
+**Status: WIP specification and implementation target. No package-manager path is
+car-validated.** The supported car-validated install remains the stage-1 build 5
+runbook in `docs/03`–`docs/05`. The stage-1 build-5 eleven-stub unsigned
+normal-USB update path is car-validated (`docs/17`); the package-manager
+apply/repair path, `sigfree`, TOCTOU V0.7 and Unsigned V0.3 are not
+car-validated. TOCTOU V0.7 and Unsigned V0.3 are experimental, VM-booted and
+not car-validated. Everything in this document is the target design unless it
+explicitly says it is implemented and tested.
+
+This document supersedes the former V0.7-focused `docs/25` text. The release
+shapes are summarized here; detailed build evidence remains in the release
+notes, git history and, where present, `config/v0.7.lock` /
+`config/v0.3.lock`. This spec does not claim those locks are on `main` if they
+are not.
+
+**Release shapes (experimental unless stated):**
+
+- **TOCTOU V0.7** — initial-root image with the manager, terminal, SCOURGE UI
+  and image-baked `sigfree`; built, preflight-verified and VM-booted, not
+  car-validated.
+- **Unsigned V0.3** — normal-USB firmware package that layers the MICOM/log
+  helper daemons onto the V0.7 base; built, preflight-verified and VM-booted,
+  not car-validated.
+- **Build 5** — the supported car-validated reference; it remains the default
+  install runbook.
+
+This commit is intended to land independently of the WIP implementation branch;
+it changes only `AGENTS.md` and `docs/25-package-platform.md`. If the branch is
+merged as a whole, the WIP implementation lands with it. The shared
+UI-contribution contract **will be defined in `docs/26-ui-contributions.md`**
+(workstream TS0; not yet written at the time of this landing); the summary in
+§6 is provisional until that file lands. Schema/API, adapter/layout and TS0
+each have one owner.
+
+---
+
+## 1. Goals and non-goals
+
+The package platform turns the legacy USB installers into managed packages that
+can be inspected, installed, removed and rolled back without re-patching shared
+HomeScreen QML.
+
+Goals:
+
+- Declarative package manifests with a stable schema, receipts and rollback.
+- A platform-owned HomeScreen adapter; packages never rewrite the OEM QML.
+- Exact legacy adoption; no best-effort overwrite of unknown owner changes.
+- Clear trust/validation labels; no rounded-up “car-validated” claims.
+- One package per feature where practical, including Tweaks and Reboot.
+- A shared UI-contribution contract for settings hosts such as Tweaks and the
+  planned Network host.
+- Offline, VM and external-authentic-UI evidence separated by claim.
+
+Non-goals for v1:
+
+- Dynamic HomeScreen overflow pages or a fourth page.
+- Drag-reorder or free/dock/full layout modes.
+- Arbitrary package-provided root hooks or direct system writes.
+- An online catalog, unattended updates or scheduled updates.
+- Claiming car validation from host/VM evidence.
+
+---
+
+## 2. Package manager
+
+The manager is a builder-side Rust workspace; the unit has no Rust toolchain.
+The on-unit pieces are static-musl binaries installed under
+`/app/share/scourge/bin`, with state under `/rw_data/scourge`.
+
+| Component | Role |
+|---|---|
+| `scourged` | loopback HTTP API, package state, jobs, receipts |
+| `scourge-pkg` | CLI: plan, apply, remove, adopt, verify, job, layout |
+| `scourge-term` | local root-shell backend, parked-gated |
+| `scourge-micomd` | MICOM broker, no grants until provisioned |
+| `scourge-logd` | bounded local logger |
+
+A package bundle is a directory with the following layout. A `.scpkg` archive
+is an optional wrapper containing the same three entries; the manifest
+signature is the trust boundary, not the archive name.
+
+```text
+manifest.json
+manifest.sig          # Ed25519 over manifest.json; owner key
+payload/              # files referenced by the manifest
+```
+
+The manifest is data. A package cannot supply arbitrary install scripts. The
+manager performs the enumerated operations and records a receipt. MICOM
+requests carry forward from schema 1; grants are broker-side authorization
+records, not a sandbox.
+
+Bundles may be signed with a trusted Ed25519 key or explicitly accepted as
+unsigned for local testing. Production packages are signed; `--allow-unsigned`
+is a local escape hatch, not the release default. The receipt records the key
+ID, trust decision and unsigned policy.
+
+### 2.1 Schema 2 manifest
+
+Schema 2 is the target. The current WIP manager implements schema 1 only;
+existing schema-1 fixtures are accepted for compatibility. New packages and
+features use schema 2. Schema-2-only fields are ignored or rejected on
+schema-1 packages, never silently interpreted. Unknown safety-relevant fields
+are rejected.
+
+```json
+{
+  "schema": 2,
+  "id": "example",
+  "version": "1.0.0",
+  "lineage": "scourge.example",
+  "display_name": "Example",
+  "description": "One sentence.",
+  "class": "app",
+  "scope": "package",
+  "firmware": ["NE_E.EUR.S5W_L.001.001.260128"],
+  "arch": ["x86_64"],
+  "manager_min": "0.8.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "ui": {
+    "tiles": [
+      {
+        "tile_id": "example",
+        "order": 60,
+        "display_name": "Example",
+        "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/example/Tile.qml",
+        "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/example/Page.qml",
+        "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/example/assets/example_icon_n.png"
+      }
+    ],
+    "contributions": []
+  },
+  "relations": {
+    "provides": [{"name": "example.service", "version": 1}],
+    "requires": [],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "payload": [
+    {"path": "bin/example", "sha256": "<64 hex>", "size": 12345}
+  ],
+  "files": [
+    {
+      "payload": "bin/example",
+      "destination": "/app/share/scourge/packages/example/bin/example",
+      "sha256": "<64 hex>",
+      "size": 12345,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {"kind": "any_of", "values": ["<64 hex>", "<64 hex>"]}
+    }
+  ],
+  "permissions": {"micom": []},
+  "services": [],
+  "data": [{"path": "/rw_data/example", "purge_on_remove": false}],
+  "adopt": [],
+  "validation": {
+    "level": "offline-only",
+    "facets": ["QML offscreen", "manager plan/apply"]
+  }
+}
+```
+
+`prior` is per file, not top-level:
+
+- `{"kind": "absent"}` for a new destination;
+- `{"kind": "sha256", "value": "<64 hex>"}` for one exact prior;
+- `{"kind": "installed"}` for an upgrade proven by the package receipt;
+- `{"kind": "any_of", "values": ["<64 hex>", "<64 hex>"]}` for complete known
+  legacy variants of that file.
+
+`any_of` lists complete known variants for a file. The planner verifies the
+whole required inventory; it never accepts a mixed set of files from different
+variants. A missing required file, an unknown extra managed file or a modified
+owner-managed file stops the plan.
+
+Required identity: `id` is lowercase `[a-z0-9.-]`, `lineage` is stable for the
+package's lifetime. A receipt with the same `id` but a different `lineage` is a
+mechanical identity conflict; it is never treated as an upgrade.
+
+### 2.2 Class, scope and archetypes
+
+`class` describes what the package is; `scope` describes what it may write.
+
+| Field | Values |
+|---|---|
+| `class` | `app`, `mod`, `runtime`, `task`, `platform` |
+| `scope` | `package`, `system` |
+
+Public archetypes are presentation presets over those fields:
+
+| Archetype | Shape | Examples |
+|---|---|---|
+| System Modification | `mod` + `scope: system`, no UI, enumerated `system_changes` | Sigfree |
+| Standalone App | `app` + `scope: package`, one or more tiles, daemon in the same package | Battery, Reboot |
+| Headless App/Utility | `runtime`/`task` + `scope: package`, no UI | Java runtime |
+| Complex/Privileged App | `app` + `scope: package` or `system`, optional UI, relations, system changes | WiFi, Tweaks |
+| Internal platform/meta | `platform`, protected, manager-owned | manager, adapter, Scourge UI |
+
+`scope: package` restricts destinations to package-owned namespaces
+(`/app/share/scourge/packages/<id>/`, the adapter `scourge-packages/<id>/`
+paths, `/rw_data/<id>/`, and the package's own unit). `scope: system` permits
+only the enumerated `system_changes`; it is never a blanket root permission.
+
+### 2.3 Relations and conflicts
+
+`relations` carries capability names, not arbitrary package dependencies:
+
+- `provides`: capability name + integer version.
+- `requires`: capability name + range; missing capability blocks.
+- `conflicts`: capability name + kind + severity; exclusive conflicts block.
+- `replaces`: installed package ID + range; replacement is always atomic and
+  one-to-one.
+
+A many-to-one legacy split (for example the old Tweaks monolith into host,
+core, modules and Reboot) uses a composite migration, not a fan of `replaces`
+edges. One-to-one identity takeovers (the WiFi pattern) use `replaces`.
+
+Mechanical blocks have no override:
+
+- duplicate destination, duplicate tile ID, duplicate package ID without
+  `replaces`;
+- duplicate control `(host, id)`;
+- missing `requires` capability;
+- exclusive capability held by another package;
+- lineage mismatch;
+- unknown `system_changes` kind;
+- scope violation;
+- prior hash mismatch or unknown managed file.
+
+Hard warnings require per-warning consent; Soft warnings are disclosure only.
+Severity is platform policy, not package-declared. A package may explain a
+warning but cannot downgrade it.
+
+### 2.4 Warnings and plan consent
+
+A plan returns structured warnings:
+
+```json
+{
+  "id": "warn-...",
+  "severity": "hard",
+  "title": "Replaces a running daemon",
+  "body": "The service restarts; in-flight commands are not repeated.",
+  "changes": ["..."],
+  "rollback": "Restores the previous binary and unit state.",
+  "accept_required": true
+}
+```
+
+The platform sets an `h1` flag for irreversible/destructive warnings; it is
+not package-authored. An `h1` warning additionally requires an explicit owner
+re-authentication or typed confirmation beyond its per-warning ID. Hard/H1
+warnings are platform-classified. Initial families: data loss or
+irreversibility, security reduction (root mode,
+unsigned bundle), vendor/OEM conflict, account/credential or namespace move,
+service outage above the platform threshold, `replaces` of an installed
+package, and multi-step migrations. The platform may add families; packages
+cannot downgrade them.
+
+- Each Hard warning is accepted separately: `--accept-warning <id>` or
+  `accepted_warning_ids: ["..."]`. There is no wildcard or accept-all.
+- The plan carries `plan_id`, `plan_sha256`, `registry_rev` and
+  `consent_fp = sha256(canonical plan || bundle sha256 || trust decision ||
+  registry_rev || hard warning IDs || target live-state identity)`.
+- Apply requires the current `consent_fp` and every hard warning ID. Any plan,
+  bundle, trust, registry, firmware, vehicle-park or relevant live-state change
+  clears consent; a stale plan returns `409 stale_plan`.
+- HTTP, CLI, USB and detached execution enforce the same accepted-ID list under
+  the mutation lock against the approved bundle, trust decision and current
+  state. A client UI check is not the control.
+- Soft warnings are recorded in the receipt and never block. They have no
+  accept control.
+- Mechanical conflicts have no override; the only action is Close or change
+  the plan.
+- A state change mid-job is handled before the next mutation: abort and report,
+  or fail closed if the transaction has already begun. Never auto-replay an
+  ambiguous action.
+
+### 2.5 Services
+
+Service entries declare lifecycle, not arbitrary unit control:
+
+```json
+{
+  "unit": "example-daemon.service",
+  "enable": true,
+  "start": "try",
+  "runtime_control": false
+}
+```
+
+- `enable`: install-time enablement. Failure is a transaction failure.
+- `start`: `try` or `require`. `require` is the require-active behavior: a
+  failure to become active rolls back the transaction. There is no separate
+  `require_active` flag.
+- `runtime_control`: the package may expose start/stop through the manager
+  service-control API. The unit must belong to the package and the action is
+  parked-gated server-side.
+- Capture the prior enabled/active state and restore it on rollback. A `try`
+  failure records a Soft warning; the files and tile remain.
+- A package may only control a unit it installs. Toggling an arbitrary vendor
+  unit is a privileged action and is not expressed in a data-only manifest.
+
+### 2.6 System changes
+
+`system_changes` is an enumerated, platform-implemented set. Unknown kinds
+block. The initial set:
+
+| Kind | Use |
+|---|---|
+| `account-ensure` | create a package-owned account with explicit UID/GID/home |
+| `account-rename` | one-time namespace migration with exact prior entries |
+| `data-move` | atomic same-filesystem move with journal and rollback |
+| `unit-replace` | stop/disable/install/enable a package-owned unit |
+| `vendor-copy` | copy a hash-pinned vendor file to a package-owned path |
+| `preserve-and-replace` | copy the vendor original before replacing a wrapper |
+| `qml-replace` | replace enumerated vendor QML with a hash-gated package file |
+| `file-retire` | remove exact known legacy files only |
+| `home-ui-refresh` | manager-owned QML cache clear + AppHomeScreen restart |
+| `wifi-namespace-migrate` | the fixed WiFi old→intermediate→new migration |
+
+No arbitrary shell, no arbitrary path move, no patch chains. A package that
+needs a new operation stops at `unknown-system-change`.
+
+HomeScreen host files are **not** eligible for `qml-replace`, `file-retire`,
+`vendor-copy` or `preserve-and-replace`. That includes
+`QHMI_HomeScreenMain_Advanced.qml`, `QHMI_HomeScreenMain_Wide.qml`,
+`Screen_HomeScreen_AllMenus.qml`, `Screen_HomeScreen_Submenu_Setup.qml`,
+`QCustomizedMenuListAllowEmpty.qml`, the shared menu model and the adapter's
+injected Loader host. The adapter is the only owner of HomeScreen integration;
+packages use the adapter paths in §3.
+
+### 2.7 Jobs, receipts and recovery
+
+A mutating apply is a daemon-owned job:
+
+- `POST /jobs` returns `202` + job ID immediately.
+- `GET /jobs/{id}` returns state, phases, `completion_seq`, timestamps,
+  receipt ID, changed/unchanged/rolled-back lists, soft warnings,
+  `reboot_required`, `consent_fp` and `plan_id`.
+- No cancel endpoint. One active mutating job at a time.
+- Closing the UI does not stop the job. A persisted UI `last_seen_seq` makes
+  “finished while away” a real state, not a missed toast.
+- Durable intent is written and fsynced before the first mutation. Each step is
+  journaled before and after; the receipt, grant, service state and registry
+  commit coherently. Recovery rolls back a pending transaction on restart and
+  fails closed while recovery is incomplete.
+- Rollback restores file bytes, modes, ownership, prior service state and
+  package receipts. A rollback-incomplete state is a first-class failure and
+  must be shown loudly; never claim success.
+- Receipts record provenance (`manager`, `legacy-adopted`, `image-baked`),
+  accepted warning IDs, changed/unchanged files, services, data and backup
+  paths.
+- Required acceptance cases include power loss between a mutation and journal
+  completion, a stale queued job, retry after a committed transaction, and
+  concurrent CLI/API mutation attempts. The current WIP journal ordering is not
+  evidence of these guarantees; they are target gates.
+- Preflight reports free bytes and inodes per filesystem, including the
+  adoption/split snapshot, backups, logs and a reserve. A plan that cannot fit
+  blocks with an exact shortfall; there is no override. Do not repeat the
+  near-full `/rw_data` incident.
+
+### 2.8 Manager API
+
+Loopback-only, JSON, `state_revision` on every response. The core surface:
+
+- `GET /packages`, `GET /status?id=...`
+- `POST /plan`, `POST /jobs` (detached apply)
+- `GET /jobs`, `GET /jobs/{id}`, `POST /ui/seen`
+- `GET /layout/tiles`, `GET /layout/rev`, `POST /layout/rebuild`
+- `GET /ui/contributions?host=...`, `POST /ui/contributions/<id>`
+- `GET /config`, `POST /config`
+- `GET /trust`, key management as explicit owner actions
+- `GET /logs`, `POST /logs/dump`
+- `GET /vehicle` (`gear`, `known`, `age`); unknown means locked
+- `GET /receipts/last`
+- `POST /service` for package-owned runtime service control
+- `GET /bundles` for the USB bundle picker
+
+Loopback is transport, not authorization. Privileged mutations require
+server-side owner authorization and a fresh trusted Park at execution; a QML
+hold/`park_confirmed` is only a UI acknowledgement. Mutating endpoints enforce
+the parked gate under the mutation lock, and browser cross-origin requests are
+rejected.
+
+### 2.9 Root mode, terminal and privileged UI
+
+- Package execution mode is `permissioned` (default) or `root`, persisted in
+  `/rw_data/scourge/config.json`. Root mode lifts MICOM grant enforcement and is
+  a guardrail change, not a sandbox; it persists across reboot and must show a
+  warning banner and boot notice. Changing it requires re-authentication and
+  confirmation.
+- The local root terminal is a privileged owner tool, not a package control
+  channel. It opens only with a parked-held acknowledgement and a server-side
+  fresh Park check; `park_confirmed` from the client is not authoritative.
+- The terminal closes immediately on leaving the page, foreground loss,
+  Home/Star, system popup or 5 minutes idle. Start/end are audited; command
+  output is not logged by default. The view is fixed-pitch/whitespace-preserving
+  and does not claim full-screen TUI support.
+- Package UI is trusted code running with AppHomeScreen's privilege. Only
+  signed/owner-approved bundles may contribute UI. The manager's mutating API
+  remains server-authorized; a package page cannot bypass the Park/consent
+  gates.
+
+---
+
+## 3. HomeScreen adapter and layout
+
+The adapter is platform-owned and image-baked. Packages never rewrite
+`QHMI_HomeScreenMain_Advanced.qml`, the Wide QML, the AllMenus host or the
+shared menu model.
+
+Stable package paths (the manifest `tile_qml`/`page_qml` is authoritative):
+
+```text
+# one tile
+/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/<id>/Tile.qml
+/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/<id>/Page.qml
+
+# multiple tiles
+/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/<id>/tiles/<tile_id>/Tile.qml
+/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/<id>/pages/<tile_id>/Page.qml
+
+# package-owned assets
+/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/<id>/assets/
+```
+
+Tile contract:
+
+```qml
+Item {
+    id: root
+    signal activated()
+    // adapter owns x, y, width, height, z and visible
+}
+```
+
+Legacy bootstrap may accept `clicked()` during migration. A tile must not
+write `AppHomeModel`, join the OEM grid model, or assume an absolute cell.
+
+Page contract:
+
+```qml
+Item {
+    id: root
+    property bool requested: false
+    function open() { requested = true }
+    function close() { requested = false }
+    visible: requested && !atOtherApp
+}
+```
+
+`open()` and `close()` are idempotent lifecycle hooks. The adapter owns the
+clipped `y: 90`, `height: 630` viewport, the OEM-derived width, the input
+shield and focus handoff. The adapter closes/suspends explicitly on foreground
+loss, system popup, Back/Home/Star, screen/page change, or a page-specific
+driving policy; it never reopens on a late load completion. The page owns its
+content and error/unavailable states.
+
+Registry and placement:
+
+- Registry is derived from installed receipts plus the legacy catalog, not
+  authored by packages. Publish one coherent generation; ignore orphan or
+  corrupt entries; rebuild after an interrupted transaction.
+- Sort exactly `(order, package_id, tile_id)`.
+- Place into the first free cell across the fixed three OEM pages; compact
+  after removal. No persistent coordinates.
+- No dynamic overflow page. If all cells are full, place the tile in the
+  explicit SCOURGE All Apps fallback list. If the AllMenus host patch is
+  missing, block only when a tile would actually overflow; if every tile fits,
+  record a Soft warning and show “fallback unavailable” in Layout.
+- OEM tiles are never moved. No drag/rearrange participation. Recompute free
+  cells after OEM edits.
+- Registry writes are atomic and bump `revision`; a revision change must
+  trigger a verified generation reload or a successful process/QML cache
+  refresh. A same-URL reload is not assumed. On failure report “installed,
+  activation pending,” not success.
+- `home-ui-refresh@1` clears QML caches and restarts AppHomeScreen after a
+  layout/QML change. Failure is a Soft warning; the layout still survives a
+  reboot.
+- Basic home is unsupported for custom tiles. Advanced and All Apps
+  reachability must be tested at 1280 and 1920; the current baseline is the
+  target evidence matrix in §8, not a car-validated claim.
+
+---
+
+## 4. Legacy adoption and replaces
+
+Legacy packages have no manager receipt. `scourge-pkg adopt` is a separate
+bookkeeping action:
+
+1. Detect a platform-catalogued legacy ID.
+2. Verify every managed file against exact known hashes (`prior.any_of` for
+   known variants). Owner data is listed but not hash-gated.
+3. Require the legacy managed service to be inactive/quiesced. A read-only
+   inventory may be adopted without service activation; an active service must
+   be stopped and verified, with prior state captured. The legacy migrate flow
+   restarts Wifi1b at the end, so it is not an adoption handoff by itself.
+4. Stop on any modified managed file, missing required file, unknown variant,
+   active legacy service that was not quiesced, or insufficient space. No
+   writes.
+5. On approval, snapshot the managed files and owner data to a private
+   adoption backup, then write a receipt with `provenance: legacy-adopted`,
+   `legacy_id` and backup paths. The adoption snapshot is distinct from the
+   original stock/prior-layer backup chain; keep both.
+6. `adopt` does not install, start services, request MICOM grants or change
+   managed bytes. It is not install.
+7. Removing an adopted receipt restores the adoption snapshot and returns the
+   package to unmanaged status; it does not silently uninstall or claim the
+   original stock state. Owner data remains. A missing snapshot fails closed.
+
+`replaces` is only for an installed/adopted receipt and is atomic: one plan,
+one journal, one active owner, destination overlap for the replaced package
+only. The old receipt is retained for audit; rollback restores the old files
+and service state.
+
+Many-to-one legacy splits (Tweaks) use a composite migration operation with
+its own snapshot, sequence, marker and rollback. Do not fabricate many
+one-to-one `replaces` edges. The composite pins its default module set,
+quiesces the old writer before the new one starts, and publishes receipts,
+markers and layout together.
+
+---
+
+## 5. WiFi identity and migration
+
+The maintained package is **`wifi`**, display **WiFi**, lineage
+`scourge.wifi`. Old WiFi is a legacy record, display **WiFi (deprecated)**,
+never adoptable, with `replaced_by: wifi`. Wifi1b is the intermediate legacy
+install; the final steady state has no `wifi1b` package ID.
+
+The full rename:
+
+| Surface | Legacy Wifi1b | Final `wifi` |
+|---|---|---|
+| Data | `/rw_data/wifi1b` | `/rw_data/wifi` |
+| Account | `wifi1b` (UID 0) | `wifi` (UID 0) |
+| Unit | `wifi1b-daemon.service` | `wifi-daemon.service` |
+| QML | `Wifi1bPage` / `Wifi1bTile` | `scourge-packages/wifi/{Page,Tile}.qml` |
+| Tile ID | `wifi1b` | `wifi` |
+| Ports | manifest | manifest |
+
+Old WiFi used account `car`, unit `wifi-daemon.service`, `/rw_data/wifi`,
+HTTP 8090 and SSH 2222. The final `wifi` package reuses the `wifi` data and
+unit names, so old WiFi must be removed first where it is present. Three
+installation paths exist:
+
+1. **Fresh install:** no old WiFi or Wifi1b. Install `wifi` directly; no
+   namespace rename.
+2. **Wifi1b only:** adopt the exact Wifi1b inventory, then rename to `wifi`;
+   no old WiFi removal.
+3. **Dual install:** remove old WiFi through the legacy migrate flow first
+   (one-way archive), quiesce/verify Wifi1b, then adopt and rename.
+
+The migration chain for the dual case:
+
+1. Remove old WiFi through the legacy migrate flow; archive `/rw_data/wifi`
+   to the private stick; verify both radios off. This is one-way. The old WiFi
+   retirement must precede adapter activation where the legacy tool rewrites
+   shared QML.
+2. Adopt Wifi1b exactly after quiescing it; snapshot; receipt
+   `legacy-adopted`.
+3. Rename to `wifi`: stop Wifi1b, move data, rename account/unit, install
+   adapter QML, rebuild registry, write `wifi` receipt with `replaces`.
+4. Rollback restores Wifi1b, not old WiFi. Old WiFi has no restore path.
+5. Write a marker such as `/rw_data/wifi/.scourge-wifi-package`; updated
+   legacy migrate sticks refuse when it exists. Already-built sticks cannot be
+   assumed to honor it; the runbook must say not to reuse them.
+6. Inventory the old and intermediate runtime/helper paths, account records,
+   drop-ins, keys and effective ports. Ports are manifest-owned; do not
+   hardcode them in the UI.
+
+The migration is a multi-step plan, so it uses the separate warnings screen,
+per-warning consent and the stable `Apply plan` action.
+
+---
+
+## 6. Tweaks and Reboot: host and contributions
+
+The catch-all Tweaks monolith is retired. The target split:
+
+| Package | Role |
+|---|---|
+| `tweaks` | settings host; one tile; standard contribution delegates |
+| `tweaks-core` | shared privileged backend on port 8091; sole writer of `/rw_data/tweaks`; owns the wrandr wrapper |
+| `tweaks.night-mode` | cluster/infotainment night-mode controls; config only |
+| `tweaks.deep-red` | deep-red toggle; config only |
+| `tweaks.disclaimer` | 0–10 s auto-accept slider; owns the StandbyClock patch |
+| `tweaks.auto-dst` | timezone select; owns the tzdata payload |
+| `tweaks.ota-block` | OTA block toggle |
+| `reboot` | independent Reboot app, own tile/page/daemon on port 8092 |
+
+The shared UI contract will be defined in `docs/26-ui-contributions.md`
+(TS0; pending). The summary below is provisional and non-normative until that
+file lands. The package source descriptor is `ui/contributions.json`; at build
+time it is embedded into the signed manifest (or referenced by SHA-256), and
+the signed manifest is authoritative at runtime. The manager derives the
+registry; the legacy bridge writes the same descriptor shape. The host reads
+the registry, never a package-supplied URL or a package file directly.
+
+Contract requirements:
+
+- Version `ui.contributions@1` independently of host capabilities. Hosts:
+  `ui.host.tweaks@1` (controls) and `ui.host.network@1` (pages; controls
+  optional later). Reject unsupported host/kind/version combinations.
+- Sort `(host, order, package_id, id)`; duplicate `(host,id)` blocks across
+  controls and pages. Include `host` in the POST route or body.
+- Control kinds: toggle, slider (explicit min/max/step/unit/base), select
+  (stable option IDs), timezone (supported IANA zone from the installed
+  catalog), action (explicit no-value/confirm shape). Strict server-side types;
+  no coercion.
+- `state_revision` is an opaque token covering registration and authoritative
+  writable state; invalidated on replacement or restart. Stale writes return
+  `409` with no side effects. Return confirmed state; never auto-replay an
+  ambiguous timeout.
+- Park is checked at the actual mutation boundary with fresh trusted gear-P,
+  including after queueing. Platform-owned apply mappings target approved
+  backends; descriptors cannot supply arbitrary URLs, redirects or free-form
+  paths. If the gear source is unavailable, the legacy bridge is read-only.
+- The manager checks host installed, package ownership, descriptor generation,
+  schema, value, parked gate and apply mapping. Pages cannot use the control
+  write route implicitly.
+- The Tweaks host renders only standard delegates; no arbitrary package QML.
+  The Network page loader is a separate hash/import-gated spike; keep dynamic
+  pages disabled until the vendor Qt 5.4 evidence passes, with a host-owned
+  fixed component map fallback.
+- The adapter owns tab/focus/visibility/input-shield and `y=90`/`h=630`; page
+  `open()`/`close()` are idempotent. A registry revision alone is not proof of
+  a QML reload; use a verified generation reload or process refresh.
+
+Legacy migration:
+
+1. Adopt the exact legacy Tweaks inventory; require the old stock/prior-layer
+   backup chain. Keep the pre-split monolith snapshot separate from the stock
+   backups. Missing hashes/backups stop the split.
+2. Install `tweaks-core`, the host, the pinned default module set and
+   `reboot`.
+3. Quiesce/restore the old daemon, verify it stopped, stop/disable its unit,
+   migrate config v2→v3 preserving owner values and inactive-module values.
+4. Retire the old shared QML, old daemon and markers; preserve
+   `/rw_data/tweaks`; rebuild the layout with exactly one Tweaks tile and one
+   Reboot tile.
+5. Write a split marker. Updated legacy restore media refuse after it; older
+   already-built restore media cannot be assumed to, and the current legacy
+   restore script removes `config.conf`. Document that limitation and make the
+   bridge and schema-2 lane mutually exclusive owners.
+6. Rollback restores the monolith snapshot. A failed rollback is reported as
+   incomplete, never as success. Prove Reboot still works after Tweaks/core
+   removal.
+
+Reboot is deliberately usable while the vehicle is powered or moving, with a
+warning; it is not parked-gated. The owner must explicitly approve that
+exception. The firmware-update interlock remains. Reboot must remain
+independent: removing Tweaks leaves Reboot working and removing Reboot leaves
+Tweaks working.
+
+**Known migration gap:** the current legacy Battery/Tweaks/WiFi USB installers
+still patch shared HomeScreen host QML. The §2.6 prohibition applies to
+managed packages, not those legacy installers. Installing a legacy package
+after the adapter can remove the SCOURGE tile. Migrate/remove the legacy
+installers before adapter activation, or reapply the adapter; this combination
+is WIP and not supported.
+
+---
+
+## 7. Package inventory
+
+| Package | Class/scope | UI | Backend | Status |
+|---|---|---|---|---|
+| `battery` | `app` / `package` | one tile | `battery-daemon.service` | WIP; legacy adoption/packaging pending |
+| `wifi` | `app` / `system` | one tile | `wifi-daemon.service` | WIP; old WiFi removal + Wifi1b adoption/rename pending |
+| `tweaks` | `app` / `package` | one tile | host only | WIP split |
+| `tweaks-core` | `runtime` / `system` | none | port 8091 | WIP split |
+| `tweaks.*` | `mod` / `system` | contributions | core | WIP split |
+| `reboot` | `app` / `package` | one tile | port 8092 | WIP split |
+| `scourge-ui` | `platform` / `system` | one tile | none | WIP |
+| `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
+| `airplay` | `app` / `package` | one tile (adapter) | receiver + helpers | Future; separate workstream |
+| Network host | `app` / `package` | Network tabs/pages | per provider | Future; shared `ui.contributions@1` |
+
+No package-manager path is car-validated. Labels must say `offline-only`,
+`VM-validated`, `WIP` or `car-validated` with evidence.
+
+---
+
+## 8. Tests and evidence
+
+| Layer | Proves |
+|---|---|
+| Rust unit/integration | schema, planner, warnings, activation, transactions, jobs, adoption, replaces, layout, API |
+| Python | layout allocator, policy, build scripts, migrate, accepted QML, contribution validator |
+| Qt offscreen | 1920/1280, tiles/pages, controls, driving/foreground, warning/error states |
+| `tools/vm` | manager transactions, rollback, dependency removal, registry, migration |
+| External stock-init VM | authentic Home/All Apps and page rendering; `/app` is read-only, so use a test binding/rebuilt image |
+| Policy | `leaks`, `spdx`, `oem`, `refs`, `ignore` |
+
+Required scenario families: forward/reverse install order with identical
+registry/coordinates; remove-middle compaction; no-space All Apps; missing
+AllMenus host with/without overflow; duplicate tile/control; corrupt registry
+recovery; same-version QML reload; tile upgrade; daemon failure with `try` vs
+`start: require`; restart; real apply/remove; adoption; WiFi namespace
+migration/rollback; Tweaks split/rollback; Reboot independence; stale plan;
+missing warning token; 1280.
+
+Evidence matrix:
+
+| Claim | Baseline observed | Target acceptance | Car pending |
+|---|---|---|---|
+| Manager schema/API | WIP schema 1, unit tests | schema-2 tests + API contract tests | car |
+| Package transactions | WIP unit/integration tests | power-loss, retry, stale-job, concurrent CLI/API cases | car |
+| HomeScreen adapter | current page Qt offscreen only | authenticated vendor Qt tile activation, page lifecycle, cache reload, All Apps | car |
+| External authentic UI | docs/24 reference VM, `/app` read-only | test-image capture + sidecar | car |
+| Tweaks split | monolith tests | host/core/modules/reboot + legacy split/rollback | car |
+| WiFi rename | not implemented | fresh/Wifi1b-only/dual migration + rollback | car |
+| Network pages | no loader spike | vendor Qt 5.4 spike or fixed-map fallback | car |
+
+Qt offscreen and V0.7/V0.3 boots do not close the vendor-UI adapter or package
+transaction gates. Screenshots and sidecars stay in `/tmp` until approved.
+Sidecars record commit, dirty state, firmware, panel, adapter/registry hashes,
+package versions, QML hashes, boot ID, service state, case, PNG hash and
+accepted warnings. No OEM captures or absolute host paths in git.
+
+---
+
+## 9. Review and release gates
+
+- The three WIP baseline commits' PASS trailers cover that WIP snapshot only.
+  The docs/spec landing is a new diff and needs its own independent DeepSeek
+  V4.1 Flash-Max review of the exact landing diff.
+- Every agent-made commit gets one independent DeepSeek V4.1 Flash-Max review,
+  recorded as `Second-Opinion: deepseek-v4.1-flash#max — PASS`. A FAIL is a
+  stop. The reviewer identity is the model, not the provider.
+- For this release the owner also requested a final self DS1017 review and a
+  GPT-6.2 Sol High full-diff review. These are owner-requested additional
+  gates; they do not add a second required reviewer model to AGENTS rule 11,
+  and Sol is never the rule-11 independent reviewer.
+- Pre-commit: `leaks`, `spdx`, `oem`, `refs`, `ignore`.
+- Pre-push: `tools/vm` suite; new failures block, reviewed environment reds in
+  `scripts/known_test_failures.txt` do not.
+- Deterministic builds and the known-good hash table are the acceptance test.
+- V0.7 lock is frozen; an adapter-bearing image is a new V0.8/dev release with
+  its own hash table and validation. Do not reuse V0.7 hashes.
+- No generated `config/update_gates.json` or OEM-derived artifacts in git.
+- No unvalidated patch is presented as finished. Link the supported build-5
+  runbook and keep historical release evidence outside the target spec.
+
+---
+
+## 10. Open items
+
+- `docs/26-ui-contributions.md` TS0 is the shared contract; it may land with or
+  immediately after this spec. Its schema/validator must match this section.
+- Exact legacy inventories and stock backup chains for Battery, Tweaks and
+  Wifi1b must be captured before car adoption; unknown variants stop.
+- The manager currently implements schema 1; schema 2 is being implemented.
+- The vendor Qt 5.4 adapter spike must prove authenticated tile activation,
+  page lifecycle, cache reload and All Apps; otherwise the adapter lane stays
+  WIP.
+- Network dynamic page QML needs its own vendor Qt 5.4 loader spike; if it
+  fails, use the host-owned fixed component map.
+- §2.9 defines root-mode persistence and the terminal contract; gear-P source,
+  terminal fixed-pitch rendering and All Apps host patch availability remain
+  implementation work.
