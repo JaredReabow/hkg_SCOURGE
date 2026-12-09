@@ -419,6 +419,9 @@ fails when this table and the router disagree.
 |---|---|---|---|
 | `GET` | `/` | shipped | index text |
 | `GET` | `/health` | shipped | liveness |
+| `GET` | `/v1/health` | shipped | loopback control bridge health |
+| `POST` | `/v1/control` | shipped | one-shot control capability mint |
+| `POST` | `/v1/control/redeem` | shipped | single-use control capability redemption |
 | `GET` | `/packages` | shipped | installed packages |
 | `GET` | `/status?id=` | shipped | package receipt + verify |
 | `GET` | `/plan?bundle=` | shipped | read-only plan view |
