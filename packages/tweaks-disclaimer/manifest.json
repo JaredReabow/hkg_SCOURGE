@@ -1,0 +1,120 @@
+{
+  "schema": 2,
+  "id": "tweaks-disclaimer",
+  "version": "0.1.0",
+  "class": "mod",
+  "display_name": "Disclaimer",
+  "description": "Tweaks contribution package (manager-plan validated).",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "ui/contributions.json",
+      "sha256": "f9d32445fe19726daea25f81244b14d6d7356a69669303a05748efbc05a10f67",
+      "size": 815
+    }
+  ],
+  "files": [
+    {
+      "payload": "ui/contributions.json",
+      "destination": "/rw_data/scourge/packages/tweaks-disclaimer/ui/contributions.json",
+      "sha256": "f9d32445fe19726daea25f81244b14d6d7356a69669303a05748efbc05a10f67",
+      "size": 815,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [],
+  "permissions": {
+    "micom": []
+  },
+  "data": [
+    {
+      "path": "/rw_data/scourge/packages/tweaks-disclaimer",
+      "purge_on_remove": false
+    }
+  ],
+  "lineage": "scourge.tweaks-disclaimer",
+  "scope": "system",
+  "relations": {
+    "provides": [],
+    "requires": [
+      {
+        "name": "ui.host.tweaks",
+        "version": 1
+      },
+      {
+        "name": "tweaks.core",
+        "version": 1
+      }
+    ],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "validation": {
+    "level": "offline-only",
+    "facets": [
+      "manager-plan"
+    ]
+  },
+  "ui": {
+    "tiles": [],
+    "contributions": [
+      {
+        "contract": "ui.contributions@1",
+        "schema": 1,
+        "host": "tweaks",
+        "host_abi": "ui.host.tweaks@1",
+        "package": "tweaks-disclaimer",
+        "type": "control",
+        "controls": [
+          {
+            "id": "disclaimer.enabled",
+            "kind": "toggle",
+            "title": "Auto-accept safety disclaimer",
+            "order": 10,
+            "default": true,
+            "allow_driving": false,
+            "apply": {
+              "kind": "http",
+              "service": "tweaks-core"
+            }
+          },
+          {
+            "id": "disclaimer.timeout",
+            "kind": "slider",
+            "title": "Auto-accept delay",
+            "order": 20,
+            "min": 1000,
+            "max": 10000,
+            "step": 250,
+            "base": 1000,
+            "unit": "ms",
+            "default": 2000,
+            "allow_driving": false,
+            "apply": {
+              "kind": "http",
+              "service": "tweaks-core"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

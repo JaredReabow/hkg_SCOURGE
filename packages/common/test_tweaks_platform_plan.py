@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Plan/apply the Tweaks split with the real manager in a disposable root.
+
+This is the TS6-lite provider test: install ``tweaks-core`` and the ``tweaks``
+host into a throwaway ``SCOURGE_ROOT``/``SCOURGE_FS_ROOT``, then prove each
+module manifest plans with its embedded ``ui.contributions@1`` descriptor.
+No car-validation claim: this is an offline manager test only.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+MANAGER = ROOT / "packages/manager/out/bin/scourge-pkg"
+MODULES = [
+    "tweaks-night-mode",
+    "tweaks-deep-red",
+    "tweaks-disclaimer",
+    "tweaks-auto-dst",
+    "tweaks-ota-block",
+]
+PACKAGES = ["tweaks-core", "tweaks"] + MODULES
+DIRS = {"tweaks": "tweaks-host"}
+QML = "packages/tweaks-host/artifacts/qml/AppHomeScreen/qml_eco3.0"
+
+
+def package_dir(package: str) -> Path:
+    return ROOT / "packages" / DIRS.get(package, package)
+
+
+def source_for(package: str, payload: str) -> Path:
+    if package == "tweaks-core":
+        return package_dir(package) / "out/usb/payload" / payload
+    if package == "tweaks":
+        rest = payload.removeprefix("qml/")
+        if rest.startswith("component/assets/"):
+            return package_dir(package) / "artifacts/assets/tweaks" / Path(rest).name
+        if rest.startswith("component/"):
+            return ROOT / QML / "component/scourge-packages/tweaks" / rest.removeprefix("component/")
+        if rest.startswith("HomeScreen/"):
+            return ROOT / QML / "HomeScreen/scourge-packages/tweaks" / rest.removeprefix("HomeScreen/")
+    return package_dir(package) / payload
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def refresh_manifest(package: str) -> None:
+    path = package_dir(package) / "manifest.json"
+    manifest = json.loads(path.read_text())
+    for entry in manifest["files"]:
+        source = source_for(package, entry["payload"])
+        entry["sha256"] = digest(source)
+        entry["size"] = source.stat().st_size
+    for entry in manifest["payload"]:
+        source = package_dir(package) / "out/usb/payload" / entry["path"] \
+            if package == "tweaks-core" else source_for(package, entry["path"])
+        entry["sha256"] = digest(source)
+        entry["size"] = source.stat().st_size
+    if package in MODULES:
+        descriptor = json.loads(
+            (package_dir(package) / "ui/contributions.json").read_text())
+        manifest["ui"]["contributions"] = [descriptor]
+    path.write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"refreshed {path}")
+
+
+def build_bundle(package: str, target: Path) -> Path:
+    manifest = json.loads((package_dir(package) / "manifest.json").read_text())
+    assert manifest["schema"] == 2
+    bundle = target / package
+    (bundle / "payload").mkdir(parents=True)
+    for entry in manifest["files"]:
+        source = source_for(package, entry["payload"])
+        if not source.is_file():
+            raise AssertionError(f"{package}: missing source {source}")
+        if digest(source) != entry["sha256"] or source.stat().st_size != entry["size"]:
+            raise AssertionError(
+                f"{package}: manifest pin mismatch for {entry['payload']}; "
+                "rebuild and regenerate the manifest")
+        dest = bundle / "payload" / entry["payload"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+        dest.chmod(entry["mode"])
+    (bundle / "manifest.json").write_text(json.dumps(manifest) + "\n")
+    return bundle
+
+
+def run(args: list[str], env: dict[str, str]) -> str:
+    proc = subprocess.run(args, text=True, capture_output=True, env=env)
+    if proc.returncode != 0:
+        print(proc.stdout, proc.stderr, file=sys.stderr)
+        raise SystemExit(f"failed: {' '.join(args)}")
+    return proc.stdout
+
+
+def plan(bundle: Path, env: dict[str, str]) -> dict:
+    return json.loads(run(
+        [str(MANAGER), "plan", str(bundle), "--allow-unsigned", "--json"], env))
+
+
+def apply(bundle: Path, env: dict[str, str]) -> None:
+    doc = plan(bundle, env)
+    args = [str(MANAGER), "apply", str(bundle), "--approve", "--allow-unsigned",
+            "--confirm-h1"]
+    for warning in doc.get("warnings", []):
+        if warning.get("accept_required"):
+            args += ["--accept-warning", warning["id"]]
+    run(args, env)
+
+
+def main() -> int:
+    if "--write-manifests" in sys.argv:
+        for package in PACKAGES:
+            refresh_manifest(package)
+        return 0
+    if not MANAGER.is_file():
+        raise SystemExit(f"build the manager first: {MANAGER}")
+    tmp = Path(tempfile.mkdtemp(prefix="tweaks-plan."))
+    try:
+        fs = tmp / "fs"
+        root = tmp / "root"
+        state = root / "state"
+        bundles = tmp / "bundles"
+        fs.mkdir()
+        state.mkdir(parents=True)
+        (root / "vehicle.json").write_text(
+            '{"gear":"P","known":true,"age_ms":0}\n')
+        (root / "ui").mkdir()
+        (root / "ui/oem_layout.json").write_text(json.dumps({
+            "pages": 3,
+            "cells_per_page": 12,
+            "occupied": [],
+            "all_apps": True,
+        }) + "\n")
+        env = dict(os.environ)
+        env.update({
+            "SCOURGE_ROOT": str(root),
+            "SCOURGE_FS_ROOT": str(fs),
+            "SCOURGE_NO_SYSTEMD": "1",
+            "SCOURGE_NO_REMOUNT": "1",
+        })
+
+        built = {p: build_bundle(p, bundles) for p in PACKAGES}
+
+        # Providers install first; their capabilities satisfy module requires.
+        core_plan = plan(built["tweaks-core"], env)
+        apply(built["tweaks-core"], env)
+        host_plan = plan(built["tweaks"], env)
+        apply(built["tweaks"], env)
+
+        for rel in [
+            "app/share/scourge/packages/tweaks-core/bin/tweaks-core",
+            "etc/systemd/system/tweaks-core.service",
+            "app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/Tile.qml",
+            "app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/tweaks/Page.qml",
+        ]:
+            if not (fs / rel).is_file():
+                raise AssertionError(f"apply did not install {rel}")
+
+        print(f"PASS: core plan {core_plan['plan_id']} applied")
+        print(f"PASS: host plan {host_plan['plan_id']} applied")
+
+        for package in MODULES:
+            doc = plan(built[package], env)
+            assert doc["contributions"], f"{package}: no contributions in plan"
+            desc = doc["contributions"][0]
+            assert desc["package"] == package, desc
+            assert desc["host"] == "tweaks", desc
+            destinations = {f["destination"] for f in doc["files"]}
+            expected = f"/rw_data/scourge/packages/{package}/ui/contributions.json"
+            assert expected in destinations, (package, destinations)
+            print(f"PASS: {package} plan {doc['plan_id']}")
+
+        # One module actually applies; its descriptor lands in package data.
+        apply(built["tweaks-night-mode"], env)
+        installed = state / "installed/tweaks-night-mode.json"
+        receipt = json.loads(installed.read_text())
+        assert receipt["ui_contributions"][0]["package"] == "tweaks-night-mode"
+        data = fs / "rw_data/scourge/packages/tweaks-night-mode/ui/contributions.json"
+        assert data.is_file(), data
+        registry = root / "ui/registry/tweaks.json"
+        document = json.loads(registry.read_text())
+        assert document["contract"] == "ui.contributions@1"
+        assert document["host"] == "tweaks"
+        assert isinstance(document["state_revision"], str) and document["state_revision"]
+        controls = [
+            control
+            for descriptor in document["descriptors"]
+            for control in descriptor.get("controls", [])
+        ]
+        assert any(
+            control["id"].startswith("night-mode.")
+            for control in controls
+        ), controls
+        layout = json.loads((root / "ui/layout.json").read_text())
+        assert layout["revision"] >= 1
+        print("PASS: module apply stored descriptor, receipt, registry and layout")
+        return 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

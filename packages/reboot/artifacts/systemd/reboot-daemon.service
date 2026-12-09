@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=SCOURGE Reboot app daemon (Ioniq 5 Gen5W)
+ConditionPathExists=/rw_data/reboot/reboot_daemon
+[Service]
+Type=simple
+Environment=PATH=/bin:/sbin:/usr/bin:/usr/sbin
+ExecStart=/bin/sh -c 'exec /rw_data/reboot/reboot_daemon --port 8092 >> /rw_data/reboot/daemon.log 2>&1'
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

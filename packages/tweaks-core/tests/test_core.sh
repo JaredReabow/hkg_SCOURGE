@@ -146,22 +146,41 @@ assert d["ok"] is True and d["cluster_fix"] == 1
 d=json.load(urllib.request.urlopen("http://127.0.0.1:18091/control/night-mode.cluster", timeout=3))
 assert d["ok"] is True and d["id"] == "night-mode.cluster" and d["value"] is True
 rev0 = d["state_revision"]
-req=urllib.request.Request("http://127.0.0.1:18091/control/night-mode.cluster?value=0", method="POST")
+req=urllib.request.Request("http://127.0.0.1:18091/control/night-mode.cluster?value=0&state_revision="+str(rev0), method="POST")
 d=json.load(urllib.request.urlopen(req, timeout=3))
 assert d["status"] == "applied" and d["value"] is False and d["state_revision"] != rev0
+rev_invalid = json.load(urllib.request.urlopen("http://127.0.0.1:18091/control/night-mode.cluster", timeout=3))["state_revision"]
+try:
+    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18091/control/night-mode.cluster?value=1", method="POST"), timeout=3)
+except urllib.error.HTTPError as e:
+    assert e.code == 400, e.code
+else:
+    raise AssertionError("missing state_revision accepted")
 for bad, path in (("value=banana","/control/deep-red.enabled"),("value=0","/control/disclaimer.timeout"),
                   ("value=..%2F..%2Fetc","/control/auto-dst.zone")):
     try:
-        urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18091"+path+"?"+bad, method="POST"), timeout=3)
+        urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18091"+path+"?"+bad+"&state_revision="+str(rev_invalid), method="POST"), timeout=3)
     except urllib.error.HTTPError as e:
         assert e.code == 400, (path, bad, e.code)
     else:
         raise AssertionError(path+" accepted invalid value "+bad)
+# Actions are run-only and must accept the revision handshake.
+rev = json.load(urllib.request.urlopen("http://127.0.0.1:18091/control/night-mode.cluster", timeout=3))["state_revision"]
+req = urllib.request.Request("http://127.0.0.1:18091/control/night-mode.identify-front?run=1&state_revision=" + rev, method="POST")
+d = json.load(urllib.request.urlopen(req, timeout=3))
+assert d["status"] == "applied", d
+try:
+    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18091/control/night-mode.cluster?value=1&state_revision=stale", method="POST"), timeout=3)
+except urllib.error.HTTPError as e:
+    assert e.code == 409, e.code
+else:
+    raise AssertionError("stale revision was accepted")
 revb = json.load(urllib.request.urlopen("http://127.0.0.1:18091/control/night-mode.cluster", timeout=3))["state_revision"]
 urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18091/restore", method="POST"), timeout=3)
 reva = json.load(urllib.request.urlopen("http://127.0.0.1:18091/control/night-mode.cluster", timeout=3))["state_revision"]
 assert reva != revb, "restore did not advance state_revision"
-for path, method in (("/control/not-a-control","GET"),("/control/not-a-control?value=1","POST"),("/reboot","POST")):
+rev_current = json.load(urllib.request.urlopen("http://127.0.0.1:18091/control/night-mode.cluster", timeout=3))["state_revision"]
+for path, method in (("/control/not-a-control","GET"),("/control/not-a-control?value=1&state_revision="+str(rev_current),"POST"),("/reboot","POST")):
     try:
         urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18091"+path, method=method), timeout=3)
     except urllib.error.HTTPError as e:

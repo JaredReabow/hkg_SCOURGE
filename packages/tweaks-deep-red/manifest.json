@@ -1,0 +1,103 @@
+{
+  "schema": 2,
+  "id": "tweaks-deep-red",
+  "version": "0.1.0",
+  "class": "mod",
+  "display_name": "Deep Red",
+  "description": "Tweaks contribution package (manager-plan validated).",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "ui/contributions.json",
+      "sha256": "32daade2e8354342f6162c46aa039c12ba1211ed61db8337bc3ec7be8910dd36",
+      "size": 443
+    }
+  ],
+  "files": [
+    {
+      "payload": "ui/contributions.json",
+      "destination": "/rw_data/scourge/packages/tweaks-deep-red/ui/contributions.json",
+      "sha256": "32daade2e8354342f6162c46aa039c12ba1211ed61db8337bc3ec7be8910dd36",
+      "size": 443,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [],
+  "permissions": {
+    "micom": []
+  },
+  "data": [
+    {
+      "path": "/rw_data/scourge/packages/tweaks-deep-red",
+      "purge_on_remove": false
+    }
+  ],
+  "lineage": "scourge.tweaks-deep-red",
+  "scope": "system",
+  "relations": {
+    "provides": [],
+    "requires": [
+      {
+        "name": "ui.host.tweaks",
+        "version": 1
+      },
+      {
+        "name": "tweaks.core",
+        "version": 1
+      }
+    ],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "validation": {
+    "level": "offline-only",
+    "facets": [
+      "manager-plan"
+    ]
+  },
+  "ui": {
+    "tiles": [],
+    "contributions": [
+      {
+        "contract": "ui.contributions@1",
+        "schema": 1,
+        "host": "tweaks",
+        "host_abi": "ui.host.tweaks@1",
+        "package": "tweaks-deep-red",
+        "type": "control",
+        "controls": [
+          {
+            "id": "deep-red.enabled",
+            "kind": "toggle",
+            "title": "Deep red night mode",
+            "order": 10,
+            "default": false,
+            "allow_driving": false,
+            "apply": {
+              "kind": "http",
+              "service": "tweaks-core"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

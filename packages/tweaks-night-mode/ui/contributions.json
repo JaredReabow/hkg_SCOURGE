@@ -1,0 +1,59 @@
+{
+  "contract": "ui.contributions@1",
+  "schema": 1,
+  "host": "tweaks",
+  "host_abi": "ui.host.tweaks@1",
+  "package": "tweaks-night-mode",
+  "type": "control",
+  "controls": [
+    {
+      "id": "night-mode.cluster",
+      "kind": "toggle",
+      "title": "Cluster night mode",
+      "order": 10,
+      "default": true,
+      "allow_driving": false,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    },
+    {
+      "id": "night-mode.projection",
+      "kind": "toggle",
+      "title": "Projection night mode",
+      "order": 20,
+      "default": true,
+      "allow_driving": false,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    },
+    {
+      "id": "night-mode.identify-front",
+      "kind": "action",
+      "title": "Identify front display",
+      "order": 30,
+      "confirm": "Tint the front display for 3 seconds?",
+      "allow_driving": false,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    },
+    {
+      "id": "night-mode.release",
+      "kind": "action",
+      "title": "Release night-mode overrides",
+      "order": 40,
+      "confirm": "Release front and cluster overrides?",
+      "danger": true,
+      "allow_driving": false,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    }
+  ]
+}

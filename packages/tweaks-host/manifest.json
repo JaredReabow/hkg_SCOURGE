@@ -1,0 +1,255 @@
+{
+  "schema": 2,
+  "id": "tweaks",
+  "version": "0.1.0",
+  "class": "app",
+  "display_name": "SCOURGE Tweaks",
+  "description": "Tweaks settings host: adapter tile/page and standard contribution delegates.",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "qml/component/Tile.qml",
+      "sha256": "c586c43229c1d7381afd2c783f0a57a8a63437042d291741d2d6a838a37b6672",
+      "size": 1515
+    },
+    {
+      "path": "qml/component/ControlRow.qml",
+      "sha256": "306cd2c4d1830f4eb6e4adf2423c8cf19f7e01c49a7a1ac127ca3fc4d350a889",
+      "size": 2075
+    },
+    {
+      "path": "qml/component/qmldir",
+      "sha256": "3e98a257887329349f41cf2c563cfd187e38747a93a0f2f7c75249560ee80107",
+      "size": 157
+    },
+    {
+      "path": "qml/component/controls/Toggle.qml",
+      "sha256": "2fff0babc563fb6655b5a51c632282ffa0489c452916d4cf5607c398b9de8497",
+      "size": 767
+    },
+    {
+      "path": "qml/component/controls/Slider.qml",
+      "sha256": "844006d6fe2f5d0369ed3c96f196d51e28951173a2a020b4a9c6df2655c9c017",
+      "size": 1520
+    },
+    {
+      "path": "qml/component/controls/Select.qml",
+      "sha256": "8f1da3c6d96bd1c4fc07e23fa50e4795617d099a8738d1776872b624817b5b58",
+      "size": 1275
+    },
+    {
+      "path": "qml/component/controls/Timezone.qml",
+      "sha256": "544d8ef88c239bbf5b84e880c283554fe2c671d5586d0c67f726a279c249e6f4",
+      "size": 1440
+    },
+    {
+      "path": "qml/component/controls/Action.qml",
+      "sha256": "19cf7aa24a5c78f10aa8689d4a83475b36efb5b3ec661c21ff69307b528ba397",
+      "size": 1097
+    },
+    {
+      "path": "qml/component/assets/tweaks_icon_n.png",
+      "sha256": "c6c667e09a37c7717e53ca71565ebd3cdd6c314841ed8d5c7733ff16fa90d83e",
+      "size": 498
+    },
+    {
+      "path": "qml/component/assets/tweaks_icon_d.png",
+      "sha256": "d53510d0ab43690907cf328c46a6a792f9d3f79620f7d87dbd3b1f5f7151bcf6",
+      "size": 488
+    },
+    {
+      "path": "qml/HomeScreen/Page.qml",
+      "sha256": "c213bedf93a588d3d12003f2535044d892564cb3ac93125245bb726ac751a5af",
+      "size": 9569
+    }
+  ],
+  "files": [
+    {
+      "payload": "qml/component/Tile.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/Tile.qml",
+      "sha256": "c586c43229c1d7381afd2c783f0a57a8a63437042d291741d2d6a838a37b6672",
+      "size": 1515,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/component/ControlRow.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/ControlRow.qml",
+      "sha256": "306cd2c4d1830f4eb6e4adf2423c8cf19f7e01c49a7a1ac127ca3fc4d350a889",
+      "size": 2075,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/component/qmldir",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/qmldir",
+      "sha256": "3e98a257887329349f41cf2c563cfd187e38747a93a0f2f7c75249560ee80107",
+      "size": 157,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/component/controls/Toggle.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/controls/Toggle.qml",
+      "sha256": "2fff0babc563fb6655b5a51c632282ffa0489c452916d4cf5607c398b9de8497",
+      "size": 767,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/component/controls/Slider.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/controls/Slider.qml",
+      "sha256": "844006d6fe2f5d0369ed3c96f196d51e28951173a2a020b4a9c6df2655c9c017",
+      "size": 1520,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/component/controls/Select.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/controls/Select.qml",
+      "sha256": "8f1da3c6d96bd1c4fc07e23fa50e4795617d099a8738d1776872b624817b5b58",
+      "size": 1275,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/component/controls/Timezone.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/controls/Timezone.qml",
+      "sha256": "544d8ef88c239bbf5b84e880c283554fe2c671d5586d0c67f726a279c249e6f4",
+      "size": 1440,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/component/controls/Action.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/controls/Action.qml",
+      "sha256": "19cf7aa24a5c78f10aa8689d4a83475b36efb5b3ec661c21ff69307b528ba397",
+      "size": 1097,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/component/assets/tweaks_icon_n.png",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/assets/tweaks_icon_n.png",
+      "sha256": "c6c667e09a37c7717e53ca71565ebd3cdd6c314841ed8d5c7733ff16fa90d83e",
+      "size": 498,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/component/assets/tweaks_icon_d.png",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/assets/tweaks_icon_d.png",
+      "sha256": "d53510d0ab43690907cf328c46a6a792f9d3f79620f7d87dbd3b1f5f7151bcf6",
+      "size": 488,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/HomeScreen/Page.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/tweaks/Page.qml",
+      "sha256": "c213bedf93a588d3d12003f2535044d892564cb3ac93125245bb726ac751a5af",
+      "size": 9569,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [],
+  "permissions": {
+    "micom": []
+  },
+  "data": [],
+  "lineage": "scourge.tweaks",
+  "scope": "package",
+  "relations": {
+    "provides": [
+      {
+        "name": "ui.host.tweaks",
+        "version": 1
+      }
+    ],
+    "requires": [
+      {
+        "name": "tweaks.core",
+        "version": 1
+      }
+    ],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "validation": {
+    "level": "offline-only",
+    "facets": [
+      "manager-plan"
+    ]
+  },
+  "ui": {
+    "tiles": [
+      {
+        "tile_id": "tweaks",
+        "order": 10,
+        "display_name": "Tweaks",
+        "tile_qml": "scourge-packages/tweaks/Tile.qml",
+        "page_qml": "scourge-packages/tweaks/Page.qml",
+        "icon": "scourge-packages/tweaks/assets/tweaks_icon_n.png"
+      }
+    ],
+    "contributions": []
+  }
+}

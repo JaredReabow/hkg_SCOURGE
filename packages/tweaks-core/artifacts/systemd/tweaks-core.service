@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [Unit]
 Description=SCOURGE Tweaks core backend (Ioniq 5 Gen5W)
-ConditionPathExists=/rw_data/tweaks/tweaks-core
+ConditionPathExists=/app/share/scourge/packages/tweaks-core/bin/tweaks-core
 
 [Service]
 Type=simple
 Environment=PATH=/bin:/sbin:/usr/bin:/usr/sbin
 Environment=XDG_RUNTIME_DIR=/var/run/user/root
-ExecStart=/bin/sh -c 'exec /rw_data/tweaks/tweaks-core --port 8091 >> /rw_data/tweaks/daemon.log 2>&1'
+ExecStart=/bin/sh -c 'mkdir -p /rw_data/tweaks && exec /app/share/scourge/packages/tweaks-core/bin/tweaks-core --port 8091 >> /rw_data/tweaks/daemon.log 2>&1'
 Restart=always
 RestartSec=3
 

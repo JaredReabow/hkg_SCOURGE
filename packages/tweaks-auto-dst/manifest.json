@@ -1,0 +1,134 @@
+{
+  "schema": 2,
+  "id": "tweaks-auto-dst",
+  "version": "0.1.0",
+  "class": "mod",
+  "display_name": "Auto Dst",
+  "description": "Tweaks contribution package (manager-plan validated).",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "ui/contributions.json",
+      "sha256": "ce315dc2e6fe4aa13087e885c95ceff0806d6521ae3b2d12fe70d942f1e54948",
+      "size": 831
+    },
+    {
+      "path": "ui/zones.json",
+      "sha256": "fc6c14f3f21fb75ee1cee35c0cee71d0888206564123fe26a08ce4a9d4f18e40",
+      "size": 53
+    }
+  ],
+  "files": [
+    {
+      "payload": "ui/contributions.json",
+      "destination": "/rw_data/scourge/packages/tweaks-auto-dst/ui/contributions.json",
+      "sha256": "ce315dc2e6fe4aa13087e885c95ceff0806d6521ae3b2d12fe70d942f1e54948",
+      "size": 831,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "ui/zones.json",
+      "destination": "/rw_data/scourge/packages/tweaks-auto-dst/ui/zones.json",
+      "sha256": "fc6c14f3f21fb75ee1cee35c0cee71d0888206564123fe26a08ce4a9d4f18e40",
+      "size": 53,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [],
+  "permissions": {
+    "micom": []
+  },
+  "data": [
+    {
+      "path": "/rw_data/scourge/packages/tweaks-auto-dst",
+      "purge_on_remove": false
+    }
+  ],
+  "lineage": "scourge.tweaks-auto-dst",
+  "scope": "system",
+  "relations": {
+    "provides": [],
+    "requires": [
+      {
+        "name": "ui.host.tweaks",
+        "version": 1
+      },
+      {
+        "name": "tweaks.core",
+        "version": 1
+      }
+    ],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "validation": {
+    "level": "offline-only",
+    "facets": [
+      "manager-plan"
+    ]
+  },
+  "ui": {
+    "tiles": [],
+    "contributions": [
+      {
+        "contract": "ui.contributions@1",
+        "schema": 1,
+        "host": "tweaks",
+        "host_abi": "ui.host.tweaks@1",
+        "package": "tweaks-auto-dst",
+        "type": "control",
+        "controls": [
+          {
+            "id": "auto-dst.enabled",
+            "kind": "toggle",
+            "title": "Automatic DST",
+            "order": 10,
+            "default": true,
+            "allow_driving": false,
+            "apply": {
+              "kind": "http",
+              "service": "tweaks-core"
+            }
+          },
+          {
+            "id": "auto-dst.zone",
+            "kind": "timezone",
+            "title": "DST timezone",
+            "order": 20,
+            "default": "Europe/Amsterdam",
+            "options_file": "zones.json",
+            "allow_driving": false,
+            "apply": {
+              "kind": "http",
+              "service": "tweaks-core"
+            },
+            "options_sha256": "fc6c14f3f21fb75ee1cee35c0cee71d0888206564123fe26a08ce4a9d4f18e40"
+          }
+        ]
+      }
+    ]
+  }
+}

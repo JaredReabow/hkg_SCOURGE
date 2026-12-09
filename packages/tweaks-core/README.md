@@ -1,27 +1,33 @@
 # Tweaks core backend (WIP)
 
-**Status: TS1 scaffold, WIP/offline-only. Not car-validated.**
+**Status: schema-2 provider manifest, manager-plan/apply validated offline;
+not car-validated.**
 
 Shared privileged backend for the split Tweaks packages. It owns the existing
-display/DST/OTA primitives and remains the sole writer of `/rw_data/tweaks` in
-the target split. The current source is the frozen monolith daemon copied
-forward so behavior does not change while the host, modules and Reboot are
-split out in later checkpoints.
+display/DST/OTA primitives and is the sole writer of `/rw_data/tweaks` in the
+target split. It provides `tweaks.core@1` to the host and modules.
 
-- binary: `/rw_data/tweaks/tweaks-core`
-- unit: `tweaks-core.service`
+- package id: `tweaks-core` (schema 2, class `runtime`, scope `package`)
+- binary: `/app/share/scourge/packages/tweaks-core/bin/tweaks-core`
+- wrandr wrapper: `/app/share/scourge/packages/tweaks-core/bin/wrandr`
+- unit: `/etc/systemd/system/tweaks-core.service`
 - API: `127.0.0.1:8091`; `GET/POST /control/<id>` for the docs/26 control ids
-- `/reboot` is not served by core; Reboot extraction is TS5
+- `/reboot` is not served by core; Reboot is independent on 8092
 - no UI tile, no shared HomeScreen QML patch
-- no installer/managed manifest in this checkpoint; the package-platform lane
-  owns bundle/install integration
+- data: `/rw_data/tweaks` is created at runtime and is not purged on removal
 
 ```sh
-sh scripts/build_payload.sh
+SKIP_PERSIST=1 sh scripts/build_payload.sh
 sh tests/test_core.sh
 ```
 
-The copy is deliberately WIP: it still contains monolithic configuration and
-idle Reboot state fields until the Reboot extraction and module split land.
-The `/reboot` endpoint is removed from core; Reboot is not functional here.
+The unit starts the installed binary, not a `/rw_data` copy. `wrandr` is part
+of this package. The copy is deliberately WIP: it still contains monolithic
+configuration and idle Reboot state fields until the full module split lands.
 Do not treat this as a finished package.
+
+Regenerate the pinned manifest hashes after changing payload bytes:
+
+```sh
+python3 packages/common/test_tweaks_platform_plan.py --write-manifests
+```

@@ -199,6 +199,7 @@ static runtime_t rt;
 static char g_rw_override[MAX_PATH];
 static volatile sig_atomic_t stop_flag;
 static unsigned long g_state_rev = 1;
+static void bump_state_rev(void);
 static int listen_fd = -1;
 /* dbus-monitor state.
  *
@@ -3219,6 +3220,35 @@ static int apply_config_key(const char *k, const char *v)
  * The host sends stable control ids; the core maps them to the existing
  * config keys. Actions are added with the host in TS3/TS4.
  */
+
+static void state_rev_path(char *out, size_t size)
+{
+    snprintf(out, size, "%s/state_revision", cfg.rw_dir);
+}
+
+static unsigned long load_state_rev(void)
+{
+    char path[MAX_PATH], buf[64];
+    state_rev_path(path, sizeof(path));
+    if (read_file(path, buf, sizeof(buf)) <= 0)
+        return 0;
+    return strtoul(buf, NULL, 10);
+}
+
+static void save_state_rev(void)
+{
+    char path[MAX_PATH], buf[64];
+    state_rev_path(path, sizeof(path));
+    snprintf(buf, sizeof(buf), "%lu\n", g_state_rev);
+    write_atomic(path, buf);
+}
+
+static void bump_state_rev(void)
+{
+    g_state_rev++;
+    save_state_rev();
+}
+
 static const char *control_key(const char *id)
 {
     if (!strcmp(id, "night-mode.cluster")) return "cluster_fix";
@@ -3281,7 +3311,7 @@ static int control_apply(const char *id, const char *value)
         return -2;
     if (control_current(id, after, sizeof(after)) && !strcmp(before, after))
         return 2;
-    g_state_rev++;
+    bump_state_rev();
     save_config();
     write_disclaimer_runtime();
     g_last_vendor_read = 0;
@@ -3293,6 +3323,25 @@ static int control_apply(const char *id, const char *value)
     rt.ota_client_pid = 0;
     tick();
     return 1;
+}
+
+
+static int control_action(const char *id)
+{
+    if (!strcmp(id, "night-mode.identify-front")) {
+        rt.identify_crtc = cfg.main_crtc;
+        rt.identify_until = mono_s() + 3;
+        bump_state_rev();
+        tick();
+        return 1;
+    }
+    if (!strcmp(id, "night-mode.release")) {
+        release_overrides();
+        bump_state_rev();
+        write_status();
+        return 1;
+    }
+    return 0;
 }
 
 static void handle_http(int fd)
@@ -3371,8 +3420,25 @@ static void handle_http(int fd)
         }
     } else if (!strncmp(decoded, "/control/", 9) && !strcmp(method, "POST")) {
         const char *id = decoded + 9;
-        char value[256];
-        if (!query_param(query, "value", value, sizeof(value))) {
+        char value[256], rev[64], current_rev[64];
+        snprintf(current_rev, sizeof(current_rev), "%lu", g_state_rev);
+        if (!query_param(query, "state_revision", rev, sizeof(rev)) ||
+            !rev[0]) {
+            send_response(fd, 400, "{\"ok\":false,\"error\":\"state_revision required\"}\n");
+        } else if (strcmp(rev, current_rev) != 0) {
+            send_response(fd, 409, "{\"ok\":false,\"error\":\"stale\"}\n");
+        } else if (query_param(query, "run", value, sizeof(value))) {
+            if (strcmp(value, "1") != 0) {
+                send_response(fd, 400, "{\"ok\":false,\"error\":\"run must be 1\"}\n");
+            } else if (!control_action(id)) {
+                send_response(fd, 404, "{\"ok\":false,\"error\":\"unknown action\"}\n");
+            } else {
+                snprintf(body, sizeof(body),
+                         "{\"ok\":true,\"id\":\"%s\",\"state_revision\":\"%lu\","
+                         "\"status\":\"applied\"}\n", id, g_state_rev);
+                send_response(fd, 200, body);
+            }
+        } else if (!query_param(query, "value", value, sizeof(value))) {
             send_response(fd, 400, "{\"ok\":false,\"error\":\"value required\"}\n");
         } else {
             int applied = control_apply(id, value);
@@ -3406,7 +3472,7 @@ static void handle_http(int fd)
             }
         }
         if (changed) {
-            g_state_rev++;
+            bump_state_rev();
             save_config();
             write_disclaimer_runtime();
             g_last_vendor_read = 0;
@@ -3427,7 +3493,7 @@ static void handle_http(int fd)
         build_status(body, sizeof(body));
         send_response(fd, 200, body);
     } else if (!strcmp(decoded, "/restore") && !strcmp(method, "POST")) {
-        g_state_rev++;
+        bump_state_rev();
         cfg.cluster_fix = 0;
         cfg.infotainment_fix = 0;
         cfg.deep_red = 0;
@@ -3579,13 +3645,15 @@ int main(int argc, char **argv)
     if (rw_override[0])
         snprintf(g_rw_override, sizeof(g_rw_override), "%s", rw_override);
     load_config();
-    g_state_rev = (unsigned long)mono_s();
     if (reboot_override[0])
         snprintf(cfg.reboot_command, sizeof(cfg.reboot_command), "%s",
                  reboot_override);
     if (reboot_wdt_override >= 0)
         cfg.reboot_wdt_ms = clamp_int(reboot_wdt_override, 0, REBOOT_WDT_MAX_MS);
     mkdir_p(cfg.rw_dir);
+    g_state_rev = load_state_rev();
+    if (!g_once_mode)
+        bump_state_rev();
     load_expected_smack();
     if (g_config_migrated)
         save_config();

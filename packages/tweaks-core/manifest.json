@@ -1,0 +1,107 @@
+{
+  "schema": 2,
+  "id": "tweaks-core",
+  "version": "0.1.0",
+  "class": "runtime",
+  "display_name": "SCOURGE Tweaks core backend",
+  "description": "Privileged Tweaks backend on 127.0.0.1:8091; sole writer of /rw_data/tweaks.",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "bin/tweaks-core",
+      "sha256": "2c687f503959f572a883661311b05827fa0d152b56c79f1569d3a3bd1c2cf196",
+      "size": 1139936
+    },
+    {
+      "path": "bin/wrandr",
+      "sha256": "877c62365ca667c26e9e2f64926107ff30de6582eaadf949c6af4f4e172f84a7",
+      "size": 896416
+    },
+    {
+      "path": "systemd/tweaks-core.service",
+      "sha256": "61d9ba9e28bda19f52912e947484ab28a20670082b48c2bd6e0425c7e6de1d4a",
+      "size": 586
+    }
+  ],
+  "files": [
+    {
+      "payload": "bin/tweaks-core",
+      "destination": "/app/share/scourge/packages/tweaks-core/bin/tweaks-core",
+      "sha256": "2c687f503959f572a883661311b05827fa0d152b56c79f1569d3a3bd1c2cf196",
+      "size": 1139936,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "bin/wrandr",
+      "destination": "/app/share/scourge/packages/tweaks-core/bin/wrandr",
+      "sha256": "877c62365ca667c26e9e2f64926107ff30de6582eaadf949c6af4f4e172f84a7",
+      "size": 896416,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/tweaks-core.service",
+      "destination": "/etc/systemd/system/tweaks-core.service",
+      "sha256": "61d9ba9e28bda19f52912e947484ab28a20670082b48c2bd6e0425c7e6de1d4a",
+      "size": 586,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [
+    {
+      "unit": "tweaks-core.service",
+      "enable": true,
+      "start": "try"
+    }
+  ],
+  "permissions": {
+    "micom": []
+  },
+  "data": [],
+  "lineage": "scourge.tweaks-core",
+  "scope": "package",
+  "relations": {
+    "provides": [
+      {
+        "name": "tweaks.core",
+        "version": 1
+      }
+    ],
+    "requires": [],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "validation": {
+    "level": "offline-only",
+    "facets": [
+      "manager-plan"
+    ]
+  }
+}
