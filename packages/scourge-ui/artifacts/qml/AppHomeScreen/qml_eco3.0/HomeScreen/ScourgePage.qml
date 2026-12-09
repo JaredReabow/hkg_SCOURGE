@@ -672,6 +672,7 @@ Item {
             holdTimer.stop()
             closeTerminal("leave")
         }
+        screenFade.restart()
     }
 
     // ---- errors ---------------------------------------------------------
@@ -902,6 +903,17 @@ Item {
     // ---- frame ----------------------------------------------------------
     Rectangle { anchors.fill: parent; color: theme.bg }
 
+    NumberAnimation {
+        id: screenFade
+        target: contentHost
+        property: "opacity"
+        from: 0.55
+        to: 1.0
+        duration: theme.motionPage
+        easing.type: Easing.OutQuad
+    }
+    onScreenChanged: screenFade.restart()
+
     MouseArea {
         anchors.fill: parent
         z: 1
@@ -949,7 +961,7 @@ Item {
                 current: root.destination
                 rootMode: root.rootMode
                 preview: root.demoMode
-                footerState: root.demoMode ? "OFFLINE-VALIDATED · WIP" : "1 owner key · permissioned"
+                footerState: root.wideLayout ? "OFFLINE-VALIDATED · WIP" : "WIP · offline-validated"
                 onSelected: root.selectDestination(index)
             }
 

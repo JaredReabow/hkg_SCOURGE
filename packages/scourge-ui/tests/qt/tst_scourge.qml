@@ -110,6 +110,24 @@ Item {
             verify(findChild(page, "warningApplyButton").enabled === true)
             capture(page, "warnings-1920")
 
+            // H1 requires owner re-authentication in addition to the checkbox.
+            page.openPlanForKey("h1", "detail")
+            wait(120)
+            verify(page.planNeedsWarningsScreen === true)
+            verify(page.planHasH1 === true)
+            page.acceptWarning("w-h1-pairing")
+            wait(100)
+            verify(page.reauthOpen === true)
+            capture(page, "reauth-h1-1920")
+            page.reauthInput = "owner"
+            page.confirmReauth()
+            wait(120)
+            verify(page.h1Confirmed === true)
+            verify(page.acceptedHardCount === 1)
+            page.notice = ""
+            wait(60)
+            capture(page, "plan-h1-1920")
+
             // One morphing job screen: all five result shapes.
             page.previewJob("success")
             wait(100)
@@ -175,6 +193,9 @@ Item {
             wait(120)
             compare(page.diagnosticsTool, "terminal")
             verify(findChild(page, "terminalGate") !== null)
+            page.notice = ""
+            wait(60)
+            capture(page, "terminal-gate-1920")
             page.terminalAck = true
             page.beginTerminalHold()
             wait(760)
@@ -192,6 +213,13 @@ Item {
             verify(findChild(page, "settingsDanger") !== null)
             verify(findChild(page, "settingsRootModeRow") !== null)
             capture(page, "settings-1920")
+            page.rootMode = true
+            wait(120)
+            verify(findChild(page, "settingsRootModeRow") !== null)
+            page.notice = ""
+            wait(60)
+            capture(page, "settings-rootmode-1920")
+            page.rootMode = false
 
             // Six named safe-state cards; signature failure never offers install.
             page.showError("signature_failure")
@@ -251,6 +279,27 @@ Item {
             verify(findChild(page, "warningCard") !== null)
             capture(page, "warnings-1280")
 
+            page.openAdoption()
+            wait(120)
+            capture(page, "adoption-1280")
+            page.openMigration()
+            wait(120)
+            capture(page, "migration-1280")
+            page.selectDestination(3)
+            wait(120)
+            capture(page, "diagnostics-1280")
+            page.openTerminalGate()
+            wait(100)
+            capture(page, "terminal-gate-1280")
+            page.terminalAck = true
+            page.beginTerminalHold()
+            wait(720)
+            capture(page, "terminal-1280")
+            page.closeTerminal("test")
+            page.previewJob("failed_rolled_back")
+            wait(120)
+            capture(page, "job-1280")
+
             page.selectDestination(2)
             wait(120)
             capture(page, "layout-1280")
@@ -277,6 +326,7 @@ Item {
         }
 
         function capture(item, name) {
+            wait(170)
             var done = false
             item.grabToImage(function(result) {
                 done = result.saveToFile("/tmp/opencode/" + name + ".png")

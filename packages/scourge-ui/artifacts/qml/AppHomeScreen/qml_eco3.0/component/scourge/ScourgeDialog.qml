@@ -69,14 +69,13 @@ Item {
             x: 32
             y: 86
             width: parent.width - 64
-            height: root.inputVisible ? 128 : parent.height - 230
+            height: root.inputVisible ? 170 : parent.height - 230
             text: root.body
             color: theme.secondary
             font.pixelSize: theme.fontSmall
             lineHeightMode: Text.FixedHeight
             lineHeight: 33
             wrapMode: Text.WordWrap
-            elide: Text.ElideRight
         }
 
         Rectangle {

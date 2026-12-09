@@ -40,7 +40,7 @@ Item {
 
     Rectangle {
         width: parent.width
-        height: 60
+        height: 72
         color: theme.surfaceAlt
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
         QText {
@@ -48,13 +48,14 @@ Item {
             y: 6
             text: "Diagnostics"
             color: theme.text
-            font.pixelSize: theme.fontBody
+            font.pixelSize: theme.fontSecondary
             font.bold: true
         }
         QText {
             id: subtitle
-            x: 180
-            y: 14
+            visible: root.wide
+            x: 230
+            y: 18
             text: "health · bounded logs · command console"
             color: theme.secondary
             font.pixelSize: theme.fontMicro
@@ -76,7 +77,8 @@ Item {
             anchors.rightMargin: 226
             anchors.verticalCenter: parent.verticalCenter
             width: 220
-            height: theme.primaryButtonHeight
+            height: theme.touchHeight
+            compact: true
             label: "Terminal…"
             variant: "primary"
             onClicked: root.terminalClicked()
@@ -86,7 +88,7 @@ Item {
     Row {
         objectName: "diagnosticsHealth"
         x: 24
-        y: 68
+        y: 80
         width: parent.width - 48
         height: 108
         spacing: 8
@@ -142,7 +144,7 @@ Item {
 
     Row {
         x: 24
-        y: 190
+        y: 202
         height: 42
         spacing: 6
         Repeater {
@@ -166,7 +168,7 @@ Item {
 
     Row {
         x: 24
-        y: 240
+        y: 252
         height: 42
         spacing: 6
         Repeater {
@@ -191,9 +193,9 @@ Item {
         id: logHost
         objectName: "diagnosticsLogs"
         x: 24
-        y: 292
+        y: 304
         width: parent.width - 48
-        height: 236
+        height: 224
 
         QText {
             x: 0
@@ -232,7 +234,7 @@ Item {
                     }
                     QText {
                         x: 98
-                        width: 150
+                        width: 280
                         anchors.verticalCenter: parent.verticalCenter
                         text: modelData.source + " · " + modelData.level
                         color: theme.levelColor(modelData.level)
@@ -241,8 +243,8 @@ Item {
                         elide: Text.ElideRight
                     }
                     QText {
-                        x: 260
-                        width: parent.width - 260
+                        x: 390
+                        width: parent.width - 390
                         anchors.verticalCenter: parent.verticalCenter
                         text: modelData.text
                         color: theme.text

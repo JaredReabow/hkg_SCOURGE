@@ -35,7 +35,7 @@ Item {
 
         Rectangle {
             width: Math.min(root.wide ? 972 : 678, root.width - 48)
-            height: 420
+            height: root.wide ? 420 : 500
             anchors.centerIn: parent
             radius: 12
             color: theme.surface
@@ -55,7 +55,7 @@ Item {
                 x: 32
                 y: 78
                 width: parent.width - 64
-                height: 120
+                height: root.wide ? 120 : 200
                 text: "The command console runs as root. It opens only with this acknowledgement and a 650 ms hold. The manager re-checks the Park server-side; this screen is not the authorization. It closes on leaving Diagnostics, foreground loss, Home/Star, a system popup or 5 minutes idle."
                 color: theme.secondary
                 font.pixelSize: theme.fontSmall
@@ -66,7 +66,7 @@ Item {
 
             Item {
                 x: 32
-                y: 206
+                y: root.wide ? 206 : 292
                 width: parent.width - 64
                 height: 54
                 Rectangle {
@@ -108,7 +108,7 @@ Item {
                 id: holdButton
                 objectName: "terminalHoldButton"
                 x: 32
-                y: 280
+                y: root.wide ? 280 : 366
                 width: 440
                 height: theme.primaryButtonHeight
                 radius: 10
@@ -141,9 +141,9 @@ Item {
 
             QText {
                 x: 32
-                y: 370
+                y: root.wide ? 370 : 456
                 width: parent.width - 64
-                text: "Command console — full-screen TUI apps not supported. Command output is not logged by default."
+                text: "Command console — full-screen TUI apps not supported."
                 color: theme.muted
                 font.pixelSize: theme.fontMicro
                 elide: Text.ElideRight

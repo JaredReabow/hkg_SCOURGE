@@ -276,7 +276,7 @@ Item {
             width: parent.width - 620
             text: root.stale ? "Plan is stale — consent was cleared."
                   : root.locked ? "Vehicle moving or unknown — changes locked."
-                  : "Each warning is accepted separately; soft warnings never block."
+                  : "Each warning accepted separately; soft warnings never block."
             color: root.stale || root.locked ? theme.warning : theme.muted
             font.pixelSize: theme.fontMicro
             elide: Text.ElideRight

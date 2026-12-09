@@ -89,15 +89,17 @@ Rectangle {
         anchors.bottomMargin: 24
         spacing: 12
         ScourgeButton {
-            width: 220
+            width: 200
             height: 78
+            compact: true
             label: root.card.secondary || "Close"
             variant: "secondary"
             onClicked: root.secondaryClicked()
         }
         ScourgeButton {
-            width: 280
+            width: 340
             height: 78
+            compact: true
             label: root.card.primary || "Retry"
             variant: "primary"
             onClicked: root.primaryClicked()

@@ -30,7 +30,7 @@ Item {
         ScourgeButton {
             x: 24
             anchors.verticalCenter: parent.verticalCenter
-            width: 150
+            width: 190
             height: 48
             compact: true
             label: "‹ Overview"
@@ -38,7 +38,7 @@ Item {
             onClicked: root.backClicked()
         }
         QText {
-            x: 192
+            x: 224
             anchors.verticalCenter: parent.verticalCenter
             text: "Adopt — " + (root.adoption.packageName || "legacy package")
             color: theme.text
@@ -142,7 +142,7 @@ Item {
                 border.color: theme.border
                 QText {
                     x: 12
-                    width: parent.width * 0.44
+                    width: parent.width * 0.40
                     anchors.verticalCenter: parent.verticalCenter
                     text: modelData.component
                     color: theme.text
@@ -150,7 +150,7 @@ Item {
                     elide: Text.ElideRight
                 }
                 QText {
-                    x: parent.width * 0.48
+                    x: parent.width * 0.46
                     width: parent.width * 0.16
                     anchors.verticalCenter: parent.verticalCenter
                     text: modelData.expected
@@ -160,7 +160,7 @@ Item {
                     elide: Text.ElideMiddle
                 }
                 QText {
-                    x: parent.width * 0.66
+                    x: parent.width * 0.63
                     width: parent.width * 0.16
                     anchors.verticalCenter: parent.verticalCenter
                     text: modelData.found
@@ -170,8 +170,8 @@ Item {
                     elide: Text.ElideMiddle
                 }
                 QText {
-                    x: parent.width * 0.84
-                    width: parent.width * 0.15
+                    x: parent.width * 0.80
+                    width: parent.width * 0.19
                     anchors.verticalCenter: parent.verticalCenter
                     text: modelData.verdict + " · " + modelData.origin
                     color: modelData.verdict === "match" ? theme.success
@@ -188,7 +188,7 @@ Item {
         x: 24
         y: 414
         width: parent.width - 260
-        text: root.adoption.notice || "Adopt writes a receipt only; it is not install."
+        text: "Adopt writes a receipt only — no install, no service start, no MICOM grants."
         color: theme.secondary
         font.pixelSize: theme.fontMicro
         elide: Text.ElideRight

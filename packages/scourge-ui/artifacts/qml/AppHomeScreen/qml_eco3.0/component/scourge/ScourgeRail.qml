@@ -95,14 +95,14 @@ Rectangle {
         y: 476
         text: root.preview ? "Manager API: preview data" : "Manager API: connected"
         color: root.preview ? theme.warning : theme.success
-        font.pixelSize: theme.fontSmall
+        font.pixelSize: theme.fontMicro
     }
     QText {
         x: 28
         y: 506
         width: parent.width - 56
         text: root.rootMode
-              ? "Root mode ON · persists across reboot"
+              ? "Root mode ON · persists"
               : root.preview ? root.footerState
                               : "Permissioned · 1 owner key"
         color: root.rootMode ? theme.danger : theme.muted

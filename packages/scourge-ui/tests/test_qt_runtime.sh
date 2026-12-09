@@ -67,13 +67,16 @@ out = Path(sys.argv[2])
 out.mkdir(parents=True, exist_ok=True)
 names = [
     "overview-1920", "packages-1920", "detail-1920", "plan-inline-1920",
-    "plan-wifi-1920", "warnings-1920", "job-success-1920", "job-success-soft-1920",
+    "plan-wifi-1920", "warnings-1920", "reauth-h1-1920", "plan-h1-1920",
+    "job-success-1920", "job-success-soft-1920",
     "job-failed-1920", "job-incomplete-1920", "job-away-1920", "adoption-1920",
-    "migration-1920", "layout-1920", "diagnostics-1920", "terminal-1920",
-    "settings-1920", "error-signature-1920", "driving-moving-1920",
+    "migration-1920", "layout-1920", "diagnostics-1920", "terminal-gate-1920",
+    "terminal-1920", "settings-1920", "settings-rootmode-1920",
+    "error-signature-1920", "driving-moving-1920",
     "driving-unknown-1920", "overview-1280", "packages-1280", "detail-1280",
-    "plan-wifi-1280", "warnings-1280", "layout-1280", "settings-1280",
-    "error-1280", "tile",
+    "plan-wifi-1280", "warnings-1280", "adoption-1280", "migration-1280",
+    "diagnostics-1280", "terminal-gate-1280", "terminal-1280", "job-1280",
+    "layout-1280", "settings-1280", "error-1280", "tile",
 ]
 for name in names:
     src = work / (name + ".png")

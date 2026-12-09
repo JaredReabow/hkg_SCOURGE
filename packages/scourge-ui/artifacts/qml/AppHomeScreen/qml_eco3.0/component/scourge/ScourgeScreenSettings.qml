@@ -23,20 +23,20 @@ Item {
 
     Rectangle {
         width: parent.width
-        height: 60
+        height: 72
         color: theme.surfaceAlt
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
         QText {
             x: 24
-            y: 6
+            y: 4
             text: "Settings"
             color: theme.text
-            font.pixelSize: theme.fontBody
+            font.pixelSize: theme.fontSecondary
             font.bold: true
         }
         QText {
             x: 24
-            y: 42
+            y: 44
             text: "six domains · owner actions require re-authentication"
             color: theme.secondary
             font.pixelSize: theme.fontMicro
@@ -53,7 +53,7 @@ Item {
     Rectangle {
         id: rootBanner
         visible: root.rootMode
-        y: 60
+        y: 72
         width: parent.width
         height: 54
         color: theme.dangerSoft
@@ -74,9 +74,9 @@ Item {
     Flickable {
         objectName: "settingsGroups"
         x: 24
-        y: root.rootMode ? 122 : 68
+        y: root.rootMode ? 134 : 80
         width: parent.width - 48
-        height: theme.bodyHeight - (root.rootMode ? 130 : 76)
+        height: theme.bodyHeight - (root.rootMode ? 142 : 88)
         contentWidth: width
         contentHeight: settingsColumn.height
         clip: true
@@ -129,7 +129,10 @@ Item {
                                     x: 20
                                     y: 56
                                     width: parent.width - 320
-                                    text: modelData.detail
+                                    text: modelData.id === "package-mode"
+                                          ? (root.rootMode ? "MICOM grant enforcement is lifted; persists across reboot."
+                                                           : "MICOM grants enforced")
+                                          : modelData.detail
                                     color: theme.secondary
                                     font.pixelSize: theme.fontMicro
                                     elide: Text.ElideRight
@@ -138,7 +141,9 @@ Item {
                                     anchors.right: parent.right
                                     anchors.rightMargin: 48
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: modelData.value
+                                    text: modelData.id === "package-mode"
+                                          ? (root.rootMode ? "Root" : "Permissioned")
+                                          : modelData.value
                                     color: theme.text
                                     font.pixelSize: theme.fontSmall
                                     elide: Text.ElideRight

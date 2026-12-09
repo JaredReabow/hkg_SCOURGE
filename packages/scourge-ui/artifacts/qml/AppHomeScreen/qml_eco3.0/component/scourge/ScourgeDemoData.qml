@@ -451,8 +451,8 @@ QtObject {
     function diagnostics() {
         return {
             health: [
-                { name: "Manager daemon", status: "ok", detail: "scourged · up 2h 14m", checked: "12:04" },
-                { name: "Storage", status: "warn", detail: "3.1 GB free · 184k inodes", checked: "12:04" },
+                { name: "Manager daemon", status: "ok", detail: "up 2h 14m", checked: "12:04" },
+                { name: "Storage", status: "warn", detail: "3.1 GB free", checked: "12:04" },
                 { name: "Registry", status: "ok", detail: "rev 42 · 3 pages", checked: "12:03" },
                 { name: "Terminal backend", status: "ok", detail: "parked-gated · local", checked: "12:04" }
             ],
@@ -566,7 +566,7 @@ QtObject {
             { label: "Daemon", value: "up 2h 14m" },
             { label: "Storage", value: "3.1 GB free" },
             { label: "Receipt", value: "WiFi 0.9.0" },
-            { label: "Sources", value: "1 key · unsigned off" }
+            { label: "Sources", value: "1 key · off" }
         ]
     }
 

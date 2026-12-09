@@ -23,20 +23,20 @@ Item {
 
     Rectangle {
         width: parent.width
-        height: 60
+        height: 72
         color: theme.surfaceAlt
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
         QText {
             x: 24
-            y: 8
+            y: 4
             text: "Layout — three fixed pages"
             color: theme.text
-            font.pixelSize: theme.fontBody
+            font.pixelSize: theme.fontSecondary
             font.bold: true
         }
         QText {
             x: 24
-            y: 42
+            y: 44
             text: "OEM tiles fixed · free cells only · revision " + (root.layout.revision || "?")
             color: theme.secondary
             font.pixelSize: theme.fontMicro
@@ -46,7 +46,7 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 24
             anchors.verticalCenter: parent.verticalCenter
-            width: 240
+            width: 290
             height: theme.touchHeight
             compact: true
             label: "Rebuild preview…"
@@ -58,9 +58,9 @@ Item {
 
     Item {
         id: content
-        y: 66
+        y: 78
         width: parent.width
-        height: theme.bodyHeight - 66
+        height: theme.bodyHeight - 78
 
         // Wide: page previews on the left, registry table on the right.
         Item {
@@ -79,7 +79,7 @@ Item {
                     delegate: Rectangle {
                         property var pageInfo: modelData
                         width: pageColumn.width
-                        height: 142
+                        height: 132
                         color: theme.surface
                         border.width: 1
                         border.color: modelData.page === 1 ? theme.accent : theme.border
@@ -288,7 +288,7 @@ Item {
                 objectName: "layoutRegistry"
                 y: 166
                 width: parent.width
-                height: 210
+                height: 240
                 color: theme.surface
                 border.width: 1
                 border.color: theme.border
@@ -296,17 +296,17 @@ Item {
                     width: parent.width
                     Item {
                         width: parent.width
-                        height: 32
-                        QText { x: 10; y: 6; text: "Slot"; color: theme.muted; font.pixelSize: theme.fontMicro }
-                        QText { x: parent.width * 0.20; y: 6; text: "Package"; color: theme.muted; font.pixelSize: theme.fontMicro }
-                        QText { x: parent.width * 0.52; y: 6; text: "State"; color: theme.muted; font.pixelSize: theme.fontMicro }
-                        QText { x: parent.width * 0.72; y: 6; text: "Reason"; color: theme.muted; font.pixelSize: theme.fontMicro }
+                        height: 30
+                        QText { x: 10; y: 4; text: "Slot"; color: theme.muted; font.pixelSize: theme.fontMicro }
+                        QText { x: parent.width * 0.20; y: 4; text: "Package"; color: theme.muted; font.pixelSize: theme.fontMicro }
+                        QText { x: parent.width * 0.52; y: 4; text: "State"; color: theme.muted; font.pixelSize: theme.fontMicro }
+                        QText { x: parent.width * 0.72; y: 4; text: "Reason"; color: theme.muted; font.pixelSize: theme.fontMicro }
                     }
                     Repeater {
                         model: root.registry
                         delegate: Item {
                             width: parent.width
-                            height: 34
+                            height: 30
                             QText {
                                 x: 10
                                 width: parent.width * 0.18
@@ -351,7 +351,7 @@ Item {
     QText {
         objectName: "layoutFallback"
         x: 24
-        y: theme.bodyHeight - 74
+        y: theme.bodyHeight - 40
         width: parent.width - 48
         text: "All Apps fallback: " + (root.fallback.length === 0
               ? "empty (no overflow tiles)"

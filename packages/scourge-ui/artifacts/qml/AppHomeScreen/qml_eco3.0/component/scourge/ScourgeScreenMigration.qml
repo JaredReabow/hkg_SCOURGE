@@ -184,7 +184,7 @@ Item {
         objectName: "migrationReview"
         x: 24
         y: 456
-        width: 360
+        width: 430
         height: theme.primaryButtonHeight
         label: "Review migration plan"
         variant: "primary"
@@ -192,9 +192,9 @@ Item {
         onClicked: root.reviewClicked()
     }
     QText {
-        x: 400
+        x: 480
         y: 470
-        width: parent.width - 440
+        width: parent.width - 520
         text: root.locked ? "Changes locked until a trusted fresh Park."
                           : "Multi-step plan: plan screen → warnings screen → Apply plan."
         color: root.locked ? theme.warning : theme.muted

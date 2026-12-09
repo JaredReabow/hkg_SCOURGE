@@ -31,7 +31,8 @@ Rectangle {
         width: parent.width - 24
         text: root.label
         color: !root.enabled ? theme.muted
-               : root.variant === "primary" || root.variant === "danger" ? "#ffffff"
+               : root.variant === "primary" ? theme.onAccent
+               : root.variant === "danger" ? theme.text
                : theme.text
         font.pixelSize: root.compact ? theme.fontCaption : theme.fontSecondary
         font.bold: root.variant === "primary" || root.variant === "danger"

@@ -370,6 +370,7 @@ Item {
             objectName: "planConsentSummary"
             x: 24
             y: 14
+            width: parent.width - (root.needsWarnings ? 660 : 360)
             text: root.consentSummary
             color: root.allAccepted ? theme.success : theme.warning
             font.pixelSize: theme.fontCaption
@@ -378,7 +379,7 @@ Item {
         QText {
             x: 24
             y: 50
-            width: parent.width - 560
+            width: parent.width - (root.needsWarnings ? 660 : 360)
             text: root.stale ? "Plan stale — consent cleared."
                   : root.vehicleLocked ? "Vehicle state is not a trusted Park — changes locked."
                   : "Apply is server-checked; any plan or registry change clears consent."
@@ -392,9 +393,10 @@ Item {
             anchors.right: applyButton.left
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
-            width: 240
+            width: 270
             height: theme.primaryButtonHeight
-            label: "Review warnings"
+            compact: true
+            label: root.wide ? "Review warnings" : "Review"
             variant: "primary"
             onClicked: root.reviewWarningsClicked()
         }

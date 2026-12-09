@@ -55,13 +55,13 @@ Item {
 
     Rectangle {
         width: parent.width
-        height: 60
+        height: 72
         color: theme.surfaceAlt
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.border }
         ScourgeButton {
             x: 16
-            y: 3
-            width: 150
+            y: 9
+            width: 200
             height: theme.touchHeight
             compact: true
             label: "‹ Packages"
@@ -69,7 +69,7 @@ Item {
             onClicked: root.backClicked()
         }
         QText {
-            x: 182
+            x: 232
             anchors.verticalCenter: parent.verticalCenter
             text: "Job · " + (root.job.id || "unknown")
             color: theme.text
@@ -88,9 +88,9 @@ Item {
     }
 
     Flickable {
-        y: 60
+        y: 72
         width: parent.width
-        height: theme.bodyHeight - 60
+        height: theme.bodyHeight - 72
         contentWidth: width
         contentHeight: content.height + 24
         clip: true
