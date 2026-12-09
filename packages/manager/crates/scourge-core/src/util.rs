@@ -62,6 +62,7 @@ pub const RESERVED_MANAGER_PATHS: &[&str] = &[
     "/rw_data/scourge/ui",
     "/rw_data/scourge/run",
     "/rw_data/scourge/config.json",
+    "/rw_data/scourge/micom",
     "/rw_data/scourge/micom.json",
     "/rw_data/scourge/vehicle.json",
     "/rw_data/scourge/legacy_catalog.json",
@@ -80,7 +81,16 @@ pub const RESERVED_MANAGER_UNITS: &[&str] = &[
 /// and the recovery path.
 pub const RESERVED_UNIT_PREFIXES: &[&str] = &["scourge-manager-", "scourge-recover"];
 
-const SYSTEMD_SYSTEM_DIR: &str = "/etc/systemd/system/";
+/// Every unit root this systemd (225) searches, not only `/etc`. A drop-in
+/// under `/usr/lib/systemd/system/scourged.service.d/` overrides the same
+/// manager unit as one under `/etc`, so all of them are reserved.
+pub const SYSTEMD_UNIT_ROOTS: &[&str] = &[
+    "/etc/systemd/system/",
+    "/run/systemd/system/",
+    "/usr/local/lib/systemd/system/",
+    "/usr/lib/systemd/system/",
+    "/lib/systemd/system/",
+];
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -189,10 +199,21 @@ fn at_or_below(path: &str, root: &str) -> bool {
 /// path and catch drop-ins and enablement symlinks alike.
 pub fn is_reserved_unit(name: &str) -> bool {
     let unit = name.strip_suffix(".d").unwrap_or(name);
-    RESERVED_MANAGER_UNITS.contains(&unit)
-        || RESERVED_UNIT_PREFIXES
-            .iter()
-            .any(|prefix| unit.starts_with(prefix))
+    // systemctl normalises a suffixless name to `.service`; compare both the
+    // literal and the normalised form so `scourged` cannot stop the manager.
+    let normalised;
+    let candidates: [&str; 2] = if unit.contains('.') {
+        [unit, unit]
+    } else {
+        normalised = format!("{unit}.service");
+        [unit, normalised.as_str()]
+    };
+    candidates.iter().any(|candidate| {
+        RESERVED_MANAGER_UNITS.contains(candidate)
+            || RESERVED_UNIT_PREFIXES
+                .iter()
+                .any(|prefix| candidate.starts_with(prefix))
+    })
 }
 
 /// Manager-owned roots and manager units, but not the vendor platform files
@@ -207,10 +228,14 @@ pub fn is_reserved_manager_path(dest: &str) -> bool {
     {
         return true;
     }
-    let Some(rest) = dest.strip_prefix(SYSTEMD_SYSTEM_DIR) else {
-        return false;
-    };
-    rest.split('/').any(is_reserved_unit)
+    // Any unit root systemd searches can shadow a manager unit, and a `.d`
+    // directory below one overrides it outright. Walk every component after
+    // the root so enablement symlinks (`multi-user.target.wants/<unit>`) and
+    // drop-ins (`<unit>.d/`) are both caught.
+    SYSTEMD_UNIT_ROOTS.iter().any(|root| {
+        dest.strip_prefix(root)
+            .is_some_and(|rest| rest.split('/').any(is_reserved_unit))
+    })
 }
 
 pub fn is_protected_system_path(dest: &str) -> bool {
@@ -628,4 +653,97 @@ pub fn resolve_in_root(fs_root: &Path, destination: &str) -> Result<PathBuf> {
         .strip_prefix('/')
         .ok_or_else(|| anyhow::anyhow!("destination has no leading slash: {destination}"))?;
     Ok(fs_root.join(relative))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_paths_cover_separator_aliases_without_eating_siblings() {
+        assert!(is_protected_system_path("/app/bin/AppLauncher"));
+        // A separator alias resolves to the same pinned binary.
+        assert!(is_protected_system_path("/app//bin/AppLauncher"));
+        assert!(!is_protected_system_path("/app/bin/AppLauncher-old"));
+        assert!(!is_protected_system_path("/app/bin/AppLauncher.d/10-override.conf"));
+    }
+
+    #[test]
+    fn manager_units_are_reserved_under_every_unit_root() {
+        for root in SYSTEMD_UNIT_ROOTS {
+            let root = root.trim_end_matches('/');
+            for unit in RESERVED_MANAGER_UNITS {
+                assert!(
+                    is_reserved_manager_path(&format!("{root}/{unit}")),
+                    "{root}/{unit}"
+                );
+                assert!(
+                    is_reserved_manager_path(&format!("{root}/{unit}.d/10-override.conf")),
+                    "{root}/{unit}.d"
+                );
+            }
+            assert!(
+                is_reserved_manager_path(&format!("{root}/scourge-manager-ctl.service")),
+                "{root}/scourge-manager-ctl.service"
+            );
+            assert!(
+                is_reserved_manager_path(&format!("{root}/scourge-recover.service")),
+                "{root}/scourge-recover.service"
+            );
+        }
+        // Enablement symlinks live one directory below the unit root.
+        assert!(is_reserved_manager_path(
+            "/etc/systemd/system/multi-user.target.wants/scourged.service"
+        ));
+        assert!(!is_reserved_manager_path(
+            "/usr/lib/systemd/system/tweaks-core.service"
+        ));
+        assert!(!is_reserved_manager_path(
+            "/etc/systemd/system/tweaks-core.service.d/10-tuning.conf"
+        ));
+    }
+
+    #[test]
+    fn manager_state_and_micom_tokens_are_reserved() {
+        assert!(is_reserved_manager_path("/rw_data/scourge/state/installed/demo.json"));
+        assert!(is_reserved_manager_path("/rw_data/scourge/versions/1.0.0/demo"));
+        assert!(is_reserved_manager_path("/rw_data/scourge/micom"));
+        assert!(is_reserved_manager_path("/rw_data/scourge/micom/tokens.json"));
+        assert!(is_reserved_manager_path("/rw_data/scourge/micom.json"));
+        assert!(!is_reserved_manager_path("/rw_data/scourge/micombo.json"));
+        assert!(!is_reserved_manager_path("/rw_data/scourge/micom.json.old"));
+    }
+
+    #[test]
+    fn package_owned_namespaces_stay_writable() {
+        assert!(!is_reserved_manager_path(
+            "/app/share/scourge/packages/demo/bin/demo"
+        ));
+        assert!(!is_reserved_manager_path(
+            "/rw_data/scourge/packages/demo/ui/contributions.json"
+        ));
+        assert!(!is_reserved_manager_path(
+            "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/demo/Tile.qml"
+        ));
+        // The package payload path only stays writable below an id directory;
+        // the namespace root and the manager trees are still reserved.
+        assert!(is_reserved_manager_path("/app/share/scourge/bin/scourged"));
+        assert!(is_reserved_manager_path("/app/share/scourge/update_gates.json"));
+    }
+
+    #[test]
+    fn reserved_unit_names_cover_drop_in_directories() {
+        assert!(is_reserved_unit("scourged.service"));
+        assert!(is_reserved_unit("scourged"));
+        assert!(is_reserved_unit("scourge-term"));
+        assert!(is_reserved_unit("scourged.service.d"));
+        assert!(is_reserved_unit("scourge-term.service"));
+        assert!(is_reserved_unit("scourge-recover"));
+        assert!(is_reserved_unit("scourge-recovery-helper.service"));
+        assert!(!is_reserved_unit("reboot-daemon.service"));
+        assert!(!is_reserved_unit("tweaks-core.service"));
+        assert!(!is_reserved_unit("scourge-core.service"));
+        // A backup of a manager unit is still manager territory.
+        assert!(is_reserved_unit("scourge-manager-ls.service.bak"));
+    }
 }
