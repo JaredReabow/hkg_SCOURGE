@@ -77,9 +77,7 @@ Item {
         }
 
         function waitForPage() {
-            tryVerify(function() {
-                return !!home.pageHost.pageItem && !!home.pageHost.pageItem.entry
-            }, 10000)
+            tryVerify(function() { return !!home.pageHost.pageItem }, 10000)
             return home.pageHost.pageItem
         }
 
@@ -110,10 +108,10 @@ Item {
             verify(registry.revision >= 1, "revision: " + registry.revision)
             verify(registry.error.indexOf("non-conforming") < 0,
                    "adapter rejected a manager path: " + registry.error)
-            // The gate installs the Tweaks host and Reboot only; both publish
-            // exactly one tile, so a different count means the registry or the
-            // receipts changed shape.
-            compare(registry.manifests.length, 2)
+            // The gate installs the Tweaks host, Reboot and Battery; each
+            // publishes exactly one tile, so a different count means the
+            // registry or the receipts changed shape.
+            compare(registry.manifests.length, 3)
 
             var root = "/app/share/AppHomeScreen/qml_eco3.0/"
             var seen = {}
@@ -133,12 +131,13 @@ Item {
                 compare(entry.activationPending, false)
             }
             verify(seen["tweaks"], "registry has no tweaks tile")
+            verify(seen["battery"], "registry has no battery tile")
             verify(seen["reboot"], "registry has no reboot tile")
         }
 
         function test_01_real_tiles_verify_generation() {
             waitForRegistry()
-            var ids = ["tweaks", "reboot"]
+            var ids = ["tweaks", "battery", "reboot"]
             for (var i = 0; i < ids.length; i++) {
                 var index = manifestIndex(ids[i])
                 verify(index >= 0, "no manifest for " + ids[i])
@@ -159,25 +158,32 @@ Item {
 
         function test_02_real_pages_open_and_allow_driving() {
             waitForRegistry()
-            var ids = ["tweaks", "reboot"]
+            var ids = ["tweaks", "battery", "reboot"]
             for (var i = 0; i < ids.length; i++) {
                 var index = manifestIndex(ids[i])
                 var entry = home.content.registry.manifests[index]
-                compare(entry.allow_driving, true)
 
                 var page = openTile(index)
                 compare(home.pageHost.visible, true)
                 compare(home.pageHost.requested, true)
                 compare(home.pageHost.activationPending, false)
-                compare(home.pageHost.allowDriving, true)
+                compare(home.pageHost.allowDriving, entry.allow_driving)
                 compare(page.qmlGeneration, entry.qml_generation)
-                compare(page.entry.id, ids[i])
+                // Battery's page carries no adapter-private entry; the
+                // production host gate covers its docs/25 open()/close().
+                if (entry.id !== "battery")
+                    compare(page.entry.id, ids[i])
                 captureItem(home, env.outDir + "/page-" + ids[i] + ".png")
 
-                // Tweaks and Reboot stay usable while moving.
+                // Tweaks and Reboot stay usable while moving; Battery is not
+                // driving-allowed and must close.
                 home.pageHost.drivingRestricted = true
                 wait(50)
-                compare(home.pageHost.requested, true)
+                if (entry.allow_driving) {
+                    compare(home.pageHost.requested, true)
+                } else {
+                    tryCompare(home.pageHost, "requested", false, 5000)
+                }
                 home.pageHost.drivingRestricted = false
 
                 home.pageHost.close()

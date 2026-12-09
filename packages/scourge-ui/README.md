@@ -6,12 +6,55 @@ instances and the overlay, then `packages/common/qml_layout.py` normalizes
 placement. The overlay provides Overview, Packages, Layout, Diagnostics and
 Settings; Terminal is a tool under Diagnostics.
 
+## Production adapter host (P1, offline-only)
+
+`scripts/patch_adapter.py` adds the platform-owned package adapter after the
+SCOURGE tile/page patch. The QML lives in
+`artifacts/qml/AppHomeScreen/qml_eco3.0/component/scourge-adapter/`:
+
+| File | Role |
+|---|---|
+| `AdapterRegistry.qml` | reads `/rw_data/scourge/ui/registry.json`, contains QML paths, generation-keyed URLs |
+| `AdapterLayout.qml` | reads `/rw_data/scourge/ui/layout.json` (pages, cells_per_page, tiles, all_apps) |
+| `AdapterLane.qml` | joins the pair by `(package, tile_id)` and renders the manager's page/cell on one OEM page |
+| `AdapterTile.qml` | one cell; verifies the package `qmlGeneration`, shows activation pending |
+| `AdapterPageHost.qml` | y=90, height=630, z=2100 page lifecycle, shield, focus, close hooks, driving policy |
+
+The patcher inserts one `AdapterLane` beside each OEM `QMenuPageNoDrag` page,
+`AdapterPageHost` above `ScourgePage`, and rewrites `computeCustomLayout()` so
+the legacy first-party tiles (including `ScourgeTile`) skip the cells the
+adapter occupies. The adapter never invents a coordinate: `layout.json` is
+authoritative for `page`/`cell`, a missing/corrupt pair renders no tiles and a
+visible BLOCKED banner, and a layout/registry revision mismatch fails closed.
+`layout.json` currently carries package-relative QML fields, so the join key is
+`(package, tile_id)` and `registry.json` is the authoritative normalized
+`tile_qml`/`page_qml` source; order and `allow_driving` must agree. Packages
+cannot supply a QML path; only the registry's contained paths load.
+
+Driving: a page whose manifest says `allow_driving: false` stays closed while
+`AppHomeModel.drivingRestriction` is true (warning pane). An allowed page shows
+an owner acknowledgement before it opens; the acknowledgement is reset when a
+different page is requested or the vehicle parks. Foreground loss, system popup, Back/Home/Star,
+page change and registry revision changes close the host; a late load after
+`close()` cannot reopen it.
+
+P1 limits, stated honestly: All Apps overflow is shown as a visible BLOCKED
+banner, not rendered (the OEM All Apps host integration is P1.5). Legacy
+Battery/Tweaks/WiFi installers still insert their own tiles; on a car that has
+them, the adapter can duplicate those package tiles until the legacy installers
+are migrated. Re-running `patch_advanced.py` after `patch_adapter.py` discards
+the adapter helper; run them in that order (as `build_overlay.sh` does).
+
+The production adapter is Qt 6 offscreen-tested only. Vendor Qt 5.4, the
+external stock-init VM and the car are pending; nothing here is car-validated.
+
 ```sh
 sh scripts/make_icons.py
 SCOURGE_STOCK_QML=/path/to/QHMI_HomeScreenMain_Advanced.qml \
     sh scripts/build_overlay.sh out/qml_eco3.0
 sh tests/test_patcher.sh
 sh tests/test_qt_runtime.sh
+sh tests/adapter/test_adapter_qml.sh
 ```
 
 On open the page probes `http://127.0.0.1:8094/health`. A reachable manager
