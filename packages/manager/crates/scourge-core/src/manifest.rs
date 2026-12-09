@@ -764,9 +764,7 @@ impl Manifest {
         if !valid_id(&self.id) {
             bail!("invalid package id: {}", self.id);
         }
-        if self.version.trim().is_empty() {
-            bail!("package version is empty");
-        }
+        validate_package_version(&self.version)?;
         if !matches!(
             self.class.as_str(),
             "app" | "mod" | "runtime" | "task" | "platform"
@@ -1657,7 +1655,7 @@ fn validate_contribution_page(manifest_id: &str, page: &ContributionPage) -> Res
     Ok(())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && !id.contains("..")
@@ -1717,24 +1715,167 @@ struct Comparator {
     version: Vec<u64>,
 }
 
+/// A package version: numeric core plus an optional pre-release and optional
+/// build metadata.
+///
+/// Grammar: `\d+\.\d+\.\d+((-?)dev|(-?)rc\d+)?(\+[0-9a-f]{7,40})?`. The
+/// pre-release may be written with or without the separating dash
+/// (`1.2.1rc1` and `1.2.1-rc1` are the same version), and `+` metadata carries
+/// a short or full commit. Anything else — `1.2.1-alpha`, `1.2.1+build`,
+/// `1.2.1+ABC1234`, `1.2.1+bad` — is rejected rather than silently treated as
+/// the bare numeric core.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageVersion {
+    /// Exactly three numeric components. Range comparison uses only these.
+    pub core: [u64; 3],
+    /// `dev` or `rc<n>`, if present.
+    pub pre: Option<String>,
+    /// Lowercase hex build metadata, if present.
+    pub build: Option<String>,
+}
+
+impl PackageVersion {
+    pub fn parse(value: &str) -> Result<PackageVersion> {
+        if value.is_empty() {
+            bail!("package version is empty");
+        }
+        if value.trim() != value {
+            bail!("package version `{value}` has surrounding whitespace");
+        }
+        if value.matches('+').count() > 1 {
+            bail!("package version `{value}` has more than one `+`");
+        }
+        let (head, build) = match value.split_once('+') {
+            Some((head, meta)) => {
+                if !(7..=40).contains(&meta.len())
+                    || !meta.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+                {
+                    bail!(
+                        "package version `{value}` has an unknown build suffix `{meta}` \
+                         (want 7-40 lowercase hex commit characters)"
+                    );
+                }
+                (head, Some(meta.to_string()))
+            }
+            None => (value, None),
+        };
+        let (core_text, pre_text) = split_version_core(head)
+            .with_context(|| format!("package version `{value}`"))?;
+        let mut parts = core_text.split('.');
+        let mut core = [0u64; 3];
+        let mut count = 0;
+        for part in parts.by_ref() {
+            if count == 3 {
+                bail!("package version `{value}` has more than three numeric components");
+            }
+            core[count] = parse_version_number(part)
+                .with_context(|| format!("package version `{value}`"))?;
+            count += 1;
+        }
+        if count != 3 {
+            bail!("package version `{value}` needs three numeric components (x.y.z)");
+        }
+        let pre = match pre_text {
+            None => None,
+            Some(pre) => {
+                let pre = pre.strip_prefix('-').unwrap_or(pre);
+                if pre == "dev" {
+                    Some("dev".to_string())
+                } else if let Some(number) = pre.strip_prefix("rc") {
+                    if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
+                        bail!("package version `{value}` has an unknown suffix `{pre}`");
+                    }
+                    Some(format!("rc{number}"))
+                } else {
+                    bail!("package version `{value}` has an unknown suffix `{pre}`");
+                }
+            }
+        };
+        Ok(PackageVersion { core, pre, build })
+    }
+
+    pub fn core(&self) -> Vec<u64> {
+        self.core.to_vec()
+    }
+}
+
+/// Split a version head into its numeric core text and its optional
+/// pre-release suffix, without validating either part.
+fn split_version_core(text: &str) -> Result<(&str, Option<&str>)> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    for part in 0..3 {
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start {
+            bail!("`{text}` does not start with a numeric version core");
+        }
+        if part < 2 {
+            if bytes.get(i) != Some(&b'.') {
+                bail!("`{text}` needs three dot-separated numeric components");
+            }
+            i += 1;
+        }
+    }
+    let (core, rest) = text.split_at(i);
+    Ok((core, if rest.is_empty() { None } else { Some(rest) }))
+}
+
+fn parse_version_number(part: &str) -> Result<u64> {
+    if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+        bail!("invalid version component `{part}`");
+    }
+    part.parse::<u64>()
+        .map_err(|_| anyhow::anyhow!("version component `{part}` is too large"))
+}
+
+/// Numeric core of a package version. This is the range-comparison key; build
+/// metadata and the pre-release label never change ordering.
+pub fn package_version_core(value: &str) -> Result<Vec<u64>> {
+    Ok(PackageVersion::parse(value)?.core())
+}
+
+pub fn validate_package_version(value: &str) -> Result<()> {
+    PackageVersion::parse(value).map(|_| ())
+}
+
+/// Range operands stay lenient about component count so capability ranges such
+/// as `>=2` keep parsing; a pre-release or build suffix is accepted and
+/// ignored, exactly as for package versions.
 fn parse_version(value: &str) -> Result<Vec<u64>> {
-    let core = value
-        .trim()
-        .split(['-', '+'])
-        .next()
-        .unwrap_or("")
-        .trim();
+    let value = value.trim();
+    if value.is_empty() {
+        bail!("empty version in range expression");
+    }
+    if value.matches('+').count() > 1 {
+        bail!("version `{value}` has more than one `+`");
+    }
+    let head = value.split_once('+').map(|(head, _)| head).unwrap_or(value);
+    let core_end = head
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(head.len());
+    let (core, pre) = head.split_at(core_end);
     if core.is_empty() {
         bail!("empty version in range expression");
     }
     let mut parts = Vec::new();
     for part in core.split('.') {
-        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
-            bail!("invalid version component `{part}` in range expression");
+        parts.push(
+            parse_version_number(part)
+                .with_context(|| format!("version `{value}` in range expression"))?,
+        );
+    }
+    if !pre.is_empty() {
+        let pre = pre.strip_prefix('-').unwrap_or(pre);
+        let is_rc = pre
+            .strip_prefix("rc")
+            .map(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or(false);
+        if pre != "dev" && !is_rc {
+            bail!("unknown version suffix `{pre}` in range expression `{value}`");
         }
-        parts.push(part.parse::<u64>().map_err(|_| {
-            anyhow::anyhow!("version component `{part}` is too large in range expression")
-        })?);
     }
     Ok(parts)
 }
@@ -3125,5 +3266,68 @@ mod tests {
         ));
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn package_version_grammar_accepts_release_pre_release_and_build() {
+        for accepted in [
+            "1.2.1",
+            "0.1.0",
+            "1.2.1dev",
+            "1.2.1-dev",
+            "1.2.1dev+abc1234",
+            "1.2.1-rc1",
+            "1.2.1rc1",
+            "1.2.1-rc12+0123456789abcdef0123456789abcdef01234567",
+        ] {
+            validate_package_version(accepted)
+                .unwrap_or_else(|error| panic!("{accepted} must parse: {error}"));
+        }
+        for rejected in [
+            "",
+            "1.2",
+            "1.2.1.0",
+            "v1.2.1",
+            "1.2.1-alpha",
+            "1.2.1rc",
+            "1.2.1rc-1",
+            "1.2.1+build",
+            "1.2.1+abc",
+            "1.2.1+ABC1234",
+            "1.2.1+abc1234+def5678",
+            " 1.2.1",
+            "1.2.1 ",
+            "1.2.x",
+        ] {
+            assert!(
+                validate_package_version(rejected).is_err(),
+                "{rejected} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn package_version_range_comparison_uses_the_numeric_core() {
+        assert!(version_matches_package(">=1.2.0", "1.2.1dev+abc1234").unwrap());
+        assert!(version_matches_package(">=1.2.0", "1.2.1-rc1").unwrap());
+        assert!(version_matches_package("=1.2.1", "1.2.1+abc1234").unwrap());
+        assert!(!version_matches_package(">=1.3.0", "1.2.1dev").unwrap());
+        assert!(package_version_core("1.2.1dev+abc1234").unwrap() == vec![1, 2, 1]);
+        assert!(package_version_core("1.2.1-rc1").unwrap() == vec![1, 2, 1]);
+        // Capability ranges keep their short operands.
+        assert!(version_matches_capability(">=2", 2).unwrap());
+        assert!(!version_matches_capability(">=3", 2).unwrap());
+        // Unknown suffixes stay errors in ranges too.
+        assert!(version_matches_package(">=1.2.0", "1.2.1-alpha").is_err());
+    }
+
+    #[test]
+    fn manifest_rejects_unknown_version_suffix() {
+        let mut m = minimal();
+        m.version = "1.2.1-alpha".into();
+        let error = m.validate().unwrap_err().to_string();
+        assert!(error.contains("unknown suffix"), "{error}");
+        m.version = "1.2.1dev+abc1234".into();
+        m.validate().unwrap();
     }
 }
