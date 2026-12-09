@@ -610,7 +610,9 @@ class RecoveryTests(PackageManagerTest):
             self.assertIn("demo-1-1", health["pending_transaction"])
             self.assertIn("recovery backup", health["recovery"])
 
-        self.assertTrue((fixture.state / "state" / "recovery.failed").exists())
+        marker = fixture.state / "state" / "recovery.marker"
+        self.assertTrue(marker.exists())
+        self.assertIn("recovery backup", json.loads(marker.read_text())["reason"])
         recover = fixture.run("recover", "--json")
         self.assertNotEqual(recover.returncode, 0)
         self.assertIn("recovery backup", recover.stderr)
@@ -623,7 +625,11 @@ class RecoveryTests(PackageManagerTest):
         bundle = builder.build()
         fixture.sign(bundle)
         blocked = fixture.apply(bundle, expect_ok=False)
-        self.assertIn("pending transaction", blocked.stderr)
+        self.assertIn(
+            "recovery-required",
+            blocked.stderr,
+            "a failed recovery must block the next mutation with recovery-required",
+        )
         self.assertFalse(
             fixture.destination("/rw_data/pkg-after/file").exists())
         self.assertIsNone(fixture.installed("pkg-after"))
