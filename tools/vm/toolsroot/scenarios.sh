@@ -34,6 +34,34 @@ find_update() {
     return 1
 }
 
+manager_bin() {
+    # manager_bin <name> <explicit-override>: the real binary only, never a
+    # fixture. Order: explicit env, the host build dir, the tools media, the
+    # installed package path, then PATH.
+    name=$1
+    explicit=${2:-}
+    if [ -n "$explicit" ] && [ -x "$explicit" ]; then
+        echo "$explicit"
+        return 0
+    fi
+    if [ -n "${SCOURGE_MANAGER_BIN_DIR:-}" ] && [ -x "$SCOURGE_MANAGER_BIN_DIR/$name" ]; then
+        echo "$SCOURGE_MANAGER_BIN_DIR/$name"
+        return 0
+    fi
+    for candidate in "/media/tools/$name" "/media/tools/bin/$name" "/app/share/scourge/bin/$name"; do
+        if [ -x "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    found=$(command -v "$name" 2>/dev/null) || true
+    if [ -n "${found:-}" ]; then
+        echo "$found"
+        return 0
+    fi
+    return 1
+}
+
 case "$SCENARIO" in
     usb-discovery)
         modprobe texfat 2>/dev/null || true
@@ -239,6 +267,506 @@ EOF
             echo 'HARNESS_CHECK netpolicy-manager-loopback PASS'
         else
             echo 'HARNESS_CHECK netpolicy-manager-loopback FAIL'
+        fi
+        ;;
+    package-manager-install)
+        # docs/25: the manager lifecycle against a disposable state root.
+        # Every check drives the real scourge-pkg; a rootfs without it is
+        # BLOCKED (77), never PASS.
+        PKG=$(manager_bin scourge-pkg "${SCOURGE_PKG_BIN:-}") || PKG=
+        if [ -z "$PKG" ]; then
+            echo 'HARNESS_BLOCKED manager-install: scourge-pkg not found (SCOURGE_MANAGER_BIN_DIR, /media/tools or the installed path)'
+            exit 77
+        fi
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            echo 'HARNESS_BLOCKED manager-install: sha256sum missing on this firmware'
+            exit 77
+        fi
+        GATES_FILE=${SCOURGE_GATES:-/app/share/scourge/update_gates.json}
+        if [ ! -r "$GATES_FILE" ]; then
+            echo "HARNESS_BLOCKED manager-install: gate table $GATES_FILE is not readable"
+            exit 77
+        fi
+        work=/tmp/manager-install-scenario
+        rm -rf "$work"
+        mkdir -p "$work/state" "$work/fs/rw_data/manager-fixture"
+        export SCOURGE_ROOT="$work/state" SCOURGE_FS_ROOT="$work/fs"
+        export SCOURGE_NO_SYSTEMD=1 SCOURGE_NO_REMOUNT=1
+        printf '{"gear":"P","known":true,"age_ms":0}\n' > "$work/state/vehicle.json"
+        printf 'pre-install bytes\n' > "$work/fs/rw_data/manager-fixture/config.conf"
+        cp "$work/fs/rw_data/manager-fixture/config.conf" "$work/prior.conf"
+        prior_sha=$(sha256sum "$work/prior.conf" | cut -d' ' -f1)
+        bundle="$work/bundle"
+        mkdir -p "$bundle/payload"
+        printf 'package bytes\n' > "$bundle/payload/config"
+        printf 'fresh bytes\n' > "$bundle/payload/fresh"
+        conf_sha=$(sha256sum "$bundle/payload/config" | cut -d' ' -f1)
+        conf_size=$(wc -c < "$bundle/payload/config" | tr -d ' ')
+        fresh_sha=$(sha256sum "$bundle/payload/fresh" | cut -d' ' -f1)
+        fresh_size=$(wc -c < "$bundle/payload/fresh" | tr -d ' ')
+        fw=$(grep -o '"firmware": *"[^"]*"' "$GATES_FILE" | head -1 \
+            | sed 's/.*"\([^"]*\)"$/\1/')
+        cat > "$bundle/manifest.json" <<EOF
+{
+  "schema": 2,
+  "id": "manager-fixture",
+  "version": "1.0.0",
+  "lineage": "scourge.manager-fixture",
+  "class": "app",
+  "scope": "package",
+  "display_name": "Manager fixture",
+  "removable": true,
+  "firmware": ["$fw"],
+  "arch": ["x86_64"],
+  "manager_min": "0.7.0",
+  "payload": [
+    {"path": "config", "sha256": "$conf_sha", "size": $conf_size},
+    {"path": "fresh", "sha256": "$fresh_sha", "size": $fresh_size}
+  ],
+  "files": [
+    {"payload": "config", "destination": "/rw_data/manager-fixture/config.conf", "sha256": "$conf_sha", "size": $conf_size, "prior": {"kind": "sha256", "value": "$prior_sha"}},
+    {"payload": "fresh", "destination": "/rw_data/manager-fixture/fresh.conf", "sha256": "$fresh_sha", "size": $fresh_size, "prior": {"kind": "absent"}}
+  ]
+}
+EOF
+        # Sign the fixture so the plan carries no unsigned hard warning; the
+        # trust decision is still a real sha256 key check against the state
+        # root, not an --allow-unsigned bypass.
+        seed=1111111111111111111111111111111111111111111111111111111111111111
+        sign_out=$("$PKG" sign "$bundle" --key-id fixture --seed-hex "$seed" 2> "$work/sign.err") || sign_out=
+        public=$(printf '%s\n' "$sign_out" | sed -n 's/^public_key=//p' | head -1)
+        if [ -n "${public:-}" ]; then
+            mkdir -p "$work/state/trust"
+            printf '%s\n' "$public" > "$work/state/trust/fixture.pub"
+        fi
+
+        # manager-plan: the plan is signed, carries both writes and needs no
+        # accepted warning.
+        plan_ok=0
+        "$PKG" plan "$bundle" --json --gates "$GATES_FILE" \
+            > "$work/plan.json" 2> "$work/plan.err" && plan_ok=1
+        plan_files=$(grep -c '"destination"' "$work/plan.json" 2>/dev/null || true)
+        if [ "$plan_ok" = 1 ] \
+            && grep -q '"trust": "signed:fixture"' "$work/plan.json" \
+            && ! grep -q '"accept_required": true' "$work/plan.json" \
+            && [ "${plan_files:-0}" = 2 ]; then
+            echo 'HARNESS_CHECK manager-plan PASS'
+        else
+            echo 'HARNESS_CHECK manager-plan FAIL'
+            sed -n '1,5p' "$work/plan.err" >&2 || true
+        fi
+
+        # manager-apply: the approved apply writes both files and returns the
+        # committed receipt.
+        apply_ok=0
+        applied=0
+        "$PKG" apply "$bundle" --approve --json --gates "$GATES_FILE" \
+            > "$work/apply.json" 2> "$work/apply.err" && apply_ok=1
+        if [ "$apply_ok" = 1 ] \
+            && grep -q '"status": "ok"' "$work/apply.json" \
+            && grep -q '"action": "apply"' "$work/apply.json" \
+            && [ "$(cat "$work/fs/rw_data/manager-fixture/config.conf")" = 'package bytes' ] \
+            && [ "$(cat "$work/fs/rw_data/manager-fixture/fresh.conf")" = 'fresh bytes' ]; then
+            applied=1
+            echo 'HARNESS_CHECK manager-apply PASS'
+        else
+            echo 'HARNESS_CHECK manager-apply FAIL'
+            sed -n '1,5p' "$work/apply.err" >&2 || true
+        fi
+
+        # manager-receipt: last.json names the transaction and every changed
+        # destination, and the installed record carries the result digest.
+        last="$work/state/state/receipts/last.json"
+        installed="$work/state/state/installed/manager-fixture.json"
+        if [ -f "$last" ] && [ -f "$installed" ] \
+            && grep -q '"status": "ok"' "$last" \
+            && grep -q '"action": "apply"' "$last" \
+            && grep -q '"transaction": "[^"]' "$last" \
+            && grep -q '/rw_data/manager-fixture/config.conf' "$last" \
+            && grep -q '/rw_data/manager-fixture/fresh.conf' "$last" \
+            && grep -q "$conf_sha" "$installed"; then
+            echo 'HARNESS_CHECK manager-receipt PASS'
+        else
+            echo 'HARNESS_CHECK manager-receipt FAIL'
+        fi
+
+        # manager-registry: the installed registry lists the package and
+        # `status` verifies the file it recorded.
+        list_ok=0
+        "$PKG" list --json > "$work/list.json" 2> "$work/list.err" && list_ok=1
+        status_ok=0
+        "$PKG" status manager-fixture --json --gates "$GATES_FILE" \
+            > "$work/status.json" 2> "$work/status.err" && status_ok=1
+        if [ "$list_ok" = 1 ] && [ "$status_ok" = 1 ] \
+            && grep -q '"id": "manager-fixture"' "$work/list.json" \
+            && grep -q "$conf_sha" "$work/status.json" \
+            && grep -q '"verify": \[\]' "$work/status.json"; then
+            echo 'HARNESS_CHECK manager-registry PASS'
+        else
+            echo 'HARNESS_CHECK manager-registry FAIL'
+            sed -n '1,5p' "$work/status.err" >&2 || true
+        fi
+
+        # manager-remove: the receipt-driven removal drops the created file and
+        # the installed record.
+        remove_ok=0
+        removed=0
+        "$PKG" remove manager-fixture --approve \
+            > "$work/remove.json" 2> "$work/remove.err" && remove_ok=1
+        "$PKG" list --json > "$work/list-after.json" 2>/dev/null || true
+        if [ "$remove_ok" = 1 ] \
+            && grep -q '"action": "remove"' "$work/remove.json" \
+            && [ ! -e "$work/fs/rw_data/manager-fixture/fresh.conf" ] \
+            && [ ! -e "$installed" ] \
+            && ! grep -q '"id": "manager-fixture"' "$work/list-after.json"; then
+            removed=1
+            echo 'HARNESS_CHECK manager-remove PASS'
+        else
+            echo 'HARNESS_CHECK manager-remove FAIL'
+            sed -n '1,5p' "$work/remove.err" >&2 || true
+        fi
+
+        # manager-rollback: removal restores the pre-install bytes from the
+        # receipt backup instead of deleting an owned file.
+        if [ "${applied:-0}" = 1 ] && [ "${removed:-0}" = 1 ] \
+            && [ -f "$work/fs/rw_data/manager-fixture/config.conf" ] \
+            && cmp -s "$work/prior.conf" "$work/fs/rw_data/manager-fixture/config.conf"; then
+            echo 'HARNESS_CHECK manager-rollback PASS'
+        else
+            echo 'HARNESS_CHECK manager-rollback FAIL'
+        fi
+        ;;
+    package-source)
+        # docs/25 source client: add, first pin, trust gate, switch, CAS,
+        # same-version update and offline, all against a local repository.
+        PKG=$(manager_bin scourge-pkg "${SCOURGE_PKG_BIN:-}") || PKG=
+        if [ -z "$PKG" ]; then
+            echo 'HARNESS_BLOCKED package-source: scourge-pkg not found (SCOURGE_MANAGER_BIN_DIR, /media/tools or the installed path)'
+            exit 77
+        fi
+        if ! command -v git >/dev/null 2>&1; then
+            echo 'HARNESS_BLOCKED package-source: git not installed on this firmware'
+            exit 77
+        fi
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            echo 'HARNESS_BLOCKED package-source: sha256sum missing on this firmware'
+            exit 77
+        fi
+        work=/tmp/package-source-scenario
+        rm -rf "$work"
+        mkdir -p "$work/state" "$work/repo"
+        export SCOURGE_ROOT="$work/state"
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+        export GIT_AUTHOR_DATE=2026-01-01T00:00:00+0000
+        export GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+        repo="$work/repo"
+        gitc() {
+            git -C "$1" -c user.name='SCOURGE VM' -c user.email=vm@example.invalid \
+                -c commit.gpgsign=false -c tag.gpgsign=false "${@:2}"
+        }
+        gitc "$repo" init -q -b main 2>/dev/null \
+            || { gitc "$repo" init -q; gitc "$repo" symbolic-ref HEAD refs/heads/main; }
+        printf '{"schema": 1, "id": "wifi", "version": "1.2.1"}\n' > "$repo/manifest.json"
+        gitc "$repo" add -A
+        gitc "$repo" commit -qm first
+        gitc "$repo" tag -a v1.2.1 -m 'release 1.2.1'
+        first=$(gitc "$repo" rev-parse HEAD)
+        cat > "$work/index.json" <<EOF
+{
+  "schema": "scourge-index@1",
+  "packages": [
+    {
+      "id": "wifi",
+      "repo": "$repo",
+      "channel": "stable",
+      "ref": {"kind": "tag", "name": "v1.2.1"}
+    },
+    {
+      "id": "wifi",
+      "repo": "$repo",
+      "channel": "dev",
+      "ref": {"kind": "branch", "name": "main"}
+    }
+  ]
+}
+EOF
+        lock="$work/state/state/sources.lock"
+        provenance="$work/state/audit/sources.jsonl"
+
+        # source-add: the index document is written and a repeated add is a
+        # no-op instead of a second discovery.
+        add_ok=0
+        "$PKG" source add "$work/index.json" > "$work/add.out" 2>&1 && add_ok=1
+        repeat_ok=0
+        "$PKG" source add "$work/index.json" > "$work/add-repeat.out" 2>&1 && repeat_ok=1
+        if [ "$add_ok" = 1 ] && [ "$repeat_ok" = 1 ] \
+            && grep -q '"schema": "scourge-index@1"' "$work/state/state/index.json" \
+            && grep -q 'no change' "$work/add-repeat.out"; then
+            echo 'HARNESS_CHECK source-add PASS'
+        else
+            echo 'HARNESS_CHECK source-add FAIL'
+        fi
+
+        # source-check-first-pin: nothing is pinned yet, so the check reports
+        # the first pin (exit 10) and names the repo-trust H1.
+        check_rc=0
+        "$PKG" source check wifi > "$work/check-first.out" 2>&1 || check_rc=$?
+        if [ "$check_rc" = 10 ] \
+            && grep -q 'first pin' "$work/check-first.out" \
+            && grep -q 'repo-trust H1' "$work/check-first.out"; then
+            echo 'HARNESS_CHECK source-check-first-pin PASS'
+        else
+            echo 'HARNESS_CHECK source-check-first-pin FAIL'
+        fi
+
+        # source-trust-h1: without the consent the pin is refused, and a
+        # refused pin writes neither the lock nor the provenance trail.
+        h1_rc=0
+        "$PKG" source switch wifi --ref tag:v1.2.1 > "$work/h1.out" 2>&1 || h1_rc=$?
+        if [ "$h1_rc" != 0 ] \
+            && grep -q 'repo-trust (H1' "$work/h1.out" \
+            && grep -q 'allow-unsigned' "$work/h1.out" \
+            && [ ! -e "$lock" ] && [ ! -s "$provenance" ]; then
+            echo 'HARNESS_CHECK source-trust-h1 PASS'
+        else
+            echo 'HARNESS_CHECK source-trust-h1 FAIL'
+        fi
+
+        # source-switch: with the consent the tag pins, the lock records the
+        # resolved commit and the provenance trail records the trust decision.
+        switch_ok=0
+        "$PKG" source switch wifi --ref tag:v1.2.1 --allow-unsigned \
+            > "$work/switch.out" 2>&1 && switch_ok=1
+        dev_ok=0
+        "$PKG" source switch wifi --channel dev --ref branch:main \
+            > "$work/switch-dev.out" 2>&1 && dev_ok=1
+        if [ "$switch_ok" = 1 ] && [ "$dev_ok" = 1 ] \
+            && grep -q "\"resolved_commit\": \"$first\"" "$lock" \
+            && grep -q '"requested_ref": "tag:v1.2.1"' "$lock" \
+            && grep -q '"requested_ref": "branch:main"' "$lock" \
+            && grep -q '"trust":"unsigned:repo-trust"' "$provenance"; then
+            echo 'HARNESS_CHECK source-switch PASS'
+        else
+            echo 'HARNESS_CHECK source-switch FAIL'
+        fi
+
+        # source-cas-conflict: a writer that saw a different pin loses and
+        # nothing is written.
+        before=$(sha256sum "$lock")
+        cas_rc=0
+        "$PKG" source switch wifi --ref tag:v1.2.1 \
+            --expected-pin 0000000000000000000000000000000000000000000000000000000000000000 \
+            > "$work/cas.out" 2>&1 || cas_rc=$?
+        after=$(sha256sum "$lock")
+        if [ "$cas_rc" != 0 ] \
+            && grep -q 'pin-conflict' "$work/cas.out" \
+            && grep -q 'nothing was written' "$work/cas.out" \
+            && [ "$before" = "$after" ]; then
+            echo 'HARNESS_CHECK source-cas-conflict PASS'
+        else
+            echo 'HARNESS_CHECK source-cas-conflict FAIL'
+        fi
+
+        # source-same-version-new-commit: the branch advances without a version
+        # bump and is still an update (exit 10).
+        printf 'notes\n' > "$repo/README.md"
+        gitc "$repo" add -A
+        gitc "$repo" commit -qm 'unrelated change'
+        same_rc=0
+        "$PKG" source check wifi --channel dev --json \
+            > "$work/same-version.json" 2>&1 || same_rc=$?
+        if [ "$same_rc" = 10 ] \
+            && grep -q '"kind": "same-version-new-commit"' "$work/same-version.json" \
+            && grep -q '"same_manifest_version": true' "$work/same-version.json"; then
+            echo 'HARNESS_CHECK source-same-version-new-commit PASS'
+        else
+            echo 'HARNESS_CHECK source-same-version-new-commit FAIL'
+        fi
+
+        # source-offline: a local path still resolves offline, a network source
+        # without a cache is refused before any connection is attempted.
+        cat > "$work/remote.json" <<EOF
+{
+  "schema": "scourge-index@1",
+  "packages": [
+    {
+      "id": "remote",
+      "repo": "https://127.0.0.1:1/scourge/wifi",
+      "channel": "stable",
+      "ref": {"kind": "tag", "name": "v1.2.1"}
+    }
+  ]
+}
+EOF
+        remote_add_ok=0
+        "$PKG" source add "$work/remote.json" > "$work/add-remote.out" 2>&1 && remote_add_ok=1
+        offline_rc=0
+        "$PKG" source check remote --offline > "$work/offline.out" 2>&1 || offline_rc=$?
+        local_rc=0
+        "$PKG" source check wifi --channel dev --offline --json \
+            > "$work/offline-local.json" 2>&1 || local_rc=$?
+        network_touched=0
+        if grep -qi 'connection refused' "$work/offline.out" \
+            || grep -qi 'could not resolve' "$work/offline.out"; then
+            network_touched=1
+        fi
+        if [ "$remote_add_ok" = 1 ] && [ "$offline_rc" != 0 ] && [ "$network_touched" = 0 ] \
+            && grep -q 'offline:' "$work/offline.out" \
+            && [ "$local_rc" = 10 ] \
+            && grep -q '"mode": "local"' "$work/offline-local.json"; then
+            echo 'HARNESS_CHECK source-offline PASS'
+        else
+            echo 'HARNESS_CHECK source-offline FAIL'
+        fi
+        ;;
+    package-recovery)
+        # docs/25 recovery: an interrupted transaction with a missing backup
+        # must fail closed and block every mutation; one with a valid backup
+        # must roll back and clear the marker.
+        PKG=$(manager_bin scourge-pkg "${SCOURGE_PKG_BIN:-}") || PKG=
+        if [ -z "$PKG" ]; then
+            echo 'HARNESS_BLOCKED package-recovery: scourge-pkg not found (SCOURGE_MANAGER_BIN_DIR, /media/tools or the installed path)'
+            exit 77
+        fi
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            echo 'HARNESS_BLOCKED package-recovery: sha256sum missing on this firmware'
+            exit 77
+        fi
+        GATES_FILE=${SCOURGE_GATES:-/app/share/scourge/update_gates.json}
+        if [ ! -r "$GATES_FILE" ]; then
+            echo "HARNESS_BLOCKED package-recovery: gate table $GATES_FILE is not readable"
+            exit 77
+        fi
+        work=/tmp/package-recovery-scenario
+        rm -rf "$work"
+        mkdir -p "$work/state" "$work/fs/etc" "$work/fs/rw_data/manager-fixture" "$work/other-state" "$work/other-fs/etc"
+        export SCOURGE_NO_SYSTEMD=1 SCOURGE_NO_REMOUNT=1
+
+        # Fail-closed root: a pending 'applied' step whose backup is gone.
+        export SCOURGE_ROOT="$work/state" SCOURGE_FS_ROOT="$work/fs"
+        printf '{"gear":"P","known":true,"age_ms":0}\n' > "$work/state/vehicle.json"
+        printf 'new bytes\n' > "$work/fs/etc/recover.conf"
+        new_sha=$(sha256sum "$work/fs/etc/recover.conf" | cut -d' ' -f1)
+        txn="$work/state/state/transactions/demo-1-1"
+        mkdir -p "$txn" "$work/state/backups/demo/txn"
+        : > "$txn/pending"
+        missing="$work/state/backups/demo/txn/000-recover.conf"
+        cat > "$txn/journal.jsonl" <<EOF
+{"seq": 1, "destination": "/etc/recover.conf", "backup": "$missing", "prior_sha": null, "installed_sha": "$new_sha", "created": false, "status": "applied"}
+EOF
+        recover_rc=0
+        "$PKG" recover --json > "$work/recover.json" 2> "$work/recover.err" || recover_rc=$?
+        marker="$work/state/state/recovery.marker"
+
+        # recovery-marker: the failed attempt left a durable marker naming the
+        # reason, so the next boot cannot mistake the state for clean.
+        if [ -f "$marker" ] \
+            && grep -q '"reason":' "$marker" \
+            && grep -q 'recovery backup' "$marker"; then
+            echo 'HARNESS_CHECK recovery-marker PASS'
+        else
+            echo 'HARNESS_CHECK recovery-marker FAIL'
+        fi
+
+        # recovery-fail-closed: the repair refuses to claim a rollback it could
+        # not verify, and leaves the transaction pending and the file as it was.
+        if [ "$recover_rc" != 0 ] \
+            && grep -q 'recovery backup' "$work/recover.err" \
+            && [ -e "$txn/pending" ] && [ ! -e "$txn/rolled-back" ] \
+            && [ "$(cat "$work/fs/etc/recover.conf")" = 'new bytes' ]; then
+            echo 'HARNESS_CHECK recovery-fail-closed PASS'
+        else
+            echo 'HARNESS_CHECK recovery-fail-closed FAIL'
+            sed -n '1,5p' "$work/recover.err" >&2 || true
+        fi
+
+        # recovery-blocked-mutation: a new install is refused with
+        # recovery-required before it writes anything.
+        bundle="$work/bundle"
+        mkdir -p "$bundle/payload"
+        printf 'blocked bytes\n' > "$bundle/payload/blocked"
+        blocked_sha=$(sha256sum "$bundle/payload/blocked" | cut -d' ' -f1)
+        blocked_size=$(wc -c < "$bundle/payload/blocked" | tr -d ' ')
+        fw=$(grep -o '"firmware": *"[^"]*"' "$GATES_FILE" | head -1 \
+            | sed 's/.*"\([^"]*\)"$/\1/')
+        cat > "$bundle/manifest.json" <<EOF
+{
+  "schema": 2,
+  "id": "recovery-fixture",
+  "version": "1.0.0",
+  "lineage": "scourge.recovery-fixture",
+  "class": "app",
+  "scope": "package",
+  "display_name": "Recovery fixture",
+  "removable": true,
+  "firmware": ["$fw"],
+  "arch": ["x86_64"],
+  "manager_min": "0.7.0",
+  "payload": [{"path": "blocked", "sha256": "$blocked_sha", "size": $blocked_size}],
+  "files": [{"payload": "blocked", "destination": "/rw_data/recovery-fixture/blocked.conf", "sha256": "$blocked_sha", "size": $blocked_size, "prior": {"kind": "absent"}}]
+}
+EOF
+        seed=1111111111111111111111111111111111111111111111111111111111111111
+        sign_out=$("$PKG" sign "$bundle" --key-id fixture --seed-hex "$seed" 2> "$work/sign.err") || sign_out=
+        public=$(printf '%s\n' "$sign_out" | sed -n 's/^public_key=//p' | head -1)
+        if [ -n "${public:-}" ]; then
+            mkdir -p "$work/state/trust"
+            printf '%s\n' "$public" > "$work/state/trust/fixture.pub"
+        fi
+        blocked_rc=0
+        "$PKG" apply "$bundle" --approve --json --gates "$GATES_FILE" \
+            > "$work/blocked.out" 2> "$work/blocked.err" || blocked_rc=$?
+        if [ "$blocked_rc" != 0 ] \
+            && grep -q 'recovery-required' "$work/blocked.err" \
+            && [ ! -e "$work/fs/rw_data/recovery-fixture/blocked.conf" ] \
+            && [ ! -e "$work/state/state/installed/recovery-fixture.json" ]; then
+            echo 'HARNESS_CHECK recovery-blocked-mutation PASS'
+        else
+            echo 'HARNESS_CHECK recovery-blocked-mutation FAIL'
+            sed -n '1,5p' "$work/blocked.err" >&2 || true
+        fi
+
+        # Interrupted-apply root: the same shape with a valid backup and an
+        # 'intent' step, which the repair can verify.
+        export SCOURGE_ROOT="$work/other-state" SCOURGE_FS_ROOT="$work/other-fs"
+        printf '{"gear":"P","known":true,"age_ms":0}\n' > "$work/other-state/vehicle.json"
+        printf 'new bytes\n' > "$work/other-fs/etc/recover.conf"
+        new_sha=$(sha256sum "$work/other-fs/etc/recover.conf" | cut -d' ' -f1)
+        backup="$work/other-state/backups/demo/txn/000-recover.conf"
+        mkdir -p "$work/other-state/backups/demo/txn"
+        printf 'old bytes\n' > "$backup"
+        prior_sha=$(sha256sum "$backup" | cut -d' ' -f1)
+        txn2="$work/other-state/state/transactions/demo-1-1"
+        mkdir -p "$txn2"
+        : > "$txn2/pending"
+        cat > "$txn2/journal.jsonl" <<EOF
+{"seq": 1, "destination": "/etc/recover.conf", "backup": "$backup", "prior_sha": "$prior_sha", "installed_sha": "$new_sha", "created": false, "status": "intent"}
+EOF
+        recover2_ok=0
+        "$PKG" recover --json > "$work/recover2.json" 2> "$work/recover2.err" && recover2_ok=1
+        marker2="$work/other-state/state/recovery.marker"
+
+        # recovery-interrupted-apply: the verified repair restores the prior
+        # bytes and marks the transaction rolled back.
+        if [ "$recover2_ok" = 1 ] \
+            && grep -q 'rolled back' "$work/recover2.json" \
+            && [ "$(cat "$work/other-fs/etc/recover.conf")" = 'old bytes' ] \
+            && [ ! -e "$txn2/pending" ] && [ -e "$txn2/rolled-back" ]; then
+            echo 'HARNESS_CHECK recovery-interrupted-apply PASS'
+        else
+            echo 'HARNESS_CHECK recovery-interrupted-apply FAIL'
+            sed -n '1,5p' "$work/recover2.err" >&2 || true
+        fi
+
+        # recovery-marker-cleared: only the verified repair clears it, and a
+        # second run has nothing left to do.
+        second_ok=0
+        "$PKG" recover --json > "$work/recover3.json" 2>&1 && second_ok=1
+        empty=$(tr -d '[:space:]' < "$work/recover3.json")
+        if [ "$second_ok" = 1 ] && [ ! -e "$marker2" ] && [ "$empty" = '[]' ]; then
+            echo 'HARNESS_CHECK recovery-marker-cleared PASS'
+        else
+            echo 'HARNESS_CHECK recovery-marker-cleared FAIL'
         fi
         ;;
     *) echo "HARNESS_FAIL unknown scenario $SCENARIO"; exit 1 ;;
