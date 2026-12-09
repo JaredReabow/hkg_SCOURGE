@@ -23,7 +23,14 @@ Out of scope and deliberately excluded:
 - **Signing.** Bundle signing, key generation, trust-key provisioning and
   release publication are outside this runbook. Signed bundles are supplied
   externally by Package Management/release tooling.
-- The production adapter host and the Network page loader.
+- **The production adapter host.** The five
+  `component/scourge-adapter/*.qml` files are platform-owned and image-baked
+  (docs/25 §3): they are a platform prerequisite supplied by the fresh-root
+  V0.8/V0.9 image, not something this package runbook builds, patches or
+  validates. No adapter vendor-Qt or car validation is claimed here. The host
+  must be present because the §6 tile/page checks depend on it; the preflight
+  fails if any of the five files is missing.
+- The Network page loader (still WIP, not part of this run).
 - Legacy monolith migration (`tweaks_split_migrate.py`). This is a fresh-root
   install, not an upgrade of a stock/legacy Tweaks install.
 - `sigfree` and every firmware/rootfs patch path.
@@ -37,6 +44,7 @@ keys on the car.
 | Input | Supplied by | Notes |
 |---|---|---|
 | Fresh-root V0.8/V0.9 image | Package Management | Flashed before this run; record its image hash. Not built here. |
+| Adapter host QML | Fresh-root image | The five platform-owned files under `<HomeScreen>/component/scourge-adapter/`: `AdapterRegistry.qml`, `AdapterLayout.qml`, `AdapterLane.qml`, `AdapterTile.qml`, `AdapterPageHost.qml`. A prerequisite, not validated by this run (docs/25 §3); the preflight fails if one is missing. |
 | Eight signed bundles | External release tooling | Each directory has `manifest.json`, `manifest.sig` and `payload/`. |
 | Trust public key | Owner/release process | Provisioned under `/rw_data/scourge/trust/<key-id>.pub` before planning. Never commit it. |
 | OEM Home layout capture | Owner | `/rw_data/scourge/ui/oem_layout.json`; the adapter/layout allocator reads it. |
@@ -57,12 +65,16 @@ ssh <car-user>@<car-host> 'sh -s' < tools/car-day/preflight.sh
 ```
 
 The script never writes to the car. It checks the firmware string, target and
-HomeScreen roots, manager health at `127.0.0.1:8094`, `scourge-pkg list
---json`, installed receipts, free bytes/inodes, `AppUpgrade`/`AppScomoDM`, the
-Park gate, `/rw_data` backup presence, `oem_layout.json` (non-empty, plus a
-schema check), the adapter pair and contribution registry hashes, and the boot
-ID. Every `FAIL` is a stop. Warnings are recorded in the evidence file and
-accepted explicitly.
+HomeScreen roots, the five adapter-host QML files, manager health at
+`127.0.0.1:8094`, `scourge-pkg list --json`, installed receipts, free
+bytes/inodes, `AppUpgrade`/`AppScomoDM`, the Park gate, `/rw_data` backup
+presence, `oem_layout.json` (non-empty, plus a schema check), the adapter pair
+and contribution registry hashes, and the boot ID. Every `FAIL` is a stop.
+Warnings are recorded in the evidence file and accepted explicitly.
+
+The adapter-host check is presence only: it proves the fresh-root image
+carries the platform files the tiles/pages need, not that the host behaves
+correctly. Adapter behavior is not validated by this runbook (§1).
 
 `PENDING` is a third status: the check could not run on this side. It does not
 fail the script, but it is not validation either — record it and resolve it
@@ -152,7 +164,8 @@ After all eight packages verify:
    package, `GET /health`, `GET /vehicle`, `GET /layout/rev`, and the
    `tweaks-core`/`reboot` services on 8091/8092.
 6. Confirm one Tweaks tile and one Reboot tile, and that tapping each opens
-   the correct page. Capture parked screenshots only.
+   the correct page. This exercises the image-supplied adapter host; it does
+   not validate the host itself (§1). Capture parked screenshots only.
 
 A second reboot is allowed only to reproduce a specific failure; record it.
 

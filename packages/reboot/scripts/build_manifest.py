@@ -103,6 +103,12 @@ def build_manifest() -> dict:
             "unit": "reboot-daemon.service",
             "enable": True,
             "start": "try",
+            "listen": [{
+                "protocol": "tcp",
+                "address": "127.0.0.1",
+                "port": 8092,
+                "scope": "loopback",
+            }],
         }],
         "permissions": {"micom": []},
         "data": [{"path": "/rw_data/reboot", "purge_on_remove": False}],

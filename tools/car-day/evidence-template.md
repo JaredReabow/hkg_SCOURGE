@@ -109,7 +109,7 @@ Soft warnings and notes:
 | `tweaks.json` sha256 (`/rw_data/scourge/ui/registry/tweaks.json`) | `<sha>` | `<sha>` |
 | `network.json` sha256 (if present) | `<sha>` | `<sha>` |
 | `oem_layout.json` sha256 | `<sha>` | `<sha>` |
-| `manifest.md5` / bundle hashes unchanged | `<yes/no>` | `<yes/no>` |
+| bundle sha256 / `manifest.json` sha256 unchanged | `<yes/no>` | `<yes/no>` |
 
 ## Reboot and independence
 
