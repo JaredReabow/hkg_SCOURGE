@@ -4,6 +4,7 @@
 
 pub mod adopt;
 pub mod builtin;
+pub mod failpoint;
 pub mod fetch;
 pub mod gates;
 pub mod guard;

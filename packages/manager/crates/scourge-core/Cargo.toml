@@ -15,3 +15,10 @@ libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+[features]
+default = []
+# Test-only crash hook (`SCOURGE_TEST_CRASH_AT`). Never enabled by a release
+# build: `src/failpoint.rs` also requires `debug_assertions`, so an unarmed
+# build has no arm of the hook to reach.
+test-hooks = []

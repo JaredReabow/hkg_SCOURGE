@@ -827,11 +827,32 @@ fn vendor_source_bytes(paths: &Paths, source: &str) -> Result<Vec<u8>> {
     read_bytes(&host)
 }
 
+/// Append every ancestor of `host` that does not exist yet, deepest first, as
+/// an absolute destination path. `atomic_write` and `create_dir_all` would
+/// create them silently; recording them is what lets a rollback remove exactly
+/// the tree this transaction created.
+fn record_missing_parents(paths: &Paths, host: &Path, out: &mut Vec<String>) {
+    let mut cursor = host.parent();
+    while let Some(dir) = cursor {
+        if fs::symlink_metadata(dir).is_ok() {
+            break;
+        }
+        let relative = dir.strip_prefix(&paths.fs_root).unwrap_or(dir);
+        out.push(format!("/{}", relative.to_string_lossy()));
+        cursor = dir.parent();
+    }
+}
+
 fn chown_path(path: &Path, uid: u32, gid: u32) -> Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let c = CString::new(path.as_os_str().as_bytes())
         .with_context(|| format!("path contains NUL: {}", path.display()))?;
+    // Production runs as root. Host tests and builder tools may not, and
+    // `atomic_write` already skips ownership there for the same reason.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
     let rc = unsafe { libc::chown(c.as_ptr(), uid, gid) };
     if rc != 0 {
         bail!("cannot chown {} to {}:{}", path.display(), uid, gid);
@@ -2923,20 +2944,23 @@ impl<'a> Engine<'a> {
                 continue;
             }
             let parent = host.parent().ok_or_else(|| anyhow::anyhow!("directory has no parent: {}", dir.path))?;
+            record_missing_parents(self.paths, &host, &mut created_dirs);
             fs::create_dir_all(parent)?;
             fs::create_dir(&host)?;
             fs::set_permissions(&host, fs::Permissions::from_mode(dir.mode))?;
             chown_path(&host, dir.uid, dir.gid)?;
             created_dirs.push(dir.path.clone());
-            atomic_write(
-                &txn_dir.join("dirs.json"),
-                &serde_json::to_vec(&created_dirs)?,
-                0o644,
-                0,
-                0,
-                None,
-            )?;
+            Self::persist_created_dirs(&txn_dir, &mut created_dirs)?;
         }
+        // `atomic_write` creates a missing parent implicitly, so a crash could
+        // leave a directory tree the pre-state never had. Record those parents
+        // too, shallowest first, and `remove_created_dirs` can undo the whole
+        // tree.
+        for m in &plan.mutations {
+            let host = self.paths.host(&m.destination)?;
+            record_missing_parents(self.paths, &host, &mut created_dirs);
+        }
+        Self::persist_created_dirs(&txn_dir, &mut created_dirs)?;
 
         let result = (|| -> Result<()> {
             self.prepare_services(plan)?;
@@ -2995,14 +3019,17 @@ impl<'a> Engine<'a> {
                         seq as usize,
                         &m.destination,
                     )?;
+                    crate::failpoint::crash_at("pre-backup");
                     copy_file_with_metadata(&host, &path)?;
                     File::open(&path)?.sync_all()?;
                     util::fsync_dir(path.parent().unwrap_or(&path))?;
+                    crate::failpoint::crash_at("post-backup");
                     Some(path)
                 } else {
                     None
                 };
                 seq += 1;
+                crate::failpoint::crash_at("pre-intent");
                 Self::write_journal(
                     &mut journal,
                     &JournalStep {
@@ -3015,7 +3042,11 @@ impl<'a> Engine<'a> {
                         status: "intent".into(),
                     },
                 )?;
+                // From here the destination changes: a crash after this
+                // point must be undone from the journaled intent.
+                crate::failpoint::crash_at("post-intent");
                 applied.push((m.clone(), backup.clone()));
+                crate::failpoint::crash_at("pre-write");
                 if m.remove {
                     fs::remove_file(&host)
                         .with_context(|| format!("cannot remove {}", host.display()))?;
@@ -3052,6 +3083,9 @@ impl<'a> Engine<'a> {
                 } else if host.exists() {
                     bail!("{} still exists after remove", m.destination);
                 }
+                // The write is durable but the journal still says `intent`:
+                // this is the window recovery has to undo from the backup.
+                crate::failpoint::crash_at("post-write");
                 Self::write_journal(
                     &mut journal,
                     &JournalStep {
@@ -3350,7 +3384,11 @@ impl<'a> Engine<'a> {
             // file records. Keep the existing package receipt and its
             // file/backup inventory instead of replacing it with files: [].
             if receipt_files.is_empty() && Installed::load(self.paths, &plan.id)?.is_some() {
+                // Same durable commit point as the main path; a reapply with no
+                // new file records must fail injectably there too.
+                crate::failpoint::crash_at("pre-receipt");
                 receipt.save(self.paths)?;
+                crate::failpoint::crash_at("post-receipt");
                 atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
                 crate::guard::clear_pending(&txn_dir);
                 return Ok(receipt);
@@ -3409,13 +3447,18 @@ impl<'a> Engine<'a> {
                 legacy_service_active: false,
             };
             installed.save(self.paths)?;
-            for replaced in &plan.replaces {
-                let _ = crate::micom::revoke(self.paths, replaced);
-                let _ = Installed::remove_file(self.paths, replaced);
+            if !plan.replaces.is_empty() {
+                crate::failpoint::crash_at("pre-replace");
+                for replaced in &plan.replaces {
+                    let _ = crate::micom::revoke(self.paths, replaced);
+                    let _ = Installed::remove_file(self.paths, replaced);
+                }
+                crate::failpoint::crash_at("post-replace");
             }
         } else {
             Installed::remove_file(self.paths, &plan.id)?;
         }
+        crate::failpoint::crash_at("pre-registry");
         match self.paths.bump_registry_rev().and_then(|revision| {
             crate::registry::publish(self.paths, revision)?;
             crate::layout::publish(self.paths, revision)
@@ -3425,7 +3468,12 @@ impl<'a> Engine<'a> {
                 .soft_warnings
                 .push(format!("installed, activation pending: {error:#}")),
         }
+        crate::failpoint::crash_at("post-registry");
+        // The receipt write is the durable commit point recovery reads; a
+        // crash before it must roll back, a crash after it must complete.
+        crate::failpoint::crash_at("pre-receipt");
         receipt.save(self.paths)?;
+        crate::failpoint::crash_at("post-receipt");
         atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
         crate::guard::clear_pending(&txn_dir);
         if !retain {
@@ -3486,15 +3534,7 @@ impl<'a> Engine<'a> {
                 },
             );
         }
-        if let Ok(bytes) = fs::read(txn_dir.join("dirs.json")) {
-            if let Ok(dirs) = serde_json::from_slice::<Vec<String>>(&bytes) {
-                for path in dirs.iter().rev() {
-                    if let Ok(host) = self.paths.host(path) {
-                        let _ = fs::remove_dir(&host);
-                    }
-                }
-            }
-        }
+        self.remove_created_dirs(txn_dir);
         restore_state(self.paths, &txn_dir.join("state-before"))?;
         // The state snapshot carries the MICOM policy; the broker must reload
         // the grants it actually enforces, whether or not this transaction
@@ -3502,6 +3542,81 @@ impl<'a> Engine<'a> {
         crate::micom::reload_broker();
         publish_registry(self.paths)?;
         Ok(())
+    }
+
+    /// Record the directories this transaction created, shallowest first, so
+    /// `remove_created_dirs` can undo them deepest first.
+    fn persist_created_dirs(txn_dir: &Path, created: &mut Vec<String>) -> Result<()> {
+        created.sort_by_key(|path| (path.matches('/').count(), path.clone()));
+        created.dedup();
+        if created.is_empty() {
+            return Ok(());
+        }
+        atomic_write(
+            &txn_dir.join("dirs.json"),
+            &serde_json::to_vec(created)?,
+            0o644,
+            0,
+            0,
+            None,
+        )
+    }
+
+    /// `retain == plan.removable && !removing` in `apply_inner`. A rollback is
+    /// unconditional; a committed apply only drops its transaction directory
+    /// when the plan was not retained, so recovery reads the plan it journaled.
+    fn plan_removable(txn_dir: &Path) -> bool {
+        fs::read(txn_dir.join("plan.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|value| value.get("removable").and_then(|flag| flag.as_bool()))
+            // An unreadable plan keeps its backups: never drop what might still
+            // be a restore point.
+            .unwrap_or(true)
+    }
+
+    /// Drop `backups/<package>/<txn>` for this transaction, and the package's
+    /// backup directory when nothing else lives there.
+    fn remove_transaction_backups(&self, txn: &str) {
+        let Ok(entries) = fs::read_dir(self.paths.backups()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let package_dir = entry.path();
+            if !package_dir.is_dir() {
+                continue;
+            }
+            let transaction_dir = package_dir.join(txn);
+            if transaction_dir.is_dir() {
+                let _ = fs::remove_dir_all(&transaction_dir);
+            }
+            if fs::read_dir(&package_dir)
+                .map(|mut rest| rest.next().is_none())
+                .unwrap_or(false)
+            {
+                let _ = fs::remove_dir(&package_dir);
+            }
+        }
+    }
+
+    /// Remove the directories the forward path created for this transaction.
+    /// A crash leaves the record in `dirs.json`; recovery has to replay the
+    /// removal, or an abandoned package directory survives a rollback.
+    fn remove_created_dirs(&self, txn_dir: &Path) {
+        if let Ok(bytes) = fs::read(txn_dir.join("dirs.json")) {
+            if let Ok(dirs) = serde_json::from_slice::<Vec<String>>(&bytes) {
+                for path in dirs.iter().rev() {
+                    // A recorded parent can sit above an allowlisted root
+                    // (`/opt`), which `host()` rejects with a destination
+                    // error. It came from the filesystem, not from a manifest.
+                    let host = self
+                        .paths
+                        .host(path)
+                        .unwrap_or_else(|_| self.paths.fs_root.join(path.trim_start_matches('/')));
+                    let _ = fs::remove_dir(&host);
+                }
+            }
+        }
     }
 
     /// Conservative recovery: any transaction with a pending marker and no
@@ -3562,11 +3677,28 @@ impl<'a> Engine<'a> {
                 out.push(crate::adopt::recover_pending(self.paths, &dir)?);
                 continue;
             }
-            let committed = fs::read(self.paths.receipts().join(format!("{txn}.json")))
+            let commit_receipt = fs::read(self.paths.receipts().join(format!("{txn}.json")))
                 .ok()
-                .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok())
+                .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok());
+            let committed = commit_receipt
+                .as_ref()
                 .is_some_and(|receipt| receipt.status == "ok");
             if committed {
+                // Mirror the forward cleanup exactly. `Engine::remove` drops
+                // the whole package backup tree, backups an install created
+                // included; `apply_inner` drops only its own transaction
+                // directory when the plan is not retained (`removable: false`).
+                // Anything else leaves a restore point the natural post-state
+                // does not have.
+                if let Some(receipt) = commit_receipt.as_ref() {
+                    if receipt.action == "remove" {
+                        let _ = fs::remove_dir_all(self.paths.backups().join(&receipt.package));
+                    } else if !Self::plan_removable(&dir) {
+                        let _ = fs::remove_dir_all(
+                            self.paths.backups().join(&receipt.package).join(&txn),
+                        );
+                    }
+                }
                 // The receipt is the commit point; registry and layout are
                 // derived. A crash between them must not leave them stale.
                 republish_registry(self.paths)?;
@@ -3644,6 +3776,11 @@ impl<'a> Engine<'a> {
                     },
                 )?;
             }
+            self.remove_created_dirs(&dir);
+            // Every journaled file is back where it started, so this
+            // transaction's backups are dead scratch: the pre-state never had
+            // them, and the forward removal path drops them after a commit.
+            self.remove_transaction_backups(&txn);
             restore_state(self.paths, &dir.join("state-before"))?;
             // Restored grants are only real once the broker reloads them.
             crate::micom::reload_broker();
