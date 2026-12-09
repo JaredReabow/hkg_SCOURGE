@@ -465,3 +465,115 @@ fn a_generation_is_never_selected_twice() {
         PathBuf::from(record.generation_id())
     );
 }
+
+fn factory_record(dir: &Path, pinned: &[&str], units: &[&str]) -> ManagerRecord {
+    let mut bins = BTreeMap::new();
+    for role in pinned {
+        bins.insert(
+            role.to_string(),
+            util::sha256_file(&dir.join("bin").join(role)).unwrap(),
+        );
+    }
+    let record = ManagerRecord {
+        schema: 1,
+        version: "0.7.0".to_string(),
+        commit: "dd82aa5".to_string(),
+        build_id: "factory".to_string(),
+        bins,
+        units: units.iter().map(|unit| unit.to_string()).collect(),
+        signature: SIGNATURE_NONE.to_string(),
+    };
+    write_record(dir, &record);
+    record
+}
+
+#[test]
+fn a_candidate_that_does_not_pin_a_fixed_unit_role_is_refused() {
+    let fixture = fixture("required-role");
+    let candidate_dir = fixture.root.join("candidate-pkg-only");
+    fs::create_dir_all(candidate_dir.join("bin")).unwrap();
+    let bytes = b"#!/bin/sh\necho pkg\n";
+    write_exec(&candidate_dir.join("bin/scourge-pkg"), bytes);
+    let mut bins = BTreeMap::new();
+    bins.insert("scourge-pkg".to_string(), util::sha256_bytes(bytes));
+    let record = ManagerRecord {
+        schema: 1,
+        version: "0.7.0".to_string(),
+        commit: "dd82aa5".to_string(),
+        build_id: "pkg-only".to_string(),
+        bins,
+        units: units(),
+        signature: SIGNATURE_NONE.to_string(),
+    };
+    write_record(&candidate_dir, &record);
+    let error = manager::install(&fixture.paths, &candidate_dir).unwrap_err();
+    assert_eq!(code(&error), "role-not-pinned");
+    assert_eq!(manager::refusal_of(&error).unwrap().exit, 18);
+    assert!(format!("{error:#}").contains("scourged"));
+    assert_eq!(manager::read_current(&fixture.paths).unwrap(), None);
+    assert!(manager::status(&fixture.paths).generations.is_empty());
+}
+
+#[test]
+fn a_generation_with_an_unpinned_binary_is_refused() {
+    let fixture = fixture("extra-bin");
+    let candidate_dir = fixture.root.join("candidate");
+    candidate(&candidate_dir, "0.7.0", "build-x", "one");
+    write_exec(&candidate_dir.join("bin/scourge-extra"), b"#!/bin/sh\n");
+    let error = manager::install(&fixture.paths, &candidate_dir).unwrap_err();
+    assert_eq!(code(&error), "binary-not-pinned");
+}
+
+#[test]
+fn a_realistic_factory_tree_verifies_and_resolves() {
+    let fixture = fixture("factory-layout");
+    let dir = manager::factory_root(&fixture.paths);
+    // The tooling a release stages beside the manager, plus a candidate tree.
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    fs::write(dir.join("scripts/netpolicy_probe.sh"), b"#!/bin/sh\n").unwrap();
+    fs::create_dir_all(dir.join("netpolicy")).unwrap();
+    fs::write(dir.join("netpolicy/netpolicy.conf.example"), b"[Service]\n").unwrap();
+    fs::write(dir.join("update_gates.json"), b"{\"schema\":1}\n").unwrap();
+    fs::write(dir.join("manifest.sha256"), b"deadbeef  bin/scourged\n").unwrap();
+    fs::create_dir_all(dir.join("generation/bin")).unwrap();
+    write_exec(&dir.join("bin/scourge-launch"), b"#!/bin/sh\necho launcher\n");
+    factory_record(
+        &dir,
+        &["scourged", "scourge-pkg", "scourge-term", "scourge-launch"],
+        &["scourged.service", "scourge-term.service"],
+    );
+
+    let status = manager::status(&fixture.paths);
+    assert_eq!(status.selection, "factory");
+    assert!(
+        status.factory.pinned,
+        "the factory record must verify: {:?}",
+        status.factory.error
+    );
+    let resolution = manager::resolve(&fixture.paths).unwrap();
+    assert_eq!(resolution.selection.kind(), "factory");
+    for role in manager::REQUIRED_ROLES {
+        let target = manager::exec_target(&resolution, role)
+            .unwrap_or_else(|error| panic!("{role} must resolve: {error:#}"));
+        assert_eq!(target, dir.join("bin").join(role));
+    }
+    // The record pins a subset: the other roles the factory carries are not a
+    // reason to refuse an image-baked tree, and a role the record omits still
+    // resolves to its own binary.
+    assert_eq!(
+        manager::exec_target(&resolution, "scourge-logd").unwrap(),
+        dir.join("bin/scourge-logd")
+    );
+}
+
+#[test]
+fn a_factory_record_that_disagrees_with_the_tree_is_a_stop() {
+    let fixture = fixture("factory-corrupt");
+    let dir = manager::factory_root(&fixture.paths);
+    write_exec(&dir.join("bin/scourge-launch"), b"launcher");
+    factory_record(&dir, &["scourged", "scourge-term"], &["scourged.service"]);
+    write_exec(&dir.join("bin/scourged"), b"replaced-after-the-build");
+    let error = manager::resolve(&fixture.paths).unwrap_err();
+    assert_eq!(code(&error), "hash-mismatch");
+    assert_eq!(manager::refusal_of(&error).unwrap().exit, 18);
+}

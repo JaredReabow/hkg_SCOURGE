@@ -224,6 +224,9 @@ if [ "$SIGFREE" = 1 ]; then
     cp -f "$HERE/manager/out/bin/scourge-pkg" "$dst/payload/bin/"
     cp -f "$HERE/manager/out/bin/scourged" "$dst/payload/bin/"
     cp -f "$HERE/manager/out/bin/scourge-term" "$dst/payload/bin/"
+    # WS1a: every fixed unit execs scourge-launch <role>; the stick must
+    # carry it or the installed units cannot start.
+    cp -f "$HERE/manager/out/bin/scourge-launch" "$dst/payload/bin/"
     cp -f "$HERE/manager/out/share/update_gates.json" "$dst/payload/"
     cp -f "$HERE/manager/out/systemd/scourged.service" "$dst/payload/systemd/"
     cp -f "$HERE/manager/out/systemd/scourge-term.service" "$dst/payload/systemd/"
@@ -255,7 +258,8 @@ ORDER_SPACES="$SELECTED"
 # different package payloads still triggers an install on the next plug-in.
 PAYLOAD_ID=$(cd "$STAGE" && find combo -type f \( -name manifest.md5 -o -name stage.sh -o -name restore.sh \
     -o -name runtime_cleanup.sh -o -name standalone -o -name scourge-pkg -o -name scourged \
-    -o -name scourge-term -o -name update_gates.json -o -name prestage.sh \) -print0 \
+    -o -name scourge-term -o -name scourge-launch -o -name update_gates.json \
+    -o -name prestage.sh \) -print0 \
     | LC_ALL=C sort -z | xargs -0 md5sum | md5sum | cut -c1-16)
 # Digest of the staged sigfree tree for the runtime integrity gate. Both
 # sides hash paths relative to combo/ (`sigfree/...`), so the build-time and

@@ -33,6 +33,18 @@ SCOURGE_UI_OVERLAY="$TMP/ui/qml_eco3.0" \
 [ -x "$TMP/v07/app/share/scourge/scripts/netpolicy_probe.sh" ]
 [ -f "$TMP/v07/app/share/scourge/netpolicy/netpolicy.conf.example" ]
 [ ! -e "$TMP/v07/app/share/scourge/bin/scourge-micomd" ]
+# WS1a: the staged tree carries its factory record, and the launcher verifies
+# it against the real layout (scripts/, netpolicy/, update_gates.json) instead
+# of reporting pinned=false or refusing with 18.
+[ -f "$TMP/v07/app/share/scourge/manager.json" ]
+SCOURGE_ROOT="$TMP/state-v07" SCOURGE_FS_ROOT="$TMP/v07" \
+    "$HERE/out/bin/scourge-pkg" self status | grep -q '^factory=.*pinned=true$'
+for role in scourged scourge-pkg scourge-term; do
+    resolved=$(SCOURGE_ROOT="$TMP/state-v07" SCOURGE_FS_ROOT="$TMP/v07" \
+        "$HERE/out/bin/scourge-launch" --resolve "$role")
+    [ "$resolved" = "$TMP/v07/app/share/scourge/bin/$role" ] || {
+        echo "FAIL: $role resolved to $resolved" >&2; exit 1; }
+done
 
 sh "$HERE/scripts/stage_overlay.sh" unsigned-v0.3 "$TMP/v03" >/dev/null
 [ -x "$TMP/v03/app/share/scourge/bin/scourge-micomd" ]
@@ -40,5 +52,10 @@ sh "$HERE/scripts/stage_overlay.sh" unsigned-v0.3 "$TMP/v03" >/dev/null
 [ -f "$TMP/v03/app/share/scourge/micom.json.example" ]
 [ -f "$TMP/v03/etc/systemd/system/scourge-micomd.service" ]
 [ -x "$TMP/v03/app/share/scourge/bin/scourge-launch" ]
+[ -f "$TMP/v03/app/share/scourge/manager.json" ]
+resolved=$(SCOURGE_ROOT="$TMP/state-v03" SCOURGE_FS_ROOT="$TMP/v03" \
+    "$HERE/out/bin/scourge-launch" --resolve scourge-logd)
+[ "$resolved" = "$TMP/v03/app/share/scourge/bin/scourge-logd" ] || {
+    echo "FAIL: scourge-logd resolved to $resolved" >&2; exit 1; }
 [ ! -e "$TMP/v03/app/share/scourge/bin/scourged" ]
 echo "PASS: TOCTOU V0.7 and Unsigned V0.3 overlays stage the expected set"

@@ -128,6 +128,8 @@ def main():
             "./app/share/scourge/bin/scourged",
             "./app/share/scourge/bin/scourge-pkg",
             "./app/share/scourge/bin/scourge-term",
+            "./app/share/scourge/bin/scourge-launch",
+            "./app/share/scourge/manager.json",
             "./app/share/scourge/update_gates.json",
             "./etc/systemd/system/scourged.service",
             "./etc/systemd/system/scourge-term.service",
@@ -140,6 +142,8 @@ def main():
         for n in (
             "./app/share/scourge/bin/scourge-micomd",
             "./app/share/scourge/bin/scourge-logd",
+            "./app/share/scourge/bin/scourge-launch",
+            "./app/share/scourge/manager.json",
             "./etc/systemd/system/scourge-micomd.service",
             "./etc/systemd/system/scourge-logd.service",
         ):

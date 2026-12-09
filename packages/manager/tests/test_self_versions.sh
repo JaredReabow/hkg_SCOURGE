@@ -68,6 +68,11 @@ for role in roles:
         handle.write(data)
     os.chmod(target, 0o755)
     bins[role] = hashlib.sha256(data).hexdigest()
+if kind == "pkg-only":
+    for role in list(bins):
+        if role != "scourge-pkg":
+            os.remove(os.path.join(path, "bin", role))
+            del bins[role]
 unit_list = units.split(",")
 if kind == "fewer-units":
     unit_list = unit_list[:-1]
@@ -140,6 +145,10 @@ for unit in record["units"]:
 PY
 run 0 "$LAUNCH" --resolve scourged
 [ "$OUT" = "$GEN/bin/scourged" ] || fail "the selector resolves $OUT, not the generation"
+for role in scourged scourge-term; do
+    run 0 "$LAUNCH" --resolve "$role"
+    [ "$OUT" = "$GEN/bin/$role" ] || fail "the selector resolves $OUT for $role"
+done
 run 0 "$LAUNCH" scourge-term
 expect "scourge-term 0.7.0+build-a"
 run 0 "$BIN" self status --json
@@ -165,6 +174,14 @@ echo "== a candidate with a wrong pin is refused"
 make_candidate "$WORK/cand-c" 0.7.0 build-c three bad-hash
 run 18 "$BIN" self install "$WORK/cand-c" --approve
 expect "hash-mismatch"
+
+echo "== a candidate that does not pin the roles its units start is refused"
+make_candidate "$WORK/cand-pkg" 0.7.0 build-pkg six pkg-only
+run 18 "$BIN" self install "$WORK/cand-pkg" --approve
+expect "role-not-pinned"
+expect "scourged"
+[ ! -e "$SCOURGE_ROOT/state/versions/0.7.0+build-pkg" ] || fail "a role-less candidate was published"
+[ "$(readlink "$SCOURGE_ROOT/state/versions/current")" = "0.7.0+build-a" ] || fail "selector moved on a refusal"
 
 echo "== a candidate with a signature is refused"
 make_candidate "$WORK/cand-d" 0.7.0 build-d four bad-signature
@@ -231,15 +248,24 @@ expect "recursion"
 echo "== a pinned factory record is verified"
 FROOT="$WORK/factory-root"
 mkdir -p "$FROOT/app/share/scourge/bin"
+mkdir -p "$FROOT/app/share/scourge/scripts" "$FROOT/app/share/scourge/netpolicy" \
+    "$FROOT/app/share/scourge/generation/bin"
+printf '#!/bin/sh\necho probe\n' > "$FROOT/app/share/scourge/scripts/netpolicy_probe.sh"
+printf '[Service]\n' > "$FROOT/app/share/scourge/netpolicy/netpolicy.conf.example"
+printf '{"schema":1}\n' > "$FROOT/app/share/scourge/update_gates.json"
+printf 'deadbeef  bin/scourged\n' > "$FROOT/app/share/scourge/manifest.sha256"
 printf '#!/bin/sh\necho factory-scourged\n' > "$FROOT/app/share/scourge/bin/scourged"
+printf '#!/bin/sh\necho factory-term\n' > "$FROOT/app/share/scourge/bin/scourge-term"
 printf '#!/bin/sh\necho factory-launcher\n' > "$FROOT/app/share/scourge/bin/scourge-launch"
-chmod 0755 "$FROOT/app/share/scourge/bin/scourged" "$FROOT/app/share/scourge/bin/scourge-launch"
+chmod 0755 "$FROOT/app/share/scourge/bin/scourged" \
+    "$FROOT/app/share/scourge/bin/scourge-term" \
+    "$FROOT/app/share/scourge/bin/scourge-launch"
 python3 - "$FROOT/app/share/scourge" <<'PY'
 import hashlib, json, os, sys
 
 root = sys.argv[1]
 bins = {}
-for role in ("scourged", "scourge-launch"):
+for role in ("scourged", "scourge-term", "scourge-launch"):
     data = open(os.path.join(root, "bin", role), "rb").read()
     bins[role] = hashlib.sha256(data).hexdigest()
 record = {"schema": 1, "version": "0.7.0", "commit": "dd82aa5",
@@ -250,6 +276,11 @@ json.dump(record, open(os.path.join(root, "manager.json"), "w"), indent=2)
 PY
 run 0 env SCOURGE_ROOT="$FROOT/rw_data/scourge" SCOURGE_FS_ROOT="$FROOT" "$BIN" self status
 expect "pinned=true"
+for role in scourged scourge-term; do
+    run 0 env SCOURGE_ROOT="$FROOT/rw_data/scourge" SCOURGE_FS_ROOT="$FROOT" \
+        "$LAUNCH" --resolve "$role"
+    [ "$OUT" = "$FROOT/app/share/scourge/bin/$role" ] || fail "the factory resolves $OUT for $role"
+done
 printf 'tampered\n' > "$FROOT/app/share/scourge/bin/scourged"
 run 18 env SCOURGE_ROOT="$FROOT/rw_data/scourge" SCOURGE_FS_ROOT="$FROOT" "$LAUNCH" --resolve scourged
 expect "hash-mismatch"

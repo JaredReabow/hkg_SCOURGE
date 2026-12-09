@@ -72,6 +72,42 @@ pub const MANAGER_ROLES: &[&str] = &[
 ];
 /// The factory tree also carries the selector itself.
 pub const LAUNCHER: &str = "scourge-launch";
+/// Roles the fixed units exec through the selector. A generation must pin
+/// every one of them: a generation missing one cannot start its own unit, and
+/// the launcher refuses a mixed tree instead of completing it from the factory.
+pub const REQUIRED_ROLES: &[&str] = &["scourged", "scourge-term"];
+
+/// Root entries the image-baked factory tree legitimately carries beside the
+/// manager: the tooling the release stages there (`scripts/`, `netpolicy/`,
+/// `update_gates.json`, `manifest.sha256`), a `generation/` candidate, and a
+/// nested `factory/` tree. It is written once by the image build, never by a
+/// switch.
+pub const FACTORY_ENTRIES: &[&str] = &[
+    "bin",
+    "factory",
+    "generation",
+    "manager.json",
+    "manifest.sha256",
+    "netpolicy",
+    "scripts",
+    "share",
+    "systemd",
+    "update_gates.json",
+];
+
+/// What a generation may carry at its root. Anything else means the copy was
+/// not produced by this manager.
+const GENERATION_ENTRIES: &[&str] = &["bin", "manager.json", "share", "systemd"];
+
+/// Which tree is being verified. The two shapes differ on purpose: a candidate
+/// is untrusted input and gets the exact shape, while the image-baked factory
+/// legitimately carries tooling beside the manager and its record may pin only
+/// the binaries one release overlay staged into the shared directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeKind {
+    Generation,
+    Factory,
+}
 /// Bounded switch history; two generations are the retention target (WS1b).
 const HISTORY_LIMIT: usize = 32;
 
@@ -351,7 +387,7 @@ fn top_level_entries(dir: &Path) -> Result<Vec<String>> {
 /// is a regular executable file with the pinned sha256, nothing unpinned is
 /// in `bin/`, and every unit it names is reserved.
 pub fn verify_generation(dir: &Path) -> Result<ManagerRecord> {
-    verify_tree(dir, false)
+    verify_tree(dir, TreeKind::Generation)
 }
 
 /// Verify the factory tree. `None` means the tree carries no record (the
@@ -366,10 +402,10 @@ pub fn verify_factory(dir: &Path) -> Result<Option<ManagerRecord>> {
     if !dir.join(MANAGER_JSON).exists() {
         return Ok(None);
     }
-    Ok(Some(verify_tree(dir, true)?))
+    Ok(Some(verify_tree(dir, TreeKind::Factory)?))
 }
 
-fn verify_tree(dir: &Path, allow_launcher: bool) -> Result<ManagerRecord> {
+fn verify_tree(dir: &Path, kind: TreeKind) -> Result<ManagerRecord> {
     let meta = fs::symlink_metadata(dir)
         .with_context(|| format!("cannot stat {}", dir.display()))?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -379,14 +415,34 @@ fn verify_tree(dir: &Path, allow_launcher: bool) -> Result<ManagerRecord> {
         ));
     }
     let record = ManagerRecord::load(dir)?;
-    record.validate(allow_launcher)?;
+    record.validate(kind == TreeKind::Factory)?;
+    let allowed = match kind {
+        TreeKind::Generation => GENERATION_ENTRIES,
+        TreeKind::Factory => FACTORY_ENTRIES,
+    };
     for entry in top_level_entries(dir)? {
-        let ok = matches!(entry.as_str(), "bin" | "systemd" | "share" | MANAGER_JSON);
-        if !ok {
+        // The factory also stages the image's documented `*.example` files
+        // (micom.json.example and friends). A generation gets no such
+        // latitude: its shape is exactly what this manager wrote.
+        let example = kind == TreeKind::Factory && entry.ends_with(".example");
+        if !example && !allowed.contains(&entry.as_str()) {
             return Err(refused(
                 "generation-extra-entry",
                 format!("{} carries an unexpected {entry}", dir.display()),
             ));
+        }
+    }
+    if kind == TreeKind::Generation {
+        for role in REQUIRED_ROLES {
+            if !record.bins.contains_key(*role) {
+                return Err(refused(
+                    "role-not-pinned",
+                    format!(
+                        "the candidate does not pin {role}, which a fixed unit execs; a \
+                         generation must carry every role its units start"
+                    ),
+                ));
+            }
         }
     }
     let bin = dir.join("bin");
@@ -418,12 +474,14 @@ fn verify_tree(dir: &Path, allow_launcher: bool) -> Result<ManagerRecord> {
             ));
         }
     }
-    for entry in top_level_entries(&bin)? {
-        if !record.bins.contains_key(&entry) {
-            return Err(refused(
-                "binary-not-pinned",
-                format!("{} is not in manager.json", bin.join(&entry).display()),
-            ));
+    if kind == TreeKind::Generation {
+        for entry in top_level_entries(&bin)? {
+            if !record.bins.contains_key(&entry) {
+                return Err(refused(
+                    "binary-not-pinned",
+                    format!("{} is not in manager.json", bin.join(&entry).display()),
+                ));
+            }
         }
     }
     Ok(record)
