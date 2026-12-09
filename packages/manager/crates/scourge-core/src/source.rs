@@ -17,7 +17,7 @@
 //! which is what a fetch stages. WS4b adds `source add|list|check|switch`.
 
 use crate::index::{
-    is_full_commit, validate_repo, validate_sha256, validate_subdir, Channel, IndexEntry,
+    is_full_commit, validate_repo, validate_sha256, validate_subdir, Channel, Index, IndexEntry,
     ReleaseAsset, RefKind, SourceRef,
 };
 use crate::manifest::{validate_package_version, PackageVersion};
@@ -312,6 +312,11 @@ pub struct LockedSource {
     /// Asset id (or name when the forge reports no id) for an asset pin.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub asset: String,
+    /// Digest naming this exact pin ([`pin_id`]). Recorded so a caller can say
+    /// which pin it expects (`source switch --expected-pin`) and so a
+    /// hand-edited lock is caught; when absent it is computed on demand.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pin_id: String,
     pub fetched_at: u64,
 }
 
@@ -382,6 +387,16 @@ impl LockedSource {
         })?;
         self.requested_ref.validate()?;
         self.identity()?;
+        if !self.pin_id.is_empty() {
+            let computed = pin_id(self)?;
+            if computed != self.pin_id {
+                bail!(
+                    "pin-id: lock entry `{}` records pin `{}` but its content hashes to `{computed}`",
+                    self.id,
+                    self.pin_id
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -504,8 +519,11 @@ pub fn lock_entry(
         manifest_sha256: manifest_sha256.to_string(),
         bundle_sha256: bundle_sha256.unwrap_or_default().to_string(),
         asset: asset.unwrap_or_default(),
+        pin_id: String::new(),
         fetched_at: now_epoch(),
     };
+    let mut locked = locked;
+    locked.pin_id = pin_id(&locked)?;
     locked.validate()?;
     Ok(locked)
 }
@@ -517,11 +535,827 @@ fn serialize_source_ref<S: serde::Serializer>(
     serializer.serialize_str(&source_ref.to_string())
 }
 
+/// Digest naming one pin.
+///
+/// `sha256("scourge-pin@1|<repo>|<commit>|<subdir>|<artifact>|<channel>|<manifest>")`,
+/// where `artifact` is the downloaded artifact digest for a release asset and
+/// the manifest digest for a checkout (a checkout's artifact is its manifest).
+/// Both digests are in the preimage: a pin id that ignored the manifest digest
+/// would let a same-commit rewrite pass a compare-and-swap check.
+pub fn pin_id(locked: &LockedSource) -> Result<String> {
+    locked.identity()?;
+    Ok(pin_digest(
+        &locked.repo,
+        &locked.resolved_commit,
+        if locked.subdir.is_empty() {
+            crate::index::ROOT
+        } else {
+            &locked.subdir
+        },
+        &locked.bundle_sha256,
+        locked.channel,
+        &locked.manifest_sha256,
+    ))
+}
+
+fn pin_digest(
+    repo: &str,
+    commit: &str,
+    subdir: &str,
+    artifact_sha256: &str,
+    channel: Channel,
+    manifest_sha256: &str,
+) -> String {
+    let artifact = if artifact_sha256.is_empty() {
+        manifest_sha256
+    } else {
+        artifact_sha256
+    };
+    sha256_bytes(
+        format!(
+            "scourge-pin@1|{repo}|{commit}|{subdir}|{artifact}|{channel}|{manifest_sha256}"
+        )
+        .as_bytes(),
+    )
+}
+
+/// A pin as reported to the owner: what was resolved, without the lock's
+/// bookkeeping fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinFacts {
+    pub repo: String,
+    pub subdir: String,
+    pub requested_ref: String,
+    pub commit: String,
+    pub manifest_sha256: String,
+    pub bundle_sha256: String,
+    /// Numeric-plus-prerelease manifest version (`1.2.1dev`), empty when the
+    /// earlier commit's manifest is not available.
+    pub manifest_version: String,
+    /// `version+short-commit`; display only, never compared for identity.
+    pub display_version: String,
+    pub pin_id: String,
+}
+
+impl PinFacts {
+    fn from_pin(locked: &LockedSource, manifest_version: Option<&str>) -> Result<PinFacts> {
+        locked.identity()?;
+        let version = manifest_version.unwrap_or("").to_string();
+        Ok(PinFacts {
+            repo: locked.repo.clone(),
+            subdir: if locked.subdir.is_empty() {
+                crate::index::ROOT.to_string()
+            } else {
+                locked.subdir.clone()
+            },
+            requested_ref: locked.requested_ref.to_string(),
+            commit: locked.resolved_commit.clone(),
+            manifest_sha256: locked.manifest_sha256.clone(),
+            bundle_sha256: locked.bundle_sha256.clone(),
+            display_version: if version.is_empty() {
+                String::new()
+            } else {
+                display_version(&version, &locked.resolved_commit)?
+            },
+            manifest_version: version,
+            pin_id: pin_id(locked)?,
+        })
+    }
+
+    fn from_observed(entry: &IndexEntry, observed: &Observed) -> Result<PinFacts> {
+        let locked = LockedSource {
+            id: entry.id.clone(),
+            repo: entry.repo.clone(),
+            subdir: entry.subdir().to_string(),
+            requested_ref: entry.source_ref.clone(),
+            resolved_commit: observed.commit.clone(),
+            channel: entry.channel,
+            manifest_sha256: observed.manifest_sha256.clone(),
+            bundle_sha256: observed.artifact_sha256.clone(),
+            asset: match entry.asset_identity() {
+                Some(identity) => identity?.asset,
+                None => String::new(),
+            },
+            pin_id: String::new(),
+            fetched_at: 0,
+        };
+        Ok(PinFacts {
+            repo: entry.repo.clone(),
+            subdir: entry.subdir().to_string(),
+            requested_ref: entry.source_ref.to_string(),
+            commit: observed.commit.clone(),
+            manifest_sha256: observed.manifest_sha256.clone(),
+            bundle_sha256: observed.artifact_sha256.clone(),
+            manifest_version: observed.manifest_version.clone(),
+            display_version: display_version(&observed.manifest_version, &observed.commit)?,
+            pin_id: pin_id(&locked)?,
+        })
+    }
+}
+
+/// What a fetch observed for one source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observed {
+    pub commit: String,
+    pub manifest_sha256: String,
+    pub manifest_version: String,
+    /// Verified artifact digest; required for a release asset, empty otherwise.
+    pub artifact_sha256: String,
+    /// Whether the previously pinned commit is an ancestor of `commit`. `None`
+    /// means unknown (a shallow stage); `check_source` treats unknown as a
+    /// rewrite, which needs fresh approval.
+    pub ancestry: Option<bool>,
+}
+
+impl Observed {
+    /// Observe a commit: the manifest digest comes from the commit's blob, and
+    /// the version from the manifest itself.
+    pub fn new(
+        entry: &IndexEntry,
+        commit: &str,
+        manifest: &[u8],
+        artifact_sha256: Option<&str>,
+        ancestry: Option<bool>,
+    ) -> Result<Observed> {
+        if !is_full_commit(commit) {
+            bail!("commit: `{commit}` is not a full 40-hex commit");
+        }
+        let version = manifest_version(manifest).with_context(|| format!("manifest: {}", entry.id))?;
+        let is_asset = entry.source_ref.kind == RefKind::Asset;
+        match (is_asset, artifact_sha256) {
+            (true, None) => bail!(
+                "asset-digest: `{}` is a release asset but its artifact was not verified",
+                entry.id
+            ),
+            (_, Some(digest)) => validate_sha256(digest)
+                .with_context(|| format!("asset `{}` artifact digest", entry.id))?,
+            (false, None) => {}
+        }
+        Ok(Observed {
+            commit: commit.to_string(),
+            manifest_sha256: sha256_bytes(manifest),
+            manifest_version: version,
+            artifact_sha256: artifact_sha256.unwrap_or("").to_string(),
+            ancestry,
+        })
+    }
+}
+
+/// Manifest version (`version` field), validated by the package-version
+/// grammar. A manifest without a usable version is not a source.
+pub fn manifest_version(manifest: &[u8]) -> Result<String> {
+    #[derive(Deserialize)]
+    struct VersionProbe {
+        version: String,
+    }
+    let probe: VersionProbe = serde_json::from_slice(manifest)
+        .map_err(|error| anyhow::anyhow!("not a manifest document: {error}"))?;
+    crate::manifest::validate_package_version(&probe.version)
+        .with_context(|| format!("version `{}`", probe.version))?;
+    Ok(probe.version)
+}
+
+/// What a check found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckKind {
+    /// Nothing pinned yet: a first pin for this repository.
+    FirstPin,
+    /// Same manifest version, different commit. An update.
+    SameVersionNewCommit,
+    /// Different commit and a different manifest version.
+    VersionAdvanced,
+    /// A tag now peels to a different commit. Requires fresh approval.
+    TagMoved,
+    /// A branch no longer descends from the pinned commit. Requires fresh
+    /// approval.
+    BranchRewritten,
+    /// Same commit, different artifact bytes (a release asset re-upload).
+    AssetReuploaded,
+    /// Same commit, different manifest bytes. Requires fresh approval.
+    ManifestRewritten,
+    /// The same commit, the same digests: nothing to do.
+    NoChange,
+}
+
+impl CheckKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckKind::FirstPin => "first-pin",
+            CheckKind::SameVersionNewCommit => "same-version-new-commit",
+            CheckKind::VersionAdvanced => "version-advanced",
+            CheckKind::TagMoved => "tag-moved",
+            CheckKind::BranchRewritten => "branch-rewritten",
+            CheckKind::AssetReuploaded => "asset-reuploaded",
+            CheckKind::ManifestRewritten => "manifest-rewritten",
+            CheckKind::NoChange => "no-change",
+        }
+    }
+
+    /// Is there a new pin to install?
+    pub fn is_update(self) -> bool {
+        !matches!(self, CheckKind::NoChange | CheckKind::FirstPin)
+    }
+
+    /// A moved tag or a rewritten branch is reported on its own and needs
+    /// fresh approval: the same name now means different bytes.
+    pub fn requires_approval(self) -> bool {
+        matches!(
+            self,
+            CheckKind::TagMoved | CheckKind::BranchRewritten | CheckKind::ManifestRewritten
+        )
+    }
+}
+
+/// The result of comparing a resolved source with the pin it would replace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCheck {
+    pub id: String,
+    pub channel: Channel,
+    pub kind: CheckKind,
+    /// True when the manifest version did not move although the commit did.
+    pub same_manifest_version: bool,
+    pub requires_approval: bool,
+    pub previous: Option<PinFacts>,
+    pub current: PinFacts,
+    pub previous_pin_id: Option<String>,
+    pub pin_id: String,
+    /// One line for the owner; never claims more than was observed.
+    pub summary: String,
+}
+
+/// Classify one source resolution against the pin it would replace.
+///
+/// Order is deliberate: a moved tag, a rewritten branch and a rewritten
+/// manifest are reported before the version split, and the commit is checked
+/// before the artifact digest, so a branch that kept its manifest version is
+/// still an update.
+pub fn check_source(
+    entry: &IndexEntry,
+    observed: &Observed,
+    previous: Option<(&LockedSource, Option<&str>)>,
+) -> Result<SourceCheck> {
+    let current = PinFacts::from_observed(entry, observed)?;
+    let (previous_facts, previous_pin_id) = match previous {
+        Some((locked, version)) => {
+            let facts = PinFacts::from_pin(locked, version)?;
+            let id = pin_id(locked)?;
+            (Some(facts), Some(id))
+        }
+        None => (None, None),
+    };
+    let short = short_commit(&observed.commit)?;
+    let (kind, same_version) = match previous {
+        None => (CheckKind::FirstPin, false),
+        Some((locked, previous_version)) => {
+            let same_version = previous_version.map(|v| v == observed.manifest_version);
+            // Only a check of the *same* requested ref can be a force-move or
+            // a rewrite; a re-pin to another ref is compared by content.
+            let same_ref = locked.requested_ref == entry.source_ref;
+            let kind = if locked.resolved_commit != observed.commit {
+                match entry.source_ref.kind {
+                    RefKind::Tag | RefKind::Asset if same_ref => CheckKind::TagMoved,
+                    RefKind::Branch if same_ref => match observed.ancestry {
+                        Some(true) => match same_version {
+                            Some(true) => CheckKind::SameVersionNewCommit,
+                            _ => CheckKind::VersionAdvanced,
+                        },
+                        // Unknown ancestry means the stage could not prove a
+                        // fast-forward; ask, never assume.
+                        Some(false) | None => CheckKind::BranchRewritten,
+                    },
+                    _ => match same_version {
+                        Some(true) => CheckKind::SameVersionNewCommit,
+                        _ => CheckKind::VersionAdvanced,
+                    },
+                }
+            } else if locked.manifest_sha256 != observed.manifest_sha256
+                || lock_subdir(locked) != entry.subdir()
+            {
+                CheckKind::ManifestRewritten
+            } else if !observed.artifact_sha256.is_empty()
+                && locked.bundle_sha256 != observed.artifact_sha256
+            {
+                CheckKind::AssetReuploaded
+            } else {
+                CheckKind::NoChange
+            };
+            (kind, same_version.unwrap_or(false))
+        }
+    };
+    let summary = match (kind, previous) {
+        (_, None) => format!(
+            "{} {}: first pin from {} at {short} ({})",
+            entry.id, entry.channel, entry.repo, current.display_version
+        ),
+        (CheckKind::NoChange, _) => format!(
+            "{} {}: no change at {short} ({})",
+            entry.id, entry.channel, current.display_version
+        ),
+        (CheckKind::SameVersionNewCommit, Some((locked, _))) => format!(
+            "{} {}: same version {}, new commit {} -> {short}; update available",
+            entry.id,
+            entry.channel,
+            observed.manifest_version,
+            short_commit(&locked.resolved_commit)?
+        ),
+        (CheckKind::VersionAdvanced, Some(_)) => {
+            let before = previous_facts
+                .as_ref()
+                .map(|f| f.manifest_version.clone())
+                .unwrap_or_default();
+            format!(
+                "{} {}: version {before} -> {} at commit {short}; update available",
+                entry.id, entry.channel, observed.manifest_version
+            )
+        }
+        (CheckKind::TagMoved, Some((locked, _))) => format!(
+            "{} {}: tag {} force-moved {} -> {short}; requires fresh approval (--approve)",
+            entry.id,
+            entry.channel,
+            entry.source_ref.name,
+            short_commit(&locked.resolved_commit)?
+        ),
+        (CheckKind::BranchRewritten, Some((locked, _))) => format!(
+            "{} {}: branch {} was rewritten, {} is not a proven ancestor of {short}; \
+             requires fresh approval (--approve)",
+            entry.id,
+            entry.channel,
+            entry.source_ref.name,
+            short_commit(&locked.resolved_commit)?
+        ),
+        (CheckKind::ManifestRewritten, Some((locked, _))) => format!(
+            "{} {}: manifest rewritten at commit {short} (was {}); requires fresh approval \
+             (--approve)",
+            entry.id,
+            entry.channel,
+            short_commit(&locked.resolved_commit)?
+        ),
+        (CheckKind::AssetReuploaded, Some(_)) => {
+            let before = previous_facts
+                .as_ref()
+                .map(|f| short_digest(&f.bundle_sha256))
+                .unwrap_or_default();
+            format!(
+                "{} {}: release asset re-uploaded (sha256 {before} -> {}); update available",
+                entry.id,
+                entry.channel,
+                short_digest(&observed.artifact_sha256)
+            )
+        }
+        (CheckKind::FirstPin, _) => format!(
+            "{} {}: first pin from {} at {short} ({})",
+            entry.id, entry.channel, entry.repo, current.display_version
+        ),
+    };
+    let pin_id = current.pin_id.clone();
+    Ok(SourceCheck {
+        id: entry.id.clone(),
+        channel: entry.channel,
+        kind,
+        same_manifest_version: same_version,
+        requires_approval: kind.requires_approval(),
+        previous: previous_facts,
+        current,
+        previous_pin_id,
+        pin_id,
+        summary,
+    })
+}
+
+fn lock_subdir(locked: &LockedSource) -> &str {
+    if locked.subdir.is_empty() {
+        crate::index::ROOT
+    } else {
+        &locked.subdir
+    }
+}
+
+fn short_digest(digest: &str) -> String {
+    if digest.len() >= 12 {
+        digest[..12].to_string()
+    } else {
+        digest.to_string()
+    }
+}
+
+/// One committed pin change, with the pin it replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinChange {
+    pub previous: Option<LockedSource>,
+    pub previous_pin_id: Option<String>,
+    pub pin: LockedSource,
+    pub pin_id: String,
+}
+
+/// Compare-and-swap one pin in `sources.lock`.
+///
+/// `expected` is the pin id the caller last saw:
+///
+/// * `Some(id)` — the file must currently hold exactly that pin,
+/// * `None` — the file must currently hold no pin for this `(id, channel)`.
+///
+/// The lock is re-read under an exclusive advisory lock after the caller's
+/// fetch, so a pin written while the fetch was running is reported as
+/// `pin-conflict:` and nothing is overwritten. There is no last-writer-wins
+/// path.
+pub fn commit_pin(
+    lock_path: &Path,
+    guard_path: &Path,
+    pin: LockedSource,
+    expected: Option<&str>,
+) -> Result<PinChange> {
+    pin.validate()?;
+    let computed = pin_id(&pin)?;
+    let _guard = crate::util::exclusive_lock(guard_path)
+        .with_context(|| format!("cannot take the source lock {}", guard_path.display()))?;
+    let mut lock = SourceLock::load(lock_path)?;
+    let current = lock.get(&pin.id, pin.channel);
+    let current_id = match current {
+        Some(entry) => Some(pin_id(entry)?),
+        None => None,
+    };
+    match (expected, current_id.as_deref()) {
+        (None, None) => {}
+        (None, Some(found)) => bail!(
+            "pin-conflict: `{}` is already pinned as {found} in channel {}; pass \
+             --expected-pin {found} (nothing was written)",
+            pin.id,
+            pin.channel
+        ),
+        (Some(want), Some(found)) if want == found => {}
+        (Some(want), Some(found)) => bail!(
+            "pin-conflict: `{}` in channel {} is pinned as {found}, not {want}; nothing was \
+             written",
+            pin.id,
+            pin.channel
+        ),
+        (Some(want), None) => bail!(
+            "pin-conflict: `{}` has no pin in channel {}, but {want} was expected; nothing was \
+             written",
+            pin.id,
+            pin.channel
+        ),
+    }
+    let previous = lock.upsert(pin.clone())?;
+    lock.save(lock_path)?;
+    Ok(PinChange {
+        previous,
+        previous_pin_id: current_id,
+        pin,
+        pin_id: computed,
+    })
+}
+
+/// Schema of one `audit/sources.jsonl` provenance line.
+pub const PROVENANCE_SCHEMA: u32 = 1;
+
+/// Provenance of one pin change: what was asked for, what was resolved, which
+/// pin it moved from, which tool did it and under what consent. Digests and
+/// commits, never credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinProvenance {
+    pub schema: u32,
+    pub id: String,
+    pub channel: Channel,
+    pub repo: String,
+    pub subdir: String,
+    pub requested_ref: String,
+    pub resolved_commit: String,
+    pub manifest_sha256: String,
+    pub bundle_sha256: String,
+    pub pin_id: String,
+    /// Empty when this was the first pin for the channel.
+    #[serde(default)]
+    pub previous_pin_id: String,
+    /// The pin id the writer was asked to expect; empty means "expect none".
+    #[serde(default)]
+    pub expected_pin_id: String,
+    pub check: String,
+    /// `unsigned:repo-trust` for a first pin from a new repository, otherwise
+    /// the reason no trust decision was needed.
+    pub trust: String,
+    pub allow_unsigned: bool,
+    pub offline: bool,
+    pub mode: String,
+    pub tool: String,
+    pub tool_version: String,
+    pub at: u64,
+}
+
+impl PinProvenance {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        check: &SourceCheck,
+        change: &PinChange,
+        expected: Option<&str>,
+        trust: &str,
+        allow_unsigned: bool,
+        offline: bool,
+        mode: &str,
+    ) -> PinProvenance {
+        PinProvenance {
+            schema: PROVENANCE_SCHEMA,
+            id: change.pin.id.clone(),
+            channel: change.pin.channel,
+            repo: change.pin.repo.clone(),
+            subdir: if change.pin.subdir.is_empty() {
+                crate::index::ROOT.to_string()
+            } else {
+                change.pin.subdir.clone()
+            },
+            requested_ref: change.pin.requested_ref.to_string(),
+            resolved_commit: change.pin.resolved_commit.clone(),
+            manifest_sha256: change.pin.manifest_sha256.clone(),
+            bundle_sha256: change.pin.bundle_sha256.clone(),
+            pin_id: change.pin_id.clone(),
+            previous_pin_id: change.previous_pin_id.clone().unwrap_or_default(),
+            expected_pin_id: expected.unwrap_or("").to_string(),
+            check: check.kind.as_str().to_string(),
+            trust: trust.to_string(),
+            allow_unsigned,
+            offline,
+            mode: mode.to_string(),
+            tool: "scourge-pkg".to_string(),
+            tool_version: crate::PLATFORM_VERSION.to_string(),
+            at: now_epoch(),
+        }
+    }
+}
+
+/// Append one provenance line to the audit trail.
+pub fn record_provenance(path: &Path, record: &PinProvenance) -> Result<()> {
+    let line = serde_json::to_string(record)?;
+    crate::util::append_bounded(path, &line, 4 * 1024 * 1024)
+        .with_context(|| format!("cannot append to {}", path.display()))
+}
+
 fn deserialize_source_ref<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<SourceRef, D::Error> {
     let text = String::deserialize(deserializer)?;
     SourceRef::parse(&text).map_err(serde::de::Error::custom)
+}
+
+/// Observations for one source resolution, plus the staging mode it came from.
+struct Observation {
+    resolved: ResolvedSource,
+    observed: Observed,
+    /// Manifest version at the previously pinned commit, when it is still
+    /// reachable. Unknown is reported as unknown, never guessed.
+    previous_version: Option<String>,
+    mode: crate::fetch::FetchMode,
+    warnings: Vec<String>,
+}
+
+fn observe_source(
+    entry: &IndexEntry,
+    previous: Option<&LockedSource>,
+    opts: &crate::fetch::FetchOptions,
+) -> Result<Observation> {
+    let staged = crate::fetch::stage(entry, opts)?;
+    let mode = staged.mode;
+    let warnings = staged.warnings.clone();
+    let resolved = crate::fetch::resolve(&staged, entry)?;
+    let manifest = crate::fetch::manifest_bytes(&staged, opts, entry, &resolved.commit)?;
+    let artifact = if entry.source_ref.kind == RefKind::Asset {
+        let asset = entry.asset.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("asset: `{}` is a release asset without an asset block", entry.id)
+        })?;
+        let bytes = crate::fetch::asset_bytes(entry, opts, &asset.sha256)?;
+        Some(sha256_bytes(&bytes))
+    } else {
+        None
+    };
+    let ancestry = match (entry.source_ref.kind, previous) {
+        (RefKind::Branch, Some(prev)) if prev.resolved_commit != resolved.commit => {
+            crate::fetch::ancestor_known(&staged, opts, &prev.resolved_commit, &resolved.commit)?
+        }
+        _ => None,
+    };
+    let observed =
+        Observed::new(entry, &resolved.commit, &manifest, artifact.as_deref(), ancestry)?;
+    let previous_version = match previous {
+        Some(prev) => crate::fetch::manifest_bytes(&staged, opts, entry, &prev.resolved_commit)
+            .ok()
+            .and_then(|bytes| manifest_version(&bytes).ok()),
+        None => None,
+    };
+    Ok(Observation {
+        resolved,
+        observed,
+        previous_version,
+        mode,
+        warnings,
+    })
+}
+
+/// The result of `source check`: a report, never a write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckOutcome {
+    pub check: SourceCheck,
+    /// No pin for this repository exists yet: installing this source is a
+    /// first install and carries the `repo-trust` H1.
+    pub first_install: bool,
+    /// How the source was staged (`local`, `network` or `cache`).
+    pub mode: String,
+    /// Non-fatal fetch notes (a cache copy that could not be retained).
+    pub warnings: Vec<String>,
+}
+
+/// Fetch and classify one source without writing anything.
+pub fn check_pin(
+    lock: &SourceLock,
+    entry: &IndexEntry,
+    opts: &crate::fetch::FetchOptions,
+) -> Result<CheckOutcome> {
+    let previous = lock.get(&entry.id, entry.channel).cloned();
+    let first_install = !lock.sources.iter().any(|pin| pin.repo == entry.repo);
+    let observation = observe_source(entry, previous.as_ref(), opts)?;
+    let check = check_source(
+        entry,
+        &observation.observed,
+        previous
+            .as_ref()
+            .map(|pin| (pin, observation.previous_version.as_deref())),
+    )?;
+    Ok(CheckOutcome {
+        check,
+        first_install,
+        mode: observation.mode.as_str().to_string(),
+        warnings: observation.warnings,
+    })
+}
+
+/// One `source switch` or `source reset` request.
+#[derive(Debug, Clone)]
+pub struct PinRequest<'a> {
+    pub entry: &'a IndexEntry,
+    /// The ref to pin: the index default for `reset`, or the owner's `--ref`.
+    pub source_ref: SourceRef,
+    pub opts: &'a crate::fetch::FetchOptions,
+    /// The pin the caller last saw. `None` means "the lock must hold no pin
+    /// here"; a caller that wants the current pin passes its id.
+    pub expected_pin: Option<String>,
+    pub allow_unsigned: bool,
+    pub approve: bool,
+}
+
+/// A committed pin change.
+#[derive(Debug, Clone, Serialize)]
+pub struct PinOutcome {
+    pub check: SourceCheck,
+    pub previous_pin_id: Option<String>,
+    pub pin_id: String,
+    /// True when the pin was the first for this repository.
+    pub first_install: bool,
+    /// The `repo-trust` H1 shown (and consented to) on a first pin.
+    pub h1: Option<crate::warnings::PlanWarning>,
+    pub trust: String,
+    pub mode: String,
+    pub warnings: Vec<String>,
+}
+
+/// Fetch, verify, classify and — only then — compare-and-swap one pin.
+///
+/// Nothing is written before the fetch resolves, the manifest is read from the
+/// resolved commit and (for an asset) the artifact digest verifies. A moved
+/// tag, a rewritten branch or a rewritten manifest needs `approve`; a first
+/// pin from an unknown repository needs `allow_unsigned`.
+pub fn switch_pin(
+    lock_path: &Path,
+    guard_path: &Path,
+    provenance_path: &Path,
+    request: PinRequest<'_>,
+) -> Result<PinOutcome> {
+    let asset_entry = request.entry.asset.is_some();
+    if asset_entry != (request.source_ref.kind == RefKind::Asset) {
+        bail!(
+            "ref: `{}` is {} release-asset source; --ref may change the release name, not \
+             whether the source is an asset",
+            request.entry.id,
+            if asset_entry { "a" } else { "not a" }
+        );
+    }
+    let mut entry = request.entry.clone();
+    entry.source_ref = request.source_ref.clone();
+    Index::new(vec![entry.clone()]).validate()?;
+
+    let lock = SourceLock::load(lock_path)?;
+    let previous = lock.get(&entry.id, entry.channel).cloned();
+    let first_install = !lock.sources.iter().any(|pin| pin.repo == entry.repo);
+
+    // Fail a stale expectation before the fetch, not after it: a caller that
+    // lost the race has nothing to learn from a network round trip. The same
+    // comparison is repeated inside `commit_pin` under the advisory lock.
+    let current_pin_id = match previous.as_ref() {
+        Some(pin) => Some(pin_id(pin)?),
+        None => None,
+    };
+    match (request.expected_pin.as_deref(), current_pin_id.as_deref()) {
+        (None, None) => {}
+        (Some(want), Some(found)) if want == found => {}
+        (None, Some(found)) => bail!(
+            "pin-conflict: `{}` is already pinned as {found} in channel {}; pass \
+             --expected-pin {found} (nothing was written)",
+            entry.id,
+            entry.channel
+        ),
+        (Some(want), Some(found)) => bail!(
+            "pin-conflict: `{}` in channel {} is pinned as {found}, not {want}; nothing was \
+             written",
+            entry.id,
+            entry.channel
+        ),
+        (Some(want), None) => bail!(
+            "pin-conflict: `{}` has no pin in channel {}, but {want} was expected; nothing was \
+             written",
+            entry.id,
+            entry.channel
+        ),
+    }
+
+    let observation = observe_source(&entry, previous.as_ref(), request.opts)?;
+    let check = check_source(
+        &entry,
+        &observation.observed,
+        previous
+            .as_ref()
+            .map(|pin| (pin, observation.previous_version.as_deref())),
+    )?;
+
+    let trust_digest = if observation.observed.artifact_sha256.is_empty() {
+        observation.observed.manifest_sha256.clone()
+    } else {
+        observation.observed.artifact_sha256.clone()
+    };
+    let h1 = if first_install {
+        crate::warnings::repo_trust_h1(&crate::warnings::SourceTrustFact {
+            repo: entry.repo.clone(),
+            commit: observation.observed.commit.clone(),
+            artifact_sha256: trust_digest,
+            first_install: true,
+        })
+    } else {
+        None
+    };
+    if let Some(warning) = &h1 {
+        if !request.allow_unsigned {
+            bail!(
+                "repo-trust (H1 {}): {} Nothing was pinned; pass --allow-unsigned to accept \
+                 this repository and commit.",
+                warning.id,
+                warning.body
+            );
+        }
+    }
+    if check.requires_approval && !request.approve {
+        bail!("approval-required: {}; nothing was pinned", check.summary);
+    }
+
+    let artifact = if observation.observed.artifact_sha256.is_empty() {
+        None
+    } else {
+        Some(observation.observed.artifact_sha256.as_str())
+    };
+    let pin = lock_entry(
+        &entry,
+        &observation.resolved,
+        &observation.observed.manifest_sha256,
+        artifact,
+    )?;
+    let change = commit_pin(
+        lock_path,
+        guard_path,
+        pin,
+        request.expected_pin.as_deref(),
+    )?;
+    let trust = if first_install {
+        "unsigned:repo-trust".to_string()
+    } else {
+        "unchanged".to_string()
+    };
+    let provenance = PinProvenance::new(
+        &check,
+        &change,
+        request.expected_pin.as_deref(),
+        &trust,
+        request.allow_unsigned,
+        request.opts.offline,
+        observation.mode.as_str(),
+    );
+    record_provenance(provenance_path, &provenance)?;
+    Ok(PinOutcome {
+        check,
+        previous_pin_id: change.previous_pin_id,
+        pin_id: change.pin_id,
+        first_install,
+        h1,
+        trust,
+        mode: observation.mode.as_str().to_string(),
+        warnings: observation.warnings,
+    })
 }
 
 #[cfg(test)]
@@ -552,6 +1386,7 @@ mod tests {
             manifest_sha256: digest.into(),
             bundle_sha256: String::new(),
             asset: String::new(),
+            pin_id: String::new(),
             fetched_at: 1_760_000_000,
         }
     }

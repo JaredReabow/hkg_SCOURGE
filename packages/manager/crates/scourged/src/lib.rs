@@ -4,10 +4,13 @@
 
 use anyhow::{bail, Context, Result};
 use scourge_core::builtin;
+use scourge_core::fetch::{self, FetchOptions};
 use scourge_core::gates::Gates;
 use scourge_core::guard::{self, MutationGuard, RecoveryMarker};
+use scourge_core::index::{Channel, Index, IndexEntry, SourceRef};
 use scourge_core::http::{self, Request, Response};
 use scourge_core::manifest::{sign_bundle, Bundle};
+use scourge_core::source::{self, PinRequest, SourceLock};
 use scourge_core::state::{new_job_id, Config, Installed, Job, Paths, Receipt, UiSeen};
 use scourge_core::transaction::{
     build_plan_with, is_stale_plan, sigfree_plan, stale_plan, Engine,
@@ -38,6 +41,15 @@ usage:
   scourge-pkg remove <package> --approve
   scourge-pkg adopt <legacy-id> [--approve] [--json]
   scourge-pkg layout [--rebuild] [--json]
+  scourge-pkg source add <index.json|entry.json|inline-json> [--index FILE] [--replace] [--json]
+  scourge-pkg source list [--json]
+  scourge-pkg source check <id> [--channel stable|dev] [--offline] [--media DIR]
+      [--json] [--depth N] [--timeout SECS]
+  scourge-pkg source switch <id> --ref tag:NAME|branch:NAME|commit:SHA|asset:RELEASE
+      [--channel stable|dev] [--expected-pin PIN|none] [--approve] [--allow-unsigned]
+      [--offline] [--media DIR]
+  scourge-pkg source reset <id> [--channel stable|dev] [--approve] [--allow-unsigned]
+      [--offline] [--media DIR]
   scourge-pkg recover [--json]
   scourge-pkg config [--json] [--set-package-mode permissioned|root --approve [--confirm-root]]
   scourge-pkg probe-smack [--json]
@@ -47,6 +59,22 @@ usage:
 
 apply requires every Hard warning ID separately (--accept-warning) and the
 current plan consent fingerprint. There is no wildcard or accept-all.
+
+source pins are discovery state, not installs: `sources.lock` records the
+resolved commit, the manifest digest and (for a release asset) the artifact
+digest. `check` reports first-pin, no-change, same-version-new-commit,
+version-advanced, tag-moved, branch-rewritten, manifest-rewritten or
+asset-reuploaded, and exits 10 when an update is available. `switch`/`reset`
+write the pin only after the fetch resolves and every digest verifies, and
+only when the lock still holds `--expected-pin` (compare-and-swap; the default
+is the pin as it stood when the command started). A moved tag or a rewritten
+branch needs --approve. A first pin from a repository the lock has never
+recorded is the repo-trust H1: --allow-unsigned is that consent, never a
+signature check, and no trust store is involved.
+
+--offline uses local paths and cached copies only, and never falls back to the
+network. A local path is read in place and no repository content is executed:
+fetches stage a bare repository under the temporary directory.
 
 --allow-unsigned is the owner's explicit consent to apply a bundle with no
 verified signature, which then carries the unsigned H1. It is not a signing
@@ -538,11 +566,312 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             println!("Keep the seed offline; never commit it.");
             Ok(0)
         }
+        "source" => source_command(&paths, &args),
         "serve" => serve(&args, paths),
         other => {
             bail!("unknown command {other}; try --help");
         }
     }
+}
+
+/// Package sources: `source add|list|check|switch|reset`.
+///
+/// The index is discovery only; the pin written to `sources.lock` is what a
+/// later install would use, and it is written only after the fetch resolves
+/// and every digest verifies.
+fn source_command(paths: &Paths, args: &Args) -> Result<i32> {
+    let sub = args
+        .positional
+        .first()
+        .map(|s| s.as_str())
+        .ok_or_else(|| anyhow::anyhow!("source needs add, list, check, switch or reset"))?;
+    match sub {
+        "add" => source_add(paths, args),
+        "list" => source_list(paths, args),
+        "check" => source_check(paths, args),
+        "switch" => {
+            let id = source_id(args)?;
+            let entry = source_entry(paths, id, args)?;
+            let text = args.flag("ref").ok_or_else(|| {
+                anyhow::anyhow!(
+                    "source switch needs --ref tag:NAME|branch:NAME|commit:SHA|asset:RELEASE \
+                     (or use `source reset {id}` for the index default)"
+                )
+            })?;
+            let wanted = SourceRef::parse(text)?;
+            source_pin(paths, args, &entry, wanted, "switch")
+        }
+        "reset" => {
+            let id = source_id(args)?;
+            if args.flag("ref").is_some() {
+                bail!("source reset pins the index default; use `source switch --ref` instead");
+            }
+            let entry = source_entry(paths, id, args)?;
+            let wanted = entry.source_ref.clone();
+            source_pin(paths, args, &entry, wanted, "reset")
+        }
+        other => bail!("unknown source subcommand {other}; try --help"),
+    }
+}
+
+fn index_path(paths: &Paths, args: &Args) -> PathBuf {
+    args.flag("index")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| paths.index_path())
+}
+
+fn parse_index_document(text: &str) -> Result<Index> {
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|error| anyhow::anyhow!("index-field: {error}"))?;
+    if value.get("schema").is_some() {
+        return Index::from_json(text);
+    }
+    let entry: IndexEntry = serde_json::from_str(text)
+        .map_err(|error| anyhow::anyhow!("index-field: {error}"))?;
+    Ok(Index::new(vec![entry]))
+}
+
+fn source_add(paths: &Paths, args: &Args) -> Result<i32> {
+    let argument = args
+        .positional
+        .get(1)
+        .map(|s| s.as_str())
+        .ok_or_else(|| anyhow::anyhow!("source add needs an index document, an entry or a path"))?;
+    let text = if argument.trim_start().starts_with('{') {
+        argument.to_string()
+    } else {
+        fs::read_to_string(argument)
+            .with_context(|| format!("cannot read {argument}"))?
+    };
+    let document = parse_index_document(&text)?;
+    let path = index_path(paths, args);
+    let mut index = Index::load(&path)?;
+    let added = index.merge_with(&document, args.bool("replace"))?;
+    if added.is_empty() {
+        println!("no change: {} entries already indexed", document.packages.len());
+    } else {
+        index.save(&path)?;
+        for entry in &added {
+            println!(
+                "added {:<20} {:<7} {:<16} {}",
+                entry.id,
+                entry.channel,
+                entry.source_ref.to_string(),
+                entry.repo
+            );
+        }
+    }
+    if args.bool("json") {
+        print_json(&index)?;
+    }
+    Ok(0)
+}
+
+fn source_list(paths: &Paths, args: &Args) -> Result<i32> {
+    let index = Index::load(&index_path(paths, args))?;
+    let lock = SourceLock::load(&paths.sources_lock_path())?;
+    if args.bool("json") {
+        print_json(&json!({ "index": index, "lock": lock }))?;
+        return Ok(0);
+    }
+    if index.packages.is_empty() {
+        println!("index: no sources (use `source add`)");
+    }
+    for entry in &index.packages {
+        let pin = lock.get(&entry.id, entry.channel);
+        let pinned = match pin {
+            Some(pin) => format!(
+                "{} {}",
+                &pin.resolved_commit[..pin.resolved_commit.len().min(7)],
+                source::pin_id(pin).map(|id| id[..12].to_string()).unwrap_or_default()
+            ),
+            None => "unpinned".to_string(),
+        };
+        println!(
+            "{:<20} {:<7} {:<16} {:<20} {}",
+            entry.id,
+            entry.channel,
+            entry.source_ref.to_string(),
+            pinned,
+            entry.repo
+        );
+    }
+    // A pin with no index entry is still reported: a switch may have pinned a
+    // ref the index no longer advertises, and hiding it would be a lie.
+    for pin in &lock.sources {
+        if index.get(&pin.id, pin.channel).is_none() {
+            println!(
+                "{:<20} {:<7} {:<16} {:<20} {} (not in the index)",
+                pin.id,
+                pin.channel,
+                pin.requested_ref.to_string(),
+                &pin.resolved_commit[..pin.resolved_commit.len().min(7)],
+                pin.repo
+            );
+        }
+    }
+    Ok(0)
+}
+
+fn source_id(args: &Args) -> Result<&str> {
+    args.positional
+        .get(1)
+        .map(|s| s.as_str())
+        .ok_or_else(|| anyhow::anyhow!("source {} needs a package id", args.positional[0]))
+}
+
+fn source_channel(args: &Args) -> Result<Channel> {
+    Channel::parse(args.flag("channel").unwrap_or("stable"))
+}
+
+fn source_entry(paths: &Paths, id: &str, args: &Args) -> Result<IndexEntry> {
+    let index = Index::load(&index_path(paths, args))?;
+    let channel = source_channel(args)?;
+    match index.get(id, channel) {
+        Some(entry) => Ok(entry.clone()),
+        None => {
+            let known: Vec<String> = index
+                .entries_for(id)
+                .iter()
+                .map(|entry| entry.channel.to_string())
+                .collect();
+            if known.is_empty() {
+                bail!(
+                    "index: `{id}` is not indexed; add its index entry first \
+                     (`source list` shows what is indexed)"
+                );
+            }
+            bail!(
+                "index: `{id}` has no {} source (indexed channels: {})",
+                channel,
+                known.join(", ")
+            );
+        }
+    }
+}
+
+fn fetch_options(paths: &Paths, args: &Args) -> Result<FetchOptions> {
+    let depth = match args.flag("depth") {
+        Some(text) => text
+            .parse::<u32>()
+            .with_context(|| format!("--depth `{text}` is not a number"))?,
+        None => fetch::DEFAULT_DEPTH,
+    };
+    let timeout_secs = match args.flag("timeout") {
+        Some(text) => text
+            .parse::<u64>()
+            .with_context(|| format!("--timeout `{text}` is not a number"))?,
+        None => fetch::DEFAULT_TIMEOUT_SECS,
+    };
+    Ok(FetchOptions {
+        offline: args.bool("offline"),
+        media: args.flag("media").map(PathBuf::from),
+        cache: Some(
+            args.flag("cache")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| paths.source_cache()),
+        ),
+        depth,
+        timeout_secs,
+        ..FetchOptions::default()
+    })
+}
+
+fn source_check(paths: &Paths, args: &Args) -> Result<i32> {
+    let id = source_id(args)?;
+    let entry = source_entry(paths, id, args)?;
+    let opts = fetch_options(paths, args)?;
+    let lock = SourceLock::load(&paths.sources_lock_path())?;
+    let outcome = source::check_pin(&lock, &entry, &opts)?;
+    if args.bool("json") {
+        print_json(&outcome)?;
+    } else {
+        println!("{}", outcome.check.summary);
+        if outcome.first_install {
+            println!(
+                "  repo-trust H1: first install from {}; the pin needs --allow-unsigned",
+                entry.repo
+            );
+        }
+        for warning in &outcome.warnings {
+            println!("  note: {warning}");
+        }
+    }
+    Ok(if outcome.check.kind == source::CheckKind::NoChange {
+        0
+    } else {
+        10
+    })
+}
+
+fn source_pin(
+    paths: &Paths,
+    args: &Args,
+    entry: &IndexEntry,
+    source_ref: SourceRef,
+    verb: &str,
+) -> Result<i32> {
+    let opts = fetch_options(paths, args)?;
+    let lock = SourceLock::load(&paths.sources_lock_path())?;
+    // The default expectation is the pin as it stands when the command starts:
+    // a writer that lands while this fetch runs makes the write fail instead of
+    // being overwritten.
+    let expected = match args.flag("expected-pin") {
+        Some("none") => None,
+        Some(text) if text.is_empty() => None,
+        Some(text) => Some(text.to_string()),
+        None => match lock.get(&entry.id, entry.channel) {
+            Some(pin) => Some(source::pin_id(pin)?),
+            None => None,
+        },
+    };
+    let request = PinRequest {
+        entry,
+        source_ref,
+        opts: &opts,
+        expected_pin: expected.clone(),
+        allow_unsigned: args.bool("allow-unsigned"),
+        approve: args.bool("approve"),
+    };
+    let outcome = source::switch_pin(
+        &paths.sources_lock_path(),
+        &paths.sources_guard_path(),
+        &paths.source_provenance_path(),
+        request,
+    )?;
+    if args.bool("json") {
+        print_json(&json!({
+            "verb": verb,
+            "check": outcome.check,
+            "pin_id": outcome.pin_id,
+            "previous_pin_id": outcome.previous_pin_id,
+            "first_install": outcome.first_install,
+            "trust": outcome.trust,
+            "mode": outcome.mode,
+            "warnings": outcome.warnings,
+            "h1": outcome.h1,
+        }))?;
+    } else {
+        println!("{}", outcome.check.summary);
+        println!(
+            "  pinned {} {} at {} (pin {})",
+            entry.id,
+            entry.channel,
+            &outcome.check.current.commit[..outcome.check.current.commit.len().min(7)],
+            &outcome.pin_id[..outcome.pin_id.len().min(12)]
+        );
+        println!("  {} version, source {}", verb, outcome.check.current.display_version);
+        println!("  trust: {}", outcome.trust);
+        if let Some(h1) = &outcome.h1 {
+            println!("  H1 {} {}", h1.id, h1.title);
+            println!("  {}", h1.body.replace('\n', "\n  "));
+        }
+        for warning in &outcome.warnings {
+            println!("  note: {warning}");
+        }
+    }
+    let _ = expected;
+    Ok(0)
 }
 
 fn serve(_args: &Args, paths: Paths) -> Result<i32> {

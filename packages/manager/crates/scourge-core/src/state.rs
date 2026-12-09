@@ -128,6 +128,33 @@ impl Paths {
         "unknown".to_string()
     }
 
+    /// Local package index: the discovery document `source add` writes and
+    /// `source check`/`switch` read.
+    pub fn index_path(&self) -> PathBuf {
+        self.state().join("index.json")
+    }
+
+    /// Candidate pins: what each source resolves to. Never installed state.
+    pub fn sources_lock_path(&self) -> PathBuf {
+        self.state().join("sources.lock")
+    }
+
+    /// Serialises source-pin writes. Deliberately separate from
+    /// [`Paths::lock`] so a source switch never collides with a transaction.
+    pub fn sources_guard_path(&self) -> PathBuf {
+        self.state().join("sources.lock.flock")
+    }
+
+    /// Append-only provenance trail for pin changes (who, what, why, consent).
+    pub fn source_provenance_path(&self) -> PathBuf {
+        self.audit().join("sources.jsonl")
+    }
+
+    /// Cached copies of network sources, for `--offline` after a fetch.
+    pub fn source_cache(&self) -> PathBuf {
+        self.state().join("sources").join("cache")
+    }
+
     /// Layout/registry generation token. Phase 1B-1 has no layout allocator
     /// yet; this counter still bumps on every successful mutation so plan
     /// consent is invalidated by a registry/state change.

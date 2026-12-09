@@ -84,6 +84,20 @@ pub struct SystemChangeFact {
     pub affected: String,
 }
 
+/// Where a bundle came from. A first install from a repository the platform has
+/// never pinned is an H1: signing is deferred, so the only thing backing the
+/// package is the owner's recognition of that repository, commit and digest.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceTrustFact {
+    pub repo: String,
+    pub commit: String,
+    /// Artifact digest: the release asset's sha256, or the manifest digest for
+    /// a checkout.
+    pub artifact_sha256: String,
+    /// True when no pin or receipt for this repository preceded the install.
+    pub first_install: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WarningFacts {
     pub scope: String,
@@ -100,6 +114,10 @@ pub struct WarningFacts {
     pub validation_level: ValidationLevel,
     pub validation_facets: Vec<(String, ValidationLevel)>,
     pub provides: Vec<String>,
+    /// Source provenance, when the plan knows it. `None` (the default) means
+    /// the caller has no source information and no repo-trust warning is
+    /// invented either way.
+    pub source: Option<SourceTrustFact>,
 }
 
 impl WarningFacts {
@@ -353,6 +371,35 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             vec!["trust: unsigned".into()],
             "No rollback is implied; trust is a property of the approved bundle, not the transaction.",
             vec![],
+        );
+    }
+
+    if let Some(source) = facts.source.as_ref().filter(|s| s.first_install) {
+        push_warning(
+            &mut out,
+            &mut seen,
+            "repo-trust",
+            WarningSeverity::Hard,
+            true,
+            "First install from a new repository",
+            format!(
+                "This is the first install from `{}` at commit {} (sha256 {}). Package signing \
+                 is deferred (issue #9), so nothing authenticates these bytes: the only reason to \
+                 trust them is that you recognise this repository and this commit. Check the \
+                 commit and digest before continuing.",
+                source.repo, source.commit, source.artifact_sha256
+            ),
+            vec![
+                format!("repo: {}", source.repo),
+                format!("commit: {}", source.commit),
+                format!("sha256: {}", source.artifact_sha256),
+            ],
+            "No rollback is implied; trust is a property of the approved bundle, not the \
+             transaction.",
+            vec![
+                format!("{}@{}", source.repo, source.commit),
+                source.artifact_sha256.clone(),
+            ],
         );
     }
 
@@ -679,6 +726,19 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             .then_with(|| a.id.cmp(&b.id))
     });
     out
+}
+
+/// The `repo-trust` H1 for a first install from a repository the platform has
+/// never pinned. This is the warning [`build`] emits; it is exposed so the
+/// source client can show the owner the exact H1 before any install exists.
+pub fn repo_trust_h1(fact: &SourceTrustFact) -> Option<PlanWarning> {
+    let facts = WarningFacts {
+        source: Some(fact.clone()),
+        ..WarningFacts::default()
+    };
+    build(&facts)
+        .into_iter()
+        .find(|warning| warning.family == "repo-trust")
 }
 
 fn validation_level_name(level: ValidationLevel) -> &'static str {
@@ -1094,5 +1154,45 @@ mod tests {
         assert!(validate_accepted(&all, &["warn-hard".into(), "warn-soft".into()], true).is_err());
         assert!(validate_accepted(&all, &["*".into()], true).is_err());
         assert!(validate_accepted(&all, &["warn-hard".into(), "warn-nope".into()], true).is_err());
+    }
+
+    #[test]
+    fn a_first_install_from_a_new_repo_is_an_h1_naming_repo_commit_and_digest() {
+        let fact = SourceTrustFact {
+            repo: "ssh://git@example.invalid/scourge/wifi".into(),
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            artifact_sha256: "a".repeat(64),
+            first_install: true,
+        };
+        let warning = repo_trust_h1(&fact).expect("a first install is an H1");
+        assert_eq!(warning.family, "repo-trust");
+        assert!(warning.h1);
+        assert_eq!(warning.severity, WarningSeverity::Hard);
+        assert!(warning.accept_required);
+        for needle in [&fact.repo, &fact.commit, &fact.artifact_sha256] {
+            assert!(warning.body.contains(needle), "{}: {}", needle, warning.body);
+            assert!(
+                warning.changes.iter().any(|change| change.contains(needle)),
+                "{needle} is not named in {:?}",
+                warning.changes
+            );
+        }
+        // No signature is verified or required: the H1 is the consent surface.
+        assert!(!warning.body.contains("signature verified"));
+
+        // A repository already pinned gets no first-install H1.
+        let known = SourceTrustFact {
+            first_install: false,
+            ..fact.clone()
+        };
+        assert!(repo_trust_h1(&known).is_none());
+
+        // One H1 cannot cover another commit or another repository.
+        let mut other = fact.clone();
+        other.commit = "fedcba9876543210fedcba9876543210fedcba98".into();
+        assert_ne!(repo_trust_h1(&other).unwrap().id, warning.id);
+        let mut elsewhere = fact;
+        elsewhere.repo = "ssh://git@example.invalid/scourge/other".into();
+        assert_ne!(repo_trust_h1(&elsewhere).unwrap().id, warning.id);
     }
 }
