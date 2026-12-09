@@ -34,6 +34,8 @@ pub struct LegacyPackage {
     #[serde(default)]
     pub owner_data: Vec<String>,
     #[serde(default)]
+    pub accounts: Vec<LegacyAccount>,
+    #[serde(default)]
     pub service: String,
 }
 
@@ -42,6 +44,15 @@ pub struct LegacyPackage {
 pub struct LegacyFile {
     pub path: String,
     pub any_of: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyAccount {
+    pub path: String,
+    pub line: String,
+    #[serde(default)]
+    pub optional: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -141,7 +152,10 @@ fn list_tree(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
-            bail!("refusing to adopt symlink {}", path.display());
+            // Owner data often carries a convenience symlink such as
+            // backup/latest. It is not a managed byte and is skipped; a
+            // managed file is still rejected below when its hash is checked.
+            continue;
         }
         if meta.is_dir() {
             list_tree(&path, out)?;
@@ -175,6 +189,8 @@ fn snapshot_owner(source: &Path, snapshot: &Path, rel: &str) -> Result<()> {
             let child_rel = format!("{}/{}", rel.trim_end_matches('/'), child.to_string_lossy());
             snapshot_owner(&entry.path(), snapshot, &child_rel)?;
         }
+    } else if meta.file_type().is_symlink() {
+        // Owner convenience link; not part of the managed adoption snapshot.
     } else if meta.is_file() {
         copy_file_with_metadata(source, &destination)?;
     } else {
@@ -207,14 +223,19 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
     }
     validate_destination(&entry.inventory_path)?;
     let inventory = paths.host(&entry.inventory_path)?;
-    if !inventory.is_dir() {
-        bail!("legacy inventory {} is missing", entry.inventory_path);
+    let inventory_meta = fs::symlink_metadata(&inventory)
+        .with_context(|| format!("legacy inventory {} is missing", entry.inventory_path))?;
+    if inventory_meta.file_type().is_symlink() || !inventory_meta.is_dir() {
+        bail!(
+            "legacy inventory {} is a symlink or not a real directory",
+            entry.inventory_path
+        );
     }
     for file in &entry.managed {
         validate_destination(&file.path)?;
-        if !under(&file.path, &entry.inventory_path) {
-            bail!("managed file {} is outside the inventory", file.path);
-        }
+        // Managed files may live outside the data inventory (the Wifi1b unit
+        // and QML components are product-owned but not under /rw_data).
+        // The catalog is owner-installed and every path is hash-gated below.
         if file.any_of.is_empty() {
             bail!("managed file {} has no known hash", file.path);
         }
@@ -236,6 +257,24 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         validate_destination(path)?;
         if !under(path, &entry.inventory_path) {
             bail!("owner data {path} is outside the inventory");
+        }
+    }
+    for account in &entry.accounts {
+        validate_destination(&account.path)?;
+        let host = paths.host(&account.path)?;
+        if !host.exists() {
+            if account.optional {
+                continue;
+            }
+            bail!("required account file {} is missing", account.path);
+        }
+        let text = fs::read_to_string(&host)
+            .with_context(|| format!("cannot read account file {}", account.path))?;
+        if !text.lines().any(|line| line == account.line) {
+            bail!(
+                "account file {} does not contain the exact expected line",
+                account.path
+            );
         }
     }
 
@@ -513,6 +552,71 @@ mod tests {
             serde_json::to_vec_pretty(&catalog).unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn rejects_a_symlinked_inventory_root() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let root = unique("inventory-symlink");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        fs::create_dir_all(root.join("rw_data/legacy-real")).unwrap();
+        std::os::unix::fs::symlink(
+            root.join("rw_data/legacy-real"),
+            root.join("rw_data/legacy"),
+        )
+        .unwrap();
+        let catalog = serde_json::json!({
+            "schema": 1,
+            "packages": [{
+                "legacy_id": "legacy",
+                "package": "legacy-app",
+                "version": "1.0.0",
+                "inventory_path": "/rw_data/legacy",
+                "managed": [],
+                "owner_data": ["/rw_data/legacy"]
+            }]
+        });
+        fs::write(paths.legacy_catalog_path(), serde_json::to_vec_pretty(&catalog).unwrap()).unwrap();
+        let err = adopt(&paths, "legacy", false).unwrap_err();
+        assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+    }
+
+    #[test]
+    fn adopts_external_managed_files_and_skips_owner_symlinks() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let root = unique("external");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        fs::create_dir_all(root.join("rw_data/legacy/config")).unwrap();
+        fs::write(root.join("rw_data/legacy/config/keep"), b"owner").unwrap();
+        std::os::unix::fs::symlink(
+            root.join("rw_data/legacy/config/keep"),
+            root.join("rw_data/legacy/latest"),
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("etc/systemd/system")).unwrap();
+        fs::write(root.join("etc/systemd/system/legacy.service"), b"unit").unwrap();
+        let unit_hash = sha256_bytes(b"unit");
+        let catalog = serde_json::json!({
+            "schema": 1,
+            "packages": [{
+                "legacy_id": "legacy",
+                "package": "legacy-app",
+                "version": "1.0.0",
+                "inventory_path": "/rw_data/legacy",
+                "managed": [{"path": "/etc/systemd/system/legacy.service", "any_of": [unit_hash]}],
+                "owner_data": ["/rw_data/legacy"],
+                "service": "legacy.service"
+            }]
+        });
+        fs::write(paths.legacy_catalog_path(), serde_json::to_vec_pretty(&catalog).unwrap()).unwrap();
+        park(&paths);
+        let result = adopt(&paths, "legacy", true).unwrap();
+        assert_eq!(result.status, "adopted");
+        let receipt = Installed::load(&paths, "legacy-app").unwrap().unwrap();
+        assert!(receipt.files.iter().any(|f| f.destination == "/etc/systemd/system/legacy.service"));
+        assert_eq!(fs::read(root.join("rw_data/legacy/config/keep")).unwrap(), b"owner");
     }
 
     #[test]

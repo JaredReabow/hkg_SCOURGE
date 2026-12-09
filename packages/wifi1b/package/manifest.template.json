@@ -13,7 +13,7 @@
   "arch": [
     "x86_64"
   ],
-  "manager_min": "0.8.0",
+  "manager_min": "0.7.0",
   "protected": false,
   "removable": true,
   "requires_reboot": true,
@@ -56,6 +56,18 @@
     },
     {
       "kind": "home-ui-refresh"
+    },
+    {
+      "kind": "preserve-and-replace",
+      "source": "/app/share/scourge/packages/wifi/systemd/60-wifi-foreground.conf",
+      "destination": "/etc/systemd/system/carplay_mdnsd.service.d/60-wifi-foreground.conf",
+      "sha256": "@PAYLOAD_SHA256:systemd/60-wifi-foreground.conf@"
+    },
+    {
+      "kind": "preserve-and-replace",
+      "source": "/app/share/scourge/packages/wifi/systemd/60-connman-nodevice.conf",
+      "destination": "/etc/systemd/system/connman.service.d/60-scourge-nodevice.conf",
+      "sha256": "@LEGACY_CONNMAN_DROPIN_SHA256@"
     }
   ],
   "payload": [],

@@ -5,10 +5,7 @@
       "destination": "/rw_data/wifi/wifi_daemon",
       "mode": 493,
       "prior": {
-        "kind": "any_of",
-        "values": [
-          "__PRIOR_WIFI_DAEMON__"
-        ]
+        "kind": "absent"
       }
     },
     {
@@ -16,10 +13,7 @@
       "destination": "/rw_data/wifi/bin/dropbearmulti",
       "mode": 493,
       "prior": {
-        "kind": "any_of",
-        "values": [
-          "__PRIOR_WIFI_DROPBEAR__"
-        ]
+        "kind": "absent"
       }
     },
     {
@@ -48,7 +42,7 @@
     },
     {
       "payload": "systemd/60-wifi-foreground.conf",
-      "destination": "/etc/systemd/system/carplay_mdnsd.service.d/60-wifi-foreground.conf",
+      "destination": "/app/share/scourge/packages/wifi/systemd/60-wifi-foreground.conf",
       "mode": 420,
       "prior": {
         "kind": "absent"
@@ -56,14 +50,10 @@
     },
     {
       "payload": "systemd/60-connman-nodevice.conf",
-      "destination": "/etc/systemd/system/connman.service.d/60-scourge-nodevice.conf",
+      "destination": "/app/share/scourge/packages/wifi/systemd/60-connman-nodevice.conf",
       "mode": 420,
       "prior": {
-        "kind": "any_of",
-        "values": [
-          "@LEGACY_CONNMAN_DROPIN_SHA256@",
-          "__OPTIONAL_PRIOR_CONNMAN_DROPIN_V21__"
-        ]
+        "kind": "absent"
       }
     },
     {
@@ -154,6 +144,15 @@
       "prior": {
         "kind": "absent"
       }
+    },
+    {
+      "payload": "catalog/legacy_catalog.json",
+      "destination": "/app/share/scourge/packages/wifi/catalog/legacy_catalog.json",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      },
+      "optional": true
     }
   ]
 }

@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 LEGACY = ("wifi1b", "Wifi1b", "WIFI1B")
-ALLOWED_PREFIXES = ("migrate/", "inventory/")
+ALLOWED_PREFIXES = ("migrate/", "inventory/", "catalog/")
 ALLOWED_FILES = {"README.txt"}
 
 

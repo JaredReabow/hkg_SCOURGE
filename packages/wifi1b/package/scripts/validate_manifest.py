@@ -100,7 +100,7 @@ def validate(manifest: dict) -> list[str]:
             payload_by_path[path] = entry
 
     files = manifest.get("files")
-    destinations: set[str] = set()
+    destinations: dict[str, dict] = {}
     if not isinstance(files, list) or not files:
         err(errors, "files must be a non-empty list")
     else:
@@ -114,7 +114,7 @@ def validate(manifest: dict) -> list[str]:
                 continue
             if dest in destinations:
                 err(errors, f"duplicate destination: {dest}")
-            destinations.add(dest)
+            destinations[dest] = entry
             if any(dest == p for p in PROTECTED):
                 err(errors, f"protected system path: {dest}")
             if not dest.startswith(ALLOWED_PREFIXES):
@@ -274,6 +274,16 @@ def validate(manifest: dict) -> list[str]:
                 err(errors, f"unknown system change: {kind!r}")
             elif kind == "wifi-namespace-migrate" and change.get("version", 1) != 1:
                 err(errors, "unsupported wifi-namespace-migrate version")
+            elif kind == "preserve-and-replace":
+                source = change.get("source")
+                digest = change.get("sha256")
+                if source not in destinations:
+                    err(errors, f"preserve-and-replace source is not package-owned: {source}")
+                elif not isinstance(digest, str) or not HEX_RE.match(digest.lower()):
+                    err(errors, f"preserve-and-replace has invalid sha256: {source}")
+                if not isinstance(change.get("destination"), str) or \
+                        not valid_path(change["destination"]):
+                    err(errors, "preserve-and-replace has invalid destination")
 
     permissions = manifest.get("permissions", {})
     if not isinstance(permissions, dict) or not isinstance(permissions.get("micom", []), list):

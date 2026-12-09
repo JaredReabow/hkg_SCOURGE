@@ -76,13 +76,10 @@ class ManifestTests(unittest.TestCase):
         destinations = {item["destination"] for item in files}
         self.assertIn("/etc/systemd/system/wifi-daemon.service", destinations)
 
-    def test_prior_any_of_placeholders_exist(self) -> None:
+    def test_new_destinations_use_absent_prior(self) -> None:
         files = json.loads((ROOT / "files.json").read_text(encoding="utf-8"))["files"]
-        any_of = [item for item in files if item["prior"]["kind"] == "any_of"]
-        self.assertGreaterEqual(len(any_of), 3)
-        values = [v for item in any_of for v in item["prior"]["values"]]
-        self.assertTrue(any(v.startswith("__PRIOR_") for v in values))
-        self.assertTrue(any(v.startswith("@LEGACY_") for v in values))
+        for item in files:
+            self.assertEqual(item["prior"], {"kind": "absent"}, item["payload"])
 
     def test_fresh_generator_and_shape(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wifi-manifest-", dir="/tmp/opencode") as td:
@@ -120,16 +117,16 @@ class ManifestTests(unittest.TestCase):
             manifest = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(validate_manifest.validate(manifest), [])
             by_dest = {f["destination"]: f for f in manifest["files"]}
-            self.assertEqual(by_dest["/rw_data/wifi/wifi_daemon"]["prior"]["values"],
-                             [sha256(b"daemon")])
-            self.assertEqual(by_dest["/rw_data/wifi/bin/dropbearmulti"]["prior"]["values"],
-                             [sha256(b"dropbear")])
-            connman = by_dest[
-                "/etc/systemd/system/connman.service.d/60-scourge-nodevice.conf"]
-            self.assertEqual(connman["prior"]["kind"], "any_of")
-            expected = sha256((ROOT.parent / "artifacts/systemd/60-connman-nodevice.conf")
-                              .read_bytes())
-            self.assertIn(expected, connman["prior"]["values"])
+            self.assertEqual(by_dest["/rw_data/wifi/wifi_daemon"]["prior"],
+                             {"kind": "absent"})
+            self.assertEqual(by_dest["/rw_data/wifi/bin/dropbearmulti"]["prior"],
+                             {"kind": "absent"})
+            # The vendor drop-in is now a preserve-and-replace system change,
+            # not a scope-system file write.
+            connman = next(c for c in manifest["system_changes"]
+                           if c["kind"] == "preserve-and-replace" and
+                           c["destination"].endswith("60-scourge-nodevice.conf"))
+            self.assertEqual(len(connman["sha256"]), 64)
 
     def test_migrate_generator_requires_prior(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wifi-manifest-", dir="/tmp/opencode") as td:

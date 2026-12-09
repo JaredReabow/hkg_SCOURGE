@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import validate_manifest  # noqa: E402
+from generate_inventory import AUTO, sha256 as legacy_sha256  # noqa: E402
 
 LEGACY_CONNMAN = "artifacts/systemd/60-connman-nodevice.conf"
 PRIOR_KEYS = {
@@ -124,6 +125,32 @@ def resolve_prior(spec: object, profile: str, priors: dict[str, list[str]],
     return {"kind": "any_of", "values": deduped} if deduped else {"kind": "absent"}
 
 
+def substitute_legacy_hashes(value: object, legacy_root: Path) -> object:
+    if isinstance(value, dict):
+        return {key: substitute_legacy_hashes(item, legacy_root)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [substitute_legacy_hashes(item, legacy_root) for item in value]
+    if value == "@LEGACY_CONNMAN_DROPIN_SHA256@":
+        source = legacy_root / AUTO["LEGACY_CONNMAN_DROPIN"]
+        return legacy_sha256(source)
+    return value
+
+
+def substitute_payload_hashes(value: object, payload: dict[str, dict]) -> object:
+    if isinstance(value, dict):
+        return {key: substitute_payload_hashes(item, payload)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [substitute_payload_hashes(item, payload) for item in value]
+    if isinstance(value, str) and value.startswith("@PAYLOAD_SHA256:") and value.endswith("@"):
+        member = value[len("@PAYLOAD_SHA256:"):-1]
+        if member not in payload:
+            raise SystemExit(f"system change references missing payload: {member}")
+        return payload[member]["sha256"]
+    return value
+
+
 def collect_payload(payload: Path) -> dict[str, dict]:
     result = {}
     for path in sorted(payload.rglob("*")):
@@ -179,8 +206,21 @@ def main() -> int:
             "prior": prior,
         })
     manifest = dict(template)
+    if args.profile == "fresh":
+        # A fresh install has no legacy identity to adopt or replace. The
+        # migration-only fields stay in the template and in the migrate
+        # profile; they must not make a no-legacy install unplannable.
+        manifest.pop("adopt", None)
+        if isinstance(manifest.get("relations"), dict):
+            manifest["relations"].pop("replaces", None)
+        manifest["system_changes"] = [
+            change for change in manifest.get("system_changes", [])
+            if change.get("kind") != "wifi-namespace-migrate"
+        ]
     manifest["payload"] = [payload[key] for key in sorted(payload)]
     manifest["files"] = files
+    manifest = substitute_payload_hashes(manifest, payload)
+    manifest = substitute_legacy_hashes(manifest, args.legacy_root)
     errors = validate_manifest.validate(manifest)
     if errors:
         for error in errors:

@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -83,6 +83,14 @@ pub struct Mutation {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct DirectorySpec {
+    pub path: String,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct PlanTile {
     pub tile_id: String,
     pub order: u32,
@@ -104,6 +112,7 @@ pub struct Plan {
     pub requires_reboot: bool,
     pub provenance: String,
     pub mutations: Vec<Mutation>,
+    pub directories: Vec<DirectorySpec>,
     pub services: Vec<ServiceSpec>,
     pub operations: Vec<String>,
     pub notes: Vec<String>,
@@ -793,6 +802,18 @@ fn vendor_source_bytes(paths: &Paths, source: &str) -> Result<Vec<u8>> {
     read_bytes(&host)
 }
 
+fn chown_path(path: &Path, uid: u32, gid: u32) -> Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c = CString::new(path.as_os_str().as_bytes())
+        .with_context(|| format!("path contains NUL: {}", path.display()))?;
+    let rc = unsafe { libc::chown(c.as_ptr(), uid, gid) };
+    if rc != 0 {
+        bail!("cannot chown {} to {}:{}", path.display(), uid, gid);
+    }
+    Ok(())
+}
+
 fn file_meta(host: &Path) -> Result<(u32, u32, u32)> {
     let meta = fs::metadata(host)?;
     Ok((meta.mode() & 0o7777, meta.uid(), meta.gid()))
@@ -893,6 +914,550 @@ fn publish_registry(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+const WIFI_OLD_ROOT: &str = "/rw_data/wifi1b";
+const WIFI_NEW_ROOT: &str = "/rw_data/wifi";
+const WIFI_MARKER: &str = "/rw_data/wifi/.scourge-wifi-package";
+const WIFI_SHARED_QML: &[&str] = &[
+    "HomeScreen/QHMI_HomeScreenMain_Advanced.qml",
+    "HomeScreen/QHMI_HomeScreenMain_Wide.qml",
+    "HomeScreen/Screen_HomeScreen_AllMenus.qml",
+    "HomeScreen/Screen_HomeScreen_Submenu_Setup.qml",
+    "component/QCustomizedMenuListAllowEmpty.qml",
+];
+const WIFI_ACCOUNT_FILES: &[&str] = &[
+    "/etc/passwd",
+    "/etc/passwd.legacy",
+    "/etc/passwd.secure",
+    "/etc/shadow",
+    "/etc/shadow.Global",
+];
+
+fn ledger_item_path(transaction_root: &Path, item: &str) -> Result<PathBuf> {
+    if item.is_empty()
+        || item == "."
+        || item == ".."
+        || item.contains('/')
+        || item.contains('\\')
+        || item.contains('%')
+        || item.contains('\0')
+    {
+        bail!("Wifi1b ledger item is not one normal relative component: {item:?}");
+    }
+    let path = transaction_root.join(item);
+    let meta = fs::symlink_metadata(&path)
+        .with_context(|| format!("Wifi1b ledger item is missing: {item}"))?;
+    if !meta.file_type().is_file() {
+        bail!("Wifi1b ledger item is not a regular file: {item}");
+    }
+    let root = transaction_root
+        .canonicalize()
+        .with_context(|| format!("cannot resolve {}", transaction_root.display()))?;
+    let resolved = path
+        .canonicalize()
+        .with_context(|| format!("cannot resolve ledger item {item}"))?;
+    if resolved.parent() != Some(root.as_path()) {
+        bail!("Wifi1b ledger item escapes the transaction directory: {item}");
+    }
+    Ok(resolved)
+}
+
+fn collect_directories(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    out.push(root.to_path_buf());
+    for entry in fs::read_dir(root).with_context(|| format!("cannot list {}", root.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_directories(&path, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn wifi_check_unknown_extras(paths: &Paths, managed: &HashSet<&str>) -> Result<()> {
+    let qml_root = paths.host("/app/share/AppHomeScreen/qml_eco3.0")?;
+    let mut stack = vec![qml_root.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                bail!("Wifi1b QML tree contains a symlink: {}", path.display());
+            }
+            if meta.is_dir() {
+                if path == qml_root.join("wifi1b") {
+                    // Generated assets are checked separately.
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                bail!("Wifi1b QML tree contains a special file: {}", path.display());
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("Wifi1b") || name.starts_with("wifi1b") {
+                let destination = format!(
+                    "/{}",
+                    path.strip_prefix(&paths.fs_root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                );
+                if !managed.contains(destination.as_str()) {
+                    bail!("unknown Wifi1b managed QML: {destination}");
+                }
+            }
+        }
+    }
+    let assets = paths.host("/app/share/AppHomeScreen/wifi1b")?;
+    if assets.exists() {
+        let allowed = ["wifi1b_icon_n.png", "wifi1b_icon_d.png"];
+        for entry in fs::read_dir(&assets)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                bail!("Wifi1b asset is not a regular file: {}", path.display());
+            }
+            if !allowed.contains(&entry.file_name().to_string_lossy().as_ref()) {
+                bail!("unknown Wifi1b asset: {}", path.display());
+            }
+        }
+    }
+    let units = paths.host("/etc/systemd/system")?;
+    if let Ok(entries) = fs::read_dir(&units) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("wifi1b-") && name.ends_with(".service") {
+                let destination = format!("/etc/systemd/system/{name}");
+                if !managed.contains(destination.as_str()) {
+                    bail!("unknown Wifi1b unit: {destination}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cleanup_wifi_generated_assets(paths: &Paths) {
+    let root = paths.host("/app/share/AppHomeScreen").ok();
+    let Some(root) = root else { return; };
+    let assets = root.join("wifi1b");
+    for name in ["wifi1b_icon_n.png", "wifi1b_icon_d.png"] {
+        let path = assets.join(name);
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.is_file() && !meta.file_type().is_symlink() {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    let _ = fs::remove_dir(&assets);
+}
+
+fn collect_regular_tree(
+    root: &Path,
+    confinement_root: &Path,
+    out: &mut Vec<PathBuf>,
+    skipped: &mut Vec<String>,
+) -> Result<()> {
+    for entry in fs::read_dir(root).with_context(|| format!("cannot list {}", root.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            let target = fs::read_link(&path)
+                .with_context(|| format!("cannot read symlink {}", path.display()))?;
+            let resolved = if target.is_absolute() {
+                target
+            } else {
+                path.parent().unwrap_or(root).join(target)
+            };
+            let root_canon = confinement_root.canonicalize()?;
+            let target_canon = resolved.canonicalize().with_context(|| {
+                format!("Wifi1b owner symlink target is missing: {}", path.display())
+            })?;
+            if !target_canon.starts_with(&root_canon) {
+                bail!(
+                    "Wifi1b owner symlink {} points outside {WIFI_OLD_ROOT}: {}",
+                    path.display(),
+                    target_canon.display()
+                );
+            }
+            skipped.push(path.to_string_lossy().to_string());
+            continue;
+        }
+        if meta.is_dir() {
+            collect_regular_tree(&path, confinement_root, out, skipped)?;
+        } else if meta.is_file() {
+            out.push(path);
+        } else {
+            bail!("refusing special file in WiFi data: {}", path.display());
+        }
+    }
+    Ok(())
+}
+
+fn remove_empty_tree(root: &Path) {
+    let Ok(root_meta) = fs::symlink_metadata(root) else { return; };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return;
+    }
+    let Ok(root_canon) = root.canonicalize() else { return; };
+    let Ok(entries) = fs::read_dir(root) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                if let Ok(target) = fs::read_link(&path) {
+                    let resolved = if target.is_absolute() {
+                        target
+                    } else {
+                        path.parent().unwrap_or(root).join(target)
+                    };
+                    if resolved
+                        .canonicalize()
+                        .map(|canon| canon.starts_with(&root_canon))
+                        .unwrap_or(false)
+                    {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            } else if meta.is_dir() {
+                remove_empty_tree(&path);
+            }
+        }
+    }
+    let _ = fs::remove_dir(root);
+}
+
+fn wifi_composite_mutations(
+    _bundle: &Bundle,
+    paths: &Paths,
+    m: &Manifest,
+    notes: &mut Vec<String>,
+    steps: &mut Vec<String>,
+    directories: &mut Vec<DirectorySpec>,
+) -> Result<Vec<Mutation>> {
+    let marker = paths.host(WIFI_MARKER)?;
+    let installed = Installed::load(paths, &m.id)?;
+    if marker.exists() {
+        if installed.is_some() {
+            notes.push("wifi-namespace-migrate: already applied; marker and receipt agree".into());
+            steps.push("wifi-namespace-migrate:already-applied".into());
+            return Ok(Vec::new());
+        }
+        bail!(
+            "wifi marker {} exists without a wifi receipt; inspect and recover before replanning",
+            WIFI_MARKER
+        );
+    }
+    let old_root = paths.host(WIFI_OLD_ROOT)?;
+    let old_meta = fs::symlink_metadata(&old_root)
+        .with_context(|| format!("Wifi1b data directory {WIFI_OLD_ROOT} is missing"))?;
+    if old_meta.file_type().is_symlink() || !old_meta.is_dir() {
+        bail!("Wifi1b data root {WIFI_OLD_ROOT} is a symlink or not a real directory");
+    }
+    if paths.host(WIFI_NEW_ROOT)?.exists() {
+        bail!(
+            "{WIFI_NEW_ROOT} already exists; old WiFi removal or a partial migration is unresolved"
+        );
+    }
+    if paths.host("/etc/systemd/system/wifi-daemon.service")?.exists() {
+        bail!("old WiFi unit /etc/systemd/system/wifi-daemon.service is present; remove old WiFi first");
+    }
+    for rel in ["HomeScreen/WifiPage.qml", "component/WifiTile.qml"] {
+        if paths.host(&format!("/app/share/AppHomeScreen/qml_eco3.0/{rel}"))?.exists() {
+            bail!("old WiFi QML {rel} is present; run the one-way packages/migrate flow first");
+        }
+    }
+    for rel in WIFI_SHARED_QML {
+        let host = paths.host(&format!("/app/share/AppHomeScreen/qml_eco3.0/{rel}"))?;
+        if host.exists() {
+            let text = fs::read_to_string(&host).unwrap_or_default();
+            if text.contains("WIFI_PAYLOAD_260128") {
+                bail!("old WiFi shared QML marker in {rel}; remove old WiFi first");
+            }
+        }
+    }
+
+    let legacy_id = m
+        .adopt
+        .first()
+        .map(|adopt| adopt.legacy_id.as_str())
+        .unwrap_or("wifi1b");
+    let receipts = Installed::all(paths)?;
+    let adopted = receipts.iter().find(|receipt| {
+        receipt.legacy_id == legacy_id && receipt.provenance == "legacy-adopted"
+    });
+    let Some(adopted) = adopted else {
+        bail!(
+            "no legacy-adopted receipt for {legacy_id}; run `scourge-pkg adopt {legacy_id} --approve` first"
+        );
+    };
+    let backup = adopted.adoption_backup.as_deref().ok_or_else(|| {
+        anyhow::anyhow!("legacy-adopted receipt for {legacy_id} has no adoption snapshot")
+    })?;
+    if !Path::new(backup).is_dir() {
+        bail!("adoption snapshot for {legacy_id} is missing: {backup}");
+    }
+    let managed: HashSet<&str> = adopted
+        .files
+        .iter()
+        .map(|file| file.destination.as_str())
+        .collect();
+    let new_destinations: HashSet<&str> =
+        m.files.iter().map(|file| file.destination.as_str()).collect();
+    wifi_check_unknown_extras(paths, &managed)?;
+
+    let mut mutations = Vec::new();
+
+    // Restore the pre-Wifi1b shared QML from the legacy transaction ledger.
+    let ledger = old_root.join("backup/latest/transaction/files");
+    if !ledger.is_file() {
+        bail!(
+            "Wifi1b shared-QML ledger is missing: {}; restore the Wifi1b backup or use the legacy driver",
+            ledger.display()
+        );
+    }
+    let ledger_text = fs::read_to_string(&ledger)?;
+    let mut ledger_map: HashMap<&str, (&str, &str)> = HashMap::new();
+    for line in ledger_text.lines() {
+        let parts: Vec<&str> = line.split('|').collect();
+        if parts.len() >= 3 {
+            ledger_map.insert(parts[2], (parts[0], parts[1]));
+        }
+    }
+    for rel in WIFI_SHARED_QML {
+        let destination = format!("/app/share/AppHomeScreen/qml_eco3.0/{rel}");
+        let Some((item, existed)) = ledger_map.get(destination.as_str()).copied() else {
+            bail!("Wifi1b ledger has no entry for shared QML {destination}");
+        };
+        let host = paths.host(&destination)?;
+        if existed == "0" {
+            if host.exists() {
+                let current = sha256_file(&host)?;
+                mutations.push(Mutation {
+                    destination,
+                    expected: Expected::Sha256 { value: current },
+                    result_sha256: None,
+                    contents: None,
+                    mode: 0,
+                    uid: 0,
+                    gid: 0,
+                    preserve_xattrs: false,
+                    description: "retire Wifi1b shared QML".into(),
+                    remove: true,
+                });
+            }
+            continue;
+        }
+        let item_path = ledger_item_path(&old_root.join("backup/latest/transaction"), item)?;
+        let blob = fs::read(&item_path)?;
+        if blob.windows(b"WIFI1B_PAYLOAD_260128".len()).any(|w| w == b"WIFI1B_PAYLOAD_260128")
+            || blob.windows(b"Wifi1b".len()).any(|w| w == b"Wifi1b")
+            || blob.windows(b"WIFI_PAYLOAD_260128".len()).any(|w| w == b"WIFI_PAYLOAD_260128")
+        {
+            bail!("Wifi1b ledger blob {item} is not a clean shared-QML base");
+        }
+        if !host.exists() {
+            bail!("shared QML {destination} is missing; refusing the namespace migration");
+        }
+        let current = sha256_file(&host)?;
+        let result = sha256_bytes(&blob);
+        if current == result {
+            continue;
+        }
+        let (mode, uid, gid) = file_meta(&host)?;
+        mutations.push(Mutation {
+            destination,
+            expected: Expected::Sha256 { value: current },
+            result_sha256: Some(result),
+            contents: Some(blob),
+            mode,
+            uid,
+            gid,
+            preserve_xattrs: true,
+            description: "restore pre-Wifi1b shared QML".into(),
+            remove: false,
+        });
+    }
+
+    // Rename the UID 0 account without touching unrelated accounts.
+    for path in WIFI_ACCOUNT_FILES {
+        let host = paths.host(path)?;
+        if !host.exists() {
+            if *path == "/etc/passwd" || *path == "/etc/shadow" {
+                bail!("required account file {path} is missing");
+            }
+            continue;
+        }
+        let content = fs::read_to_string(&host)
+            .with_context(|| format!("cannot read account file {path}"))?;
+        let old_lines: Vec<&str> = content
+            .lines()
+            .filter(|line| line.starts_with("wifi1b:"))
+            .collect();
+        if old_lines.len() > 1 {
+            bail!("account file {path} has multiple wifi1b entries; refusing to guess");
+        }
+        if old_lines.is_empty() {
+            bail!("account file {path} is missing the wifi1b entry");
+        }
+        if path.ends_with("passwd") || path.ends_with("passwd.legacy") || path.ends_with("passwd.secure") {
+            let fields: Vec<&str> = old_lines[0].split(':').collect();
+            if !old_lines[0].starts_with("wifi1b:x:0:0:")
+                || fields.len() < 7
+                || fields[2] != "0"
+                || fields[3] != "0"
+            {
+                bail!("account file {path} does not have the exact wifi1b UID/GID 0 passwd line");
+            }
+        }
+        if content.lines().any(|line| line.starts_with("wifi:")) {
+            bail!("account file {path} already has a wifi entry; refusing the rename");
+        }
+        let mut updated = String::new();
+        for line in content.lines() {
+            if line.starts_with("wifi1b:") {
+                updated.push_str(
+                    &line
+                        .replacen("wifi1b:", "wifi:", 1)
+                        .replace("/rw_data/wifi1b", "/rw_data/wifi")
+                        .replace(":WiFi2:", ":WiFi:"),
+                );
+            } else {
+                updated.push_str(line);
+            }
+            updated.push('\n');
+        }
+        if updated == content {
+            continue;
+        }
+        let current = sha256_file(&host)?;
+        let (mode, uid, gid) = file_meta(&host)?;
+        mutations.push(Mutation {
+            destination: (*path).into(),
+            expected: Expected::Sha256 { value: current },
+            result_sha256: Some(sha256_bytes(updated.as_bytes())),
+            contents: Some(updated.into_bytes()),
+            mode,
+            uid,
+            gid,
+            preserve_xattrs: true,
+            description: format!("rename wifi1b account in {path}"),
+            remove: false,
+        });
+    }
+
+    // Preserve owner-directory mode/uid/gid on the new tree. Directory
+    // xattrs (SMACK labels) are not copied; see the package README.
+    let mut source_dirs = Vec::new();
+    collect_directories(&old_root, &mut source_dirs)?;
+    for source_dir in source_dirs {
+        let rel = source_dir
+            .strip_prefix(&old_root)
+            .with_context(|| format!("{} is outside the Wifi1b data root", source_dir.display()))?
+            .to_string_lossy()
+            .to_string();
+        let destination = if rel.is_empty() {
+            WIFI_NEW_ROOT.to_string()
+        } else {
+            format!("{WIFI_NEW_ROOT}/{rel}")
+        };
+        let meta = fs::symlink_metadata(&source_dir)?;
+        directories.push(DirectorySpec {
+            path: destination,
+            mode: meta.mode() & 0o7777,
+            uid: meta.uid(),
+            gid: meta.gid(),
+        });
+    }
+
+    // Move owner data. Managed Wifi1b files are retired by the replaces
+    // receipt handling; package-owned destinations are installed afterwards.
+    let mut source_files = Vec::new();
+    let mut skipped = Vec::new();
+    collect_regular_tree(&old_root, &old_root, &mut source_files, &mut skipped)?;
+    for source in source_files {
+        let rel = source
+            .strip_prefix(&old_root)
+            .with_context(|| format!("{} is outside the Wifi1b data root", source.display()))?
+            .to_string_lossy()
+            .to_string();
+        let source_destination = format!("{WIFI_OLD_ROOT}/{rel}");
+        if managed.contains(source_destination.as_str()) {
+            continue;
+        }
+        let destination = format!("{WIFI_NEW_ROOT}/{rel}");
+        if new_destinations.contains(destination.as_str()) {
+            bail!(
+                "Wifi1b owner data {source_destination} collides with package destination {destination}; resolve it before migration"
+            );
+        }
+        let host = paths.host(&destination)?;
+        if host.exists() {
+            bail!("WiFi destination {destination} already exists; resolve the collision first");
+        }
+        let data = read_bytes(&source)?;
+        let (mode, uid, gid) = file_meta(&source)?;
+        let sha = sha256_bytes(&data);
+        mutations.push(Mutation {
+            destination,
+            expected: Expected::Absent,
+            result_sha256: Some(sha.clone()),
+            contents: Some(data),
+            mode,
+            uid,
+            gid,
+            preserve_xattrs: true,
+            description: format!("wifi data move {rel}"),
+            remove: false,
+        });
+        mutations.push(Mutation {
+            destination: source_destination,
+            expected: Expected::Sha256 { value: sha },
+            result_sha256: None,
+            contents: None,
+            mode: 0,
+            uid: 0,
+            gid: 0,
+            preserve_xattrs: false,
+            description: format!("wifi data move source {rel}"),
+            remove: true,
+        });
+    }
+    for path in skipped {
+        notes.push(format!("wifi data move skipped symlink: {path}"));
+    }
+
+    let marker_body = format!(
+        "schema=1\npackage={}\nlineage={}\nversion={}\nmigrated_from={}\n",
+        m.id, m.lineage, m.version, legacy_id
+    );
+    mutations.push(Mutation {
+        destination: WIFI_MARKER.into(),
+        expected: Expected::Absent,
+        result_sha256: Some(sha256_bytes(marker_body.as_bytes())),
+        contents: Some(marker_body.into_bytes()),
+        mode: 0o644,
+        uid: 0,
+        gid: 0,
+        preserve_xattrs: false,
+        description: "wifi namespace marker".into(),
+        remove: false,
+    });
+    notes.push(
+        "wifi-namespace-migrate: empty Wifi1b source directories may remain after the file move"
+            .into(),
+    );
+    steps.push("wifi-namespace-migrate".into());
+    Ok(mutations)
+}
+
 /// Enumerated system changes this Phase 1B-1 build can execute. They are all
 /// hash-gated file operations; account/namespace moves, unit replacement, the
 /// WiFi composite and adoption stay explicit fail-closed paths until their
@@ -903,7 +1468,11 @@ fn system_change_mutations(
     change: &SystemChange,
     notes: &mut Vec<String>,
     steps: &mut Vec<String>,
+    directories: &mut Vec<DirectorySpec>,
 ) -> Result<Vec<Mutation>> {
+    if matches!(change, SystemChange::WifiNamespaceMigrate { .. }) {
+        return wifi_composite_mutations(bundle, paths, &bundle.manifest, notes, steps, directories);
+    }
     let kind = match change {
         SystemChange::VendorCopy { .. } => "vendor-copy",
         SystemChange::PreserveAndReplace { .. } => "preserve-and-replace",
@@ -995,12 +1564,30 @@ fn system_change_mutations(
             let data = owned_payload(bundle, source)?;
             let host = paths.host(destination)?;
             if !host.exists() {
-                bail!("preserve-and-replace destination {destination} is missing");
+                // No vendor original to preserve. This is the fresh-install
+                // path; the existing-file path below remains hash-gated.
+                notes.push(format!(
+                    "preserve-and-replace: {destination} is absent; creating it"
+                ));
+                steps.push(format!("{kind}:{destination}:created"));
+                return Ok(vec![Mutation {
+                    destination: destination.clone(),
+                    expected: Expected::Absent,
+                    result_sha256: Some(sha256_bytes(&data)),
+                    contents: Some(data),
+                    mode: 0o644,
+                    uid: 0,
+                    gid: 0,
+                    preserve_xattrs: false,
+                    description: "enumerated preserve-and-replace (create)".into(),
+                    remove: false,
+                }]);
             }
             let current = sha256_file(&host)?;
-            if &current != sha256 {
+            let replacement = sha256_bytes(&data);
+            if current != *sha256 && current != replacement {
                 bail!(
-                    "preserve-and-replace destination {destination} has unexpected bytes ({current}); want {sha256}"
+                    "preserve-and-replace destination {destination} has unexpected bytes ({current}); want prior {sha256} or replacement {replacement}"
                 );
             }
             let (mode, uid, gid) = file_meta(&host)?;
@@ -1115,6 +1702,9 @@ fn same_id_upgrade_files(
         })
         .collect();
     for file in &old.files {
+        if file.operation == "retire" || file.operation == "restore-replaced" {
+            continue;
+        }
         if destinations.contains(file.destination.as_str())
             || system_destinations.contains(file.destination.as_str())
             || retired.contains(&file.destination)
@@ -1303,6 +1893,11 @@ fn check_schema2_conflicts(input: &PlanBuildInput<'_>, tiles: &[PlanTile]) -> Re
             if default_packages().iter().any(|p| p.id == target) {
                 bail!("package {} may not replace built-in package {target}", m.id);
             }
+            if input.same_receipt.is_some() {
+                // A reapply after a completed replacement: the old receipt was
+                // deliberately removed by the successful first apply.
+                continue;
+            }
             bail!(
                 "package {} declares replaces {} but that package is not installed",
                 m.id,
@@ -1387,6 +1982,7 @@ pub fn sigfree_plan(gates: &Gates, paths: &Paths) -> Result<Plan> {
         requires_reboot: true,
         provenance: "builtin".into(),
         mutations,
+        directories: Vec::new(),
         services: Vec::new(),
         operations: vec!["update-gates@1".into(), "smack-permissive@1".into()],
         notes,
@@ -1457,12 +2053,6 @@ pub fn build_plan_with(
             crate::PLATFORM_VERSION
         );
     }
-    if !m.adopt.is_empty() {
-        bail!(
-            "package {} declares legacy adoption, which is not implemented in this manager build (Phase 1B-1); refusing to plan",
-            m.id
-        );
-    }
     for payload in &m.payload {
         if payload.size > gates.limits.max_payload_file_bytes {
             bail!(
@@ -1484,6 +2074,34 @@ pub fn build_plan_with(
     }
     validate_contributions(m, &known)?;
     let same_receipt = known.iter().find(|r| r.id == m.id);
+    for adopt in &m.adopt {
+        let adopted = known.iter().find(|receipt| {
+            receipt.legacy_id == adopt.legacy_id && receipt.provenance == "legacy-adopted"
+        });
+        if adopted.is_none() && same_receipt.is_none() {
+            bail!(
+                "package {} declares adoption of {} but no legacy-adopted receipt exists; run `scourge-pkg adopt {} --approve` first",
+                m.id,
+                adopt.legacy_id,
+                adopt.legacy_id
+            );
+        }
+        if let Some(receipt) = adopted {
+            let backup = receipt.adoption_backup.as_deref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "legacy-adopted receipt for {} has no adoption snapshot",
+                    adopt.legacy_id
+                )
+            })?;
+            if !Path::new(backup).is_dir() {
+                bail!(
+                    "adoption snapshot for {} is missing: {}",
+                    adopt.legacy_id,
+                    backup
+                );
+            }
+        }
+    }
     let replace_receipts: Vec<&Installed> = known
         .iter()
         .filter(|r| m.relations.replaces.iter().any(|replace| replace.id() == r.id))
@@ -1499,6 +2117,7 @@ pub fn build_plan_with(
     }
 
     let mut mutations = Vec::new();
+    let mut directories = Vec::new();
     let mut notes = Vec::new();
     let mut system_steps = Vec::new();
     for request in &m.permissions.micom {
@@ -1557,43 +2176,50 @@ pub fn build_plan_with(
                     current
                 );
             }
-            if let Some(backup) = &file.backup {
-                let backup = PathBuf::from(backup);
-                if !backup.exists() {
-                    bail!(
-                        "backup for {} from replaced package {} is missing; refusing the replacement",
-                        file.destination,
-                        receipt.id
-                    );
+            // A legacy-adopted receipt records the legacy bytes as its
+            // snapshot, not a pre-adoption original. Replacing it must remove
+            // the old managed file; the transaction backup is the rollback
+            // source. Installed receipts still restore their prior layer.
+            let restore_prior = receipt.provenance != "legacy-adopted";
+            if restore_prior {
+                if let Some(backup) = &file.backup {
+                    let backup = PathBuf::from(backup);
+                    if !backup.exists() {
+                        bail!(
+                            "backup for {} from replaced package {} is missing; refusing the replacement",
+                            file.destination,
+                            receipt.id
+                        );
+                    }
+                    let data = read_bytes(&backup)?;
+                    let (mode, uid, gid) = file_meta(&backup)?;
+                    mutations.push(Mutation {
+                        destination: file.destination.clone(),
+                        expected: Expected::Sha256 { value: current },
+                        result_sha256: Some(sha256_bytes(&data)),
+                        contents: Some(data),
+                        mode,
+                        uid,
+                        gid,
+                        preserve_xattrs: true,
+                        description: format!("restore replaced package {}", receipt.id),
+                        remove: false,
+                    });
+                    continue;
                 }
-                let data = read_bytes(&backup)?;
-                let (mode, uid, gid) = file_meta(&backup)?;
-                mutations.push(Mutation {
-                    destination: file.destination.clone(),
-                    expected: Expected::Sha256 { value: current },
-                    result_sha256: Some(sha256_bytes(&data)),
-                    contents: Some(data),
-                    mode,
-                    uid,
-                    gid,
-                    preserve_xattrs: true,
-                    description: format!("restore replaced package {}", receipt.id),
-                    remove: false,
-                });
-            } else {
-                mutations.push(Mutation {
-                    destination: file.destination.clone(),
-                    expected: Expected::Sha256 { value: current },
-                    result_sha256: None,
-                    contents: None,
-                    mode: 0,
-                    uid: 0,
-                    gid: 0,
-                    preserve_xattrs: false,
-                    description: format!("retire replaced package {}", receipt.id),
-                    remove: true,
-                });
             }
+            mutations.push(Mutation {
+                destination: file.destination.clone(),
+                expected: Expected::Sha256 { value: current },
+                result_sha256: None,
+                contents: None,
+                mode: 0,
+                uid: 0,
+                gid: 0,
+                preserve_xattrs: false,
+                description: format!("retire replaced package {}", receipt.id),
+                remove: true,
+            });
         }
         for unit in &receipt.services {
             if !m.services.iter().any(|s| &s.unit == unit)
@@ -1602,6 +2228,31 @@ pub fn build_plan_with(
                 retire_services.push(unit.clone());
             }
         }
+        if let Some(unit) = &receipt.legacy_service {
+            if !m.services.iter().any(|s| &s.unit == unit)
+                && !retire_services.contains(unit)
+            {
+                retire_services.push(unit.clone());
+            }
+        }
+    }
+
+    // The WiFi composite moves owner data before the package files land in
+    // /rw_data/wifi; other system changes run after their package-owned
+    // sources are installed.
+    for change in m
+        .system_changes
+        .iter()
+        .filter(|change| matches!(change, SystemChange::WifiNamespaceMigrate { .. }))
+    {
+        mutations.extend(system_change_mutations(
+            bundle,
+            paths,
+            change,
+            &mut notes,
+            &mut system_steps,
+            &mut directories,
+        )?);
     }
 
     for spec in &m.files {
@@ -1638,13 +2289,18 @@ pub fn build_plan_with(
         });
     }
 
-    for change in &m.system_changes {
+    for change in m
+        .system_changes
+        .iter()
+        .filter(|change| !matches!(change, SystemChange::WifiNamespaceMigrate { .. }))
+    {
         mutations.extend(system_change_mutations(
             bundle,
             paths,
             change,
             &mut notes,
             &mut system_steps,
+            &mut directories,
         )?);
     }
 
@@ -1743,6 +2399,7 @@ pub fn build_plan_with(
         requires_reboot: m.requires_reboot,
         provenance: "manager".into(),
         mutations,
+        directories,
         services: m.services.clone(),
         operations,
         notes,
@@ -1956,8 +2613,11 @@ impl<'a> Engine<'a> {
         }
         self.systemctl(&["daemon-reload"])?;
         for unit in &plan.retire_services {
-            let _ = self.systemctl(&["stop", unit]);
-            let _ = self.systemctl(&["disable", unit]);
+            self.systemctl(&["stop", unit])?;
+            if self.systemctl_bool(&["is-active", "--quiet", unit])? {
+                bail!("service {unit} is still active after stop");
+            }
+            self.systemctl(&["disable", unit])?;
         }
         Ok(())
     }
@@ -2100,6 +2760,45 @@ impl<'a> Engine<'a> {
         let mut runtime_soft_warnings: Vec<String> = Vec::new();
         let mut seq = 0u64;
         let mut grant_changed = false;
+        let mut dirs = plan.directories.clone();
+        dirs.sort_by_key(|dir| dir.path.matches('/').count());
+        let mut created_dirs: Vec<String> = Vec::new();
+        for dir in &dirs {
+            let host = self.paths.host(&dir.path)?;
+            if host.exists() || fs::symlink_metadata(&host).is_ok() {
+                let meta = fs::symlink_metadata(&host)?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    bail!("directory destination is not a real directory: {}", dir.path);
+                }
+                if meta.mode() & 0o7777 != dir.mode || meta.uid() != dir.uid || meta.gid() != dir.gid {
+                    bail!(
+                        "directory {} metadata differs (want {:o} {}:{}, got {:o} {}:{})",
+                        dir.path,
+                        dir.mode,
+                        dir.uid,
+                        dir.gid,
+                        meta.mode() & 0o7777,
+                        meta.uid(),
+                        meta.gid()
+                    );
+                }
+                continue;
+            }
+            let parent = host.parent().ok_or_else(|| anyhow::anyhow!("directory has no parent: {}", dir.path))?;
+            fs::create_dir_all(parent)?;
+            fs::create_dir(&host)?;
+            fs::set_permissions(&host, fs::Permissions::from_mode(dir.mode))?;
+            chown_path(&host, dir.uid, dir.gid)?;
+            created_dirs.push(dir.path.clone());
+            atomic_write(
+                &txn_dir.join("dirs.json"),
+                &serde_json::to_vec(&created_dirs)?,
+                0o644,
+                0,
+                0,
+                None,
+            )?;
+        }
 
         let result = (|| -> Result<()> {
             self.prepare_services(plan)?;
@@ -2227,13 +2926,34 @@ impl<'a> Engine<'a> {
                         status: "applied".into(),
                     },
                 )?;
-                records.push(FileRecord {
-                    destination: m.destination.clone(),
-                    sha256: m.result_sha256.clone().unwrap_or_default(),
-                    operation: if m.remove { "remove" } else { "write" }.into(),
-                    prior_sha256: prior_sha,
-                    backup: backup.as_ref().map(|p| p.to_string_lossy().to_string()),
-                });
+                // Migration bookkeeping (old-receipt retirement, account
+                // renames, owner-data moves, shared-QML restore and the
+                // marker) is transaction state, not a file owned by the new
+                // package receipt. Recording it would make the next same-id
+                // plan reject the receipt as an unknown extra managed file.
+                let managed_by_receipt = !(m.description.starts_with("restore pre-Wifi1b")
+                    || m.description.starts_with("retire Wifi1b")
+                    || m.description.starts_with("rename wifi1b account")
+                    || m.description.starts_with("wifi data move")
+                    || m.description == "wifi namespace marker");
+                if managed_by_receipt {
+                    let operation = if m.description.starts_with("retire replaced package") {
+                        "retire"
+                    } else if m.description.starts_with("restore replaced package") {
+                        "restore-replaced"
+                    } else if m.remove {
+                        "remove"
+                    } else {
+                        "write"
+                    };
+                    records.push(FileRecord {
+                        destination: m.destination.clone(),
+                        sha256: m.result_sha256.clone().unwrap_or_default(),
+                        operation: operation.into(),
+                        prior_sha256: prior_sha,
+                        backup: backup.as_ref().map(|p| p.to_string_lossy().to_string()),
+                    });
+                }
             }
 
             if !removing {
@@ -2317,6 +3037,10 @@ impl<'a> Engine<'a> {
             return Err(error);
         }
 
+        if plan.system_steps.iter().any(|step| step == "wifi-namespace-migrate") {
+            remove_empty_tree(&self.paths.host(WIFI_OLD_ROOT)?);
+            cleanup_wifi_generated_assets(self.paths);
+        }
         mount.restore()?;
         let retain = plan.removable && !removing;
         let mut receipt_files = records;
@@ -2369,7 +3093,11 @@ impl<'a> Engine<'a> {
             // A repeated idempotent apply must not replace the installed
             // receipt with an empty mutation list; remove/rollback still need
             // the original file backups.
-            if plan.mutations.is_empty() && Installed::load(self.paths, &plan.id)?.is_some() {
+            // A reapply can produce only already-present mutations (for
+            // example preserve-and-replace drop-ins) and therefore no new
+            // file records. Keep the existing package receipt and its
+            // file/backup inventory instead of replacing it with files: [].
+            if receipt_files.is_empty() && Installed::load(self.paths, &plan.id)?.is_some() {
                 receipt.save(self.paths)?;
                 atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
                 let _ = fs::remove_file(txn_dir.join("pending"));
@@ -2489,6 +3217,15 @@ impl<'a> Engine<'a> {
                     status: "rolled-back".into(),
                 },
             );
+        }
+        if let Ok(bytes) = fs::read(txn_dir.join("dirs.json")) {
+            if let Ok(dirs) = serde_json::from_slice::<Vec<String>>(&bytes) {
+                for path in dirs.iter().rev() {
+                    if let Ok(host) = self.paths.host(path) {
+                        let _ = fs::remove_dir(&host);
+                    }
+                }
+            }
         }
         restore_state(self.paths, &txn_dir.join("state-before"))?;
         publish_registry(self.paths)?;
@@ -2730,6 +3467,7 @@ impl<'a> Engine<'a> {
             requires_reboot: installed.requires_reboot,
             provenance: "remove".into(),
             mutations,
+            directories: Vec::new(),
             services: installed
                 .services
                 .iter()
@@ -2774,6 +3512,19 @@ impl<'a> Engine<'a> {
         let _ = seal_plan(&mut plan, self.paths);
         let mut receipt = self.apply(&plan)?;
         let _ = crate::micom::revoke(self.paths, id);
+        if id == "wifi" {
+            let marker = self.paths.host(WIFI_MARKER)?;
+            if marker.exists() {
+                let ours = fs::read_to_string(&marker)
+                    .map(|text| text.lines().any(|line| line == "package=wifi"))
+                    .unwrap_or(false);
+                if ours {
+                    fs::remove_file(&marker)
+                        .with_context(|| format!("cannot remove {}", marker.display()))?;
+                    util::fsync_dir(marker.parent().unwrap_or(&marker))?;
+                }
+            }
+        }
         if !installed.replaced_receipts.is_empty() {
             for replaced in &installed.replaced_receipts {
                 replaced.save(self.paths)?;
@@ -3999,7 +4750,6 @@ mod tests {
         let receipt = Installed::load(&paths, "new").unwrap().unwrap();
         assert_eq!(receipt.replaced_receipts.len(), 1);
         assert_eq!(fs::read(root.join(new_destination.trim_start_matches('/'))).unwrap(), b"new");
-
         Engine::for_test(&paths).remove("new").unwrap();
         assert!(Installed::load(&paths, "new").unwrap().is_none());
         let restored = Installed::load(&paths, "old").unwrap().unwrap();
@@ -4239,6 +4989,484 @@ mod tests {
         assert!(root.join("app/share/scourge/packages/demo/bin/demo").exists());
         assert!(Installed::load(&paths, "demo").unwrap().is_some());
     }
+    fn write_rel(root: &Path, rel: &str, data: &[u8]) -> PathBuf {
+        let path = root.join(rel.trim_start_matches('/'));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
+        path
+    }
+
+    fn wifi_legacy(root: &Path, paths: &Paths) -> Installed {
+        let old = root.join("rw_data/wifi1b");
+        let ledger_dir = old.join("backup/latest/transaction");
+        fs::create_dir_all(&ledger_dir).unwrap();
+        write_rel(root, "/rw_data/wifi1b/config.conf", b"ssid=OwnerNetwork\n");
+        write_rel(root, "/rw_data/wifi1b/ssh/authorized_keys", b"ssh-ed25519 AAA\n");
+        fs::create_dir_all(root.join("rw_data/wifi1b/home")).unwrap();
+        let daemon = write_rel(root, "/rw_data/wifi1b/wifi1b_daemon", b"legacy-daemon");
+        let qmlpatch = write_rel(root, "/rw_data/wifi1b/bin/wifi1b_qmlpatch", b"legacy-patch");
+        let dropbear = write_rel(root, "/rw_data/wifi1b/bin/dropbearmulti", b"legacy-dropbear");
+        let unit = write_rel(
+            root,
+            "/etc/systemd/system/wifi1b-daemon.service",
+            b"[Unit]\nDescription=Wifi1b\n",
+        );
+        let mdns = write_rel(
+            root,
+            "/etc/systemd/system/carplay_mdnsd.service.d/60-wifi1b-foreground.conf",
+            b"[Service]\n",
+        );
+        let connman = write_rel(
+            root,
+            "/etc/systemd/system/connman.service.d/60-scourge-nodevice.conf",
+            b"[Service]\n",
+        );
+        write_rel(
+            root,
+            "/etc/passwd",
+            b"root:x:0:0:root:/root:/bin/sh\nwifi1b:x:0:0:WiFi2:/rw_data/wifi1b/home:/bin/sh\n",
+        );
+        write_rel(root, "/etc/passwd.legacy", b"wifi1b:x:0:0:WiFi2:/rw_data/wifi1b/home:/bin/sh\n");
+        write_rel(root, "/etc/passwd.secure", b"wifi1b:x:0:0:WiFi2:/rw_data/wifi1b/home:/bin/sh\n");
+        write_rel(root, "/etc/shadow", b"wifi1b:!:19000:0:99999:7:::\n");
+        write_rel(root, "/etc/shadow.Global", b"wifi1b:!:19000:0:99999:7:::\n");
+        let mut managed = Vec::new();
+        for (dest, path) in [
+            ("/rw_data/wifi1b/wifi1b_daemon", daemon),
+            ("/rw_data/wifi1b/bin/wifi1b_qmlpatch", qmlpatch),
+            ("/rw_data/wifi1b/bin/dropbearmulti", dropbear),
+            ("/etc/systemd/system/wifi1b-daemon.service", unit),
+            ("/etc/systemd/system/carplay_mdnsd.service.d/60-wifi1b-foreground.conf", mdns),
+            ("/etc/systemd/system/connman.service.d/60-scourge-nodevice.conf", connman),
+        ] {
+            let data = fs::read(&path).unwrap();
+            managed.push(FileRecord {
+                destination: dest.into(),
+                sha256: sha256_bytes(&data),
+                operation: "adopt".into(),
+                prior_sha256: Some(sha256_bytes(&data)),
+                backup: None,
+            });
+        }
+        for rel in [
+            "HomeScreen/Wifi1bPage.qml",
+            "component/Wifi1bTile.qml",
+            "component/Wifi1bSwitch.qml",
+            "component/Wifi1bButton.qml",
+        ] {
+            let dest = format!("/app/share/AppHomeScreen/qml_eco3.0/{rel}");
+            let path = write_rel(root, &dest, b"// WIFI1B_PAYLOAD_260128\nItem {}\n");
+            let data = fs::read(&path).unwrap();
+            managed.push(FileRecord {
+                destination: dest,
+                sha256: sha256_bytes(&data),
+                operation: "adopt".into(),
+                prior_sha256: Some(sha256_bytes(&data)),
+                backup: None,
+            });
+        }
+        write_rel(root, "/app/share/AppHomeScreen/wifi1b/wifi1b_icon_n.png", b"png");
+        write_rel(root, "/app/share/AppHomeScreen/wifi1b/wifi1b_icon_d.png", b"png");
+        let mut ledger = String::new();
+        for (index, rel) in WIFI_SHARED_QML.iter().enumerate() {
+            let dest = format!("/app/share/AppHomeScreen/qml_eco3.0/{rel}");
+            write_rel(root, &dest, b"// WIFI1B_PAYLOAD_260128\nItem {}\n");
+            let base = format!("// clean base {rel}\nItem {{}}\n");
+            fs::write(ledger_dir.join(format!("item{index}")), base.as_bytes()).unwrap();
+            ledger.push_str(&format!("item{index}|1|{dest}\n"));
+        }
+        fs::write(ledger_dir.join("files"), ledger).unwrap();
+        let adoption_backup = paths.backups().join("wifi1b/adopt-test");
+        fs::create_dir_all(&adoption_backup).unwrap();
+        let receipt = Installed {
+            id: "wifi1b".into(),
+            version: "1.0.0".into(),
+            display_name: "Wifi1b".into(),
+            manifest_sha256: String::new(),
+            provenance: "legacy-adopted".into(),
+            protected: false,
+            removable: true,
+            requires_reboot: false,
+            installed_at: 0,
+            files: managed,
+            operations: Vec::new(),
+            services: Vec::new(),
+            data: vec!["/rw_data/wifi1b".into()],
+            micom: Vec::new(),
+            lineage: "scourge.wifi1b".into(),
+            class: "app".into(),
+            scope: "system".into(),
+            provides: Vec::new(),
+            conflicts: Vec::new(),
+            replaces: Vec::new(),
+            ui_tiles: Vec::new(),
+            ui_contributions: Vec::new(),
+            legacy_id: "wifi1b".into(),
+            adoption_backup: Some(adoption_backup.to_string_lossy().to_string()),
+            replaced_receipts: Vec::new(),
+            legacy_service: Some("wifi1b-daemon.service".into()),
+            legacy_service_active: false,
+        };
+        receipt.save(paths).unwrap();
+        receipt
+    }
+
+    fn wifi_bundle(root: &Path, fresh: bool) -> Bundle {
+        let files: &[(&str, &[u8])] = &[
+            ("/rw_data/wifi/wifi_daemon", b"new-daemon"),
+            ("/rw_data/wifi/bin/dropbearmulti", b"new-dropbear"),
+            ("/etc/systemd/system/wifi-daemon.service", b"[Unit]\nDescription=WiFi\n"),
+            ("/app/share/scourge/packages/wifi/systemd/60-wifi-foreground.conf", b"mdns foreground\n"),
+            ("/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/Tile.qml", b"Item {}\n"),
+            ("/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/wifi/Page.qml", b"Item {}\n"),
+            ("/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/assets/wifi_icon_n.png", b"png"),
+        ];
+        let bundle_dir = make_schema2_bundle(root, "wifi", files, |m| {
+            m["class"] = json!("app");
+            m["scope"] = json!("system");
+            m["lineage"] = json!("scourge.wifi");
+            m["display_name"] = json!("WiFi");
+            m["services"] = json!([{ "unit": "wifi-daemon.service", "enable": false, "start": "try" }]);
+            m["ui"] = json!({"tiles": [{
+                "tile_id": "wifi",
+                "order": 30,
+                "display_name": "WiFi",
+                "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/Tile.qml",
+                "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/wifi/Page.qml",
+                "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/assets/wifi_icon_n.png"
+            }]});
+            let preserve = json!({
+                "kind": "preserve-and-replace",
+                "source": "/app/share/scourge/packages/wifi/systemd/60-wifi-foreground.conf",
+                "destination": "/etc/systemd/system/carplay_mdnsd.service.d/60-wifi-foreground.conf",
+                "sha256": sha256_bytes(b"mdns foreground\n")
+            });
+            if fresh {
+                m["system_changes"] = json!([{"kind": "home-ui-refresh"}, preserve]);
+            } else {
+                m["adopt"] = json!({"legacy_id": "wifi1b", "inventory_path": "/rw_data/wifi1b"});
+                m["relations"] = json!({"replaces": [{"id": "wifi1b"}]});
+                m["system_changes"] = json!([
+                    {"kind": "wifi-namespace-migrate", "version": 1},
+                    {"kind": "home-ui-refresh"},
+                    preserve
+                ]);
+            }
+        });
+        Bundle::open(&bundle_dir).unwrap()
+    }
+
+    #[test]
+    fn wifi_fresh_plan_applies_without_legacy_state() {
+        let root = unique("wifi-fresh");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let bundle = wifi_bundle(&root, true);
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert!(plan.replaces.is_empty());
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert_eq!(fs::read_to_string(root.join("rw_data/wifi/wifi_daemon")).unwrap(), "new-daemon");
+        assert_eq!(
+            fs::read_to_string(root.join("etc/systemd/system/carplay_mdnsd.service.d/60-wifi-foreground.conf")).unwrap(),
+            "mdns foreground\n"
+        );
+        assert!(!root.join("rw_data/wifi/.scourge-wifi-package").exists());
+    }
+
+    #[test]
+    fn wifi_namespace_migrate_applies_replaces_and_reapplies() {
+        let root = unique("wifi-migrate");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        wifi_legacy(&root, &paths);
+        let bundle = wifi_bundle(&root, false);
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert!(plan.system_steps.iter().any(|step| step == "wifi-namespace-migrate"));
+        assert!(plan.warnings.iter().any(|w| w.family == "wifi-namespace-migrate"));
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+
+        assert_eq!(fs::read_to_string(root.join("rw_data/wifi/config.conf")).unwrap(), "ssid=OwnerNetwork\n");
+        assert!(!root.join("rw_data/wifi1b").exists());
+        assert!(!root.join("etc/systemd/system/wifi1b-daemon.service").exists());
+        assert!(!root.join("app/share/AppHomeScreen/qml_eco3.0/HomeScreen/Wifi1bPage.qml").exists());
+        assert_eq!(fs::read_to_string(root.join("rw_data/wifi/wifi_daemon")).unwrap(), "new-daemon");
+        assert_eq!(fs::read_to_string(root.join("rw_data/wifi/bin/dropbearmulti")).unwrap(), "new-dropbear");
+        assert!(root.join("rw_data/wifi/.scourge-wifi-package").exists());
+        let passwd = fs::read_to_string(root.join("etc/passwd")).unwrap();
+        assert!(passwd.contains("wifi:x:0:0:WiFi:/rw_data/wifi/home:/bin/sh"), "{passwd}");
+        assert!(!passwd.contains("wifi1b:"));
+        let shared = fs::read_to_string(
+            root.join("app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml"),
+        )
+        .unwrap();
+        assert!(!shared.contains("WIFI1B_PAYLOAD_260128"));
+        assert!(Installed::load(&paths, "wifi1b").unwrap().is_none());
+        assert!(Installed::load(&paths, "wifi").unwrap().is_some());
+
+        // A repeated plan is an idempotent no-op at the composite boundary.
+        let before = Installed::load(&paths, "wifi").unwrap().unwrap();
+        let before_files = serde_json::to_value(&before.files).unwrap();
+        let again = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert!(again.system_steps.iter().any(|step| step == "wifi-namespace-migrate:already-applied"));
+        Engine::for_test(&paths)
+            .apply_consented(&again, &accept_all_hard(&again))
+            .unwrap();
+        let after = Installed::load(&paths, "wifi").unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&after.files).unwrap(),
+            before_files,
+            "reapply must preserve the package file/backup inventory"
+        );
+        assert!(root.join("rw_data/wifi/.scourge-wifi-package").exists());
+
+        // Removing the package removes the migration marker and restores the
+        // replaced Wifi1b receipt/files.
+        Engine::for_test(&paths).remove("wifi").unwrap();
+        assert!(Installed::load(&paths, "wifi").unwrap().is_none());
+        assert!(Installed::load(&paths, "wifi1b").unwrap().is_some());
+        assert!(!root.join("rw_data/wifi/.scourge-wifi-package").exists());
+        assert!(!root.join("etc/systemd/system/wifi-daemon.service").exists());
+        assert!(root.join("etc/systemd/system/wifi1b-daemon.service").exists());
+        assert!(!root.join("rw_data/wifi/wifi_daemon").exists());
+        assert!(root.join("rw_data/wifi1b/wifi1b_daemon").exists());
+        assert!(!root.join("app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/wifi/Page.qml").exists());
+        assert!(root.join("app/share/AppHomeScreen/qml_eco3.0/HomeScreen/Wifi1bPage.qml").exists());
+        assert!(root.join("etc/systemd/system/carplay_mdnsd.service.d/60-wifi1b-foreground.conf").exists());
+        assert!(!root.join("etc/systemd/system/carplay_mdnsd.service.d/60-wifi-foreground.conf").exists());
+        assert!(root.join("etc/systemd/system/connman.service.d/60-scourge-nodevice.conf").exists());
+    }
+
+    #[test]
+    fn wifi_namespace_migrate_rolls_back_on_late_failure() {
+        let root = unique("wifi-rollback");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        wifi_legacy(&root, &paths);
+        let bundle = wifi_bundle(&root, false);
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        // Create a symlink at the post-file drop-in destination after planning.
+        let dropin = root.join("etc/systemd/system/carplay_mdnsd.service.d/60-wifi-foreground.conf");
+        fs::create_dir_all(dropin.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", &dropin).unwrap();
+        let err = Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+        assert_eq!(fs::read_to_string(root.join("rw_data/wifi1b/config.conf")).unwrap(), "ssid=OwnerNetwork\n");
+        assert!(!root.join("rw_data/wifi/wifi_daemon").exists());
+        assert!(!root.join("rw_data/wifi/.scourge-wifi-package").exists());
+        assert!(root.join("etc/systemd/system/wifi1b-daemon.service").exists());
+        assert!(root.join("app/share/AppHomeScreen/qml_eco3.0/HomeScreen/Wifi1bPage.qml").exists());
+        let passwd = fs::read_to_string(root.join("etc/passwd")).unwrap();
+        assert!(passwd.contains("wifi1b:x:0:0:WiFi2:/rw_data/wifi1b/home:/bin/sh"), "{passwd}");
+        assert!(Installed::load(&paths, "wifi1b").unwrap().is_some());
+        assert!(Installed::load(&paths, "wifi").unwrap().is_none());
+    }
+
+    #[test]
+    fn wifi_migration_requires_the_adoption_snapshot() {
+        let root = unique("wifi-snapshot");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let mut legacy = wifi_legacy(&root, &paths);
+        legacy.adoption_backup = None;
+        legacy.save(&paths).unwrap();
+        let bundle = wifi_bundle(&root, false);
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("adoption snapshot"), "{err:#}");
+    }
+
+    #[test]
+    fn wifi_migration_requires_exact_uid0_account_lines() {
+        let root = unique("wifi-account");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        wifi_legacy(&root, &paths);
+        let bundle = wifi_bundle(&root, false);
+        let passwd = root.join("etc/passwd");
+        let original = fs::read_to_string(&passwd).unwrap();
+        fs::write(&passwd, original.replace("wifi1b:x:0:0:", "wifi1b:x:1000:0:")).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("UID/GID 0"), "{err:#}");
+        fs::write(&passwd, original).unwrap();
+        fs::remove_file(root.join("etc/shadow")).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("required account file"), "{err:#}");
+        fs::write(root.join("etc/shadow"), b"wifi1b:!:19000:0:99999:7:::\n").unwrap();
+        fs::remove_file(root.join("etc/passwd.legacy")).unwrap();
+        let _ = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+    }
+
+    #[test]
+    fn wifi_migration_blocks_unknown_wifi1b_qml_and_units() {
+        let root = unique("wifi-extra");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        wifi_legacy(&root, &paths);
+        let bundle = wifi_bundle(&root, false);
+        write_rel(&root, "/app/share/AppHomeScreen/qml_eco3.0/component/Wifi1bExtra.qml", b"Item {}\n");
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("unknown Wifi1b managed QML"), "{err:#}");
+        fs::remove_file(root.join("app/share/AppHomeScreen/qml_eco3.0/component/Wifi1bExtra.qml")).unwrap();
+        write_rel(&root, "/etc/systemd/system/wifi1b-extra.service", b"[Unit]\n");
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("unknown Wifi1b unit"), "{err:#}");
+        fs::remove_file(root.join("etc/systemd/system/wifi1b-extra.service")).unwrap();
+        write_rel(&root, "/app/share/AppHomeScreen/wifi1b/wifi1b_extra.png", b"png");
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("unknown Wifi1b asset"), "{err:#}");
+    }
+
+    #[test]
+    fn wifi_migration_rejects_symlinked_legacy_root_and_outside_symlinks() {
+        let root = unique("wifi-symlink-root");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        wifi_legacy(&root, &paths);
+        let bundle = wifi_bundle(&root, false);
+        let real = root.join("rw_data/wifi1b-real");
+        fs::rename(root.join("rw_data/wifi1b"), &real).unwrap();
+        std::os::unix::fs::symlink(&real, root.join("rw_data/wifi1b")).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+        fs::remove_file(root.join("rw_data/wifi1b")).unwrap();
+        fs::rename(&real, root.join("rw_data/wifi1b")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", root.join("rw_data/wifi1b/outside")).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("points outside"), "{err:#}");
+        fs::remove_file(root.join("rw_data/wifi1b/outside")).unwrap();
+        std::os::unix::fs::symlink(
+            root.join("rw_data/wifi1b/backup"),
+            root.join("rw_data/wifi1b/backup/link"),
+        )
+        .unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert!(!root.join("rw_data/wifi1b").exists());
+        assert!(root.join("rw_data/wifi/config.conf").exists());
+    }
+
+    #[test]
+    fn wifi_migration_preserves_owner_directory_metadata() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = unique("wifi-dirmeta");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        wifi_legacy(&root, &paths);
+        let ssh = root.join("rw_data/wifi1b/ssh");
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        let bundle = wifi_bundle(&root, false);
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        let meta = fs::metadata(root.join("rw_data/wifi/ssh")).unwrap();
+        assert_eq!(meta.mode() & 0o7777, 0o700);
+    }
+
+    #[test]
+    fn wifi_retired_service_stop_failure_blocks_apply() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = unique("wifi-quiesce");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        wifi_legacy(&root, &paths);
+        let bundle = wifi_bundle(&root, false);
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let script = root.join("fake-systemctl-stop-fail");
+        fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$1\" in\n  is-enabled) exit 0 ;;\n  is-active) exit 0 ;;\n  stop) exit 1 ;;\n  *) exit 0 ;;\nesac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = Engine { paths: &paths, no_systemd: false, systemctl: script };
+        let err = engine
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("systemctl stop"), "{err:#}");
+        assert!(root.join("rw_data/wifi1b/config.conf").exists());
+    }
+
+    #[test]
+    fn wifi_migration_blocks_old_wifi_and_drifted_legacy() {
+        let root = unique("wifi-block");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        wifi_legacy(&root, &paths);
+        write_rel(&root, "/etc/systemd/system/wifi-daemon.service", b"[Unit]\n");
+        let bundle = wifi_bundle(&root, false);
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("old WiFi"), "{err:#}");
+        fs::remove_file(root.join("etc/systemd/system/wifi-daemon.service")).unwrap();
+        write_rel(&root, "/rw_data/wifi1b/wifi1b_daemon", b"drifted");
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("drifted"), "{err:#}");
+    }
+
+    #[test]
+    fn wifi_migration_rejects_tampered_ledger_items() {
+        let root = unique("wifi-ledger");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        wifi_legacy(&root, &paths);
+        let bundle = wifi_bundle(&root, false);
+        let ledger = root.join("rw_data/wifi1b/backup/latest/transaction/files");
+        let original = fs::read_to_string(&ledger).unwrap();
+        for bad in ["../escape", "/etc/passwd", "bad%name", "a/b", "."] {
+            let tampered = original.replacen("item0|1|", &format!("{bad}|1|"), 1);
+            fs::write(&ledger, tampered).unwrap();
+            let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("ledger item"),
+                "{bad}: {err:#}"
+            );
+        }
+        fs::write(&ledger, &original).unwrap();
+        let item = root.join("rw_data/wifi1b/backup/latest/transaction/item0");
+        fs::write(&item, b"// WIFI_PAYLOAD_260128\nItem {}\n").unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("clean shared-QML base"), "{err:#}");
+        fs::remove_file(&item).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", &item).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("ledger item"), "{err:#}");
+    }
+
+    #[test]
+    fn wifi_migration_requires_adoption_and_ledger() {
+        let root = unique("wifi-adopt");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let legacy = wifi_legacy(&root, &paths);
+        Installed::remove_file(&paths, "wifi1b").unwrap();
+        let bundle = wifi_bundle(&root, false);
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("adopt"), "{err:#}");
+        legacy.save(&paths).unwrap();
+        fs::remove_file(root.join("rw_data/wifi1b/backup/latest/transaction/files")).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("ledger"), "{err:#}");
+    }
+
 }
 
 #[cfg(test)]
@@ -4369,4 +5597,6 @@ mod micom_tests {
         assert!(!root.join("etc/micom-demo.conf").exists());
         assert!(load_policy(&paths).unwrap().grants.get("battery").is_none());
     }
+
+
 }

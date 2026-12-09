@@ -75,7 +75,7 @@ cache reload, or anything on a car. Those remain WIP/car-unvalidated.
 
 ## Validation status (this worktree)
 
-- 43 offline tests pass: manifest/generator, inventory, source rename and host
+- 43 always-on offline tests pass (44 with the optional Phase-1B planner test): manifest/generator, inventory, source rename and host
   daemon status, adapter QML contract, signed bundle build and fake-root
   migration/rollback/collision cases.
 - The generated signed manifest was checked with the integration-line manager
@@ -92,3 +92,44 @@ cache reload, or anything on a car. Those remain WIP/car-unvalidated.
   are the docs/25 §3 authority.
 - Vendor Qt 5.4 rendering, radio/SMACK behavior, the external stock-init VM and
   all car steps remain unvalidated. No screen or car claim is made.
+
+## Phase 1B planner result
+
+On main `9c2bc34` the Phase 1B planner accepts the core fresh-install manifest
+(a scratch copy without the Phase-4 adoption/namespace composite and the two
+vendor-unit drop-ins). The verified run produced:
+
+- `plan_id` `plan-a46aa860e5c7e2f9`
+- `plan_sha256` `a46aa860e5c7e2f9df875567afd6bfb8f1aa4c9940cebbe7b6774947c62c5f15`
+- `consent_fp` `c5813445cc4493d53c6b4984b16e9299370a9867e77763c78b45a49c1b4d61de`
+- 15 file writes, 8 warnings, 5 of them hard (Home UI refresh, multi-step,
+  package UI, scope system, unsigned test bundle)
+- `registry_rev=0`, `trust=unsigned` (the test bundle was explicitly unsigned)
+
+The shipping migration manifest still fails closed at `adopt` (adoption is
+Phase 4), and the two vendor-unit drop-ins need a Phase-4 system change: on a
+fresh unit `preserve-and-replace` has no existing destination to preserve.
+Those are blockers, not planner bypasses. Run the optional check with:
+
+```sh
+SCOURGE_PKG_BIN=/path/to/scourge-pkg \
+  python3 -m unittest tests.test_phase1b_plan -v
+```
+
+The full migration bundle remains for Phase 4; the legacy driver remains the
+only executable migration path in this worktree.
+
+### Manager adoption lane
+
+A `--profile migrate` bundle also carries
+`catalog/legacy_catalog.json`. Copy it to
+`/rw_data/scourge/legacy_catalog.json`, run
+`scourge-pkg adopt wifi1b --approve`, then plan/apply the `wifi` bundle. The
+catalog contains the same captured managed hashes as the adoption inventory;
+it is omitted from a fresh bundle, which has no `adopt`/`replaces` fields.
+
+Directory metadata: the manager preserves mode/uid/gid for `/rw_data/wifi`
+directories when moving owner data. Directory xattrs (for example SMACK
+labels) are not copied by the transaction; verify them after migration or
+fail the gate in the owning environment. File xattrs remain transaction
+preserved.

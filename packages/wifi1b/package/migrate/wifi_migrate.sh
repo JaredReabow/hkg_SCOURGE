@@ -208,6 +208,7 @@ if [ "$ROLLBACK" = 1 ]; then
     [ -d "$RW_OLD" ] && { rm -rf "$RW_OLD" 2>/dev/null || fail "rollback-old-remove"; }
     cp -a "$SNAP_DATA" "$RW_OLD" 2>/dev/null || fail "rollback-data"
     rm -rf "$REGISTRY_ROOT/scourge-packages/wifi" 2>/dev/null || true
+    rm -rf "$(p /app/share/scourge/packages/wifi)" 2>/dev/null || true
     if [ -f "$JOURNAL/registry.json" ]; then
         cp -f "$JOURNAL/registry.json" "$REGISTRY_ROOT/registry.json" 2>/dev/null || true
     else
@@ -524,6 +525,10 @@ chmod 644 "$UNIT_NEW" 2>/dev/null || true
 mkdir -p "$(dirname "$MDNS_NEW")" "$(dirname "$CONNMAN_DROPIN")"
 cp -f "$PAYLOAD/systemd/60-wifi-foreground.conf" "$MDNS_NEW" 2>/dev/null || fail "mdns-install"
 cp -f "$PAYLOAD/systemd/60-connman-nodevice.conf" "$CONNMAN_DROPIN" 2>/dev/null || fail "connman-install"
+install_file "$PAYLOAD/systemd/60-wifi-foreground.conf" \
+    "$(p /app/share/scourge/packages/wifi/systemd/60-wifi-foreground.conf)" 644
+install_file "$PAYLOAD/systemd/60-connman-nodevice.conf" \
+    "$(p /app/share/scourge/packages/wifi/systemd/60-connman-nodevice.conf)" 644
 rm -f "$MDNS_OLD" 2>/dev/null || true
 sc daemon-reload || true
 

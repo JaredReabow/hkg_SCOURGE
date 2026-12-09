@@ -80,12 +80,11 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(validate_manifest.validate(manifest), [])
         by_dest = {f["destination"]: f for f in manifest["files"]}
         daemon = by_dest["/rw_data/wifi/wifi_daemon"]["prior"]
-        self.assertEqual(daemon["kind"], "any_of")
-        self.assertEqual(daemon["values"],
-                         [hashlib.sha256(b"daemon").hexdigest()])
-        connman = by_dest["/etc/systemd/system/connman.service.d/"
-                          "60-scourge-nodevice.conf"]["prior"]
-        self.assertEqual(connman["kind"], "any_of")
+        self.assertEqual(daemon["kind"], "absent")
+        connman = next(c for c in manifest["system_changes"]
+                       if c["kind"] == "preserve-and-replace" and
+                       c["destination"].endswith("60-scourge-nodevice.conf"))
+        self.assertEqual(len(connman["sha256"]), 64)
         self.assertNotIn("__", json.dumps(manifest))
 
     def test_legacy_inventory_build(self) -> None:
@@ -99,7 +98,7 @@ class BuildTests(unittest.TestCase):
         manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         by_dest = {f["destination"]: f for f in manifest["files"]}
         self.assertEqual(by_dest["/rw_data/wifi/wifi_daemon"]["prior"]["kind"],
-                         "any_of")
+                         "absent")
         self.assertTrue((out / "payload/inventory/wifi1b.inventory.tsv").is_file())
 
     def test_signed_bundle_verifies(self) -> None:

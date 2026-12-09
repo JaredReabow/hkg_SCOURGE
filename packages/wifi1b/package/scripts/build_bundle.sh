@@ -69,7 +69,7 @@ PAYLOAD="$OUT/payload"
 rm -rf "$OUT" "$BUILD"
 mkdir -p "$BUILD" "$PAYLOAD/bin" "$PAYLOAD/config" "$PAYLOAD/systemd" \
          "$PAYLOAD/qml/assets" "$PAYLOAD/migrate" "$PAYLOAD/inventory" \
-         "$PAYLOAD/meta" "$PAYLOAD/licenses"
+         "$PAYLOAD/meta" "$PAYLOAD/licenses" "$PAYLOAD/catalog"
 
 HTTP_PORT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ports"]["http"])' "$PKG/package.json")
 SSH_PORT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ports"]["ssh"])' "$PKG/package.json")
@@ -187,6 +187,13 @@ if [ "$TEST_PRIORS" = 1 ]; then
 fi
 if [ "$UNSIGNED" = 1 ]; then
     printf '\nUNSIGNED: local test bundle; apply only with --allow-unsigned.\n' >> "$PAYLOAD/README.txt"
+fi
+
+if [ "$PROFILE" = migrate ]; then
+    echo "== adoption catalog =="
+    python3 "$PKG/scripts/generate_catalog.py" \
+        --inventory "$PAYLOAD/inventory/wifi1b.inventory.tsv" \
+        --out "$PAYLOAD/catalog/legacy_catalog.json" > "$BUILD/catalog-report.json"
 fi
 
 echo "== manifest =="
