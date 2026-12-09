@@ -19,8 +19,8 @@
   "payload": [
     {
       "path": "bin/tweaks-core",
-      "sha256": "83a77ede015236b43581cb987f998fdc64493c41eb182146de4fede3dd8ac6b3",
-      "size": 1139936
+      "sha256": "c4443ea6322096ecd1ff382569973fc92369f34ebd669b57688a37f83f187328",
+      "size": 1153656
     },
     {
       "path": "bin/wrandr",
@@ -37,8 +37,8 @@
     {
       "payload": "bin/tweaks-core",
       "destination": "/app/share/scourge/packages/tweaks-core/bin/tweaks-core",
-      "sha256": "83a77ede015236b43581cb987f998fdc64493c41eb182146de4fede3dd8ac6b3",
-      "size": 1139936,
+      "sha256": "c4443ea6322096ecd1ff382569973fc92369f34ebd669b57688a37f83f187328",
+      "size": 1153656,
       "mode": 493,
       "uid": 0,
       "gid": 0,
