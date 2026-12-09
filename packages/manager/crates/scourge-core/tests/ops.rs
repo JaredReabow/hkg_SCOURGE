@@ -15,7 +15,6 @@ use scourge_core::state::{Installed, Paths, Receipt};
 use scourge_core::support;
 use scourge_core::transaction::{build_plan_with, Engine};
 use scourge_core::util::sha256_bytes;
-use scourge_core::warnings::Consent;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -135,12 +134,14 @@ fn fixture(tag: &str) -> (PathBuf, Paths, PathBuf) {
 fn apply(paths: &Paths, bundle: &Path) -> anyhow::Result<Receipt> {
     let bundle = Bundle::open(bundle)?;
     let plan = build_plan_with(&bundle, &test_gates(), paths, None, "unsigned", None)?;
-    let consent = Consent {
-        plan_id: plan.plan_id.clone(),
-        consent_fp: plan.consent_fp.clone(),
-        accepted_warning_ids: plan.hard_warning_ids(),
-        confirm_h1: true,
-    };
+    let mut consent = scourge_core::warnings::consent_for(
+        &plan.warnings,
+        &scourge_core::warnings::acceptance_values(&plan.warnings),
+        true,
+    )
+    .unwrap();
+    consent.plan_id = plan.plan_id.clone();
+    consent.consent_fp = plan.consent_fp.clone();
     let receipt = Engine::for_test(paths).apply_consented(&plan, &consent)?;
     Installed::load(paths, &plan.id)?.ok_or_else(|| anyhow::anyhow!("receipt missing"))?;
     Ok(receipt)

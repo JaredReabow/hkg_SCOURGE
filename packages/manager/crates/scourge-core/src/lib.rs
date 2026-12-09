@@ -10,6 +10,7 @@ pub mod failpoint;
 pub mod fetch;
 pub mod gates;
 pub mod guard;
+pub mod homeui;
 pub mod http;
 pub mod index;
 pub mod layout;

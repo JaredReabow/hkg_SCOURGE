@@ -117,7 +117,9 @@ def apply(bundle: Path, env: dict[str, str]) -> None:
             "--confirm-h1"]
     for warning in doc.get("warnings", []):
         if warning.get("accept_required"):
-            args += ["--accept-warning", warning["id"]]
+            # A warning with a stable code is accepted by that code; the
+            # generated ID stays the acceptance for code-less warnings.
+            args += ["--accept-warning", warning.get("code") or warning["id"]]
     run(args, env)
 
 

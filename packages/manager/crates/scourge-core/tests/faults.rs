@@ -31,7 +31,6 @@ use scourge_core::transaction::{
     build_plan_with, pending_transaction, DirectorySpec, Engine,
 };
 use scourge_core::util::sha256_bytes;
-use scourge_core::warnings::Consent;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -572,12 +571,14 @@ fn run_operation(op: Op, root: &Path, fixture: &Fixture) -> anyhow::Result<()> {
         Op::Apply | Op::Replace | Op::Bare => {
             let bundle = Bundle::open(&fixture.bundle)?;
             let plan = build_plan_with(&bundle, &test_gates(), &paths, None, "unsigned", None)?;
-            let consent = Consent {
-                plan_id: plan.plan_id.clone(),
-                consent_fp: plan.consent_fp.clone(),
-                accepted_warning_ids: plan.hard_warning_ids(),
-                confirm_h1: true,
-            };
+            let mut consent = scourge_core::warnings::consent_for(
+                &plan.warnings,
+                &scourge_core::warnings::acceptance_values(&plan.warnings),
+                true,
+            )
+            .unwrap();
+            consent.plan_id = plan.plan_id.clone();
+            consent.consent_fp = plan.consent_fp.clone();
             engine.apply_consented(&plan, &consent)?;
         }
         Op::Remove => {

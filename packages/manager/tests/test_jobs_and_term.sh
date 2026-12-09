@@ -49,7 +49,9 @@ import json, sys
 doc = json.load(sys.stdin)
 for warning in doc.get("warnings", []):
     if warning.get("accept_required"):
-        print("--accept-warning", warning["id"])
+        # A coded hard warning is accepted by its stable code; the generated
+        # ID stays the identity for warnings without a code.
+        print("--accept-warning", warning.get("code") or warning["id"])
 ')
 JOB=$("$BIN/scourge-pkg" apply-detached "$TMP/bundle" --approve --allow-unsigned --confirm-h1 $WARN_ARGS)
 [ -n "$JOB" ]

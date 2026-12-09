@@ -114,23 +114,26 @@ TRUST=
 REMAINING="pm-plan pm-install pm-receipt pm-reboot pm-remove pm-restore pm-recover"
 
 # Hard plan warnings are platform-classified and each one needs its own
-# --accept-warning ID; the manager has no accept-all. `plan --json` prints
-# pretty JSON (one field per line), so this walks the `warnings` array by brace
-# depth and prints `<id> <h1>` for every Hard warning. Depth tracking keeps a
-# `[` or `{` inside a warning body from being read as structure, and Soft
-# warnings are skipped because they have no accept control.
+# --accept-warning value: the stable code when the warning carries one, else
+# the generated warning ID. The manager has no
+# accept-all. `plan --json` prints pretty JSON (one field per line), so this
+# walks the `warnings` array by brace depth and prints `<value> <h1>` for every
+# Hard warning. Depth tracking keeps a `[` or `{` inside a warning body from
+# being read as structure, and Soft warnings are skipped because they have no
+# accept control.
 PLAN_WARNINGS_AWK='
-BEGIN { active = 0; depth = 0; id = ""; spec = ""; h1 = 0 }
+BEGIN { active = 0; depth = 0; id = ""; code = ""; spec = ""; h1 = 0 }
 !active && /^[[:space:]]*"warnings"[[:space:]]*:[[:space:]]*\[[[:space:]]*\]/ { exit }
 !active && /^[[:space:]]*"warnings"[[:space:]]*:[[:space:]]*\[[[:space:]]*$/ { active = 1; next }
 !active { next }
 depth == 0 && /^[[:space:]]*\][[:space:]]*,?[[:space:]]*$/ { exit }
-/^[[:space:]]*\{[[:space:]]*$/ { depth++; id = ""; spec = ""; h1 = 0; next }
+/^[[:space:]]*\{[[:space:]]*$/ { depth++; id = ""; code = ""; spec = ""; h1 = 0; next }
 /^[[:space:]]*\},?[[:space:]]*$/ {
-    if (depth == 1 && spec == "hard" && id != "") printf "%s %d\n", id, h1
+    if (depth == 1 && spec == "hard" && id != "") printf "%s %d\n", (code != "" ? code : id), h1
     if (depth > 0) depth--
     next
 }
+depth == 1 && /^[[:space:]]*"code"[[:space:]]*:/ { split($0, f, "\""); code = f[4]; next }
 depth == 1 && /^[[:space:]]*"id"[[:space:]]*:/ { split($0, f, "\""); id = f[4]; next }
 depth == 1 && /^[[:space:]]*"severity"[[:space:]]*:/ { split($0, f, "\""); spec = f[4]; next }
 depth == 1 && /^[[:space:]]*"h1"[[:space:]]*:/ { h1 = ($0 ~ /true/) ? 1 : 0; next }
@@ -179,12 +182,12 @@ awk "$PLAN_WARNINGS_AWK" /tmp/pm-plan.json >/tmp/pm-warnings.txt \
 
 WARN_ARGS=
 H1_ARG=
-while read -r warning_id warning_h1; do
-    case "$warning_id" in
-        warn-?*) ;;
-        *) abort pm-plan "plan-warning-id-unexpected:$warning_id" ;;
+while read -r warning_value warning_h1; do
+    case "$warning_value" in
+        warn-?*|*.*) ;;
+        *) abort pm-plan "plan-warning-value-unexpected:$warning_value" ;;
     esac
-    WARN_ARGS="$WARN_ARGS --accept-warning $warning_id"
+    WARN_ARGS="$WARN_ARGS --accept-warning $warning_value"
     [ "$warning_h1" = 1 ] && H1_ARG=--confirm-h1
 done </tmp/pm-warnings.txt
 mark pm-plan

@@ -124,6 +124,16 @@ class Migration:
             raise MigrationError(f"{'systemctl ' + ' '.join(args)} failed: {proc.stderr.strip()}")
         return proc
 
+    def probes_services(self) -> bool:
+        """True when `systemctl` is a real probe, not the VM no-op.
+
+        Same precedence as `systemctl()`: a `SCOURGE_SYSTEMCTL` stub answers
+        even when systemd is switched off for the VM, so an inherited
+        `SCOURGE_NO_SYSTEMD` must not silently silence a verification step.
+        """
+        return (bool(os.environ.get("SCOURGE_SYSTEMCTL"))
+                or not os.environ.get("SCOURGE_NO_SYSTEMD"))
+
     def manager_run(self, args: list[str]) -> str:
         proc = subprocess.run([str(self.manager), *args], text=True,
                               capture_output=True, env=os.environ.copy())
@@ -145,7 +155,9 @@ class Migration:
             args.append("--allow-unsigned")
         for warning in plan.get("warnings", []):
             if warning.get("accept_required"):
-                args += ["--accept-warning", warning["id"]]
+                # A warning with a stable code is accepted by that code; the
+                # generated ID stays the acceptance for code-less warnings.
+                args += ["--accept-warning", warning.get("code") or warning["id"]]
         self.manager_run(args)
         return plan
 
@@ -373,7 +385,7 @@ class Migration:
         text = self.config.read_text() if self.config.exists() else ""
         if "config_version=3" not in text:
             raise MigrationError("config_version=3 was not written")
-        if self.legacy_service and not os.environ.get("SCOURGE_NO_SYSTEMD"):
+        if self.legacy_service and self.probes_services():
             if self.systemctl("is-active", "--quiet", self.legacy_service).returncode == 0:
                 raise MigrationError("legacy service is still active")
         if not self.marker.is_file():

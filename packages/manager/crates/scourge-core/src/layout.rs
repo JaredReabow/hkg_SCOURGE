@@ -321,6 +321,7 @@ mod tests {
             display_name: id.into(),
             manifest_sha256: String::new(),
             provenance: "test".into(),
+            trust: crate::state::TRUST_UNKNOWN.into(),
             protected: false,
             removable: true,
             requires_reboot: false,

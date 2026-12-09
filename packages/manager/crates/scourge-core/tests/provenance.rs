@@ -165,12 +165,15 @@ fn pin(entry: &IndexEntry, commit: &str, manifest_sha256: &str) -> LockedSource 
 }
 
 fn consent(plan: &scourge_core::transaction::Plan) -> Consent {
-    Consent {
-        plan_id: plan.plan_id.clone(),
-        consent_fp: plan.consent_fp.clone(),
-        accepted_warning_ids: plan.hard_warning_ids(),
-        confirm_h1: true,
-    }
+    let mut consent = scourge_core::warnings::consent_for(
+        &plan.warnings,
+        &scourge_core::warnings::acceptance_values(&plan.warnings),
+        true,
+    )
+    .unwrap();
+    consent.plan_id = plan.plan_id.clone();
+    consent.consent_fp = plan.consent_fp.clone();
+    consent
 }
 
 #[test]

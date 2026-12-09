@@ -525,6 +525,7 @@ fn a_queued_job_blocks_the_switch_and_leaves_no_fence() {
         "hash",
         "fp",
         &[],
+        &[],
         false,
         "unsigned",
     );

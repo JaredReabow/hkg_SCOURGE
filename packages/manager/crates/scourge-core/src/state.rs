@@ -474,6 +474,17 @@ pub struct OwnerLinkRecord {
     pub target: String,
 }
 
+/// The trust label a receipt carries before this field existed. It is a
+/// disclosure ("no trust decision was recorded"), never a claim about bytes.
+pub const TRUST_UNKNOWN: &str = "unknown";
+/// A manager-owned record: an adoption, a removal or a built-in change the
+/// manager authored itself, with no bundle signature to report.
+pub const TRUST_MANAGER: &str = "manager";
+
+fn unknown_trust() -> String {
+    TRUST_UNKNOWN.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledTile {
     pub tile_id: String,
@@ -501,6 +512,12 @@ pub struct Installed {
     pub manifest_sha256: String,
     #[serde(default)]
     pub provenance: String,
+    /// Trust decision the bytes were accepted under (`unsigned`,
+    /// `signed:<key-id>`, `manager` for a manager-owned record). Receipts
+    /// written before this field existed load as `unknown`; that is a label,
+    /// never a signature claim.
+    #[serde(default = "unknown_trust")]
+    pub trust: String,
     #[serde(default)]
     pub protected: bool,
     #[serde(default)]
@@ -680,10 +697,15 @@ pub struct Receipt {
     #[serde(default)]
     pub consent_fp: String,
     /// Trust decision the plan was consented under (`unsigned`, `signed:<key>`
-    /// or a platform label such as `builtin`). Recorded so the receipt shows
+    /// or the manager-owned label `manager`). Recorded so the receipt shows
     /// whether an install was unsigned/repo-trusted; it is not a signature.
     #[serde(default)]
     pub trust: String,
+    /// The paired `(code, id)` acceptances this transaction ran under and the
+    /// full accepted ID set (the pairs' IDs plus every code-less ID). Both are
+    /// written from the same resolution so neither can drop an acceptance.
+    #[serde(default)]
+    pub accepted_warnings: Vec<crate::warnings::AcceptedWarning>,
     #[serde(default)]
     pub accepted_warning_ids: Vec<String>,
     #[serde(default)]
@@ -747,6 +769,8 @@ pub struct Job {
     #[serde(default)]
     pub consent_fp: String,
     #[serde(default)]
+    pub accepted_warnings: Vec<crate::warnings::AcceptedWarning>,
+    #[serde(default)]
     pub accepted_warning_ids: Vec<String>,
     #[serde(default)]
     pub confirm_h1: bool,
@@ -788,6 +812,7 @@ impl Job {
         plan_id: &str,
         plan_sha256: &str,
         consent_fp: &str,
+        accepted_warnings: &[crate::warnings::AcceptedWarning],
         accepted_warning_ids: &[String],
         confirm_h1: bool,
         trust_decision: &str,
@@ -804,6 +829,10 @@ impl Job {
             plan_id: plan_id.to_string(),
             plan_sha256: plan_sha256.to_string(),
             consent_fp: consent_fp.to_string(),
+            accepted_warnings: accepted_warnings.to_vec(),
+            // The full accepted ID set, not just the paired codes: an uncoded
+            // hard warning is accepted by ID alone, and the worker revalidates
+            // against this list.
             accepted_warning_ids: accepted_warning_ids.to_vec(),
             confirm_h1,
             trust_decision: trust_decision.to_string(),

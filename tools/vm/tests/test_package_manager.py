@@ -276,6 +276,10 @@ class BundleTransactionTests(PackageManagerTest):
         self.assertEqual(unsigned_receipt["status"], "ok")
         self.assertEqual(unsigned_receipt["accepted_warning_ids"],
                          [hard[0]["id"]])
+        # The paired record keeps the stable code next to the resolved ID.
+        self.assertEqual(unsigned_receipt["accepted_warnings"],
+                         [{"code": hard[0]["code"], "id": hard[0]["id"]}])
+        self.assertEqual(fixture.installed("pkg-unsigned")["trust"], "unsigned")
 
         ids = [entry["id"] for entry in fixture.list()]
         self.assertEqual(ids, sorted(ids))
@@ -588,6 +592,8 @@ class PlanConsentTests(PackageManagerTest):
             status, payload = server.request("POST", "/jobs", {
                 **base,
                 "consent_fp": "00" * 32,
+                "accept_warnings": [warning.get("code") or warning["id"]
+                                    for warning in hard],
                 "accepted_warning_ids": [warning["id"] for warning in hard],
                 "confirm_h1": True,
             })
@@ -608,6 +614,8 @@ class PlanConsentTests(PackageManagerTest):
                 **base,
                 "approve": True,
                 "consent_fp": "11" * 32,
+                "accept_warnings": [warning.get("code") or warning["id"]
+                                    for warning in hard],
                 "accepted_warning_ids": [warning["id"] for warning in hard],
                 "confirm_h1": True,
             })

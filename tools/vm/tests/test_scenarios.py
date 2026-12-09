@@ -273,9 +273,9 @@ class ScenarioContractTests(unittest.TestCase):
         self.assertNotIn('bundle.unsigned', probe)
         self.assertIn('"$MANAGER" plan "$BUNDLE" --allow-unsigned --json', runner)
         self.assertIn('awk "$PLAN_WARNINGS_AWK"', runner)
-        self.assertIn('--accept-warning $warning_id', runner)
+        self.assertIn('--accept-warning $warning_value', runner)
         self.assertIn('H1_ARG=--confirm-h1', runner)
-        self.assertIn('plan-warning-id-unexpected', runner)
+        self.assertIn('plan-warning-value-unexpected', runner)
         self.assertIn('plan-hard-warnings-missing', runner)
         self.assertIn('"$MANAGER" remove "$ID" --approve', runner)
         self.assertIn('remove-trust-unknown', runner)
@@ -289,17 +289,21 @@ class ScenarioContractTests(unittest.TestCase):
         start = probe.index("PLAN_WARNINGS_AWK='") + len("PLAN_WARNINGS_AWK='")
         program = probe[start:probe.index("\n'\n", start)]
 
-        def warning(warning_id, severity, h1, body='body'):
-            return {'id': warning_id, 'family': 'synthetic',
-                    'severity': severity, 'h1': h1, 'title': 'Synthetic',
-                    'body': body, 'changes': ['trust: unsigned'],
-                    'rollback': 'none', 'accept_required': severity == 'hard'}
+        def warning(warning_id, severity, h1, body='body', code=None):
+            entry = {'id': warning_id, 'family': 'synthetic',
+                     'severity': severity, 'h1': h1, 'title': 'Synthetic',
+                     'body': body, 'changes': ['trust: unsigned'],
+                     'rollback': 'none', 'accept_required': severity == 'hard'}
+            if code is not None:
+                entry['code'] = code
+            return entry
 
         plan = {
             'id': 'probe-fixture',
             'warnings': [
                 warning('warn-0123456789abcdef', 'hard', True,
-                        'body with { braces and [ brackets ] inside'),
+                        'body with { braces and [ brackets ] inside',
+                        code='bundle.unsigned'),
                 warning('warn-fedcba9876543210', 'soft', False),
                 warning('warn-1111111111111111', 'hard', False),
             ],
@@ -319,7 +323,7 @@ class ScenarioContractTests(unittest.TestCase):
             self.assertEqual(completed.returncode, 0, completed.stderr)
             self.assertEqual(
                 completed.stdout.splitlines(),
-                ['warn-0123456789abcdef 1', 'warn-1111111111111111 0'])
+                ['bundle.unsigned 1', 'warn-1111111111111111 0'])
             # A plan with no hard warning yields nothing; the probe turns that
             # into a HARNESS_FAIL instead of applying with no acceptance.
             plan['warnings'] = []

@@ -148,7 +148,10 @@ def apply(plan_data: dict, env: dict[str, str], bundle: Path) -> subprocess.Comp
             "--consent-fp", plan_data["consent_fp"]]
     for warning in plan_data["warnings"]:
         if warning.get("accept_required"):
-            args += ["--accept-warning", warning["id"]]
+            # A coded hard warning is accepted by its stable code; the ID
+            # remains the identity for warnings that carry no code.
+            args += ["--accept-warning",
+                     warning.get("code") or warning["id"]]
     if any(warning.get("h1") for warning in plan_data["warnings"]):
         args.append("--confirm-h1")
     return run(args, env, check=False)

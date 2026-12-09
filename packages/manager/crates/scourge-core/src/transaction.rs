@@ -19,7 +19,8 @@ use crate::util::{
     reject_symlink_destination, remount_root_rw, sha256_bytes, sha256_file,
 };
 use crate::warnings::{
-    self, hard_warning_ids, live_state_identity, validate_accepted, Consent, PlanWarning,
+    self, hard_warning_ids, live_state_identity, validate_accepted, AcceptedWarning, Consent,
+    PlanWarning,
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -345,6 +346,13 @@ impl Plan {
         hard_warning_ids(&self.warnings)
     }
 
+    /// The stable `(code, id)` pairs every coded warning in this plan carries.
+    /// They are part of `consent_fp` and are what a client offers for
+    /// `--accept-warning`.
+    pub fn accepted_warning_pairs(&self) -> Vec<AcceptedWarning> {
+        crate::warnings::accepted_warning_pairs(&self.warnings)
+    }
+
     /// Recompute the content hash and consent fingerprint from the plan as it
     /// exists in memory. Used by apply under the mutation lock.
     pub fn reseal(&mut self, paths: &Paths) -> Result<()> {
@@ -354,12 +362,14 @@ impl Plan {
         self.registry_rev = paths.registry_rev()?;
         self.live_state = live_state_identity(paths, &self.firmware)?;
         let ids = self.hard_warning_ids();
+        let pairs = self.accepted_warning_pairs();
         self.consent_fp = warnings::consent_fingerprint(
             &self.plan_sha256,
             &self.bundle_sha256,
             &self.trust_decision,
             self.registry_rev,
             &ids,
+            &pairs,
             &self.live_state,
         );
         Ok(())
@@ -380,7 +390,7 @@ impl Plan {
                 consent.consent_fp, self.consent_fp
             )));
         }
-        validate_accepted(&self.warnings, &consent.accepted_warning_ids, consent.confirm_h1)?;
+        validate_accepted(&self.warnings, consent)?;
         let current_rev = paths.registry_rev()?;
         if current_rev != self.registry_rev {
             return Err(stale_plan(format!(
@@ -443,8 +453,13 @@ impl Plan {
                 crate::warnings::WarningSeverity::Soft => "soft",
             };
             out.push_str(&format!(
-                "  warning [{severity}{}]: {} {}\n",
+                "  warning [{severity}{}]: {}{} {}\n",
                 if warning.h1 { ",h1" } else { "" },
+                if warning.code.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}  ", warning.code)
+                },
                 warning.id,
                 warning.title
             ));
@@ -456,6 +471,23 @@ impl Plan {
         out.push_str(&format!("consent_fp: {}\n", self.consent_fp));
         out
     }
+}
+
+/// The manifest's `manager_min` gate. It is separated from the planner so the
+/// refusal can be tested against a simulated platform version without
+/// pretending the compiled platform changed.
+fn check_manager_min(platform: &str, manifest: &Manifest) -> Result<()> {
+    if !manifest.manager_min.is_empty()
+        && !version_at_least(platform, &manifest.manager_min)
+    {
+        bail!(
+            "package {} needs manager >= {}, this is {}",
+            manifest.id,
+            manifest.manager_min,
+            platform
+        );
+    }
+    Ok(())
 }
 
 fn version_at_least(current: &str, minimum: &str) -> bool {
@@ -1790,7 +1822,8 @@ fn system_change_mutations(
     match change {
         SystemChange::HomeUiRefresh => {
             notes.push(
-                "home-ui-refresh: recorded; QML cache clear/AppHomeScreen restart is pending the adapter lane"
+                "home-ui-refresh: clears the Qt QML caches and restarts AppHomeScreen through the \
+                 running AppLauncher; an unavailable launcher or a failed restart is a Soft warning"
                     .into(),
             );
             steps.push(kind.to_string());
@@ -2244,12 +2277,14 @@ fn seal_plan(plan: &mut Plan, paths: &Paths) -> Result<()> {
     plan.plan_sha256 = sha256_bytes(&canonical);
     plan.plan_id = format!("plan-{}", &plan.plan_sha256[..16]);
     let hard = plan.hard_warning_ids();
+    let pairs = warnings::accepted_warning_pairs(&plan.warnings);
     plan.consent_fp = warnings::consent_fingerprint(
         &plan.plan_sha256,
         &plan.bundle_sha256,
         &plan.trust_decision,
         plan.registry_rev,
         &hard,
+        &pairs,
         &plan.live_state,
     );
     Ok(())
@@ -2296,7 +2331,10 @@ pub fn sigfree_plan(gates: &Gates, paths: &Paths) -> Result<Plan> {
         warnings: Vec::new(),
         firmware: gates.firmware.clone(),
         bundle_sha256: String::new(),
-        trust_decision: "builtin".into(),
+        // A built-in change is authored by the manager itself: there is no
+        // bundle whose signature could be reported, so the recorded trust is
+        // the manager-owned label.
+        trust_decision: "manager".into(),
         source: None,
         registry_rev: 0,
         live_state: String::new(),
@@ -2348,16 +2386,7 @@ pub fn build_plan_with(
     if !m.arch.iter().any(|a| a == "x86_64") {
         bail!("package {} has no x86_64 build", m.id);
     }
-    if !m.manager_min.is_empty()
-        && !version_at_least(crate::PLATFORM_VERSION, &m.manager_min)
-    {
-        bail!(
-            "package {} needs manager >= {}, this is {}",
-            m.id,
-            m.manager_min,
-            crate::PLATFORM_VERSION
-        );
-    }
+    check_manager_min(crate::PLATFORM_VERSION, m)?;
     for payload in &m.payload {
         if payload.size > gates.limits.max_payload_file_bytes {
             bail!(
@@ -3076,20 +3105,32 @@ impl<'a> Engine<'a> {
     /// HTTP, jobs) must use [`Engine::apply_consented`]; this entry point is
     /// kept for internal removal/built-in paths and tests.
     pub fn apply(&self, plan: &Plan) -> Result<Receipt> {
-        self.apply_inner(plan, None, &[], self.guard)
+        self.apply_inner(plan, None, &[], &[], self.guard)
     }
 
     /// Apply a plan with per-warning consent. Consent, plan content and the
     /// target live state are revalidated while the mutation lock is held; a
     /// changed state is a stale plan and never auto-replayed.
     pub fn apply_consented(&self, plan: &Plan, consent: &Consent) -> Result<Receipt> {
-        self.apply_inner(plan, Some(consent), &consent.accepted_warning_ids, self.guard)
+        self.apply_inner(
+            plan,
+            Some(consent),
+            &consent.accepted_warnings,
+            &consent.accepted_warning_ids,
+            self.guard,
+        )
     }
 
+    /// `accepted_warnings` is the paired `(code, id)` record and
+    /// `accepted_warning_ids` is the full accepted ID set. They are separate
+    /// because a warning without a stable code has no pair: its ID is the only
+    /// record, and dropping it here would make a receipt (and a queued job's
+    /// revalidation) disagree with the consent the owner gave.
     fn apply_inner(
         &self,
         plan: &Plan,
         consent: Option<&Consent>,
+        accepted_warnings: &[AcceptedWarning],
         accepted_warning_ids: &[String],
         guard: Option<&crate::guard::MutationGuard<'_>>,
     ) -> Result<Receipt> {
@@ -3414,10 +3455,13 @@ impl<'a> Engine<'a> {
                 .iter()
                 .any(|step| step == "home-ui-refresh")
             {
-                runtime_soft_warnings.push(
-                    "home-ui-refresh: layout takes effect on the next AppHomeScreen reload/reboot"
-                        .into(),
-                );
+                // A manager-owned system change: the QML is on disk and the
+                // services are up, so the live UI can be refreshed. An
+                // incomplete refresh is a Soft warning; the layout still
+                // survives a reboot, so it never rolls the transaction back.
+                if let Some(warning) = crate::homeui::refresh(self.paths).soft_warning() {
+                    runtime_soft_warnings.push(warning);
+                }
             }
             if !removing && plan.micom.is_empty() {
                 // A package that dropped its MICOM requests on upgrade loses
@@ -3529,6 +3573,7 @@ impl<'a> Engine<'a> {
                 plan_id: plan.plan_id.clone(),
                 consent_fp: plan.consent_fp.clone(),
                 trust: plan.trust_decision.clone(),
+                accepted_warnings: accepted_warnings.to_vec(),
                 accepted_warning_ids: accepted_warning_ids.to_vec(),
                 soft_warnings,
                 note,
@@ -3668,6 +3713,7 @@ impl<'a> Engine<'a> {
             plan_id: plan.plan_id.clone(),
             consent_fp: plan.consent_fp.clone(),
             trust: plan.trust_decision.clone(),
+            accepted_warnings: accepted_warnings.to_vec(),
             accepted_warning_ids: accepted_warning_ids.to_vec(),
             soft_warnings,
             audit: crate::audit::OK.to_string(),
@@ -3687,7 +3733,21 @@ impl<'a> Engine<'a> {
             // example preserve-and-replace drop-ins) and therefore no new
             // file records. Keep the existing package receipt and its
             // file/backup inventory instead of replacing it with files: [].
-            if receipt_files.is_empty() && Installed::load(self.paths, &plan.id)?.is_some() {
+            let existing = if receipt_files.is_empty() {
+                Installed::load(self.paths, &plan.id)?
+            } else {
+                None
+            };
+            if let Some(mut existing) = existing {
+                // `trust` is the one installed field that comes from the
+                // consent rather than the manifest (byte-identical here), so a
+                // no-op reapply must refresh it; otherwise `status` keeps
+                // reporting the stale decision ("unknown" for a record written
+                // before the field existed) next to a receipt that knows it.
+                if existing.trust != receipt.trust {
+                    existing.trust = receipt.trust.clone();
+                    existing.save(self.paths)?;
+                }
                 // Same durable commit point as the main path; a reapply with no
                 // new file records must fail injectably there too.
                 crate::failpoint::crash_at("pre-receipt");
@@ -3713,6 +3773,7 @@ impl<'a> Engine<'a> {
                 display_name: plan.display_name.clone(),
                 manifest_sha256: plan.manifest_sha256.clone(),
                 provenance: plan.provenance.clone(),
+                trust: plan.trust_decision.clone(),
                 protected: plan.protected,
                 removable: plan.removable,
                 requires_reboot: plan.requires_reboot,
@@ -4353,7 +4414,14 @@ impl<'a> Engine<'a> {
             warnings: Vec::new(),
             firmware: String::new(),
             bundle_sha256: installed.manifest_sha256.clone(),
-            trust_decision: "manager".into(),
+            // A removal reports the removed package's own trust decision, so
+            // the receipt never upgrades an unsigned install to a
+            // manager-owned one. An old receipt's `unknown` stays unknown.
+            trust_decision: if installed.trust.is_empty() {
+                crate::state::TRUST_UNKNOWN.into()
+            } else {
+                installed.trust.clone()
+            },
             source: installed.source.clone(),
             registry_rev: 0,
             live_state: String::new(),
@@ -4362,7 +4430,7 @@ impl<'a> Engine<'a> {
             consent_fp: String::new(),
         };
         let _ = seal_plan(&mut plan, self.paths);
-        let receipt = self.apply_inner(&plan, None, &[], Some(guard))?;
+        let receipt = self.apply_inner(&plan, None, &[], &[], Some(guard))?;
         if id == "wifi" {
             let marker = self.paths.host(WIFI_MARKER)?;
             if marker.exists() {
@@ -4612,6 +4680,7 @@ impl<'a> Engine<'a> {
                 trust: "manager".into(),
                 audit: crate::audit::OK.to_string(),
                 source: None,
+                accepted_warnings: Vec::new(),
                 accepted_warning_ids: Vec::new(),
                 soft_warnings: Vec::new(),
                 note,
@@ -4667,6 +4736,7 @@ impl<'a> Engine<'a> {
             trust: "manager".into(),
             audit: crate::audit::OK.to_string(),
             source: None,
+            accepted_warnings: Vec::new(),
             accepted_warning_ids: Vec::new(),
             soft_warnings: Vec::new(),
             note: format!("{host} contribution {id} moved from {source} to {to}"),
@@ -4910,12 +4980,15 @@ mod tests {
     }
 
     fn accept_all_hard(plan: &Plan) -> Consent {
-        Consent {
-            plan_id: plan.plan_id.clone(),
-            consent_fp: plan.consent_fp.clone(),
-            accepted_warning_ids: plan.hard_warning_ids(),
-            confirm_h1: true,
-        }
+        let mut consent = crate::warnings::consent_for(
+            &plan.warnings,
+            &crate::warnings::acceptance_values(&plan.warnings),
+            true,
+        )
+        .unwrap();
+        consent.plan_id = plan.plan_id.clone();
+        consent.consent_fp = plan.consent_fp.clone();
+        consent
     }
 
     fn tiny_gates() -> Gates {
@@ -5414,6 +5487,7 @@ mod tests {
             display_name: id.into(),
             manifest_sha256: sha256_bytes(format!("{id}-{version}").as_bytes()),
             provenance: "test".into(),
+            trust: crate::state::TRUST_UNKNOWN.into(),
             protected: false,
             removable: true,
             requires_reboot: false,
@@ -5496,6 +5570,7 @@ mod tests {
         assert!(!plan.consent_fp.is_empty());
 
         let mut consent = accept_all_hard(&plan);
+        consent.accepted_warnings.clear();
         consent.accepted_warning_ids.clear();
         let err = Engine::for_test(&paths)
             .apply_consented(&plan, &consent)
@@ -5635,6 +5710,202 @@ mod tests {
             .soft_warnings
             .iter()
             .any(|w| w.contains("home-ui-refresh")));
+    }
+
+    #[test]
+    fn home_ui_refresh_clears_qml_caches_and_records_a_soft_fallback() {
+        // The apply path uses the production `homeui::refresh`, so the test
+        // points discovery at an empty proc root (no real launcher) and keeps
+        // an explicit helper so the restart path is not skipped by the
+        // SCOURGE_NO_SYSTEMD seam.
+        static HOMEUI_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _env = HOMEUI_ENV
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        struct EnvGuard;
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                std::env::remove_var(crate::homeui::PROC_ROOT_ENV);
+                std::env::remove_var(crate::homeui::HELPER_ENV);
+            }
+        }
+        let _guard = EnvGuard;
+        let root = unique("home-ui-refresh");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let proc_root = root.join("proc-empty");
+        fs::create_dir_all(&proc_root).unwrap();
+        std::env::set_var(crate::homeui::PROC_ROOT_ENV, &proc_root);
+        std::env::set_var(crate::homeui::HELPER_ENV, "/nonexistent/dbus-send");
+        for destination in crate::homeui::QML_CACHE_DIRS {
+            let host = root.join(destination.trim_start_matches('/'));
+            fs::create_dir_all(host.join("nested")).unwrap();
+            fs::write(host.join("nested/stale.qmlc"), b"stale").unwrap();
+        }
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "homeui",
+            &[("/app/share/scourge/packages/homeui/x", b"x")],
+            |m| {
+                m["system_changes"] = json!([{"kind": "home-ui-refresh"}]);
+            },
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert!(plan.system_steps.iter().any(|step| step == "home-ui-refresh"));
+        assert!(
+            plan.notes
+                .iter()
+                .any(|note| note.contains("clears the Qt QML caches")),
+            "{:?}",
+            plan.notes
+        );
+        let receipt = Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        for destination in crate::homeui::QML_CACHE_DIRS {
+            assert!(
+                !root.join(destination.trim_start_matches('/')).exists(),
+                "{destination} survived the refresh"
+            );
+        }
+        assert!(
+            receipt
+                .soft_warnings
+                .iter()
+                .any(|warning| warning.contains("AppLauncher is not running")),
+            "{:?}",
+            receipt.soft_warnings
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn installed_trust_records_the_plan_decision_and_old_receipts_stay_unknown() {
+        let root = unique("installed-trust");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "trustdemo",
+            &[("/app/share/scourge/packages/trustdemo/x", b"x")],
+            |_| {},
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let consent = accept_all_hard(&plan);
+        let receipt = Engine::for_test(&paths)
+            .apply_consented(&plan, &consent)
+            .unwrap();
+        let installed = Installed::load(&paths, "trustdemo").unwrap().unwrap();
+        assert_eq!(installed.trust, "unsigned");
+        assert_eq!(receipt.trust, "unsigned");
+        assert_eq!(receipt.accepted_warnings, consent.accepted_warnings);
+        assert_eq!(receipt.accepted_warning_ids, plan.hard_warning_ids());
+        assert_eq!(
+            serde_json::to_value(&installed).unwrap()["trust"],
+            "unsigned"
+        );
+
+        // A receipt written before the field existed loads as unknown, not as
+        // the current plan's trust decision.
+        let path = paths.installed_path("trustdemo").unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("trust");
+        fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        let old = Installed::load(&paths, "trustdemo").unwrap().unwrap();
+        assert_eq!(old.trust, crate::state::TRUST_UNKNOWN);
+
+        // Put the recorded decision back for the removal check.
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("trust".into(), serde_json::json!("unsigned"));
+        fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        // A removal reports the removed package's trust, not a manager-owned
+        // upgrade of it.
+        let removed = Engine::for_test(&paths).remove("trustdemo").unwrap();
+        assert_eq!(removed.trust, "unsigned");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// A no-op reapply writes a receipt but adds no file record, so it takes
+    /// the "keep the existing installed record" path. The trust decision comes
+    /// from the consent, not from the (byte-identical) manifest, so that path
+    /// must refresh it instead of leaving `status` on a stale `unknown`.
+    #[test]
+    fn idempotent_reapply_refreshes_installed_trust() {
+        let root = unique("reapply-trust");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        // Non-removable is the retained-file edge: nothing is merged back into
+        // the receipt inventory, so a reapply really has no file records.
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "reapply",
+            &[("/app/share/scourge/packages/reapply/x", b"x")],
+            |m| {
+                m["removable"] = json!(false);
+            },
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+
+        // A record written before the field existed loads as unknown.
+        let path = paths.installed_path("reapply").unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("trust");
+        fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        let stripped = Installed::load(&paths, "reapply").unwrap().unwrap();
+        assert_eq!(stripped.trust, crate::state::TRUST_UNKNOWN);
+
+        let installed = Installed::load(&paths, "reapply").unwrap();
+        let again = build_plan(&bundle, &tiny_gates(), &paths, installed.as_ref()).unwrap();
+        let receipt = Engine::for_test(&paths)
+            .apply_consented(&again, &accept_all_hard(&again))
+            .unwrap();
+        assert_eq!(receipt.status, "ok");
+        assert_eq!(receipt.trust, "unsigned");
+        let refreshed = Installed::load(&paths, "reapply").unwrap().unwrap();
+        assert_eq!(refreshed.trust, "unsigned");
+        assert_eq!(
+            serde_json::to_value(&refreshed.files).unwrap(),
+            serde_json::to_value(&stripped.files).unwrap(),
+            "a no-op reapply must keep the file inventory"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn manager_min_0_8_is_refused_by_a_simulated_0_7_platform() {
+        let root = unique("manager-min");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "needs-0-8",
+            &[("/app/share/scourge/packages/needs-0-8/x", b"x")],
+            |m| {
+                m["manager_min"] = json!("0.8.0");
+            },
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let error = check_manager_min("0.7.0", &bundle.manifest).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("needs manager >= 0.8.0, this is 0.7.0"),
+            "{error:#}"
+        );
+        check_manager_min("0.8.0", &bundle.manifest).unwrap();
+        assert_eq!(crate::PLATFORM_VERSION, "0.8.0");
+        // The compiled platform is 0.8.0, so the real planner accepts it.
+        assert!(build_plan(&bundle, &tiny_gates(), &paths, None).is_ok());
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]
@@ -6233,6 +6504,7 @@ mod tests {
             assert!(warning.h1, "trust {trust:?} lost the H1");
             assert!(plan.hard_warning_ids().contains(&warning.id));
             let mut consent = accept_all_hard(&plan);
+            consent.accepted_warnings.clear();
             consent.accepted_warning_ids.clear();
             let err = Engine::for_test(&paths)
                 .apply_consented(&plan, &consent)
@@ -6839,6 +7111,16 @@ mod tests {
         assert!(log.contains("enable demo.service"), "{log}");
         let receipt = crate::state::Installed::load(&paths, "demo").unwrap();
         assert!(receipt.is_none());
+        // The failed transaction still records the trust decision and the
+        // paired acceptance; a failure never upgrades or hides either.
+        let last: Receipt =
+            serde_json::from_slice(&fs::read(paths.receipts().join("last.json")).unwrap()).unwrap();
+        assert_eq!(last.status, "failed");
+        assert_eq!(last.trust, "unsigned");
+        assert!(last
+            .accepted_warnings
+            .iter()
+            .any(|pair| pair.code == crate::warnings::BUNDLE_UNSIGNED));
     }
 
     #[test]
@@ -6994,6 +7276,7 @@ mod tests {
             display_name: "Wifi1b".into(),
             manifest_sha256: String::new(),
             provenance: "legacy-adopted".into(),
+            trust: crate::state::TRUST_MANAGER.into(),
             protected: false,
             removable: true,
             requires_reboot: false,

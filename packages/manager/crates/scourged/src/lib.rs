@@ -19,9 +19,9 @@ use scourge_core::transaction::{
 use scourge_core::upgrade;
 use scourge_core::util;
 use scourge_core::vehicle;
-use scourge_core::warnings::{validate_accepted, Consent};
+use scourge_core::warnings::{self, validate_accepted, Consent};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,10 +32,10 @@ SCOURGE package manager
 usage:
   scourge-pkg plan <bundle-dir> [--json] [--allow-unsigned] [--gates FILE]
       [--source ID [--channel stable|dev]]
-  scourge-pkg apply <bundle-dir> --approve [--accept-warning ID]...
+  scourge-pkg apply <bundle-dir> --approve [--accept-warning CODE|ID]...
       [--consent-fp FP] [--confirm-h1] [--allow-unsigned]
       [--source ID [--channel stable|dev]]
-  scourge-pkg apply-detached <bundle-dir> --approve [--accept-warning ID]...
+  scourge-pkg apply-detached <bundle-dir> --approve [--accept-warning CODE|ID]...
       [--consent-fp FP] [--confirm-h1] [--allow-unsigned]
   scourge-pkg job <id> | jobs
   scourge-pkg apply-builtin sigfree --approve [--gates FILE]
@@ -75,8 +75,14 @@ usage:
   scourge-pkg keygen
   scourged [serve] [--bind 127.0.0.1:8094]
 
-apply requires every Hard warning ID separately (--accept-warning) and the
-current plan consent fingerprint. There is no wildcard or accept-all.
+apply requires every Hard warning separately (--accept-warning) and the
+current plan consent fingerprint. There is no wildcard or accept-all. A
+warning with a stable code is accepted by that code (bundle.unsigned,
+catalog.unsigned, remove.unsigned-bundle); the code resolves to exactly one
+H1 warning and the receipt records both the code and its warn-<hex> ID.
+Warnings without a code are accepted by ID. --confirm-h1 is a boolean flag:
+a value after it is a usage error. An H1 needs its code or ID *and*
+--confirm-h1 under the current plan.
 
 source pins are discovery state, not installs: `sources.lock` records the
 resolved commit, the manifest digest and (for a release asset) the artifact
@@ -167,7 +173,10 @@ environment:
   SCOURGE_ROOT       state root (default /rw_data/scourge)
   SCOURGE_FS_ROOT    host root used for destinations (default /)
   SCOURGE_GATES      gate table path (default embedded config/update_gates.json)
-  SCOURGE_NO_SYSTEMD set to skip service activation (tests only)
+  SCOURGE_NO_SYSTEMD set to skip service activation and the AppHomeScreen
+                     restart (tests only)
+  SCOURGE_DBUS_SEND  dbus-send used by home-ui-refresh (default: PATH)
+  SCOURGE_HOMEUI_PROC /proc root used by home-ui-refresh discovery
 ";
 
 #[derive(Debug, Clone)]
@@ -176,6 +185,11 @@ struct Args {
     positional: Vec<String>,
     flags: HashMap<String, String>,
     repeated: HashMap<String, Vec<String>>,
+    /// Flags whose value came from the command line (`--flag value` or
+    /// `--flag=value`), as opposed to the implicit `true` a bare flag gets.
+    /// A boolean-only flag uses this to refuse `--flag true` instead of
+    /// silently reading the token as its value.
+    valued: HashSet<String>,
 }
 
 impl Args {
@@ -188,6 +202,11 @@ impl Args {
     fn bool(&self, name: &str) -> bool {
         self.flags.contains_key(name)
     }
+    /// True when the caller wrote an explicit value for this flag rather than
+    /// using it bare.
+    fn valued(&self, name: &str) -> bool {
+        self.valued.contains(name)
+    }
 }
 
 fn parse_args(argv: Vec<String>) -> Result<Args> {
@@ -197,6 +216,7 @@ fn parse_args(argv: Vec<String>) -> Result<Args> {
             positional: Vec::new(),
             flags: HashMap::new(),
             repeated: HashMap::new(),
+            valued: HashSet::new(),
         });
     }
     let mut command = argv[0].clone();
@@ -206,14 +226,17 @@ fn parse_args(argv: Vec<String>) -> Result<Args> {
     let mut positional = Vec::new();
     let mut flags = HashMap::new();
     let mut repeated: HashMap<String, Vec<String>> = HashMap::new();
+    let mut valued = HashSet::new();
     let mut i = if command == "help" { 0 } else { 1 };
     while i < argv.len() {
         let arg = &argv[i];
         if let Some(rest) = arg.strip_prefix("--") {
             let (key, value) = if let Some((k, v)) = rest.split_once('=') {
+                valued.insert(k.to_string());
                 (k.to_string(), v.to_string())
             } else if i + 1 < argv.len() && !argv[i + 1].starts_with('-') {
                 i += 1;
+                valued.insert(rest.to_string());
                 (rest.to_string(), argv[i].clone())
             } else {
                 (rest.to_string(), "true".into())
@@ -230,6 +253,7 @@ fn parse_args(argv: Vec<String>) -> Result<Args> {
         positional,
         flags,
         repeated,
+        valued,
     })
 }
 
@@ -287,18 +311,72 @@ fn install_source(
     )?))
 }
 
-fn consent_from_args(args: &Args, plan: &scourge_core::transaction::Plan) -> Consent {
-    Consent {
-        plan_id: plan.plan_id.clone(),
-        consent_fp: args
-            .flag("consent-fp")
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| plan.consent_fp.clone()),
-        accepted_warning_ids: args.values("accept-warning"),
-        confirm_h1: args.bool("confirm-h1"),
+/// `--confirm-h1` is a bare boolean, never a phrase: `--confirm-h1 <value>`
+/// and `--confirm-h1=<value>` are both usage errors. The parser records
+/// whether the caller supplied a value, so a bare flag and an explicit
+/// `--confirm-h1 true` cannot be confused.
+fn confirm_h1_flag(args: &Args) -> Result<bool> {
+    match args.flag("confirm-h1") {
+        None => Ok(false),
+        Some(value) if args.valued("confirm-h1") => Err(manager::usage(format!(
+            "--confirm-h1 takes no value (got {value:?}); it is the boolean typed confirmation"
+        ))),
+        Some(_) => Ok(true),
     }
 }
 
+/// Resolve `--accept-warning` values (stable codes or uncoded warning IDs)
+/// against the current plan and fill both the paired record and the
+/// compatibility ID list from that one resolution.
+fn consent_from_args(
+    args: &Args,
+    plan: &scourge_core::transaction::Plan,
+) -> Result<Consent> {
+    let mut consent = warnings::consent_for(
+        &plan.warnings,
+        &args.values("accept-warning"),
+        confirm_h1_flag(args)?,
+    )?;
+    consent.plan_id = plan.plan_id.clone();
+    consent.consent_fp = args
+        .flag("consent-fp")
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| plan.consent_fp.clone());
+    Ok(consent)
+}
+
+
+/// The HTTP form of the CLI consent: `accept_warnings` carries stable codes,
+/// `accepted_warning_ids` remains the compatibility list (an old client sends
+/// IDs only). Both are resolved against the same plan and must agree.
+fn request_consent(
+    warnings: &[scourge_core::warnings::PlanWarning],
+    accept_warnings: &[String],
+    accepted_warning_ids: &[String],
+    confirm_h1: bool,
+) -> Result<Consent> {
+    let mut values = accept_warnings.to_vec();
+    for id in accepted_warning_ids {
+        let warning = warnings
+            .iter()
+            .find(|warning| &warning.id == id)
+            .ok_or_else(|| anyhow::anyhow!("unknown warning ID: {id}"))?;
+        if warning.severity != scourge_core::warnings::WarningSeverity::Hard {
+            bail!("warning {id} is soft and has no accept control");
+        }
+        if warning.code.is_empty() {
+            // A legacy client's ID for an uncoded warning is still the
+            // acceptance; a coded warning must arrive as its code.
+            values.push(id.clone());
+        } else if !accept_warnings.iter().any(|code| *code == warning.code) {
+            bail!(
+                "warning {id} has the stable code {}; accept the code, not the ID",
+                warning.code
+            );
+        }
+    }
+    warnings::consent_for(warnings, &values, confirm_h1)
+}
 
 fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
@@ -380,7 +458,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                 print!("{}", plan.summary());
                 bail!("refusing to apply without --approve");
             }
-            let consent = consent_from_args(&args, &plan);
+            let consent = consent_from_args(&args, &plan)?;
             plan.validate_consent(&consent, &paths)
                 .map_err(|e| anyhow::anyhow!("{e:#}; re-run plan and pass --accept-warning for every hard warning"))?;
             let receipt = engine.apply_consented(&plan, &consent)?;
@@ -412,6 +490,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             let consent = Consent {
                 plan_id: plan.plan_id.clone(),
                 consent_fp: plan.consent_fp.clone(),
+                accepted_warnings: Vec::new(),
                 accepted_warning_ids: Vec::new(),
                 confirm_h1: false,
             };
@@ -444,7 +523,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             if plan.mutations.is_empty() && !plan.protected {
                 bail!("nothing to do for {}", plan.id);
             }
-            let consent = consent_from_args(&args, &plan);
+            let consent = consent_from_args(&args, &plan)?;
             plan.validate_consent(&consent, &paths).map_err(|e| {
                 anyhow::anyhow!("{e:#}; re-run plan and pass --accept-warning for every hard warning")
             })?;
@@ -470,6 +549,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                 &plan.plan_id,
                 &plan.plan_sha256,
                 &plan.consent_fp,
+                &consent.accepted_warnings,
                 &consent.accepted_warning_ids,
                 consent.confirm_h1,
                 &trust,
@@ -1922,10 +2002,11 @@ pub fn run_job(paths: &Paths, gates: &Gates, job_id: &str) -> Result<Job> {
         let consent = Consent {
             plan_id: job.plan_id.clone(),
             consent_fp: job.consent_fp.clone(),
+            accepted_warnings: job.accepted_warnings.clone(),
             accepted_warning_ids: job.accepted_warning_ids.clone(),
             confirm_h1: job.confirm_h1,
         };
-        validate_accepted(&plan.warnings, &consent.accepted_warning_ids, consent.confirm_h1)?;
+        validate_accepted(&plan.warnings, &consent)?;
         job.phase("consent", "ok", "");
         job.phase("apply", "running", "");
         let receipt = Engine::with_guard(paths, &guard).apply_consented(&plan, &consent)?;
@@ -2250,6 +2331,8 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                 #[serde(default)]
                 consent_fp: String,
                 #[serde(default)]
+                accept_warnings: Vec<String>,
+                #[serde(default)]
                 accepted_warning_ids: Vec<String>,
                 #[serde(default)]
                 confirm_h1: bool,
@@ -2259,34 +2342,29 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                 return Ok(Response::error(403, "explicit approval is required"));
             }
             let (plan, _) = plan_for_request(&body.bundle, body.allow_unsigned, paths, gates)?;
-            let consent = if body.consent_fp.is_empty()
+            let mut consent = request_consent(
+                &plan.warnings,
+                &body.accept_warnings,
+                &body.accepted_warning_ids,
+                body.confirm_h1,
+            )
+            .map_err(|e| anyhow::anyhow!("consent rejected: {e:#}"))?;
+            consent.plan_id = body.plan_id;
+            consent.consent_fp = body.consent_fp;
+            if consent.consent_fp.is_empty()
                 && plan.hard_warning_ids().is_empty()
-                && body.accepted_warning_ids.is_empty()
+                && consent.accepted_warnings.is_empty()
+                && consent.accepted_warning_ids.is_empty()
             {
                 // Nothing to accept: a plan without hard warnings has no
                 // consent basis to compare, so its own fingerprint is current.
                 // Schema 1 is never in this branch — it always carries the
                 // unsigned (or signed) trust decision as an H1.
-                Consent {
-                    plan_id: plan.plan_id.clone(),
-                    consent_fp: plan.consent_fp.clone(),
-                    accepted_warning_ids: Vec::new(),
-                    confirm_h1: false,
-                }
-            } else {
-                Consent {
-                    plan_id: body.plan_id,
-                    consent_fp: body.consent_fp,
-                    accepted_warning_ids: body.accepted_warning_ids,
-                    confirm_h1: body.confirm_h1,
-                }
-            };
-            validate_accepted(
-                &plan.warnings,
-                &consent.accepted_warning_ids,
-                consent.confirm_h1,
-            )
-            .map_err(|e| anyhow::anyhow!("consent rejected: {e:#}"))?;
+                consent.plan_id = plan.plan_id.clone();
+                consent.consent_fp = plan.consent_fp.clone();
+            }
+            validate_accepted(&plan.warnings, &consent)
+                .map_err(|e| anyhow::anyhow!("consent rejected: {e:#}"))?;
             let receipt = engine.apply_consented(&plan, &consent)?;
             netpolicy_refresh(paths);
             Ok(Response::json(200, &with_state_revision(&receipt, paths)))
@@ -2318,6 +2396,8 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                 plan_id: String,
                 #[serde(default)]
                 consent_fp: String,
+                #[serde(default)]
+                accept_warnings: Vec<String>,
                 #[serde(default)]
                 accepted_warning_ids: Vec<String>,
                 #[serde(default)]
@@ -2356,11 +2436,18 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                     "plan or consent fingerprint changed since the client planned",
                 )));
             }
-            if let Err(e) = validate_accepted(
+            let consent = match request_consent(
                 &plan.warnings,
+                &body.accept_warnings,
                 &body.accepted_warning_ids,
                 body.confirm_h1,
             ) {
+                Ok(consent) => consent,
+                Err(e) => {
+                    return Ok(Response::error(403, &format!("consent rejected: {e:#}")));
+                }
+            };
+            if let Err(e) = validate_accepted(&plan.warnings, &consent) {
                 return Ok(Response::error(403, &format!("consent rejected: {e:#}")));
             }
             if plan.mutations.is_empty() && !plan.protected {
@@ -2386,7 +2473,8 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                 &plan.plan_id,
                 &plan.plan_sha256,
                 &plan.consent_fp,
-                &body.accepted_warning_ids,
+                &consent.accepted_warnings,
+                &consent.accepted_warning_ids,
                 body.confirm_h1,
                 &trust,
             );
@@ -2743,12 +2831,18 @@ mod tests {
     }
 
     fn test_bundle(root: &Path, id: &str) -> PathBuf {
+        test_bundle_with(root, id, |_| {})
+    }
+
+    /// Same bundle, with the caller free to change the manifest before it is
+    /// written (scope, relations, services, ...).
+    fn test_bundle_with(root: &Path, id: &str, mutate: impl FnOnce(&mut Value)) -> PathBuf {
         let dir = root.join(format!("bundle-{id}"));
         fs::create_dir_all(dir.join("payload")).unwrap();
         let data = format!("{id}-bytes");
         fs::write(dir.join("payload/f"), &data).unwrap();
         let hash = util::sha256_bytes(data.as_bytes());
-        let manifest = json!({
+        let mut manifest = json!({
             "schema": 2,
             "id": id,
             "version": "1.0.0",
@@ -2769,6 +2863,7 @@ mod tests {
                 "prior": {"kind": "absent"}
             }]
         });
+        mutate(&mut manifest);
         fs::write(
             dir.join("manifest.json"),
             serde_json::to_vec_pretty(&manifest).unwrap(),
@@ -2785,7 +2880,23 @@ mod tests {
         (plan, dir)
     }
 
+    fn acceptance(plan: &Plan) -> Vec<String> {
+        scourge_core::warnings::acceptance_values(&plan.warnings)
+    }
+
+    /// The consent the CLI/HTTP surface would build for a full acceptance: the
+    /// paired record plus every accepted ID (an uncoded hard warning is only
+    /// an ID).
+    fn full_consent(plan: &Plan) -> Consent {
+        let mut consent =
+            scourge_core::warnings::consent_for(&plan.warnings, &acceptance(plan), true).unwrap();
+        consent.plan_id = plan.plan_id.clone();
+        consent.consent_fp = plan.consent_fp.clone();
+        consent
+    }
+
     fn job_for(plan: &Plan, bundle: &Path, id: &str) -> Job {
+        let consent = full_consent(plan);
         Job::new(
             id.to_string(),
             bundle.to_string_lossy().to_string(),
@@ -2793,7 +2904,8 @@ mod tests {
             &plan.plan_id,
             &plan.plan_sha256,
             &plan.consent_fp,
-            &plan.hard_warning_ids(),
+            &consent.accepted_warnings,
+            &consent.accepted_warning_ids,
             true,
             "unsigned",
         )
@@ -2963,6 +3075,296 @@ mod tests {
     }
 
     #[test]
+    fn cli_consent_resolves_codes_and_confirm_h1_is_boolean() {
+        let root = test_root("consent-cli");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let (plan, _bundle) = plan_for(&root, &paths, &gates, "consent-cli");
+        let coded = plan
+            .warnings
+            .iter()
+            .find(|warning| warning.code == scourge_core::warnings::BUNDLE_UNSIGNED)
+            .expect("unsigned H1")
+            .clone();
+        assert_eq!(
+            plan.hard_warning_ids(),
+            vec![coded.id.clone()],
+            "fixture must have exactly one hard warning"
+        );
+
+        // `--confirm-h1` takes no value: a following token (even one that
+        // reads like the boolean) is a usage refusal (exit 64), so a phrase
+        // can never be mistaken for the typed confirmation.
+        for value in ["yes", "true"] {
+            let args = parse_args(vec![
+                "apply".to_string(),
+                "bundle".to_string(),
+                "--confirm-h1".to_string(),
+                value.to_string(),
+            ])
+            .unwrap();
+            let error = consent_from_args(&args, &plan).unwrap_err();
+            let refusal = manager::refusal_of(&error).expect("usage refusal");
+            assert_eq!(refusal.exit, 64, "{value}");
+            assert!(
+                format!("{error:#}").contains("takes no value"),
+                "{value}: {error:#}"
+            );
+        }
+        // The `=` form is a value too: a bare flag is the only accepted form.
+        for text in ["--confirm-h1=true", "--confirm-h1=yes"] {
+            let args = parse_args(vec![
+                "apply".to_string(),
+                "bundle".to_string(),
+                text.to_string(),
+            ])
+            .unwrap();
+            let error = consent_from_args(&args, &plan).unwrap_err();
+            let refusal = manager::refusal_of(&error).expect("usage refusal");
+            assert_eq!(refusal.exit, 64, "{text}");
+            assert!(
+                format!("{error:#}").contains("takes no value"),
+                "{text}: {error:#}"
+            );
+        }
+
+        // The generated ID of a coded H1 is not its consent.
+        let args = parse_args(vec![
+            "apply".to_string(),
+            "bundle".to_string(),
+            "--accept-warning".to_string(),
+            coded.id.clone(),
+            "--confirm-h1".to_string(),
+        ])
+        .unwrap();
+        let error = consent_from_args(&args, &plan).unwrap_err();
+        assert!(format!("{error:#}").contains("accept the code"), "{error:#}");
+
+        // The stable code plus the boolean records both fields.
+        let args = parse_args(vec![
+            "apply".to_string(),
+            "bundle".to_string(),
+            "--accept-warning".to_string(),
+            coded.code.clone(),
+            "--confirm-h1".to_string(),
+        ])
+        .unwrap();
+        let consent = consent_from_args(&args, &plan).unwrap();
+        assert_eq!(
+            consent.accepted_warnings,
+            vec![scourge_core::warnings::AcceptedWarning {
+                code: coded.code.clone(),
+                id: coded.id.clone(),
+            }]
+        );
+        assert_eq!(consent.accepted_warning_ids, vec![coded.id.clone()]);
+        plan.validate_consent(&consent, &paths).unwrap();
+
+        // Confirmation alone is not consent.
+        let args = parse_args(vec![
+            "apply".to_string(),
+            "bundle".to_string(),
+            "--confirm-h1".to_string(),
+        ])
+        .unwrap();
+        let consent = consent_from_args(&args, &plan).unwrap();
+        assert!(consent.accepted_warnings.is_empty());
+        assert!(plan.validate_consent(&consent, &paths).is_err());
+
+        // A code this build knows but the plan does not carry is an unknown
+        // code, and a duplicate code fails.
+        let args = parse_args(vec![
+            "apply".to_string(),
+            "bundle".to_string(),
+            "--accept-warning".to_string(),
+            scourge_core::warnings::CATALOG_UNSIGNED.to_string(),
+            "--confirm-h1".to_string(),
+        ])
+        .unwrap();
+        let error = consent_from_args(&args, &plan).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("unknown warning code"),
+            "{error:#}"
+        );
+        let args = parse_args(vec![
+            "apply".to_string(),
+            "bundle".to_string(),
+            "--accept-warning".to_string(),
+            coded.code.clone(),
+            "--accept-warning".to_string(),
+            coded.code.clone(),
+            "--confirm-h1".to_string(),
+        ])
+        .unwrap();
+        let error = consent_from_args(&args, &plan).unwrap_err();
+        assert!(format!("{error:#}").contains("more than once"), "{error:#}");
+    }
+
+    #[test]
+    fn http_consent_takes_codes_and_status_exposes_installed_trust() {
+        let root = test_root("http-codes");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let (plan, bundle) = plan_for(&root, &paths, &gates, "http-codes");
+        let coded = plan
+            .warnings
+            .iter()
+            .find(|warning| warning.code == scourge_core::warnings::BUNDLE_UNSIGNED)
+            .expect("unsigned H1")
+            .clone();
+        let bundle_text = bundle.to_string_lossy().to_string();
+
+        // An ID-only acceptance of a coded H1 is refused with the reason.
+        let id_only = handle_http_inner(
+            &request(
+                "POST",
+                "/jobs",
+                Some(json!({
+                    "bundle": bundle_text,
+                    "plan_id": plan.plan_id,
+                    "consent_fp": plan.consent_fp,
+                    "accepted_warning_ids": plan.hard_warning_ids(),
+                    "confirm_h1": true,
+                    "allow_unsigned": true
+                })),
+            ),
+            &paths,
+            &gates,
+        )
+        .unwrap();
+        assert_eq!(id_only.status, 403);
+        let value: Value = serde_json::from_slice(&id_only.body).unwrap();
+        assert!(
+            value["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("accept the code"),
+            "{value}"
+        );
+
+        // HTTP parity: `accept_warnings` carries the stable code and the job
+        // records both the code and the resolved ID.
+        let created = handle_http_inner(
+            &request(
+                "POST",
+                "/jobs",
+                Some(json!({
+                    "bundle": bundle_text,
+                    "plan_id": plan.plan_id,
+                    "consent_fp": plan.consent_fp,
+                    "accept_warnings": [coded.code.clone()],
+                    "accepted_warning_ids": plan.hard_warning_ids(),
+                    "confirm_h1": true,
+                    "allow_unsigned": true
+                })),
+            ),
+            &paths,
+            &gates,
+        )
+        .unwrap();
+        assert_eq!(created.status, 202);
+        let created: Value = serde_json::from_slice(&created.body).unwrap();
+        assert_eq!(created["job"]["accepted_warnings"][0]["code"], coded.code);
+        assert_eq!(created["job"]["accepted_warnings"][0]["id"], coded.id);
+        let job_id = created["job"]["id"].as_str().unwrap().to_string();
+
+        let done = run_job(&paths, &gates, &job_id).unwrap();
+        assert_eq!(done.status, "ok");
+        let receipt = done.receipt.expect("receipt");
+        assert_eq!(receipt.trust, "unsigned");
+        assert_eq!(
+            receipt.accepted_warnings,
+            vec![scourge_core::warnings::AcceptedWarning {
+                code: coded.code.clone(),
+                id: coded.id.clone(),
+            }]
+        );
+
+        // `.installed.trust` is where status reports it; there is no
+        // top-level `trust` field.
+        let mut status_request = request("GET", "/status", None);
+        status_request.query.insert("id".into(), plan.id.clone());
+        let status = handle_http_inner(&status_request, &paths, &gates).unwrap();
+        assert_eq!(status.status, 200);
+        let value: Value = serde_json::from_slice(&status.body).unwrap();
+        assert_eq!(value["installed"]["trust"], "unsigned");
+        assert!(value.get("trust").is_none(), "{value}");
+    }
+
+    /// An uncoded hard warning is accepted by ID alone, so that ID is part of
+    /// the consent but not of the `(code, id)` pairs. It must still reach the
+    /// receipt and the queued job record: deriving the ID list from the pairs
+    /// alone made a detached apply revalidate a truncated consent and fail
+    /// closed on a plan the owner had accepted.
+    #[test]
+    fn uncoded_hard_warning_ids_survive_the_receipt_and_a_detached_job() {
+        let root = test_root("uncoded-ids");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        // A system-scope app carries the code-less `scope-system` Hard warning
+        // next to the coded `bundle.unsigned` H1.
+        let dir = test_bundle_with(&root, "uncoded", |manifest| {
+            manifest["scope"] = json!("system");
+        });
+        let bundle = Bundle::open(&dir).unwrap();
+        let plan = build_plan_with(&bundle, &gates, &paths, None, "unsigned", None).unwrap();
+        let coded = plan
+            .warnings
+            .iter()
+            .find(|warning| warning.code == scourge_core::warnings::BUNDLE_UNSIGNED)
+            .expect("unsigned H1")
+            .clone();
+        let uncoded = plan
+            .warnings
+            .iter()
+            .find(|warning| warning.family == "scope-system")
+            .expect("system-scope Hard warning")
+            .clone();
+        assert!(uncoded.code.is_empty());
+        assert!(uncoded.severity.is_hard() && !uncoded.h1);
+        let mut accepted_ids = vec![coded.id.clone(), uncoded.id.clone()];
+        accepted_ids.sort();
+        assert_eq!(plan.hard_warning_ids(), accepted_ids);
+
+        let consent = full_consent(&plan);
+        assert_eq!(
+            consent.accepted_warnings,
+            vec![scourge_core::warnings::AcceptedWarning {
+                code: coded.code.clone(),
+                id: coded.id.clone(),
+            }],
+            "only the coded warning has a pair"
+        );
+        assert_eq!(consent.accepted_warning_ids, accepted_ids);
+        plan.validate_consent(&consent, &paths).unwrap();
+
+        // A direct apply records both the pair and every accepted ID.
+        let receipt = Engine::for_test(&paths)
+            .apply_consented(&plan, &consent)
+            .unwrap();
+        assert_eq!(receipt.accepted_warnings, consent.accepted_warnings);
+        assert_eq!(receipt.accepted_warning_ids, accepted_ids);
+
+        // The detached job keeps the whole acceptance and revalidates against
+        // it; a list derived from the pairs alone would fail here with
+        // "must be accepted". Its own state root keeps the plan identical to
+        // the one the job was accepted under.
+        let job_root = test_root("uncoded-ids-job");
+        let job_paths = test_paths(&job_root);
+        let job_plan =
+            build_plan_with(&bundle, &gates, &job_paths, None, "unsigned", None).unwrap();
+        let job = job_for(&job_plan, &dir, "job-uncoded");
+        assert_eq!(job.accepted_warnings, consent.accepted_warnings);
+        assert_eq!(job.accepted_warning_ids, accepted_ids);
+        job.save(&job_paths).unwrap();
+        let done = run_job(&job_paths, &gates, "job-uncoded").unwrap();
+        assert_eq!(done.status, "ok", "{:?}", done.error);
+        let receipt = done.receipt.expect("receipt");
+        assert_eq!(receipt.accepted_warnings, consent.accepted_warnings);
+        assert_eq!(receipt.accepted_warning_ids, accepted_ids);
+    }
+
+    #[test]
     fn jobs_api_refuses_unparked_states() {
         let root = test_root("api-park");
         let paths = test_paths(&root);
@@ -2972,6 +3374,7 @@ mod tests {
             "bundle": bundle.to_string_lossy(),
             "plan_id": plan.plan_id,
             "consent_fp": plan.consent_fp,
+            "accept_warnings": acceptance(&plan),
             "accepted_warning_ids": plan.hard_warning_ids(),
             "confirm_h1": true,
             "allow_unsigned": true
@@ -3047,6 +3450,7 @@ mod tests {
             "bundle": bundle_text,
             "plan_id": plan.plan_id,
             "consent_fp": plan.consent_fp,
+            "accept_warnings": acceptance(&plan),
             "accepted_warning_ids": plan.hard_warning_ids(),
             "confirm_h1": true,
             "allow_unsigned": true
@@ -3187,6 +3591,7 @@ mod tests {
             "bundle": bundle.to_string_lossy(),
             "plan_id": plan.plan_id,
             "consent_fp": plan.consent_fp,
+            "accept_warnings": acceptance(&plan),
             "accepted_warning_ids": plan.hard_warning_ids(),
             "confirm_h1": true,
             "allow_unsigned": true
@@ -3197,6 +3602,7 @@ mod tests {
             "allow_unsigned": true,
             "plan_id": plan.plan_id,
             "consent_fp": plan.consent_fp,
+            "accept_warnings": acceptance(&plan),
             "accepted_warning_ids": plan.hard_warning_ids(),
             "confirm_h1": true
         });
@@ -3325,9 +3731,9 @@ mod tests {
                 "--gates".to_string(),
                 gates_path.to_string_lossy().to_string(),
             ];
-            for id in plan.hard_warning_ids() {
+            for value in acceptance(&plan) {
                 argv.push("--accept-warning".to_string());
-                argv.push(id);
+                argv.push(value);
             }
             argv
         };
@@ -3401,6 +3807,7 @@ mod tests {
             display_name: package.into(),
             manifest_sha256: format!("manifest-{package}"),
             provenance: "manager".into(),
+            trust: scourge_core::state::TRUST_MANAGER.into(),
             protected: false,
             removable: true,
             requires_reboot: false,

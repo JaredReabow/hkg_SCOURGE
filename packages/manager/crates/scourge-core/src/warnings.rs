@@ -28,8 +28,50 @@ use crate::vehicle;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-pub const CONSENT_FORMAT: &str = "scourge-consent-v1";
+/// The consent fingerprint format. Adding the stable `(code, id)` pairs to
+/// the hashed inputs is a format change, not a silent re-acceptance: an old
+/// fingerprint never matches a plan sealed under this version.
+pub const CONSENT_FORMAT: &str = "scourge-consent-v2";
 pub const LIVE_STATE_FORMAT: &str = "scourge-live-state-v1";
+
+/// Stable warning code for an apply/migrate bundle with no verified
+/// signature. Codes name the consequence and are a public contract; the
+/// generated `warn-<hex>` ID stays the transport identity.
+pub const BUNDLE_UNSIGNED: &str = "bundle.unsigned";
+/// Stable warning code for a migration catalog whose digest is recorded but
+/// whose contents are not authenticated. Reserved for the migration plan; the
+/// consent surface accepts it now so the code cannot drift later.
+pub const CATALOG_UNSIGNED: &str = "catalog.unsigned";
+/// Stable warning code for removing a package whose recorded trust decision
+/// is unsigned.
+pub const REMOVE_UNSIGNED_BUNDLE: &str = "remove.unsigned-bundle";
+
+/// Every stable code this build understands. An `--accept-warning` value is
+/// resolved as a code exactly when it appears here; everything else must be a
+/// warning ID.
+pub const STABLE_CODES: [&str; 3] = [BUNDLE_UNSIGNED, CATALOG_UNSIGNED, REMOVE_UNSIGNED_BUNDLE];
+
+/// Which kind of plan is being classified. It only selects the stable code of
+/// the unsigned H1: the warning itself, its severity and its ID are unchanged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlanKind {
+    #[default]
+    Apply,
+    Remove,
+    Migrate,
+}
+
+impl PlanKind {
+    /// The stable code for this plan kind's unsigned-bundle H1. A migration
+    /// plan carries both the bundle and the catalog H1s; this is the bundle
+    /// one, and the catalog one keeps [`CATALOG_UNSIGNED`].
+    pub fn unsigned_code(self) -> &'static str {
+        match self {
+            PlanKind::Apply | PlanKind::Migrate => BUNDLE_UNSIGNED,
+            PlanKind::Remove => REMOVE_UNSIGNED_BUNDLE,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,9 +89,16 @@ impl WarningSeverity {
 /// One structured plan warning. `h1` is set only by the platform for
 /// irreversible/destructive operations; accepting it needs an additional
 /// typed confirmation, not just the warning ID.
+///
+/// `code` is the stable name of the consequence (`bundle.unsigned`, …). It is
+/// empty for warnings that have no stable code yet; those are accepted by ID.
+/// The generated `id` is never replaced by the code: it stays the transport
+/// identity that a receipt and a job record carry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PlanWarning {
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
     pub family: String,
     pub severity: WarningSeverity,
     pub h1: bool,
@@ -60,14 +109,29 @@ pub struct PlanWarning {
     pub accept_required: bool,
 }
 
+/// One accepted warning as recorded: the stable code and the resolved ID. The
+/// pair is what the consent fingerprint covers, so a code that silently
+/// resolves to a different warning expires consent instead of inheriting it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct AcceptedWarning {
+    pub code: String,
+    pub id: String,
+}
+
 /// Per-warning consent supplied to apply. There is no wildcard and no
-/// "accept all": every Hard warning ID is listed separately.
+/// "accept all": every Hard warning is listed separately. A warning with a
+/// stable code is accepted by its code; one without a code is accepted by its
+/// ID and has no pair. `accepted_warning_ids` is therefore the full accepted
+/// ID set — the resolved ID of every pair *and* every code-less ID — and
+/// [`validate_accepted`] requires it to agree with the pairs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Consent {
     #[serde(default)]
     pub plan_id: String,
     #[serde(default)]
     pub consent_fp: String,
+    #[serde(default)]
+    pub accepted_warnings: Vec<AcceptedWarning>,
     #[serde(default)]
     pub accepted_warning_ids: Vec<String>,
     /// Typed/re-authenticated confirmation for an `h1` warning.
@@ -103,6 +167,10 @@ pub struct SourceTrustFact {
 #[derive(Debug, Clone, Default)]
 pub struct WarningFacts {
     pub scope: String,
+    /// Which plan is being classified. Defaults to an apply plan; a remove or
+    /// migration planner sets it so the unsigned H1 carries its own stable
+    /// code.
+    pub plan_kind: PlanKind,
     pub system_changes: Vec<SystemChangeFact>,
     pub replaces_installed: Vec<String>,
     pub start_require: Vec<String>,
@@ -300,10 +368,18 @@ pub fn warning_id(family: &str, affected: &[String]) -> String {
     format!("warn-{}", &sha256_bytes(payload.as_bytes())[..16])
 }
 
+/// True when `value` is a stable code this build understands. A stable code
+/// that is not in the current plan is an unknown code (not an unknown ID), so
+/// a client never mistakes the two.
+pub fn is_stable_code(value: &str) -> bool {
+    STABLE_CODES.contains(&value)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_warning(
     out: &mut Vec<PlanWarning>,
     seen: &mut std::collections::HashSet<String>,
+    code: &str,
     family: &str,
     severity: WarningSeverity,
     h1: bool,
@@ -319,6 +395,7 @@ fn push_warning(
     }
     out.push(PlanWarning {
         id,
+        code: code.to_string(),
         family: family.to_string(),
         severity,
         h1,
@@ -350,6 +427,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            "",
             "airplay-owner-override",
             WarningSeverity::Hard,
             true,
@@ -365,6 +443,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            facts.plan_kind.unsigned_code(),
             "unsigned-bundle",
             WarningSeverity::Hard,
             true,
@@ -409,6 +488,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             push_warning(
                 &mut out,
                 &mut seen,
+                "",
                 "repo-trust",
                 WarningSeverity::Hard,
                 true,
@@ -433,6 +513,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            "",
             "root-mode",
             WarningSeverity::Hard,
             true,
@@ -448,6 +529,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            "",
             "scope-system",
             WarningSeverity::Hard,
             false,
@@ -466,6 +548,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             "vendor-copy" => push_warning(
                 &mut out,
                 &mut seen,
+                "",
                 "vendor-copy",
                 WarningSeverity::Hard,
                 false,
@@ -478,6 +561,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             "preserve-and-replace" => push_warning(
                 &mut out,
                 &mut seen,
+                "",
                 "preserve-and-replace",
                 WarningSeverity::Hard,
                 false,
@@ -490,6 +574,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             "qml-replace" => push_warning(
                 &mut out,
                 &mut seen,
+                "",
                 "qml-replace",
                 WarningSeverity::Hard,
                 false,
@@ -502,6 +587,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             "file-retire" => push_warning(
                 &mut out,
                 &mut seen,
+                "",
                 "file-retire",
                 WarningSeverity::Hard,
                 true,
@@ -514,6 +600,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             "account-ensure" => push_warning(
                 &mut out,
                 &mut seen,
+                "",
                 "account-ensure",
                 WarningSeverity::Hard,
                 false,
@@ -526,6 +613,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             "account-rename" => push_warning(
                 &mut out,
                 &mut seen,
+                "",
                 "account-rename",
                 WarningSeverity::Hard,
                 false,
@@ -538,6 +626,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             "data-move" => push_warning(
                 &mut out,
                 &mut seen,
+                "",
                 "data-move",
                 WarningSeverity::Hard,
                 false,
@@ -550,6 +639,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             "unit-replace" => push_warning(
                 &mut out,
                 &mut seen,
+                "",
                 "unit-replace",
                 WarningSeverity::Hard,
                 false,
@@ -562,6 +652,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             "home-ui-refresh" => push_warning(
                 &mut out,
                 &mut seen,
+                "",
                 "home-ui-refresh",
                 WarningSeverity::Hard,
                 false,
@@ -574,6 +665,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             "wifi-namespace-migrate" => push_warning(
                 &mut out,
                 &mut seen,
+                "",
                 "wifi-namespace-migrate",
                 WarningSeverity::Hard,
                 false,
@@ -591,6 +683,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            "",
             "replaces-installed",
             WarningSeverity::Hard,
             false,
@@ -606,6 +699,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            "",
             "service-outage",
             WarningSeverity::Hard,
             false,
@@ -632,6 +726,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            "",
             "multi-step",
             WarningSeverity::Hard,
             false,
@@ -657,6 +752,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            "",
             "package-ui",
             WarningSeverity::Hard,
             false,
@@ -672,6 +768,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            "",
             "conflict-soft",
             WarningSeverity::Soft,
             false,
@@ -687,6 +784,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            "",
             "start-try",
             WarningSeverity::Soft,
             false,
@@ -703,6 +801,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            "",
             "validation-not-car",
             WarningSeverity::Soft,
             false,
@@ -730,6 +829,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         push_warning(
             &mut out,
             &mut seen,
+            "",
             "missing-car-evidence",
             WarningSeverity::Soft,
             false,
@@ -791,17 +891,20 @@ pub fn hard_warning_ids(warnings: &[PlanWarning]) -> Vec<String> {
 }
 
 /// `consent_fp = SHA-256(canonical plan || bundle sha256 || trust decision ||
-/// registry_rev || hard warning IDs || target live-state identity)`.
+/// registry_rev || hard warning IDs || accepted (code,id) pairs || target
+/// live-state identity)`.
 ///
 /// The concatenation is newline-delimited with an explicit format marker and
 /// every variable field is on its own line, so no field can be confused with
-/// another. The hard warning IDs are sorted.
+/// another. Both the hard warning IDs and the accepted pairs are sorted. The
+/// pairs are the plan's coded warnings (see [`PlanKind`]); a pair is what an
+/// owner accepts, so a code that resolves to a different ID under a new plan
+/// can never reuse the old fingerprint.
 ///
 /// The manifest schema needs no field of its own: `schema` is part of the
 /// canonical plan, so it is already hashed through `plan_sha256` and changing
 /// it changes `consent_fp`. Trust is an explicit input because a trust change
-/// must expire consent even when the plan bytes are identical. Keeping this
-/// list unchanged is what preserves existing (signed) fingerprints; adding an
+/// must expire consent even when the plan bytes are identical. Adding an
 /// input is a `CONSENT_FORMAT` version bump, not a silent re-acceptance.
 pub fn consent_fingerprint(
     plan_sha256: &str,
@@ -809,15 +912,125 @@ pub fn consent_fingerprint(
     trust_decision: &str,
     registry_rev: u64,
     hard_warning_ids: &[String],
+    accepted_warnings: &[AcceptedWarning],
     live_state_identity: &str,
 ) -> String {
     let mut ids = hard_warning_ids.to_vec();
     ids.sort();
+    let mut pairs = accepted_warnings.to_vec();
+    pairs.sort();
+    pairs.dedup();
+    let pairs: Vec<String> = pairs
+        .iter()
+        .map(|pair| format!("{}:{}", pair.code, pair.id))
+        .collect();
     let payload = format!(
-        "{CONSENT_FORMAT}\nplan_sha256={plan_sha256}\nbundle_sha256={bundle_sha256}\ntrust={trust_decision}\nregistry_rev={registry_rev}\nhard_warning_ids={}\nlive_state={live_state_identity}\n",
-        ids.join(",")
+        "{CONSENT_FORMAT}\nplan_sha256={plan_sha256}\nbundle_sha256={bundle_sha256}\ntrust={trust_decision}\nregistry_rev={registry_rev}\nhard_warning_ids={}\naccepted_warnings={}\nlive_state={live_state_identity}\n",
+        ids.join(","),
+        pairs.join(",")
     );
     sha256_bytes(payload.as_bytes())
+}
+
+/// The stable `(code, id)` pairs a plan carries: every warning with a code,
+/// sorted and deduplicated. These are the pairs `consent_fp` covers and the
+/// values a client offers for `--accept-warning`.
+pub fn accepted_warning_pairs(warnings: &[PlanWarning]) -> Vec<AcceptedWarning> {
+    let mut pairs: Vec<AcceptedWarning> = warnings
+        .iter()
+        .filter(|warning| !warning.code.is_empty())
+        .map(|warning| AcceptedWarning {
+            code: warning.code.clone(),
+            id: warning.id.clone(),
+        })
+        .collect();
+    pairs.sort();
+    pairs.dedup();
+    pairs
+}
+
+/// Resolve `--accept-warning` values against one plan. A value in
+/// [`STABLE_CODES`] is a code and must match exactly one H1 warning; any other
+/// value is a warning ID and must match a hard warning that has no stable code
+/// (a coded H1 is accepted by its code, never by its ID alone).
+///
+/// Duplicate codes, duplicate IDs and wildcards all fail. The returned pairs
+/// are what the receipt and the job record carry; a code-less acceptance has
+/// no pair, so [`consent_for`] is what also records its ID in
+/// `accepted_warning_ids`.
+pub fn resolve_acceptance(warnings: &[PlanWarning], values: &[String]) -> Result<Vec<AcceptedWarning>> {
+    use anyhow::bail;
+    use std::collections::HashSet;
+    let mut pairs = Vec::new();
+    let mut codes: HashSet<&str> = HashSet::new();
+    let mut ids: HashSet<&str> = HashSet::new();
+    for value in values {
+        if value == "*" || value.eq_ignore_ascii_case("all") {
+            bail!("wildcard warning acceptance is not supported");
+        }
+        if is_stable_code(value) {
+            if !codes.insert(value.as_str()) {
+                bail!("warning code {value} was accepted more than once");
+            }
+            let matches: Vec<&PlanWarning> = warnings
+                .iter()
+                .filter(|warning| warning.code == *value)
+                .collect();
+            let warning = match matches.as_slice() {
+                [warning] => *warning,
+                [] => bail!("unknown warning code: {value}"),
+                _ => bail!(
+                    "warning code {value} names {} warnings in this plan; it must name exactly one",
+                    matches.len()
+                ),
+            };
+            if warning.severity != WarningSeverity::Hard || !warning.h1 {
+                bail!("warning code {value} does not name an H1 warning");
+            }
+            if !ids.insert(warning.id.as_str()) {
+                bail!("warning {} was accepted more than once", warning.id);
+            }
+            pairs.push(AcceptedWarning {
+                code: value.clone(),
+                id: warning.id.clone(),
+            });
+            continue;
+        }
+        let warning = warnings
+            .iter()
+            .find(|warning| warning.id == *value)
+            .ok_or_else(|| anyhow::anyhow!("unknown warning ID: {value}"))?;
+        if warning.severity != WarningSeverity::Hard {
+            bail!("warning {value} is soft and has no accept control");
+        }
+        if !warning.code.is_empty() {
+            bail!(
+                "warning {value} has the stable code {}; accept the code, not the ID",
+                warning.code
+            );
+        }
+        if !ids.insert(warning.id.as_str()) {
+            bail!("warning {} was accepted more than once", warning.id);
+        }
+    }
+    Ok(pairs)
+}
+
+/// Every value a caller needs to accept all hard warnings of one plan: the
+/// stable code when the warning has one, else its ID. Used by tests and by
+/// non-interactive callers; it is deliberately not a CLI default.
+pub fn acceptance_values(warnings: &[PlanWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|warning| warning.severity.is_hard())
+        .map(|warning| {
+            if warning.code.is_empty() {
+                warning.id.clone()
+            } else {
+                warning.code.clone()
+            }
+        })
+        .collect()
 }
 
 /// Target live-state identity: firmware, park class and the installed receipt
@@ -848,39 +1061,91 @@ pub fn live_state_identity(paths: &Paths, firmware: &str) -> Result<String> {
     Ok(sha256_bytes(lines.join("\n").as_bytes()))
 }
 
-/// Validate the accepted-ID set without touching live state. The state check
-/// is repeated under the mutation lock by the engine.
-pub fn validate_accepted(
-    warnings: &[PlanWarning],
-    accepted_warning_ids: &[String],
-    confirm_h1: bool,
-) -> Result<()> {
+/// Validate a consent document against one plan without touching live state.
+/// The state check is repeated under the mutation lock by the engine.
+///
+/// The control is the paired record, not a UI check: every coded H1 must have
+/// its `(code, id)` pair, every uncoded hard warning its ID, and
+/// `accepted_warning_ids` must be exactly the resolved ID set. A code accepted
+/// for a different plan can never satisfy a rebuilt plan.
+pub fn validate_accepted(warnings: &[PlanWarning], consent: &Consent) -> Result<()> {
     use anyhow::bail;
-    let mut seen = std::collections::HashSet::new();
-    for id in accepted_warning_ids {
+    use std::collections::HashSet;
+    let hard: Vec<&PlanWarning> = warnings
+        .iter()
+        .filter(|warning| warning.severity == WarningSeverity::Hard)
+        .collect();
+    let mut codes: HashSet<&str> = HashSet::new();
+    let mut pair_ids: HashSet<&str> = HashSet::new();
+    for pair in &consent.accepted_warnings {
+        if pair.code.is_empty() || pair.id.is_empty() {
+            bail!("accepted warnings need both a code and a resolved ID");
+        }
+        if !codes.insert(pair.code.as_str()) {
+            bail!("warning code {} was accepted more than once", pair.code);
+        }
+        if !pair_ids.insert(pair.id.as_str()) {
+            bail!("warning {} was accepted more than once", pair.id);
+        }
+        let warning = hard
+            .iter()
+            .find(|warning| warning.id == pair.id)
+            .ok_or_else(|| {
+                anyhow::anyhow!("unknown hard warning ID: {} ({})", pair.id, pair.code)
+            })?;
+        if warning.code != pair.code {
+            bail!(
+                "warning {} is {} in this plan, not {}",
+                pair.id,
+                if warning.code.is_empty() {
+                    "uncoded"
+                } else {
+                    warning.code.as_str()
+                },
+                pair.code
+            );
+        }
+    }
+    let mut accepted_ids: HashSet<&str> = pair_ids.clone();
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    for id in &consent.accepted_warning_ids {
         if id == "*" || id.eq_ignore_ascii_case("all") {
             bail!("wildcard warning acceptance is not supported");
         }
-        if !seen.insert(id.as_str()) {
+        if !seen_ids.insert(id.as_str()) {
             bail!("warning {id} was accepted more than once");
         }
-        let warning = warnings
+        let warning = hard
             .iter()
-            .find(|w| &w.id == id)
+            .find(|warning| &warning.id == id)
             .ok_or_else(|| anyhow::anyhow!("unknown warning ID: {id}"))?;
-        if warning.severity != WarningSeverity::Hard {
-            bail!("warning {id} is soft and has no accept control");
+        if !warning.code.is_empty() && !pair_ids.contains(warning.id.as_str()) {
+            bail!(
+                "warning {id} has the stable code {}; accept the code, not the ID",
+                warning.code
+            );
+        }
+        if warning.code.is_empty() {
+            accepted_ids.insert(warning.id.as_str());
         }
     }
-    for warning in warnings.iter().filter(|w| w.severity.is_hard()) {
-        if !seen.contains(warning.id.as_str()) {
+    for pair in &consent.accepted_warnings {
+        if !seen_ids.contains(pair.id.as_str()) {
             bail!(
-                "hard warning {} ({}) must be accepted separately with its ID",
+                "accepted warning {} is missing from accepted_warning_ids",
+                pair.id
+            );
+        }
+    }
+    for warning in &hard {
+        if !accepted_ids.contains(warning.id.as_str()) {
+            bail!(
+                "hard warning {} ({}) must be accepted separately with its code or ID",
                 warning.id,
                 warning.title
             );
         }
-        if warning.h1 && !confirm_h1 {
+        if warning.h1 && !consent.confirm_h1 {
             bail!(
                 "hard warning {} is irreversible/destructive and requires typed confirmation",
                 warning.id
@@ -888,6 +1153,39 @@ pub fn validate_accepted(
         }
     }
     Ok(())
+}
+
+/// Resolve CLI/HTTP acceptance values into a consent: the pairs plus the full
+/// accepted ID set. Both are filled from the same resolution so they can never
+/// disagree, and a code-less warning contributes its ID to the list even
+/// though it has no pair.
+pub fn consent_for(warnings: &[PlanWarning], values: &[String], confirm_h1: bool) -> Result<Consent> {
+    let accepted_warnings = resolve_acceptance(warnings, values)?;
+    let mut accepted_warning_ids: Vec<String> = accepted_warnings
+        .iter()
+        .map(|pair| pair.id.clone())
+        .collect();
+    for value in values {
+        if is_stable_code(value) {
+            continue;
+        }
+        let warning = warnings
+            .iter()
+            .find(|warning| warning.id == *value)
+            .ok_or_else(|| anyhow::anyhow!("unknown warning ID: {value}"))?;
+        if warning.code.is_empty() {
+            accepted_warning_ids.push(warning.id.clone());
+        }
+    }
+    accepted_warning_ids.sort();
+    accepted_warning_ids.dedup();
+    Ok(Consent {
+        plan_id: String::new(),
+        consent_fp: String::new(),
+        accepted_warnings,
+        accepted_warning_ids,
+        confirm_h1,
+    })
 }
 
 /// A relation declaration is internally valid but cannot be realised by this
@@ -1019,23 +1317,89 @@ mod tests {
 
     #[test]
     fn consent_fingerprint_is_deterministic_and_covers_every_input() {
-        let base = consent_fingerprint("p", "b", "unsigned", 0, &["w1".into()], "live");
-        assert_eq!(base, consent_fingerprint("p", "b", "unsigned", 0, &["w1".into()], "live"));
+        let no_pairs: [AcceptedWarning; 0] = [];
+        let pair = AcceptedWarning {
+            code: BUNDLE_UNSIGNED.into(),
+            id: "warn-unsigned".into(),
+        };
+        let base = consent_fingerprint(
+            "p",
+            "b",
+            "unsigned",
+            0,
+            &["w1".into()],
+            &no_pairs,
+            "live",
+        );
+        assert_eq!(
+            base,
+            consent_fingerprint("p", "b", "unsigned", 0, &["w1".into()], &no_pairs, "live")
+        );
         for changed in [
-            consent_fingerprint("p2", "b", "unsigned", 0, &["w1".into()], "live"),
-            consent_fingerprint("p", "b2", "unsigned", 0, &["w1".into()], "live"),
-            consent_fingerprint("p", "b", "signed:k", 0, &["w1".into()], "live"),
-            consent_fingerprint("p", "b", "unsigned", 1, &["w1".into()], "live"),
-            consent_fingerprint("p", "b", "unsigned", 0, &["w2".into()], "live"),
-            consent_fingerprint("p", "b", "unsigned", 0, &["w1".into()], "live2"),
+            consent_fingerprint("p2", "b", "unsigned", 0, &["w1".into()], &no_pairs, "live"),
+            consent_fingerprint("p", "b2", "unsigned", 0, &["w1".into()], &no_pairs, "live"),
+            consent_fingerprint("p", "b", "signed:k", 0, &["w1".into()], &no_pairs, "live"),
+            consent_fingerprint("p", "b", "unsigned", 1, &["w1".into()], &no_pairs, "live"),
+            consent_fingerprint("p", "b", "unsigned", 0, &["w2".into()], &no_pairs, "live"),
+            consent_fingerprint(
+                "p",
+                "b",
+                "unsigned",
+                0,
+                &["w1".into()],
+                &[pair.clone()],
+                "live",
+            ),
+            consent_fingerprint(
+                "p",
+                "b",
+                "unsigned",
+                0,
+                &["w1".into()],
+                &[AcceptedWarning {
+                    code: BUNDLE_UNSIGNED.into(),
+                    id: "warn-other".into(),
+                }],
+                "live",
+            ),
+            consent_fingerprint("p", "b", "unsigned", 0, &["w1".into()], &no_pairs, "live2"),
         ] {
             assert_ne!(base, changed);
         }
+        // The pair order is normalized: the same set hashes the same way.
+        let a = AcceptedWarning {
+            code: BUNDLE_UNSIGNED.into(),
+            id: "warn-a".into(),
+        };
+        let b = AcceptedWarning {
+            code: REMOVE_UNSIGNED_BUNDLE.into(),
+            id: "warn-b".into(),
+        };
+        assert_eq!(
+            consent_fingerprint(
+                "p",
+                "b",
+                "unsigned",
+                0,
+                &["w1".into()],
+                &[b.clone(), a.clone()],
+                "live"
+            ),
+            consent_fingerprint(
+                "p",
+                "b",
+                "unsigned",
+                0,
+                &["w1".into()],
+                &[a, b],
+                "live"
+            )
+        );
     }
 
     #[test]
     fn consent_fingerprint_format_is_pinned_for_signed_bundles() {
-        // Pinned regression for the `scourge-consent-v1` format: a signed
+        // Pinned regression for the `scourge-consent-v2` format: a signed
         // schema-2 plan consents with this exact digest for these inputs. A
         // change here is a consent-format version bump and must expire consent
         // loudly (`consent-expired`), never silently re-accept old approvals.
@@ -1048,11 +1412,12 @@ mod tests {
                 "warn-0000000000000000".into(),
                 "warn-1111111111111111".into(),
             ],
+            &[],
             &"c".repeat(64),
         );
         assert_eq!(
             pinned,
-            "dc33a2f3622ddec573620776e318e08d585e18aab4dd8487647500a87dcf374c"
+            "b2fb9cae4a6eaecf81e07f9ada5cdbe7c13e5555af90256e101683201b3b0082"
         );
         // Field order and delimiters are part of the pin: swapping two values
         // must not reproduce it.
@@ -1067,6 +1432,7 @@ mod tests {
                     "warn-0000000000000000".into(),
                     "warn-1111111111111111".into()
                 ],
+                &[],
                 &"c".repeat(64),
             )
         );
@@ -1145,10 +1511,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn accepted_ids_are_strict() {
+    fn synthetic_warnings() -> Vec<PlanWarning> {
         let hard = PlanWarning {
             id: "warn-hard".into(),
+            code: String::new(),
             family: "x".into(),
             severity: WarningSeverity::Hard,
             h1: false,
@@ -1163,26 +1529,188 @@ mod tests {
             h1: true,
             ..hard.clone()
         };
+        let coded = PlanWarning {
+            id: "warn-coded".into(),
+            code: BUNDLE_UNSIGNED.into(),
+            ..h1.clone()
+        };
         let soft = PlanWarning {
             id: "warn-soft".into(),
             severity: WarningSeverity::Soft,
             accept_required: false,
             ..hard.clone()
         };
-        let all = vec![hard, h1, soft];
-        assert!(validate_accepted(&all, &[], false).is_err());
-        assert!(validate_accepted(&all, &["warn-hard".into()], false).is_err());
-        assert!(validate_accepted(&all, &["warn-hard".into(), "warn-h1".into()], false).is_err());
+        vec![hard, h1, coded, soft]
+    }
+
+    #[test]
+    fn accepted_ids_are_strict() {
+        let all = synthetic_warnings();
+        let consent = |ids: &[&str], pairs: &[(&str, &str)], confirm| Consent {
+            plan_id: String::new(),
+            consent_fp: String::new(),
+            accepted_warnings: pairs
+                .iter()
+                .map(|(code, id)| AcceptedWarning {
+                    code: (*code).into(),
+                    id: (*id).into(),
+                })
+                .collect(),
+            accepted_warning_ids: ids.iter().map(|id| (*id).into()).collect(),
+            confirm_h1: confirm,
+        };
+        let pair = [("bundle.unsigned", "warn-coded")];
+        assert!(validate_accepted(&all, &consent(&[], &[], false)).is_err());
+        assert!(validate_accepted(&all, &consent(&["warn-hard"], &[], false)).is_err());
         assert!(validate_accepted(
             &all,
-            &["warn-hard".into(), "warn-h1".into()],
-            true
+            &consent(&["warn-hard", "warn-h1"], &[], false)
+        )
+        .is_err());
+        assert!(validate_accepted(
+            &all,
+            &consent(&["warn-hard", "warn-h1", "warn-coded"], &pair, true)
         )
         .is_ok());
-        assert!(validate_accepted(&all, &["warn-hard".into(), "warn-hard".into()], true).is_err());
-        assert!(validate_accepted(&all, &["warn-hard".into(), "warn-soft".into()], true).is_err());
-        assert!(validate_accepted(&all, &["*".into()], true).is_err());
-        assert!(validate_accepted(&all, &["warn-hard".into(), "warn-nope".into()], true).is_err());
+        assert!(validate_accepted(
+            &all,
+            &consent(&["warn-hard", "warn-hard"], &pair, true)
+        )
+        .is_err());
+        assert!(validate_accepted(
+            &all,
+            &consent(&["warn-hard", "warn-soft"], &pair, true)
+        )
+        .is_err());
+        assert!(validate_accepted(&all, &consent(&["*"], &pair, true)).is_err());
+        assert!(validate_accepted(
+            &all,
+            &consent(&["warn-hard", "warn-nope"], &pair, true)
+        )
+        .is_err());
+        // A pair that is not mirrored in the compatibility ID list is refused.
+        assert!(validate_accepted(&all, &consent(&["warn-hard", "warn-h1"], &pair, true)).is_err());
+    }
+
+    #[test]
+    fn a_stable_code_resolves_to_exactly_one_h1_and_records_both() {
+        let all = synthetic_warnings();
+        let pairs = resolve_acceptance(
+            &all,
+            &[
+                BUNDLE_UNSIGNED.into(),
+                "warn-hard".into(),
+                "warn-h1".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            pairs,
+            vec![AcceptedWarning {
+                code: BUNDLE_UNSIGNED.into(),
+                id: "warn-coded".into(),
+            }]
+        );
+        let consent = consent_for(
+            &all,
+            &[
+                BUNDLE_UNSIGNED.into(),
+                "warn-hard".into(),
+                "warn-h1".into(),
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(consent.accepted_warnings, pairs);
+        assert!(consent
+            .accepted_warning_ids
+            .contains(&"warn-coded".into()));
+        assert!(consent.accepted_warning_ids.contains(&"warn-hard".into()));
+        assert!(validate_accepted(&all, &consent).is_ok());
+        // The compatibility list is exactly the resolved ID set.
+        assert_eq!(
+            consent.accepted_warning_ids,
+            vec![
+                "warn-coded".to_string(),
+                "warn-h1".to_string(),
+                "warn-hard".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_duplicate_and_id_only_coded_acceptance_fail() {
+        let all = synthetic_warnings();
+        // A stable code with no warning in this plan is an unknown code, not
+        // an unknown ID - even though it is a code this build knows.
+        let err = resolve_acceptance(&all, &[CATALOG_UNSIGNED.into()]).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("unknown warning code: catalog.unsigned"),
+            "{err:#}"
+        );
+        let err = resolve_acceptance(
+            &all,
+            &[BUNDLE_UNSIGNED.into(), BUNDLE_UNSIGNED.into()],
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("more than once"), "{err:#}");
+        // Accepting a coded H1 by its ID is not enough, and accepting the code
+        // and then the ID fails as a duplicate ID.
+        let err = resolve_acceptance(&all, &["warn-coded".into()]).unwrap_err();
+        assert!(format!("{err:#}").contains("accept the code"), "{err:#}");
+        let err = resolve_acceptance(
+            &all,
+            &[BUNDLE_UNSIGNED.into(), "warn-coded".into()],
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("accept the code"), "{err:#}");
+        // The code then a different coded warning's ID is fine only when that
+        // ID is uncoded; the duplicate rule is about the same resolved ID.
+        let soft = resolve_acceptance(&all, &["warn-soft".into()]).unwrap_err();
+        assert!(format!("{soft:#}").contains("soft"), "{soft:#}");
+        assert!(resolve_acceptance(&all, &["warn-nope".into()])
+            .unwrap_err()
+            .to_string()
+            .contains("unknown warning ID"));
+        assert!(
+            resolve_acceptance(&all, &["*".into()])
+                .unwrap_err()
+                .to_string()
+                .contains("wildcard")
+        );
+    }
+
+    #[test]
+    fn plan_kind_selects_the_stable_unsigned_code() {
+        assert_eq!(PlanKind::Apply.unsigned_code(), BUNDLE_UNSIGNED);
+        assert_eq!(PlanKind::Migrate.unsigned_code(), BUNDLE_UNSIGNED);
+        assert_eq!(PlanKind::Remove.unsigned_code(), REMOVE_UNSIGNED_BUNDLE);
+        for (kind, code) in [
+            (PlanKind::Apply, BUNDLE_UNSIGNED),
+            (PlanKind::Migrate, BUNDLE_UNSIGNED),
+            (PlanKind::Remove, REMOVE_UNSIGNED_BUNDLE),
+        ] {
+            let warnings = build(&WarningFacts {
+                plan_kind: kind,
+                unsigned_bundle: true,
+                ..WarningFacts::default()
+            });
+            let warning = warnings
+                .iter()
+                .find(|warning| warning.family == "unsigned-bundle")
+                .unwrap();
+            assert_eq!(warning.code, code);
+            assert!(warning.h1);
+            // The generated ID is unchanged by the code.
+            assert_eq!(warning.id, warning_id("unsigned-bundle", &[]));
+        }
+        // Every known code is a code this build accepts; the undocumented
+        // spellings are not silently treated as codes.
+        for code in STABLE_CODES {
+            assert!(is_stable_code(code));
+        }
+        assert!(!is_stable_code("bundle.unsign"));
+        assert!(!is_stable_code("warn-0000000000000000"));
     }
 
     #[test]

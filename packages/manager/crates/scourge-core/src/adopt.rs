@@ -1631,6 +1631,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
             },
             manifest_sha256: String::new(),
             provenance: "legacy-adopted".into(),
+            trust: crate::state::TRUST_MANAGER.into(),
             protected: false,
             removable: true,
             requires_reboot: false,

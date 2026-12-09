@@ -13,7 +13,6 @@ use scourge_core::manifest::Bundle;
 use scourge_core::state::{Installed, Paths, Receipt};
 use scourge_core::transaction::{build_plan_with, Engine};
 use scourge_core::util::sha256_bytes;
-use scourge_core::warnings::Consent;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -130,12 +129,14 @@ fn unsigned_install_needs_consent_not_a_trust_store() {
     assert!(warning.h1);
     assert_eq!(plan.trust_decision, "unsigned");
 
-    let consent = Consent {
-        plan_id: plan.plan_id.clone(),
-        consent_fp: plan.consent_fp.clone(),
-        accepted_warning_ids: plan.hard_warning_ids(),
-        confirm_h1: true,
-    };
+    let mut consent = scourge_core::warnings::consent_for(
+        &plan.warnings,
+        &scourge_core::warnings::acceptance_values(&plan.warnings),
+        true,
+    )
+    .unwrap();
+    consent.plan_id = plan.plan_id.clone();
+    consent.consent_fp = plan.consent_fp.clone();
     let receipt = Engine::for_test(&paths)
         .apply_consented(&plan, &consent)
         .unwrap();

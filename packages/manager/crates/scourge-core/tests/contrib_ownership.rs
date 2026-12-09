@@ -165,6 +165,7 @@ fn install_with(
         display_name: id.into(),
         manifest_sha256: format!("manifest-{id}"),
         provenance: "manager".into(),
+        trust: scourge_core::state::TRUST_MANAGER.into(),
         protected: false,
         removable: true,
         requires_reboot: false,

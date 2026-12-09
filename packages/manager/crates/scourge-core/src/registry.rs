@@ -554,6 +554,7 @@ mod tests {
             display_name: id.into(),
             manifest_sha256: format!("sha-{id}"),
             provenance: "manager".into(),
+            trust: crate::state::TRUST_MANAGER.into(),
             protected: false,
             removable: true,
             requires_reboot: false,

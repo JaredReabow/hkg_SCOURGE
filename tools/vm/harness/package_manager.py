@@ -418,7 +418,10 @@ class Fixture:
         if accept_hard:
             hard = self.hard_warnings(plan)
             for warning in hard:
-                args.extend(["--accept-warning", warning["id"]])
+                # A warning with a stable code is accepted by that code; the
+                # generated ID remains the identity for uncoded warnings.
+                args.extend(["--accept-warning",
+                             warning.get("code") or warning["id"]])
             if any(warning.get("h1") for warning in hard):
                 args.append("--confirm-h1")
         args.extend(extra)
@@ -440,7 +443,8 @@ class Fixture:
             args.append("--allow-unsigned")
         hard = self.hard_warnings(plan)
         for warning in hard:
-            args.extend(["--accept-warning", warning["id"]])
+            args.extend(["--accept-warning",
+                         warning.get("code") or warning["id"]])
         if any(warning.get("h1") for warning in hard):
             args.append("--confirm-h1")
         result = self.run(*args)

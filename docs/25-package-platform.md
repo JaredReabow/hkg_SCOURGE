@@ -103,8 +103,11 @@ requirement: it needs no key, keyring or trust store, and a missing
 `/rw_data/scourge/trust` directory is a normal state. An unsigned bundle always
 carries the unsigned H1, whatever the trust label (`unsigned` or
 `repo-trust`); only a verified signature (`signed:<key-id>`) removes it. The
-receipt records the trust decision and the accepted warning IDs. Package
-signing is deferred (issue #9).
+receipt records the trust decision and the accepted warnings as `(code, id)`
+pairs (the installed receipt also keeps `trust`, `unknown` on old receipts).
+`status --json` and `GET /status` report it as `.installed.trust`, never as a
+top-level field: a client must read the receipt's own decision, not a
+re-derived guess. Package signing is deferred (issue #9).
 
 ### 2.1 Schema 2 manifest
 
@@ -259,36 +262,52 @@ A plan returns structured warnings:
 ```json
 {
   "id": "warn-...",
+  "code": "bundle.unsigned",
   "severity": "hard",
-  "title": "Replaces a running daemon",
-  "body": "The service restarts; in-flight commands are not repeated.",
-  "changes": ["..."],
-  "rollback": "Restores the previous binary and unit state.",
+  "title": "Unsigned bundle",
+  "body": "This bundle has no verified signature...",
+  "changes": ["trust: unsigned"],
+  "rollback": "No rollback is implied; trust is a property of the approved bundle.",
   "accept_required": true
 }
 ```
 
-The platform sets an `h1` flag for irreversible/destructive warnings; it is
-not package-authored. An `h1` warning additionally requires an explicit owner
-re-authentication or typed confirmation beyond its per-warning ID. Hard/H1
-warnings are platform-classified. Initial families: data loss or
-irreversibility, security reduction (root mode,
-unsigned bundle), vendor/OEM conflict, account/credential or namespace move,
-service outage above the platform threshold, `replaces` of an installed
-package, and multi-step migrations. The platform may add families; packages
-cannot downgrade them.
+`id` stays the generated transport identity (`warn-<hex>`, derived from the
+family and affected paths). `code` is the stable name of the consequence and is
+a public contract: `bundle.unsigned`, `catalog.unsigned` and
+`remove.unsigned-bundle`. A coded warning is accepted by its code; a warning
+without a code is accepted by its ID. Codes are never renamed, and a code that
+resolves to a different warning expires consent.
 
-- Each Hard warning is accepted separately: `--accept-warning <id>` or
-  `accepted_warning_ids: ["..."]`. There is no wildcard or accept-all.
+The platform sets an `h1` flag for irreversible/destructive warnings; it is
+not package-authored. An `h1` warning additionally requires the explicit,
+boolean `--confirm-h1`; the flag is bare, so any value (`--confirm-h1 true`,
+`--confirm-h1 yes`, `--confirm-h1=true`) is a usage error. Hard/H1 warnings
+are platform-classified. Initial families: data loss or irreversibility,
+security reduction (root mode, unsigned bundle), vendor/OEM conflict,
+account/credential or namespace move, service outage above the platform
+threshold, `replaces` of an installed package, and multi-step migrations. The
+platform may add families; packages cannot downgrade them.
+
+- Each Hard warning is accepted separately: `--accept-warning <code|id>` or
+  `accept_warnings: ["<code>"]` plus `accepted_warning_ids: ["..."]` over HTTP.
+  There is no wildcard or accept-all. Unknown, duplicate and ambiguous codes or
+  IDs fail.
+- Accepting a code records `AcceptedWarning { code, id }`; a warning without a
+  code is recorded by its ID alone. Receipts and jobs carry the paired
+  `accepted_warnings` audit record *and* the full `accepted_warning_ids` set
+  (every pair's resolved ID plus every code-less ID), so a queued job
+  revalidates exactly the acceptance the owner gave.
 - The plan carries `plan_id`, `plan_sha256`, `registry_rev` and
   `consent_fp = sha256(canonical plan || bundle sha256 || trust decision ||
-  registry_rev || hard warning IDs || target live-state identity)`.
-- Apply requires the current `consent_fp` and every hard warning ID. Any plan,
+  registry_rev || hard warning IDs || accepted (code,id) pairs || target
+  live-state identity)`.
+- Apply requires the current `consent_fp` and every hard warning. Any plan,
   bundle, trust, registry, firmware, vehicle-park or relevant live-state change
   clears consent; a stale plan returns `409 stale_plan`.
-- HTTP, CLI, USB and detached execution enforce the same accepted-ID list under
-  the mutation lock against the approved bundle, trust decision and current
-  state. A client UI check is not the control.
+- HTTP, CLI, USB and detached execution enforce the same paired acceptance list
+  under the mutation lock against the approved bundle, trust decision and
+  current state. A client UI check is not the control.
 - Soft warnings are recorded in the receipt and never block. They have no
   accept control.
 - Mechanical conflicts have no override; the only action is Close or change
@@ -518,8 +537,11 @@ Registry and placement:
   trigger a verified generation reload or a successful process/QML cache
   refresh. A same-URL reload is not assumed. On failure report “installed,
   activation pending,” not success.
-- `home-ui-refresh@1` clears QML caches and restarts AppHomeScreen after a
-  layout/QML change. Failure is a Soft warning; the layout still survives a
+- `home-ui-refresh@1` clears the Qt QML caches under `/root/.cache` and
+  `/tmp`, then restarts AppHomeScreen through the running AppLauncher
+  (terminate + launch app 11, using the launcher's own session environment).
+  There is no hard dependency: a missing launcher or `dbus-send` records a
+  Soft warning and the transaction continues; the layout still survives a
   reboot.
 - Basic home is unsupported for custom tiles. Advanced and All Apps
   reachability must be tested at 1280 and 1920; the current baseline is the
