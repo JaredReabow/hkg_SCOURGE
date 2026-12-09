@@ -406,6 +406,9 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
     if active {
         stop_service(&entry.service)?;
     }
+    // The owner's service is down and nothing is recorded yet: recovery must
+    // either finish the adoption or bring the unit back.
+    crate::failpoint::crash_at("adopt-stop");
     let result = (|| -> Result<Installed> {
         fs::create_dir_all(&snapshot)?;
         let mut files = Vec::new();
@@ -471,7 +474,10 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         crate::util::fsync_dir(snapshot.parent().unwrap_or(&snapshot))?;
         let backups = paths.backups();
         crate::util::fsync_dir(&backups)?;
+        // The receipt write is the adoption commit point.
+        crate::failpoint::crash_at("adopt-save");
         receipt.save(paths)?;
+        crate::failpoint::crash_at("adopt-saved");
         let _ = atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None);
         crate::guard::clear_pending(&txn_dir);
         Ok(receipt)
@@ -491,6 +497,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         }),
         Err(error) => {
             let _ = fs::remove_dir_all(&snapshot);
+            prune_empty_package_backups(&snapshot);
             if stopped {
                 // A restart that does not bring the unit back leaves the owner
                 // without the service they had. Keep the pending record so
@@ -506,6 +513,21 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
             let _ = fs::remove_dir_all(&txn_dir);
             Err(error)
         }
+    }
+}
+
+/// A rolled-back adoption leaves nothing behind: once its snapshot is gone the
+/// package's backup directory has no restore point left either, and an empty
+/// one is state the pre-adoption tree never had.
+fn prune_empty_package_backups(snapshot: &Path) {
+    let Some(parent) = snapshot.parent() else {
+        return;
+    };
+    if fs::read_dir(parent)
+        .map(|mut rest| rest.next().is_none())
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_dir(parent);
     }
 }
 
@@ -551,6 +573,7 @@ pub fn recover_pending(paths: &Paths, dir: &Path) -> Result<String> {
     if snapshot.is_dir() {
         fs::remove_dir_all(&snapshot)
             .with_context(|| format!("cannot remove {}", snapshot.display()))?;
+        prune_empty_package_backups(&snapshot);
     }
     if record.active && !record.service.is_empty() {
         restore_service(&record.service)?;
