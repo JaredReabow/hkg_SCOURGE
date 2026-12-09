@@ -7,4 +7,6 @@ HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 python3 "$HERE/test_manifest.py" -v
 python3 "$HERE/test_bundle.py" -v
 python3 "$HERE/test_adapter_qt.py"
+python3 "$HERE/test_apply_fixture.py"
+python3 "$HERE/test_adopt_fixture.py"
 echo "PASS: Battery package offline tests"

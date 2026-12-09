@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "packages": [
+    {
+      "legacy_id": "battery.legacy",
+      "package": "battery",
+      "version": "legacy",
+      "lineage": "scourge.legacy.battery",
+      "display_name": "Battery (legacy installer)",
+      "inventory_path": "/rw_data/battery",
+      "managed": [
+        {
+          "path": "/rw_data/battery/battery_daemon",
+          "any_of": [
+            "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b",
+            "d8aeac69860dcdccc2c70879ad0b050bb4a59227428d79b45929652e25f561af"
+          ]
+        }
+      ],
+      "owner_data": [
+        "/rw_data/battery"
+      ],
+      "service": "battery-daemon.service"
+    }
+  ]
+}

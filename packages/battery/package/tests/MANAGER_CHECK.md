@@ -1,11 +1,11 @@
-# Manager parser/planner check
+# Manager parser/planner/transaction check
 
-The Phase 1B model/planner is main `9c2bc34`. The fresh-install manifest has no
-`adopt` object and only the package-owned vendor-copy system change.
+The current model/planner is main `1263a56`. The fresh-install manifest has no
+`adopt` object and declares the package-owned vendor-copy system change.
 
 ## Parser
 
-Add a temporary test under `crates/scourge-core/tests/`:
+A temporary `crates/scourge-core/tests/battery_manifest.rs`:
 
 ```rust
 use scourge_core::manifest::Manifest;
@@ -19,33 +19,56 @@ fn battery_manifest_parses() {
 }
 ```
 
-Run `cargo test --offline --locked -p scourge-core --test battery_manifest`.
-The fresh manifest **passes**; the read-only vendor source
+`cargo test --offline --locked -p scourge-core --test battery_manifest` passes.
+The read-only vendor source
 `/usr/bin/dbus-send -> /rw_data/battery/bin/CANService` is accepted.
 
-## Planner
+## Real plan
 
-Prepare a disposable filesystem root containing the pinned 260128
-`/usr/bin/dbus-send`, then run the Phase 1B `scourge-pkg plan` with
-`--allow-unsigned` for the locally generated manifest:
+`scourge-pkg plan` against a disposable filesystem root containing the pinned
+260128 `/usr/bin/dbus-send`, with `vehicle.json` set to a fresh P:
 
 ```text
-Battery 1.0.0 (battery)
-  write /app/share/scourge/packages/battery/bin/battery_daemon [absent] ...
-  ...
-  write /rw_data/battery/bin/CANService [absent] -> a7f3eb2b5cde
-  warning [hard]: Multi-step plan
-  warning [hard]: Installs package UI code
-  warning [hard,h1]: Unsigned bundle
-  warning [hard]: Copies a vendor/OEM file
-  warning [soft]: No car evidence recorded
-  warning [soft]: Service may remain inactive
-  warning [soft]: Not car-validated
-plan_id: plan-1ee10c7cfdc00b66
-consent_fp: f389c766d1135a5041d9dc3289752f03802a40b9e6741327219fcb2da25e15af
+plan_id: plan-abe5b142a24e5f3a
+consent_fp: 37aef1327d136382184825f353c848c07ec01f1d9518b5fcbb50a82533f982a9
 ```
 
-The plan succeeds. It is a local preview only: the unsigned-bundle warning is
-expected, no install was applied, and no car/adoption validation is claimed.
-Adoption is still refused by Phase 1B; the fresh profile deliberately omits it
-and keeps `adopt_inventory.json` for Phase 4.
+Expected hard warnings: multi-step, package UI code, unsigned bundle (H1), and
+vendor/OEM copy. The unsigned warning is a local-preview fact, not an install
+claim.
+
+## Apply/remove/rollback fixture
+
+`tests/test_apply_fixture.py` runs the real `scourge-pkg apply` and `remove`
+against a temporary `SCOURGE_FS_ROOT` with a fake `systemctl`:
+
+- apply writes the daemon, helpers, adapter QML/assets, unit and CANService;
+- the unit is enabled and started;
+- remove removes all package files and stops/disables the unit;
+- `/rw_data/battery` owner data survives;
+- a second fixture forces `enable` to fail and verifies every package file is
+  rolled back.
+
+Observed synthetic-vendor fixture plan: `plan-5bc5eeb518c21cf2`
+consent `7adae4f068b2248521e15c849dff011421ef3cfcd68dfdbfde52dd19b40ce6a4`.
+Run against the real vendor pin (`BATTERY_APPLY_REAL_BUNDLE` +
+`BATTERY_VENDOR_SOURCE`), the same apply/remove/rollback fixture passes with
+apply plan `plan-abe5b142a24e5f3a` and remove plan
+`plan-7c9825c0942b0079`.
+
+## Legacy adoption
+
+`tests/test_adopt_fixture.py` uses the exact released legacy daemon prior
+`b16ad049…0082b0b` / `1165576` bytes from
+`BATTERY_LEGACY_DAEMON`, the catalog in `legacy_catalog.example.json`, a fake
+systemctl and a disposable FS root. It verifies the exact daemon variant,
+stops the legacy unit, writes a `legacy-adopted` receipt, removes the receipt,
+restores the unit and preserves owner data.
+
+The manager's catalog inventory is single-root. The legacy Battery QML/unit at
+`/app` and `/etc` cannot be adopted in the same receipt as `/rw_data/battery`;
+their exact hashes remain in `legacy_priors.json` for the adapter/migration
+lane. This is the remaining platform limitation, not a missing Battery hash.
+
+The main `1263a56` manager suite passes 102 tests (`87` core + `2` logd +
+`3` micomd + `2` term + `8` CLI) plus update-gates parity.

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "firmware": "NE_E.EUR.S5W_L.001.001.260128",
-  "notes": "Known legacy Battery installer variants. Values are complete-file sha256/size pins; a mixed set of files from different variants must still stop. Refresh with package/refresh_legacy_priors.py after the Battery App branch lands; the refresh appends new values and never removes old ones. The battery_daemon entry is PROVISIONAL: it is the in-tree static build, not a released legacy payload. Capture the actual legacy installer binary hash before car adoption; keep the provisional value only as a build-local test pin.",
+  "notes": "Known legacy Battery installer variants. Values are complete-file sha256/size pins; a mixed set of files from different variants must still stop. Refresh with package/refresh_legacy_priors.py after the Battery App branch lands; the refresh appends new values and never removes old ones. The b16a\u2026 entry is the exact released legacy installer daemon prior; the d8ae\u2026 entry is provisional build-local evidence only. QML/unit/icon hashes are exact 4ca7f8e artifacts.",
   "files": {
     "BatteryPage.qml": [
       {
@@ -52,6 +52,11 @@
       }
     ],
     "battery_daemon": [
+      {
+        "sha256": "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b",
+        "size": 1165576,
+        "source": "released legacy installer payload (owner-provided; exact prior)"
+      },
       {
         "sha256": "d8aeac69860dcdccc2c70879ad0b050bb4a59227428d79b45929652e25f561af",
         "size": 1199192,

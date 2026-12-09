@@ -51,36 +51,47 @@ refresh `adopt_inventory.json` for the Phase 4 catalog.
 
 ## Model compatibility (Phase 1A)
 
-The integrated Phase 1B model/planner is main `9c2bc34`. The generated
+The integrated Phase 1B model/planner is main `1263a56`. The generated
 fresh-install manifest uses its strict shapes:
 
 - `relations.requires` is `[{name, version:int}]`; `conflicts` is
   `[{name, version:int, severity}]`; `ui` has only `tiles`.
 - `vendor-copy` is exactly `{kind, source, destination, sha256, mode}`. Phase
   1B permits package-scope vendor-copy when the destination is package-owned.
-- The **fresh-install** manifest omits `adopt`; Phase 1B still refuses
-  adoption. The rich Phase 4 inventory stays in `adopt_inventory.json` and is
-  not a planner input.
+- The **fresh-install** manifest omits `adopt`; the planner still refuses a
+  manifest adoption descriptor. Legacy adoption is a separate
+  `scourge-pkg adopt` catalog operation (see below), and the rich Phase 4
+  inventory stays in `adopt_inventory.json`.
 - `validation.facets` are `{name, level, note}` objects; levels are
   `unvalidated`, `offline-validated`, `vm-validated`, `car-validated`, `wip`.
 - `files[].prior` is emitted as an object (`absent` here; `any_of` for known
   package upgrades).
 - `payload` entries are `{path, sha256, size}` and files reference `path`.
 
-**Phase 1B plan evidence:** main `9c2bc34` parses the fresh manifest and plans
+**Phase 1B plan evidence:** main `1263a56` parses the fresh manifest and plans
 it successfully with the package-scope vendor copy. A local plan against a
 disposable filesystem root containing the pinned 260128 `/usr/bin/dbus-send`
 produces:
 
 ```text
-plan_id: plan-1ee10c7cfdc00b66
-consent_fp: f389c766d1135a5041d9dc3289752f03802a40b9e6741327219fcb2da25e15af
+plan_id: plan-abe5b142a24e5f3a
+consent_fp: 37aef1327d136382184825f353c848c07ec01f1d9518b5fcbb50a82533f982a9
 ```
 
 This was an unsigned local bundle, so the plan carries the platform `Unsigned
-bundle` hard/H1 warning; it is not an install or a car claim. `manager_min` is
-`0.7.0` to match the Phase 1B manager. The package remains offline-validated
-only.
+bundle` hard/H1 warning; it is not an install or a car claim.
+
+The disposable apply/remove fixture (fake systemctl) completes an apply followed
+by remove, with the unit enabled/started and then disabled/stopped, owner data
+preserved, and all package files removed. Run against the real vendor pin, the
+apply plan is `plan-abe5b142a24e5f3a` and the remove plan is
+`plan-7c9825c0942b0079`; the synthetic-vendor CI run is
+`plan-5bc5eeb518c21cf2` / remove `plan-15ede7ed8a680fd9`. A second fixture
+forces `systemctl enable` to fail and verifies the transaction rolls back every
+package file. See `tests/test_apply_fixture.py`.
+
+`manager_min` is `0.7.0` to match the Phase 1B manager. The package remains
+offline-validated only.
 
 ## Unit and data
 
@@ -98,6 +109,14 @@ only.
   `status.json`, `daemon.log` and `stats/` there. Do not delete owner files.
 - `/rw_data/battery/bin/CANService` is the vendor-copy destination and is
   hash-pinned; it is not a payload member.
+- The exact released legacy daemon prior is
+  `b16ad049…0082b0b` / `1165576` bytes; the in-tree build pin is provisional.
+  `legacy_catalog.example.json` is the machine-readable adoption catalog for
+  the `/rw_data/battery` runtime inventory. The manager's single-root inventory
+  cannot adopt the legacy QML/unit at `/app` and `/etc` in one receipt; their
+  exact hashes stay in `legacy_priors.json` for the adapter/migration lane.
+  `tests/test_adopt_fixture.py` exercises the exact b16a daemon, service
+  stop/restore and adopted-receipt removal when given the owner-provided binary.
 
 ## Refresh after the Battery App branch lands
 
@@ -115,8 +134,20 @@ only.
 python3 packages/battery/package/tests/test_manifest.py -v
 python3 packages/battery/package/tests/test_bundle.py -v
 python3 packages/battery/package/tests/test_adapter_qt.py
+
+# real manager transaction fixture (disposable FS root, fake systemctl)
+SCOURGE_PKG_BIN=<built scourge-pkg> \
+SCOURGE_GATES=<update_gates.json> \
+    python3 packages/battery/package/tests/test_apply_fixture.py
+
+# exact legacy adoption fixture (owner-provided released daemon)
+SCOURGE_PKG_BIN=<built scourge-pkg> \
+BATTERY_LEGACY_DAEMON=<released legacy battery_daemon> \
+BATTERY_VENDOR_SOURCE=<vendor dbus-send> \
+    python3 packages/battery/package/tests/test_adopt_fixture.py
 ```
 
-The Qt test is host Qt 6 offscreen, not the vendor Qt 5.4 runtime. The existing
-Battery daemon/stats tests remain in `packages/battery/tests/`; no car claim is
-made.
+`run_all.sh` runs the first three and skips the fixtures when their manager or
+owner-provided inputs are absent. The Qt test is host Qt 6 offscreen, not the
+vendor Qt 5.4 runtime. The existing Battery daemon/stats tests remain in
+`packages/battery/tests/`; no car claim is made.

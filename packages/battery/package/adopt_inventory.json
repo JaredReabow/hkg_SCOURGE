@@ -65,6 +65,11 @@
       "name": "battery_daemon",
       "variants": [
         {
+          "sha256": "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b",
+          "size": 1165576,
+          "source": "released legacy installer payload (owner-provided; exact prior)"
+        },
+        {
           "sha256": "d8aeac69860dcdccc2c70879ad0b050bb4a59227428d79b45929652e25f561af",
           "size": 1199192,
           "provisional": true,
@@ -104,5 +109,5 @@
   "owner_data": [
     "/rw_data/battery"
   ],
-  "notes": "Rich inventory for Phase 4; the manifest carries only the single Phase 1A adopt descriptor. The battery_daemon entry is provisional until the released legacy payload is captured."
+  "notes": "Rich inventory for Phase 4; the fresh manifest omits adopt. The b16a... daemon variant is the exact released legacy payload; the d8ae... build-local variant is provisional."
 }

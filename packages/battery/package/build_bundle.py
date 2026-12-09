@@ -523,9 +523,9 @@ def _write_adopt_inventory(out: Path, priors_path: Path,
         "inventory_path": "/rw_data/battery",
         "components": components,
         "owner_data": ["/rw_data/battery"],
-        "notes": "Rich inventory for Phase 4; the manifest carries only the "
-                 "single Phase 1A adopt descriptor. The battery_daemon entry is "
-                 "provisional until the released legacy payload is captured.",
+        "notes": "Rich inventory for Phase 4; the fresh manifest omits adopt. "
+                 "The b16a... daemon variant is the exact released legacy "
+                 "payload; the d8ae... build-local variant is provisional.",
     }
     dump_json(out / "adopt_inventory.json", inventory)
 

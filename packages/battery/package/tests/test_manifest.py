@@ -157,7 +157,9 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("CANService", names)
         daemon = next(c for c in inventory["components"]
                       if c["name"] == "battery_daemon")
-        self.assertTrue(daemon["variants"][0].get("provisional"))
+        self.assertEqual(daemon["variants"][0]["sha256"],
+                         "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b")
+        self.assertTrue(any(v.get("provisional") for v in daemon["variants"]))
 
     def test_vendor_source_mismatch_stops(self) -> None:
         fake = self.root / "vendor-dbus-send"
