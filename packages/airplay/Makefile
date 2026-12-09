@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 # SPDX-License-Identifier: AGPL-3.0-only
-.PHONY: all rust helper payload test qml package-qml clean scpkg scpkg-unsigned test-scpkg
+.PHONY: all rust helper payload test qml package-qml clean scpkg scpkg-unsigned test-scpkg test-plan-evidence
 
 all: payload
 
@@ -33,6 +33,9 @@ scpkg-unsigned:
 
 test-scpkg:
 	python3 tests/test_scpkg.py
+
+test-plan-evidence:
+	python3 tests/test_plan_evidence.py --build-manager
 
 clean:
 	rm -rf build out

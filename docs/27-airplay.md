@@ -72,9 +72,10 @@ python3 packages/airplay/scripts/build_scpkg.py --allow-unsigned
 ```
 
 The package lane is documented in `packages/airplay/docs/PACKAGE.md`. The
-Phase 1B planner on main produces a successful `plan` for both variants (with
-the package-UI and unsigned-smoke hard warnings); apply and runtime service
-control are not exercised, and the adapter host is pending.
+Phase 1B planner on main produces a successful `plan` for both variants
+(package-UI and unsigned-smoke hard warnings, plus the owner bundle's
+`airplay-owner-override` hard/H1); apply and runtime service control are not
+exercised, and the adapter host is pending.
 
 The Cargo source is pinned in `config/third_party.lock` (`rust-airplay`
 commit `e14c9dd...`) and vendored under gitignored `third_party/`. The helper

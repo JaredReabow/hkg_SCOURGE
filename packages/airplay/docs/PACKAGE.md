@@ -2,7 +2,8 @@
 
 Status: **WIP / offline-validated.** The Phase 1B schema-2 planner/apply and
 Park gate are on main (manager 0.7.0); both bundles produce a successful
-`plan` (with the package-UI and unsigned-smoke hard warnings). `POST /service`
+`plan` (package-UI hard, unsigned-smoke hard/H1; the owner bundle adds the
+`airplay-owner-override` hard/H1 security-reduction warning). `POST /service`
 runtime control and the adapter host are still missing, so the page cannot
 start/stop the unit yet. Nothing here is car-validated.
 
@@ -22,9 +23,11 @@ explicit replacement and therefore a manager Hard warning, not a coexistence
 case.
 
 The normal package is the default recommendation. The
-`airplay-owner-override` package is a security reduction and must be classified
-by the platform as a hard/H1 warning with explicit owner consent; the package
-does not self-certify that warning.
+`airplay-owner-override` package is a security reduction: it declares
+`provides: airplay.owner-override@1` and a hard conflict with
+`airplay.park-only@1`, and the platform maps that capability to the
+`airplay-owner-override` hard/H1 warning with explicit owner consent. The
+package does not self-certify or downgrade that warning.
 
 ## Default Off and the projection surface
 
@@ -118,6 +121,9 @@ never supply a QML path. See
 # host check only
 python3 packages/airplay/tests/test_scpkg.py
 
+# plan-evidence drift (builds scourge-pkg; needs scripts/00_fetch_rust.sh)
+python3 packages/airplay/tests/test_plan_evidence.py --build-manager
+
 # local smoke bundle, no signature
 python3 packages/airplay/scripts/build_scpkg.py --allow-unsigned
 
@@ -149,16 +155,28 @@ manager adoption path needs an exact inventory and is not in this draft.
   plus the real `AdapterTileDelegate`/`AdapterPageHost` contract: generation
   markers, adapter-owned tile geometry, `pageHost`/`closeRequested`, and the
   config-owned status port/data path.
-- Phase 1B planner (manager 0.7.0, current main): `scourge-pkg plan` succeeds for
-  both bundles, deterministically:
-  normal `plan_sha256` `ef8cad9180fa10f3597a50463af1b689c2c1336f6f202e7fbd5001992390c1ad`
-  writes 11 files; owner
-  `8d3ffd5cb0f4e70198d2a20725ed653e4c8814dbf02718b8604e6ac4c53a60f8`
-  writes 12. Both emit `package-ui` hard, `unsigned-bundle` hard/H1 (the
+- Phase 1B planner (manager 0.7.0, current main): `scourge-pkg plan` succeeds
+  for both bundles, deterministically. The pinned evidence is the
+  fixture-payload plan in `docs/plan-evidence.json` (fixed stand-in binaries;
+  `tests/test_plan_evidence.py` recomputes it): normal `plan_id`
+  `plan-fdf3aa64bb7ac20c`, `plan_sha256`
+  `fdf3aa64bb7ac20cd27d1dc4514ca2929bb6506a8ecc9af432d0510619e3ccd5`
+  writes 11 files; owner `plan_id` `plan-0cdb24a4acc7bbc8`, `plan_sha256`
+  `0cdb24a4acc7bbc850ad5a18095fb141cda022f8f80281045a598d9092f48b1b`
+  writes 12 files. Both emit `package-ui` hard, `unsigned-bundle` hard/H1 (the
   smoke bundle is unsigned), `missing-car-evidence` soft and
-  `validation-not-car` soft warnings. The owner plan has no
-  security-reduction H1. This is plan evidence only; apply/rollback and
-  `POST /service` are not exercised.
+  `validation-not-car` soft warnings. The owner plan also emits
+  `airplay-owner-override` hard/H1, the platform's security-reduction
+  classification: accepting that plan needs `--confirm-h1` in addition to the
+  per-warning IDs. Payload bytes are plan inputs, so a plan over the locally
+  built receiver/helper/audio has different hashes and is not pinned. This is
+  plan evidence only; apply/rollback and `POST /service` are not exercised.
+- `test_plan_evidence.py` (opt-in, not part of `test_scpkg.py`): rebuilds both
+  bundles from fixed fixture binaries, plans them with a throwaway
+  `SCOURGE_ROOT`/`SCOURGE_FS_ROOT`, and fails when
+  `docs/plan-evidence.json` or the hashes quoted here drift. Run it after any
+  manager, manifest or payload change:
+  `python3 packages/airplay/tests/test_plan_evidence.py --build-manager`.
 - `test_scpkg.py` first-start/fixture checks include the owner config seed and
   owner `status.json` path; the Rust config tests cover first-start defaults.
 
@@ -169,11 +187,16 @@ manager adoption path needs an exact inventory and is not in this draft.
   the page reports "Package manager control unavailable". Default Off uses
   `enable:false` and omits `start`; do not set `start:false` or
   `runtime_control:true` before the service API lands.
-- Owner-override safety classification: the Phase 1B planner emits no
-  security-reduction H1 for this package; its only H1 is the unsigned-bundle
-  warning. Do not install the owner bundle until the platform supplies that
-  classification (or an explicit signed owner acknowledgment). The package
-  does not self-certify it.
+- Owner-override acceptance, not classification: the platform emits the
+  `airplay-owner-override` hard/H1 warning for this capability, so apply needs
+  every hard-warning ID plus `--confirm-h1`. The classification gap is closed.
+  The remaining owner-override acceptance gaps are car evidence and
+  `POST /service` runtime control. The Blockers list below holds adapter
+  host/registry consumption, real vendor evidence, the manager control
+  endpoint, apply/rollback and the manager tests; `package/README.md` lists
+  trust-store key distribution among its Known blockers and signing among the
+  package-platform workstream gates. So the owner bundle stays WIP. The
+  package does not self-certify the warning.
 - Package-platform Phase 3: adapter host/registry consumption of
   `ui.contributions@1` (TS0 schema/validator landed).
 - Real vendor evidence: AAC-ELD to PCM and then to the exact ALSA route;

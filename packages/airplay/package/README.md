@@ -2,10 +2,11 @@
 
 **Status: offline-validated scaffolding. The Phase 1B schema-2 planner/apply
 and Park gate are on main (manager 0.7.0), and both bundles produce a
-successful `plan` (with the package-UI and unsigned-smoke hard warnings).
-Runtime service control (`POST /service`) and the adapter host are still
-missing, and nothing here is car-validated; do not deploy these bundles to a
-vehicle as a finished package.** The normal legacy USB lane
+successful `plan` (package-UI and unsigned-smoke hard warnings; the owner
+bundle adds the `airplay-owner-override` hard/H1). Runtime service control
+(`POST /service`) and the adapter host are still missing, and nothing here is
+car-validated; do not deploy these bundles to a vehicle as a finished
+package.** The normal legacy USB lane
 remains `packages/airplay/scripts/build_payload.sh` until the package-platform
 workstream validates install/rollback/signing/UI hosting.
 
@@ -21,8 +22,11 @@ two schema-2 `.scpkg` bundles:
 The normal package has lineage `scourge.airplay`; the unsafe variant has
 lineage `scourge.airplay.owner-override`, its own id, adapter paths, unit and
 `/rw_data/airplay-owner-override` data. They declare a hard conflict with each
-other, so only one can be installed at a time; the platform must also classify
-the owner override as a security-reduction H1 warning.
+other, so only one can be installed at a time. The owner bundle declares
+`provides: airplay.owner-override@1` and a hard conflict with
+`airplay.park-only@1`; the platform classifies that capability as the
+`airplay-owner-override` hard/H1 warning, and the package does not
+self-certify it.
 
 ## Schema note
 
@@ -133,8 +137,9 @@ an ephemeral Ed25519 signature round trip.
 - The adapter spike is on main and the offline Qt 6 adapter-host test passes,
   but the vendor Qt 5 adapter and car remain
   unproven.
-- The owner override needs explicit platform high-severity classification; do
-  not install that bundle until the platform classifies it.
+- The owner override is platform-classified hard/H1 and needs `--confirm-h1`
+  at apply. It stays WIP for car evidence, `POST /service` and the other
+  entries in this list; do not install it as a finished package.
 - The page reads the receiver HTTP bind from the package config
   (`http_bind`); it no longer embeds a port. The manager control endpoint is
   still a separate platform deliverable.
