@@ -246,8 +246,9 @@ pub struct ContributionControl {
     pub options_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options_sha256: Option<String>,
+    /// Action confirmation message (docs/26 §5), shown before running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confirm: Option<bool>,
+    pub confirm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub danger: Option<bool>,
     pub apply: ContributionApply,
@@ -998,7 +999,8 @@ impl Manifest {
         if self.ui.is_empty() {
             return Ok(());
         }
-        if matches!(self.class.as_str(), "mod" | "runtime" | "task") {
+        if matches!(self.class.as_str(), "mod" | "runtime" | "task") && !self.ui.tiles.is_empty()
+        {
             bail!("class {} packages cannot declare UI tiles", self.class);
         }
         let mut ids = HashSet::new();
@@ -1586,11 +1588,14 @@ fn validate_contribution_control(control: &ContributionControl) -> Result<()> {
             }
         }
         ControlKind::Action => {
-            if control.confirm.is_none() {
-                bail!(
-                    "action control {} requires an explicit confirm flag",
+            let confirm = control.confirm.as_deref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "action control {} requires an explicit confirm message",
                     control.id
-                );
+                )
+            })?;
+            if confirm.trim().is_empty() || confirm.len() > 240 {
+                bail!("action control {} has an invalid confirm message", control.id);
             }
             if control.default_value.is_some() || numeric || control.options.is_some() {
                 bail!("action control {} carries a value shape", control.id);
@@ -2947,6 +2952,24 @@ mod tests {
     }
 
     #[test]
+    fn mod_packages_may_contribute_controls_but_not_tiles() {
+        let mut value = schema2_value();
+        value["class"] = serde_json::json!("mod");
+        value["scope"] = serde_json::json!("system");
+        value["ui"] = serde_json::json!({"contributions": [tweaks_descriptor()]});
+        assert!(parse(&value).is_ok());
+        value["ui"]["tiles"] = serde_json::json!([{
+            "tile_id": "demo",
+            "order": 1,
+            "display_name": "Demo",
+            "tile_qml": "/app/share/demo/Tile.qml",
+            "page_qml": "/app/share/demo/Page.qml",
+            "icon": "/app/share/demo/icon.png"
+        }]);
+        assert!(error(&value).contains("cannot declare UI tiles"));
+    }
+
+    #[test]
     fn ui_contributions_match_ts0_descriptor_shape() {
         let mut value = schema2_value();
         value["ui"]["contributions"] = serde_json::json!([tweaks_descriptor()]);
@@ -3003,8 +3026,17 @@ mod tests {
             "order": 40, "apply": {"kind": "http", "service": "wifi"}
         });
         let mut value = schema2_value();
+        value["ui"]["contributions"] = serde_json::json!([action.clone()]);
+        assert!(error(&value).contains("requires an explicit confirm message"));
+
+        action["controls"][0]["confirm"] = serde_json::json!("Apply now?");
+        let mut value = schema2_value();
+        value["ui"]["contributions"] = serde_json::json!([action.clone()]);
+        assert!(parse(&value).is_ok());
+        action["controls"][0]["confirm"] = serde_json::json!("   ");
+        let mut value = schema2_value();
         value["ui"]["contributions"] = serde_json::json!([action]);
-        assert!(error(&value).contains("requires an explicit confirm flag"));
+        assert!(error(&value).contains("invalid confirm message"));
 
         let page = serde_json::json!({
             "contract": "ui.contributions@1",

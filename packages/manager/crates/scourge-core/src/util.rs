@@ -408,9 +408,23 @@ pub fn exclusive_lock(path: &Path) -> Result<File> {
         .mode(0o600)
         .open(path)
         .with_context(|| format!("cannot open lock {}", path.display()))?;
-    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    let mut rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    // A just-finished in-process caller can release its flock a moment after
+    // the Rust guard is dropped. Retry briefly so a serialized caller is not
+    // reported as a concurrent transaction; a real concurrent run still fails.
+    for _ in 0..10 {
+        if rc == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    }
     if rc != 0 {
-        bail!("another SCOURGE transaction is already running");
+        bail!(
+            "another SCOURGE transaction is already running ({}: {})",
+            path.display(),
+            std::io::Error::last_os_error()
+        );
     }
     Ok(f)
 }

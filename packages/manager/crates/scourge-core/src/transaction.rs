@@ -5,9 +5,9 @@
 use crate::builtin;
 use crate::gates::Gates;
 use crate::manifest::{
-    Bundle, Capability, Conflict, ConflictKind, ConflictSeverity, FileSpec, MicomRequest,
-    PriorState, ReplaceSpec, ServiceSpec, ServiceStart, SystemChange, SCHEMA_2,
-    version_matches_capability, version_matches_package,
+    Bundle, Capability, Conflict, ConflictKind, ConflictSeverity, FileSpec, Manifest, MicomRequest,
+    PriorState, ReplaceSpec, ServiceSpec, ServiceStart, SystemChange,
+    SCHEMA_2, version_matches_capability, version_matches_package,
 };
 use crate::state::{
     backup_path, default_packages, new_transaction_id, Config, FileRecord, Installed, InstalledTile,
@@ -117,6 +117,10 @@ pub struct Plan {
     pub replace_specs: Vec<ReplaceSpec>,
     pub retire_services: Vec<String>,
     pub tiles: Vec<PlanTile>,
+    /// `ui.contributions@1` descriptors this package owns. The apply writes
+    /// them into the installed receipt; the registry publisher derives the
+    /// host registry from receipts, never from the bundle.
+    pub contributions: Vec<crate::manifest::ContributionDescriptor>,
     pub system_steps: Vec<String>,
     pub warnings: Vec<PlanWarning>,
     pub firmware: String,
@@ -154,6 +158,7 @@ pub struct PlanView<'a> {
     pub plan_id: &'a str,
     pub plan_sha256: &'a str,
     pub consent_fp: &'a str,
+    pub contributions: &'a [crate::manifest::ContributionDescriptor],
     pub files: Vec<PlanFileView<'a>>,
 }
 
@@ -192,6 +197,7 @@ impl Plan {
             plan_id: &self.plan_id,
             plan_sha256: &self.plan_sha256,
             consent_fp: &self.consent_fp,
+            contributions: &self.contributions,
             files: self
                 .mutations
                 .iter()
@@ -275,6 +281,7 @@ impl Plan {
             "replace_specs": self.replace_specs,
             "retire_services": self.retire_services,
             "tiles": tiles,
+            "contributions": self.contributions,
             "system_steps": self.system_steps,
             "warnings": self.warnings,
             "firmware": self.firmware,
@@ -517,6 +524,7 @@ fn is_package_owned_destination(id: &str, destination: &str, units: &[String]) -
         format!("/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/{id}/"),
         format!("/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/{id}/"),
         format!("/rw_data/{id}/"),
+        format!("/rw_data/scourge/packages/{id}/"),
     ];
     if prefixes
         .iter()
@@ -531,6 +539,7 @@ fn is_package_owned_destination(id: &str, destination: &str, units: &[String]) -
 
 fn is_package_data_path(id: &str, path: &str) -> bool {
     under_prefix(path, &format!("/rw_data/{id}/"))
+        || under_prefix(path, &format!("/rw_data/scourge/packages/{id}/"))
 }
 
 /// HomeScreen host files are owned by the adapter. No managed system change
@@ -539,6 +548,127 @@ fn is_package_data_path(id: &str, path: &str) -> bool {
 fn is_homescreen_host_path(path: &str) -> bool {
     const ROOT: &str = "/app/share/AppHomeScreen/qml_eco3.0/";
     path.starts_with(ROOT) && !path.contains("/scourge-packages/")
+}
+
+/// Validate the `ui.contributions@1` descriptors a manifest wants the manager
+/// to publish. The receipt is the only registry source, so a descriptor must
+/// belong to its own package, target a supported host ABI and name an apply
+/// service that is installed (or provided by this same package).
+fn validate_contributions(m: &Manifest, installed: &[Installed]) -> Result<()> {
+    if m.ui.contributions.is_empty() {
+        return Ok(());
+    }
+    if m.schema != SCHEMA_2 {
+        bail!("schema 1 manifest may not declare ui.contributions");
+    }
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    for receipt in installed {
+        if receipt.id == m.id || m.relations.replaces.iter().any(|r| r.id() == receipt.id) {
+            continue;
+        }
+        for descriptor in &receipt.ui_contributions {
+            for control in &descriptor.controls {
+                seen.insert((descriptor.host.clone(), control.id.clone()));
+            }
+            for page in &descriptor.contributions {
+                seen.insert((descriptor.host.clone(), page.id.clone()));
+            }
+        }
+    }
+    for descriptor in &m.ui.contributions {
+        if descriptor.package != m.id {
+            bail!(
+                "package {} declares a ui contribution for package {}",
+                m.id,
+                descriptor.package
+            );
+        }
+        let expected_abi = match descriptor.host.as_str() {
+            "tweaks" => "ui.host.tweaks@1",
+            "network" => "ui.host.network@1",
+            other => bail!("package {} targets unsupported ui host {other}", m.id),
+        };
+        if descriptor.host_abi != expected_abi {
+            bail!(
+                "package {} descriptor ABI {} does not match {expected_abi}",
+                m.id,
+                descriptor.host_abi
+            );
+        }
+        if descriptor.kind != if descriptor.host == "tweaks" { "control" } else { "page" } {
+            bail!(
+                "package {} has a {} descriptor of type {}",
+                m.id,
+                descriptor.host,
+                descriptor.kind
+            );
+        }
+        if descriptor.host == "tweaks" {
+            if descriptor.controls.is_empty() || !descriptor.contributions.is_empty() {
+                bail!("package {} tweaks descriptor has no controls or carries pages", m.id);
+            }
+        } else if descriptor.contributions.is_empty() || !descriptor.controls.is_empty() {
+            bail!("package {} network descriptor has no pages or carries controls", m.id);
+        }
+        let entries = descriptor
+            .controls
+            .iter()
+            .map(|control| (control.id.as_str(), control.order))
+            .chain(
+                descriptor
+                    .contributions
+                    .iter()
+                    .map(|page| (page.id.as_str(), page.order)),
+            );
+        let mut local: HashSet<&str> = HashSet::new();
+        for (id, _) in entries {
+            if !local.insert(id) {
+                bail!("package {} has a duplicate ui contribution id {id}", m.id);
+            }
+            if !seen.insert((descriptor.host.clone(), id.to_string())) {
+                bail!("ui contribution id {id} is already owned by an installed package");
+            }
+        }
+        for control in &descriptor.controls {
+            if control.apply.kind != "http" {
+                bail!(
+                    "control {} uses unsupported apply kind {}",
+                    control.id,
+                    control.apply.kind
+                );
+            }
+            let service = control.apply.service.as_str();
+            let provider = if service == m.id {
+                !m.services.is_empty()
+            } else {
+                installed
+                    .iter()
+                    .any(|r| r.id == service && !r.services.is_empty())
+            };
+            if !provider {
+                bail!(
+                    "control {} names apply service {service}, which is not an installed service package",
+                    control.id
+                );
+            }
+            if let Some(options_file) = &control.options_file {
+                let expected = control.options_sha256.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!("control {} requires options_sha256", control.id)
+                })?;
+                let matched = m.files.iter().find(|file| {
+                    file.destination.ends_with(&format!("/{options_file}"))
+                        && file.sha256 == expected
+                });
+                if matched.is_none() {
+                    bail!(
+                        "control {} options file {options_file} is not a hash-pinned package file",
+                        control.id
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_schema2_scope_and_ownership(m: &crate::manifest::Manifest) -> Result<()> {
@@ -1173,6 +1303,7 @@ pub fn sigfree_plan(gates: &Gates, paths: &Paths) -> Result<Plan> {
         replace_specs: Vec::new(),
         retire_services: Vec::new(),
         tiles: Vec::new(),
+        contributions: Vec::new(),
         system_steps: vec!["update-gates@1".into(), "smack-permissive@1".into()],
         warnings: Vec::new(),
         firmware: gates.firmware.clone(),
@@ -1234,12 +1365,6 @@ pub fn build_plan_with(
             m.id
         );
     }
-    if !m.ui.contributions.is_empty() {
-        bail!(
-            "package {} declares UI contributions, which are not implemented in this manager build (Phase 1B-1); refusing to plan",
-            m.id
-        );
-    }
     check_schema2_scope_and_ownership(m)?;
 
     let mut known = Installed::all(paths)?;
@@ -1248,6 +1373,7 @@ pub fn build_plan_with(
             known.push(receipt.clone());
         }
     }
+    validate_contributions(m, &known)?;
     let same_receipt = known.iter().find(|r| r.id == m.id);
     let replace_receipts: Vec<&Installed> = known
         .iter()
@@ -1505,6 +1631,7 @@ pub fn build_plan_with(
         replace_specs: m.relations.replaces.clone(),
         retire_services,
         tiles,
+        contributions: m.ui.contributions.clone(),
         system_steps,
         warnings,
         firmware: gates.firmware.clone(),
@@ -1783,6 +1910,14 @@ impl<'a> Engine<'a> {
         if let Some(consent) = consent {
             plan.validate_consent(consent, self.paths)?;
         }
+        let mut replaced_receipts = Vec::new();
+        if !removing {
+            for id in &plan.replaces {
+                if let Some(receipt) = Installed::load(self.paths, id)? {
+                    replaced_receipts.push(receipt);
+                }
+            }
+        }
         let txn = new_transaction_id(&plan.id);
         let txn_dir = self.paths.transactions().join(&txn);
         fs::create_dir_all(&txn_dir)?;
@@ -2042,7 +2177,7 @@ impl<'a> Engine<'a> {
         }
         atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
         let _ = fs::remove_file(txn_dir.join("pending"));
-        let receipt = Receipt {
+        let mut receipt = Receipt {
             status: "ok".into(),
             package: plan.id.clone(),
             version: plan.version.clone(),
@@ -2113,6 +2248,12 @@ impl<'a> Engine<'a> {
                         display_name: t.display_name.clone(),
                     })
                     .collect(),
+                ui_contributions: plan.contributions.clone(),
+                legacy_id: String::new(),
+                adoption_backup: None,
+                replaced_receipts: replaced_receipts.clone(),
+                legacy_service: None,
+                legacy_service_active: false,
             };
             installed.save(self.paths)?;
             for replaced in &plan.replaces {
@@ -2122,7 +2263,15 @@ impl<'a> Engine<'a> {
         } else {
             Installed::remove_file(self.paths, &plan.id)?;
         }
-        let _ = self.paths.bump_registry_rev();
+        match self.paths.bump_registry_rev().and_then(|revision| {
+            crate::registry::publish(self.paths, revision)?;
+            crate::layout::publish(self.paths, revision)
+        }) {
+            Ok(()) => {}
+            Err(error) => receipt
+                .soft_warnings
+                .push(format!("installed, activation pending: {error:#}")),
+        }
         receipt.save(self.paths)?;
         Ok(receipt)
     }
@@ -2253,11 +2402,69 @@ impl<'a> Engine<'a> {
                 id
             );
         }
+        if !installed.legacy_id.is_empty() {
+            let snapshot = installed
+                .adoption_backup
+                .as_deref()
+                .filter(|path| Path::new(path).is_dir())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "adoption snapshot for {} is missing; refusing to remove an adopted receipt",
+                        installed.id
+                    )
+                })?;
+            for file in &installed.files {
+                let backup = file.backup.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "adoption backup for {} is missing; refusing to remove",
+                        file.destination
+                    )
+                })?;
+                if !Path::new(backup).starts_with(snapshot) {
+                    bail!(
+                        "adoption backup for {} is outside the snapshot; refusing to remove",
+                        file.destination
+                    );
+                }
+            }
+        }
         self.paths.ensure_dirs()?;
         let mut mutations = Vec::new();
         for file in &installed.files {
             let host = self.paths.host(&file.destination)?;
             if !host.exists() {
+                if let Some(backup) = &file.backup {
+                    let backup = PathBuf::from(backup);
+                    if !backup.exists() {
+                        bail!(
+                            "backup for missing {} is missing; refusing to remove",
+                            file.destination
+                        );
+                    }
+                    if !installed.legacy_id.is_empty()
+                        && sha256_file(&backup)? != file.sha256
+                    {
+                        bail!(
+                            "adoption snapshot for missing {} was modified; refusing to remove",
+                            file.destination
+                        );
+                    }
+                    let data = read_bytes(&backup)?;
+                    let meta = fs::metadata(&backup)?;
+                    mutations.push(Mutation {
+                        destination: file.destination.clone(),
+                        expected: Expected::Absent,
+                        result_sha256: Some(sha256_bytes(&data)),
+                        contents: Some(data),
+                        mode: meta.mode() & 0o7777,
+                        uid: meta.uid(),
+                        gid: meta.gid(),
+                        preserve_xattrs: true,
+                        description: "restore replaced file".into(),
+                        remove: false,
+                    });
+                    continue;
+                }
                 bail!("{} is missing; refusing to remove", file.destination);
             }
             let current = sha256_file(&host)?;
@@ -2273,6 +2480,14 @@ impl<'a> Engine<'a> {
                 let backup = PathBuf::from(backup);
                 if !backup.exists() {
                     bail!("backup for {} is missing; refusing to remove", file.destination);
+                }
+                if !installed.legacy_id.is_empty()
+                    && sha256_file(&backup)? != file.sha256
+                {
+                    bail!(
+                        "adoption snapshot for {} was modified; refusing to remove",
+                        file.destination
+                    );
                 }
                 let data = read_bytes(&backup)?;
                 let meta = fs::metadata(&backup)?;
@@ -2335,6 +2550,7 @@ impl<'a> Engine<'a> {
             replace_specs: Vec::new(),
             retire_services: Vec::new(),
             tiles: Vec::new(),
+            contributions: Vec::new(),
             system_steps: Vec::new(),
             warnings: Vec::new(),
             firmware: String::new(),
@@ -2347,8 +2563,30 @@ impl<'a> Engine<'a> {
             consent_fp: String::new(),
         };
         let _ = seal_plan(&mut plan, self.paths);
-        let receipt = self.apply(&plan)?;
+        let mut receipt = self.apply(&plan)?;
         let _ = crate::micom::revoke(self.paths, id);
+        if !installed.replaced_receipts.is_empty() {
+            for replaced in &installed.replaced_receipts {
+                replaced.save(self.paths)?;
+            }
+            let revision = self.paths.bump_registry_rev()?;
+            if let Err(error) = crate::registry::publish(self.paths, revision)
+                .and_then(|_| crate::layout::publish(self.paths, revision))
+            {
+                receipt
+                    .soft_warnings
+                    .push(format!("removed, activation pending: {error:#}"));
+            }
+        }
+        if installed.legacy_service_active {
+            if let Some(unit) = &installed.legacy_service {
+                if let Err(error) = crate::adopt::restore_service(unit) {
+                    receipt
+                        .soft_warnings
+                        .push(format!("legacy service {unit} was not restored: {error:#}"));
+                }
+            }
+        }
         Installed::remove_file(self.paths, id)?;
         let _ = fs::remove_dir_all(self.paths.backups().join(id));
         Ok(receipt)
@@ -2460,10 +2698,11 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
         let p = std::env::temp_dir().join(format!(
-            "scourge-txn-{prefix}-{}-{}-{}",
+            "scourge-txn-{prefix}-{}-{}-{}-{:?}",
             std::process::id(),
             util::now_epoch(),
-            N.fetch_add(1, Ordering::Relaxed)
+            N.fetch_add(1, Ordering::Relaxed),
+            std::thread::current().id()
         ));
         fs::create_dir_all(&p).unwrap();
         p
@@ -2843,6 +3082,12 @@ mod tests {
                     display_name: (*tile_id).into(),
                 })
                 .collect(),
+            ui_contributions: Vec::new(),
+            legacy_id: String::new(),
+            adoption_backup: None,
+            replaced_receipts: Vec::new(),
+            legacy_service: None,
+            legacy_service_active: false,
         }
     }
 
@@ -2892,6 +3137,53 @@ mod tests {
         assert_eq!(receipt.status, "ok");
         assert_eq!(fs::read_to_string(root.join(binary.trim_start_matches('/'))).unwrap(), "v1");
         assert!(receipt.soft_warnings.iter().any(|id| id.starts_with("warn-")));
+    }
+
+    #[test]
+    fn ui_contribution_apply_publishes_and_remove_clears_registry() {
+        let root = unique("registry-apply");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let unit = "/etc/systemd/system/demo.service";
+        let bundle_dir = make_schema2_bundle(&root, "demo", &[(unit, b"unit")], |m| {
+            m["class"] = json!("mod");
+            m["scope"] = json!("system");
+            m["services"] = json!([{"unit": "demo.service", "enable": true, "start": "try"}]);
+            m["ui"] = json!({"contributions": [{
+                "contract": "ui.contributions@1",
+                "schema": 1,
+                "host": "tweaks",
+                "host_abi": "ui.host.tweaks@1",
+                "package": "demo",
+                "type": "control",
+                "controls": [{
+                    "id": "demo.control",
+                    "kind": "toggle",
+                    "title": "Demo",
+                    "order": 20,
+                    "default": true,
+                    "apply": {"kind": "http", "service": "demo"}
+                }]
+            }]});
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        let first: serde_json::Value =
+            serde_json::from_slice(&fs::read(paths.registry_path("tweaks")).unwrap()).unwrap();
+        assert_eq!(first["contract"], "ui.contributions@1");
+        assert_eq!(first["host"], "tweaks");
+        assert_eq!(first["descriptors"][0]["controls"][0]["id"], "demo.control");
+        let first_rev = first["state_revision"].as_str().unwrap().to_string();
+        assert!(!first_rev.is_empty());
+
+        Engine::for_test(&paths).remove("demo").unwrap();
+        let second: serde_json::Value =
+            serde_json::from_slice(&fs::read(paths.registry_path("tweaks")).unwrap()).unwrap();
+        assert_eq!(second["descriptors"].as_array().unwrap().len(), 0);
+        assert_ne!(second["state_revision"], first["state_revision"]);
     }
 
     #[test]
@@ -3227,7 +3519,7 @@ mod tests {
     }
 
     #[test]
-    fn schema2_adoption_contributions_and_unsupported_changes_fail_closed() {
+    fn schema2_adoption_and_unsupported_changes_fail_closed_contributions_plan() {
         let root = unique("refusals");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -3238,7 +3530,12 @@ mod tests {
         let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
         assert!(format!("{err:#}").contains("adoption"), "{err:#}");
 
-        let bundle_dir = make_schema2_bundle(&root, "demo", &[], |m| {
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "demo",
+            &[("/etc/systemd/system/demo.service", b"unit")],
+            |m| {
+            m["services"] = json!([{"unit": "demo.service", "enable": true}]);
             m["ui"] = json!({"contributions": [{
                 "contract": "ui.contributions@1",
                 "schema": 1,
@@ -3257,8 +3554,34 @@ mod tests {
             }]});
         });
         let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert_eq!(plan.contributions.len(), 1);
+        assert_eq!(plan.contributions[0].controls[0].id, "demo");
+
+        let no_service = make_schema2_bundle(&root, "demo-nosvc", &[], |m| {
+            m["ui"] = json!({"contributions": [{
+                "contract": "ui.contributions@1",
+                "schema": 1,
+                "host": "tweaks",
+                "host_abi": "ui.host.tweaks@1",
+                "package": "demo-nosvc",
+                "type": "control",
+                "controls": [{
+                    "id": "demo-nosvc",
+                    "kind": "toggle",
+                    "title": "Demo",
+                    "order": 1,
+                    "default": true,
+                    "apply": {"kind": "http", "service": "demo-nosvc"}
+                }]
+            }]});
+        });
+        let bundle = Bundle::open(&no_service).unwrap();
         let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
-        assert!(format!("{err:#}").contains("UI contributions"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("not an installed service package"),
+            "{err:#}"
+        );
 
         let bundle_dir = make_schema2_bundle(&root, "demo", &[], |m| {
             m["class"] = json!("mod");
@@ -3269,6 +3592,40 @@ mod tests {
         let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
         assert!(format!("{err:#}").contains("account-ensure"), "{err:#}");
         assert!(format!("{err:#}").contains("not implemented"), "{err:#}");
+    }
+
+    #[test]
+    fn replacing_and_removing_restores_the_replaced_receipt_and_file() {
+        let root = unique("replace-remove");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let old_destination = "/rw_data/old/file";
+        let new_destination = "/rw_data/new/file";
+        let old_bundle = make_schema2_bundle(&root, "old", &[(old_destination, b"old")], |_| {});
+        let old = Bundle::open(&old_bundle).unwrap();
+        let old_plan = build_plan(&old, &tiny_gates(), &paths, None).unwrap();
+        Engine::for_test(&paths)
+            .apply_consented(&old_plan, &accept_all_hard(&old_plan))
+            .unwrap();
+
+        let new_bundle = make_schema2_bundle(&root, "new", &[(new_destination, b"new")], |m| {
+            m["relations"] = json!({"replaces": [{"id": "old", "range": ">=1.0.0"}]});
+        });
+        let new = Bundle::open(&new_bundle).unwrap();
+        let new_plan = build_plan(&new, &tiny_gates(), &paths, None).unwrap();
+        Engine::for_test(&paths)
+            .apply_consented(&new_plan, &accept_all_hard(&new_plan))
+            .unwrap();
+        assert!(Installed::load(&paths, "old").unwrap().is_none());
+        let receipt = Installed::load(&paths, "new").unwrap().unwrap();
+        assert_eq!(receipt.replaced_receipts.len(), 1);
+        assert_eq!(fs::read(root.join(new_destination.trim_start_matches('/'))).unwrap(), b"new");
+
+        Engine::for_test(&paths).remove("new").unwrap();
+        assert!(Installed::load(&paths, "new").unwrap().is_none());
+        let restored = Installed::load(&paths, "old").unwrap().unwrap();
+        assert_eq!(restored.id, "old");
+        assert_eq!(fs::read(root.join(old_destination.trim_start_matches('/'))).unwrap(), b"old");
     }
 
     #[test]

@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Durable installed state, configuration and receipts.
 
-use crate::manifest::{Capability, Conflict, ReplaceSpec};
-use crate::util::{atomic_write, ensure_parent, now_epoch, resolve_in_root, sha256_file, validate_destination};
+use crate::manifest::{Capability, Conflict, ContributionDescriptor, ReplaceSpec};
+use crate::util::{
+    atomic_write, ensure_parent, exclusive_lock, now_epoch, resolve_in_root, sha256_file,
+    validate_destination,
+};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -80,6 +83,15 @@ impl Paths {
     pub fn registry_rev_path(&self) -> PathBuf {
         self.state().join("registry.rev")
     }
+    pub fn registry_dir(&self) -> PathBuf {
+        self.root.join("ui").join("registry")
+    }
+    pub fn registry_path(&self, host: &str) -> PathBuf {
+        self.registry_dir().join(format!("{host}.json"))
+    }
+    pub fn legacy_catalog_path(&self) -> PathBuf {
+        self.root.join("legacy_catalog.json")
+    }
     pub fn completion_seq_path(&self) -> PathBuf {
         self.jobs().join("completion.seq")
     }
@@ -101,6 +113,9 @@ impl Paths {
     }
 
     pub fn bump_registry_rev(&self) -> Result<u64> {
+        // Serialize the read-modify-write independently of the install lock:
+        // removal/rebuild paths bump after the transaction lock is released.
+        let _lock = exclusive_lock(&self.state().join("registry.rev.lock"))?;
         let next = self.registry_rev()?.saturating_add(1);
         atomic_write(
             &self.registry_rev_path(),
@@ -320,6 +335,28 @@ pub struct Installed {
     pub replaces: Vec<ReplaceSpec>,
     #[serde(default)]
     pub ui_tiles: Vec<InstalledTile>,
+    /// `ui.contributions@1` descriptors accepted from this package's signed
+    /// manifest. The registry publisher merges these installed descriptors;
+    /// no package-authored registry file is trusted.
+    #[serde(default)]
+    pub ui_contributions: Vec<ContributionDescriptor>,
+    /// Set when the receipt was created by `adopt`, never by install.
+    #[serde(default)]
+    pub legacy_id: String,
+    /// Private adoption snapshot directory. Removal restores it; a missing
+    /// snapshot fails closed instead of deleting unmanaged bytes.
+    #[serde(default)]
+    pub adoption_backup: Option<String>,
+    /// Receipts of installed packages this package atomically replaced.
+    /// Removal restores them (and their files) instead of leaving the
+    /// replaced identity lost.
+    #[serde(default)]
+    pub replaced_receipts: Vec<Installed>,
+    /// Legacy service captured at adoption and its prior active state.
+    #[serde(default)]
+    pub legacy_service: Option<String>,
+    #[serde(default)]
+    pub legacy_service_active: bool,
 }
 
 impl Installed {

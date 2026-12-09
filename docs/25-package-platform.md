@@ -101,11 +101,14 @@ ID, trust decision and unsigned policy.
 
 ### 2.1 Schema 2 manifest
 
-Schema 2 is the target. The current WIP manager implements schema 1 only;
-existing schema-1 fixtures are accepted for compatibility. New packages and
-features use schema 2. Schema-2-only fields are ignored or rejected on
-schema-1 packages, never silently interpreted. Unknown safety-relevant fields
-are rejected.
+Schema 2 is the target. The current WIP manager implements schema 2 and still
+accepts schema-1 fixtures for compatibility. New packages and features use
+schema 2. Schema-2-only fields are ignored or rejected on schema-1 packages,
+never silently interpreted. Unknown safety-relevant fields are rejected.
+Registry publication, layout derivation, exact legacy adoption and atomic
+`replaces` restoration are implemented and offline-tested; the WiFi namespace
+composite remains fail-closed until its dedicated phase. None of this is
+car-validated.
 
 ```json
 {
@@ -715,12 +718,12 @@ Evidence matrix:
 
 | Claim | Baseline observed | Target acceptance | Car pending |
 |---|---|---|---|
-| Manager schema/API | WIP schema 1, unit tests | schema-2 tests + API contract tests | car |
+| Manager schema/API | schema 2, registry/layout/adoption/replaces unit + host-fixture tests | power-loss, retry, stale-job, concurrent CLI/API cases; car | car |
 | Package transactions | WIP unit/integration tests | power-loss, retry, stale-job, concurrent CLI/API cases | car |
 | HomeScreen adapter | current page Qt offscreen only | authenticated vendor Qt tile activation, page lifecycle, cache reload, All Apps | car |
 | External authentic UI | docs/24 reference VM, `/app` read-only | test-image capture + sidecar | car |
 | Tweaks split | monolith tests | host/core/modules/reboot + legacy split/rollback | car |
-| WiFi rename | not implemented | fresh/Wifi1b-only/dual migration + rollback | car |
+| WiFi rename | adoption/replaces implemented; `wifi-namespace-migrate` still fail-closed | fresh/Wifi1b-only/dual migration + rollback | car |
 | Network pages | no loader spike | vendor Qt 5.4 spike or fixed-map fallback | car |
 
 Qt offscreen and V0.7/V0.3 boots do not close the vendor-UI adapter or package

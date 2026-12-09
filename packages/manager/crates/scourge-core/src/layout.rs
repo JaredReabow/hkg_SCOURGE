@@ -1,0 +1,288 @@
+// SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Manager-derived HomeScreen layout registry.
+//!
+//! Tiles are sorted only by `(order, package, tile_id)` and placed into the
+//! first free cell across the fixed three OEM pages. Coordinates are never
+//! persisted per package; removing a middle tile compacts the rest. A tile
+//! that does not fit is listed in the explicit All Apps fallback lane.
+
+use crate::state::{Installed, Paths};
+use crate::util::atomic_write;
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::HashSet;
+use std::fs;
+
+/// OEM occupancy captured from the real Home model. All three fields are
+/// required: a partial capture must never be read as "no OEM tiles".
+#[derive(Debug, Clone, Deserialize)]
+struct OemLayout {
+    pages: u32,
+    cells_per_page: u32,
+    occupied: Vec<OemCell>,
+    #[serde(default = "default_all_apps")]
+    all_apps: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct OemCell {
+    page: u32,
+    cell: u32,
+}
+
+fn default_all_apps() -> bool {
+    true
+}
+
+
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PlacedTile {
+    pub tile_id: String,
+    pub package: String,
+    pub order: u32,
+    pub page: u32,
+    pub cell: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LayoutDocument {
+    pub schema: u32,
+    pub revision: u64,
+    pub pages: u32,
+    pub cells_per_page: u32,
+    pub fallback_available: bool,
+    pub tiles: Vec<PlacedTile>,
+    pub all_apps: Vec<serde_json::Value>,
+}
+
+fn oem_layout(paths: &Paths) -> Result<OemLayout> {
+    let path = paths.root.join("ui").join("oem_layout.json");
+    if !path.exists() {
+        bail!(
+            "OEM layout capture is missing at {}; refusing to place custom tiles without the real occupied cells",
+            path.display()
+        );
+    }
+    let value: OemLayout = serde_json::from_slice(
+        &fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?,
+    )
+    .with_context(|| format!("invalid OEM layout {}", path.display()))?;
+    if value.pages == 0 || value.cells_per_page == 0 {
+        anyhow::bail!("OEM layout pages and cells_per_page must be non-zero");
+    }
+    Ok(value)
+}
+
+pub fn document(paths: &Paths, revision: u64) -> Result<LayoutDocument> {
+    let oem = oem_layout(paths)?;
+    let mut occupied: HashSet<(u32, u32)> = oem
+        .occupied
+        .iter()
+        .map(|cell| (cell.page, cell.cell))
+        .collect();
+    let mut receipts = Installed::all(paths)?;
+    let mut tiles: Vec<(u32, String, String)> = receipts
+        .drain(..)
+        .flat_map(|receipt| {
+            receipt
+                .ui_tiles
+                .into_iter()
+                .map(move |tile| (tile.order, receipt.id.clone(), tile.tile_id))
+        })
+        .collect();
+    tiles.sort();
+    let mut placed = Vec::new();
+    let mut all_apps = Vec::new();
+    for (order, package, tile_id) in tiles {
+        let mut slot = None;
+        'pages: for page in 1..=oem.pages {
+            for cell in 0..oem.cells_per_page {
+                if occupied.insert((page, cell)) {
+                    slot = Some((page, cell));
+                    break 'pages;
+                }
+            }
+        }
+        match slot {
+            Some((page, cell)) => placed.push(PlacedTile {
+                tile_id,
+                package,
+                order,
+                page,
+                cell,
+            }),
+            None => all_apps.push(json!({
+                "tile_id": tile_id,
+                "package": package,
+                "order": order,
+                "reason": "no free cell",
+            })),
+        }
+    }
+    Ok(LayoutDocument {
+        schema: 1,
+        revision,
+        pages: oem.pages,
+        cells_per_page: oem.cells_per_page,
+        fallback_available: oem.all_apps,
+        tiles: placed,
+        all_apps,
+    })
+}
+
+pub fn publish(paths: &Paths, revision: u64) -> Result<()> {
+    let document = document(paths, revision)?;
+    let bytes = serde_json::to_vec_pretty(&document)?;
+    atomic_write(&paths.root.join("ui").join("layout.json"), &bytes, 0o644, 0, 0, None)
+        .context("cannot publish the layout registry")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::InstalledTile;
+
+    fn unique(prefix: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "scourge-layout-{prefix}-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn write_oem(paths: &Paths) {
+        let mut occupied = Vec::new();
+        for page in 1..=2 {
+            for cell in 0..7 {
+                occupied.push(json!({"page": page, "cell": cell}));
+            }
+        }
+        for cell in 0..4 {
+            occupied.push(json!({"page": 3, "cell": cell}));
+        }
+        let value = json!({
+            "pages": 3,
+            "cells_per_page": 12,
+            "occupied": occupied,
+            "all_apps": true
+        });
+        let path = paths.root.join("ui").join("oem_layout.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    }
+
+    fn add_tile(paths: &Paths, id: &str, tile: &str, order: u32) {
+        let receipt = Installed {
+            id: id.into(),
+            version: "1.0.0".into(),
+            display_name: id.into(),
+            manifest_sha256: String::new(),
+            provenance: "test".into(),
+            protected: false,
+            removable: true,
+            requires_reboot: false,
+            installed_at: 0,
+            files: Vec::new(),
+            operations: Vec::new(),
+            services: Vec::new(),
+            data: Vec::new(),
+            micom: Vec::new(),
+            lineage: format!("scourge.{id}"),
+            class: "app".into(),
+            scope: "package".into(),
+            provides: Vec::new(),
+            conflicts: Vec::new(),
+            replaces: Vec::new(),
+            ui_tiles: vec![InstalledTile {
+                tile_id: tile.into(),
+                order,
+                display_name: tile.into(),
+            }],
+            ui_contributions: Vec::new(),
+            legacy_id: String::new(),
+            adoption_backup: None,
+            replaced_receipts: Vec::new(),
+            legacy_service: None,
+            legacy_service_active: false,
+        };
+        receipt.save(paths).unwrap();
+    }
+
+    #[test]
+    fn partial_oem_capture_is_rejected() {
+        let root = unique("partial");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let path = paths.root.join("ui").join("oem_layout.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"pages":3,"cells_per_page":12,"all_apps":true}"#,
+        )
+        .unwrap();
+        let err = document(&paths, 1).unwrap_err();
+        assert!(format!("{err:#}").contains("occupied"), "{err:#}");
+        std::fs::write(&path, br#"{"cells_per_page":12,"occupied":[]}"#).unwrap();
+        let err = document(&paths, 1).unwrap_err();
+        assert!(format!("{err:#}").contains("pages"), "{err:#}");
+    }
+
+    #[test]
+    fn sorts_and_places_in_first_free_cell() {
+        let root = unique("place");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        write_oem(&paths);
+        add_tile(&paths, "b", "b", 20);
+        add_tile(&paths, "a", "a", 10);
+        let doc = document(&paths, 3).unwrap();
+        assert_eq!(doc.tiles[0].tile_id, "a");
+        assert_eq!((doc.tiles[0].page, doc.tiles[0].cell), (1, 7));
+        assert_eq!((doc.tiles[1].page, doc.tiles[1].cell), (1, 8));
+    }
+
+    #[test]
+    fn remove_middle_compacts_without_persisted_coordinates() {
+        let root = unique("compact");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        write_oem(&paths);
+        add_tile(&paths, "a", "a", 10);
+        add_tile(&paths, "b", "b", 20);
+        add_tile(&paths, "c", "c", 30);
+        let before = document(&paths, 1).unwrap();
+        assert_eq!(before.tiles[2].cell, 9);
+        Installed::remove_file(&paths, "b").unwrap();
+        let after = document(&paths, 2).unwrap();
+        assert_eq!(after.tiles.len(), 2);
+        assert_eq!(after.tiles[1].tile_id, "c");
+        assert_eq!(after.tiles[1].cell, 8);
+    }
+
+    #[test]
+    fn no_free_cell_routes_to_all_apps() {
+        let root = unique("allapps");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        write_oem(&paths);
+        for index in 0..55 {
+            add_tile(&paths, &format!("p{index:02}"), &format!("t{index:02}"), index);
+        }
+        let doc = document(&paths, 1).unwrap();
+        assert_eq!(doc.tiles.len(), 18);
+        assert_eq!(doc.all_apps.len(), 37);
+        assert_eq!(doc.all_apps[0]["reason"], "no free cell");
+        assert!(doc.fallback_available);
+    }
+}

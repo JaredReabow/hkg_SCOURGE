@@ -35,6 +35,8 @@ usage:
   scourge-pkg status <package> [--json]
   scourge-pkg verify <package> [--json]
   scourge-pkg remove <package> --approve
+  scourge-pkg adopt <legacy-id> [--approve] [--json]
+  scourge-pkg layout [--rebuild] [--json]
   scourge-pkg recover [--json]
   scourge-pkg config [--json] [--set-package-mode permissioned|root]
   scourge-pkg probe-smack [--json]
@@ -322,6 +324,62 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             }
             let receipt = engine.remove(id)?;
             print_json(&receipt)?;
+            Ok(0)
+        }
+        "adopt" => {
+            let legacy_id = require_bundle(&args)?;
+            let approve = args.bool("approve");
+            if !approve {
+                eprintln!("dry run: pass --approve to snapshot and write the adopted receipt");
+            }
+            let result = scourge_core::adopt::adopt(&paths, legacy_id, approve)?;
+            if args.bool("json") || approve {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "{} {} -> package {} ({} managed, {} owner data){}",
+                    result.status,
+                    result.legacy_id,
+                    result.package,
+                    result.managed.len(),
+                    result.owner_data.len(),
+                    if result.service_active {
+                        " [service active: stop required]"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            Ok(0)
+        }
+        "layout" => {
+            let revision = if args.bool("rebuild") {
+                let _lock = util::exclusive_lock(&paths.lock())?;
+                let revision = paths.bump_registry_rev()?;
+                scourge_core::registry::publish(&paths, revision)?;
+                scourge_core::layout::publish(&paths, revision)?;
+                revision
+            } else {
+                paths.registry_rev()?
+            };
+            let document = scourge_core::layout::document(&paths, revision)?;
+            if args.bool("json") {
+                print_json(&document)?;
+            } else {
+                for tile in &document.tiles {
+                    println!(
+                        "{:<20} page {} cell {:>2} (order {})",
+                        tile.tile_id, tile.page, tile.cell, tile.order
+                    );
+                }
+                for entry in &document.all_apps {
+                    println!(
+                        "{:<20} All Apps ({})",
+                        entry["tile_id"].as_str().unwrap_or("?"),
+                        entry["reason"].as_str().unwrap_or("overflow")
+                    );
+                }
+            }
             Ok(0)
         }
         "list" => {
@@ -739,10 +797,16 @@ fn handle_http(req: &Request, paths: &Paths, gates: &Gates) -> Response {
         ),
         Err(e) => Response::error(400, &format!("{e:#}")),
     };
-    resp.headers.push((
-        "X-SCOURGE-State-Revision".to_string(),
-        state_revision(paths).to_string(),
-    ));
+    if !resp
+        .headers
+        .iter()
+        .any(|(name, _)| name == "X-SCOURGE-State-Revision")
+    {
+        resp.headers.push((
+            "X-SCOURGE-State-Revision".to_string(),
+            state_revision(paths).to_string(),
+        ));
+    }
     resp
 }
 
@@ -999,6 +1063,59 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                 }),
             ))
         }
+        ("GET", "/ui/contributions") => {
+            let host = req.param("host").unwrap_or("");
+            if !matches!(host, "tweaks" | "network") {
+                return Ok(Response::error(
+                    400,
+                    "host must be `tweaks` or `network`",
+                ));
+            }
+            let path = paths.registry_path(host);
+            if !path.is_file() {
+                return Ok(Response::error(
+                    404,
+                    "the contribution registry has not been published yet",
+                ));
+            }
+            let document: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path)?)?;
+            let mut response = Response::json(200, &document);
+            if let Some(revision) = document.get("state_revision").and_then(|v| v.as_str()) {
+                response.headers.push((
+                    "X-SCOURGE-State-Revision".to_string(),
+                    revision.to_string(),
+                ));
+            }
+            Ok(response)
+        }
+        ("GET", "/layout/tiles") => {
+            let revision = paths.registry_rev()?;
+            let document = scourge_core::layout::document(paths, revision)?;
+            let mut response = Response::json(200, &document);
+            response.headers.push((
+                "X-SCOURGE-State-Revision".to_string(),
+                document.revision.to_string(),
+            ));
+            Ok(response)
+        }
+        ("GET", "/layout/rev") => Ok(Response::json(
+            200,
+            &json!({"revision": paths.registry_rev()?}),
+        )),
+        ("POST", "/layout/rebuild") => {
+            let _lock = util::exclusive_lock(&paths.lock())?;
+            let revision = paths.bump_registry_rev()?;
+            scourge_core::registry::publish(paths, revision)?;
+            scourge_core::layout::publish(paths, revision)?;
+            let document = scourge_core::layout::document(paths, revision)?;
+            let mut response = Response::json(200, &document);
+            response.headers.push((
+                "X-SCOURGE-State-Revision".to_string(),
+                revision.to_string(),
+            ));
+            Ok(response)
+        }
         ("GET", "/receipts/last") => {
             let receipt = last_receipt(paths)?;
             Ok(Response::json(
@@ -1025,6 +1142,25 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             }
             let receipt = engine.remove(&body.id)?;
             Ok(Response::json(200, &with_state_revision(&receipt, paths)))
+        }
+        ("GET", "/adopt") => {
+            let legacy_id = req.param("legacy_id").unwrap_or("");
+            let result = scourge_core::adopt::adopt(paths, legacy_id, false)?;
+            Ok(Response::json(200, &result))
+        }
+        ("POST", "/adopt") => {
+            #[derive(serde::Deserialize)]
+            struct Body {
+                legacy_id: String,
+                #[serde(default)]
+                approve: bool,
+            }
+            let body: Body = req.json()?;
+            if !body.approve {
+                return Ok(Response::error(403, "explicit approval is required"));
+            }
+            let result = scourge_core::adopt::adopt(paths, &body.legacy_id, true)?;
+            Ok(Response::json(200, &with_state_revision(&result, paths)))
         }
         ("GET", "/status") => {
             let id = req.param("id").unwrap_or("");
@@ -1248,6 +1384,33 @@ mod tests {
             body: body
                 .map(|value| serde_json::to_vec(&value).unwrap())
                 .unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn contribution_registry_api_is_read_only_and_header_consistent() {
+        let root = test_root("registry-api");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let mut request = request("GET", "/ui/contributions", None);
+        request.query.insert("host".into(), "tweaks".into());
+        let missing = handle_http_inner(&request, &paths, &gates).unwrap();
+        assert_eq!(missing.status, 404);
+
+        let document = br#"{"contract":"ui.contributions@1","schema":1,"host":"tweaks","state_revision":"7","descriptors":[]}"#;
+        let path = paths.registry_path("tweaks");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, document).unwrap();
+        let before = fs::read(&path).unwrap();
+        for _ in 0..2 {
+            let response = handle_http_inner(&request, &paths, &gates).unwrap();
+            assert_eq!(response.status, 200);
+            let value: Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(value["state_revision"], "7");
+            assert!(response.headers.iter().any(|(name, value)| {
+                name == "X-SCOURGE-State-Revision" && value == "7"
+            }));
+            assert_eq!(fs::read(&path).unwrap(), before);
         }
     }
 

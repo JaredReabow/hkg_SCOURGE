@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Shared core for the SCOURGE package manager.
 
+pub mod adopt;
 pub mod builtin;
 pub mod gates;
 pub mod http;
+pub mod layout;
 pub mod manifest;
 pub mod micom;
+pub mod registry;
 pub mod state;
 pub mod transaction;
 pub mod util;
