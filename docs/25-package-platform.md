@@ -108,7 +108,7 @@ IDs.
 
 Signing is **external to this workstream and out of scope here**: generating
 `manifest.sig`, provisioning trust keys and publishing the signed release set
-belong to Package Management (`docs/26`). The car runbook (`docs/28`) requires
+belong to Package Management (`docs/26`). The car runbook (`docs/30`) requires
 that signed set and forbids `--allow-unsigned` on a car; the unsigned path is
 for local testing only.
 

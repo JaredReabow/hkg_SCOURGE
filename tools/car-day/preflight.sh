@@ -175,6 +175,18 @@ if [ -d "$HOMESCREEN" ]; then
 else
     fail "HomeScreen adapter root missing: $HOMESCREEN"
 fi
+# The five production adapter-host files are platform-owned and image-baked
+# (docs/25 §3): a fresh-root V0.8/V0.9 prerequisite, never built or patched by
+# this runbook. Presence only; adapter behavior is not validated here.
+adapter_host="$HOMESCREEN/component/scourge-adapter"
+for name in AdapterRegistry.qml AdapterLayout.qml AdapterLane.qml \
+            AdapterTile.qml AdapterPageHost.qml; do
+    if [ -f "$adapter_host/$name" ]; then
+        pass "adapter host QML: $adapter_host/$name"
+    else
+        fail "adapter host QML missing: $adapter_host/$name (fresh-root V0.8/V0.9 image prerequisite, docs/30 §1)"
+    fi
+done
 if [ -x "$CLI" ]; then
     pass "CLI present: $CLI"
 else
