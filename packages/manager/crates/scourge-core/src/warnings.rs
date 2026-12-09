@@ -99,6 +99,7 @@ pub struct WarningFacts {
     pub operations: Vec<String>,
     pub validation_level: ValidationLevel,
     pub validation_facets: Vec<(String, ValidationLevel)>,
+    pub provides: Vec<String>,
 }
 
 impl WarningFacts {
@@ -109,6 +110,12 @@ impl WarningFacts {
         let installed_ids: Vec<&str> = installed.iter().map(|i| i.id.as_str()).collect();
         let mut facts = WarningFacts {
             scope: manifest.effective_scope().to_string(),
+            provides: manifest
+                .relations
+                .provides
+                .iter()
+                .map(|cap| cap.name.clone())
+                .collect(),
             ..WarningFacts::default()
         };
         for change in &manifest.system_changes {
@@ -289,6 +296,25 @@ fn unique_sorted(mut values: Vec<String>) -> Vec<String> {
 pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+
+    if facts
+        .provides
+        .iter()
+        .any(|capability| capability == "airplay.owner-override")
+    {
+        push_warning(
+            &mut out,
+            &mut seen,
+            "airplay-owner-override",
+            WarningSeverity::Hard,
+            true,
+            "Unsafe AirPlay owner override",
+            "This package permits video mirroring while the vehicle is not parked. It is a deliberate security/road-safety reduction and must not be enabled for ordinary driving.".into(),
+            vec!["airplay: video_policy=always".into()],
+            "Turning the override off restores the park-only AirPlay policy; no files are implied by this warning.",
+            vec![],
+        );
+    }
 
     if facts.unsigned_bundle {
         push_warning(
@@ -793,6 +819,21 @@ mod tests {
             ],
             "validation": {"level": "vm-validated", "facets": [{"name": "ui", "level": "vm-validated"}]}
         }))
+    }
+
+    #[test]
+    fn airplay_owner_override_is_h1() {
+        let facts = WarningFacts {
+            provides: vec!["airplay.owner-override".into()],
+            ..WarningFacts::default()
+        };
+        let warnings = build(&facts);
+        let warning = warnings
+            .iter()
+            .find(|warning| warning.family == "airplay-owner-override")
+            .expect("owner override warning");
+        assert!(warning.h1);
+        assert!(warning.accept_required);
     }
 
     #[test]
