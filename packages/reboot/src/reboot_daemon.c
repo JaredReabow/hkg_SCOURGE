@@ -111,6 +111,39 @@ static void respond(int fd, int code, const char *body)
     send_all(fd, body);
 }
 
+static int run_wdt_command(void)
+{
+    char outpath[640];
+    int fd;
+    pid_t pid;
+    int status = 0;
+
+    // Parity with the legacy diagnostics: the micom command's stdout/stderr
+    // land in /rw_data/reboot/wdt_call.out, truncated per call.
+    snprintf(outpath, sizeof(outpath), "%s/wdt_call.out", g_rw);
+    fd = open(outpath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    pid = fork();
+    if (pid < 0) {
+        if (fd >= 0) close(fd);
+        return 0;
+    }
+    if (pid == 0) {
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
+        execl("/bin/sh", "sh", "-c", g_wdt_cmd, (char *)NULL);
+        _exit(127);
+    }
+    if (fd >= 0) close(fd);
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR)
+            return 0;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 static void wdt_now(void)
 {
     if (g_state != 1 || g_wdt_sent) return;
@@ -136,7 +169,7 @@ static void wdt_now(void)
     }
 
     sync();
-    g_wdt_ok = system(g_wdt_cmd) == 0;
+    g_wdt_ok = run_wdt_command();
     g_state = 2;
     snprintf(g_message, sizeof(g_message), "micom watchdog reset %s",
              g_wdt_ok ? "sent" : "failed");
