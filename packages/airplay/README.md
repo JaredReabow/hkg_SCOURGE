@@ -3,8 +3,8 @@
 **Status: WIP. Offline/host validated; video mirror is car-observed, audio was
 car-observed silent (FAIL) with ALSA/decoder isolation pending, and the
 structured car round is pending.** This
-WIP checkpoint is on `main`; it is not a finished release and must not be
-presented as car-validated. The primary
+WIP checkpoint is on `airplay/wip-m1-m3`, not merged to `main`; it is not a
+finished release and must not be presented as car-validated. The primary
 install lane is the schema-2 `.scpkg` package (draft; see
 `docs/PACKAGE.md`); the legacy USB installer remains for old builds.
 
@@ -66,8 +66,11 @@ Package outputs: `packages/airplay/out/scpkg/`. Legacy outputs:
 Build a draft schema-2 bundle with `scripts/build_scpkg.py`. The normal
 `airplay` package is park-only and default Off; the separate
 `airplay-owner-override` package is the explicit unsafe video-while-driving
-variant. Both are not installable until the package-platform schema-2 manager
-and adapter host land. See `docs/PACKAGE.md`.
+variant. Manager 0.8.0 supports schema-2 plan/apply/remove, but apply/rollback
+of these bundles is not exercised; it also provides the receipt-authoritative
+`/service` Start/Stop route (explicit `approve`, Start Park/verify, bounded
+deadline). The adapter host/registry is still pending, so the packaged page is
+offline-tested only. See `docs/PACKAGE.md`.
 
 ### Legacy USB lane (old builds)
 
@@ -180,7 +183,9 @@ start for the child logs.
 - Volume changes from the phone apply to the next audio stream, not the live
   one; the car's amplifier volume remains the primary control.
 - HLS is non-DRM only; FairPlay Streaming content is refused.
-- The M3 tile/overlay is WIP and not car-validated.
+- The M3 tile/overlay is WIP and not car-validated. The packaged page now
+  controls the receiver through manager `/service`; the adapter host/registry
+  remains pending, and runtime control is offline-tested only.
 - Video-while-driving exists only in the separate, clearly labelled
   `airplay-owner-override` package. The normal package is park-only. Check
   local law and safety before enabling it.

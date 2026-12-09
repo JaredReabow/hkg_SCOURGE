@@ -84,9 +84,11 @@ ALAC is explicitly unsupported.
 The primary lane is the schema-2 `.scpkg` draft (`docs/PACKAGE.md`), with
 package-owned binaries under `/app/share/scourge/packages/airplay/bin/`, the
 adapter QML under `.../scourge-packages/airplay/`, and `/rw_data/airplay` for
-owner config/identity/logs. The unit is disabled/inactive; runtime Start/Stop
-through the package manager is not implemented yet (`runtime_control:false`,
-no `POST /service`), so the default state is Off.
+owner config/identity/logs. The unit is disabled/inactive; the manifest sets
+`runtime_control:true` and the page uses the manager's receipt-authoritative
+`/service` with `approve:true`. Start requires a fresh Park/verify decision,
+Stop requires the receipt/guard/systemd but not Park, and each action is
+bounded. The default state is Off and runtime Start does not enable the unit.
 
 The legacy USB lane still installs:
 `/rw_data/airplay/bin/{airplay-receiver,airplay-helper}`,
@@ -106,10 +108,16 @@ Restore removes the binary/helper/unit and preserves data unless
 
 The package lane uses the adapter-owned `Tile.qml`/`Page.qml` under
 `.../scourge-packages/airplay/`; it never patches the shared HomeScreen. The
-page shows Off/Starting/On/Streaming/Stopping/Error and is wired for Start/Stop
-through the manager's `POST /service`. That API and `runtime_control:true` are
-not implemented yet, so the page reports "Package manager control unavailable"
-and never calls `systemctl`. The legacy lane still uses
+page shows Off/Starting/On/Streaming/Stopping/Error and controls the receiver
+through the manager's `POST /service` with `approve:true`. Start is
+Park/verify-gated; Stop is not Park-gated but still receipt/guard/systemd
+gated; the manager bounds the action and a timeout is 503
+`service_start_timeout`/`service_stop_timeout` ("not confirmed"). The page
+currently renders any non-200 as "Package manager control unavailable"; its
+own 20 s bound says "Start/Stop timed out". Missing or
+unknown receiver state renders **Unknown**, never On, and a missing/refusing
+route reports "Package manager control unavailable"; the page never calls
+`systemctl`. The adapter host/registry is still pending. The legacy lane still uses
 `AirPlayTile.qml`/`AirPlayPage.qml` and the install-time patcher for old
 builds; that path is not in the `.scpkg`.
 

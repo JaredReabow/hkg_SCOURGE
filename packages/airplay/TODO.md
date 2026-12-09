@@ -28,8 +28,9 @@ car. Car-blocked items are the P0 list for the structured validation round.
 - [ ] Restore after a firmware update; `/rw_data` preservation.
 - [ ] Package tile/page Start/Stop, default Off after reboot, and Home-key
       behavior on the real QML base.
-- [ ] Schema-2 manager apply/remove/rollback and `POST /service`; the package
-      manager Phase 1/3 work is a hard dependency.
+- [ ] Schema-2 manager apply/rollback of these bundles; manager 0.8.0 already
+      provides plan/install/remove and receipt-authoritative `/service`
+      Start/Stop, offline-tested only.
 
 ## P1 — offline / harness work
 
@@ -42,9 +43,11 @@ car. Car-blocked items are the P0 list for the structured validation round.
 - [x] Host installer/restore sandbox, including manifest-tamper refusal, effective-config reporting, and the QML tile/overlay patch.
 - [x] `qmllint` against the vendor Qt 5.4 build over stock/Hello/Battery/WiFi
       Advanced variants and the AirPlay QML.
-- [x] Schema-2 package scaffold, two variants, build/sign and 22 offline checks.
+- [x] Schema-2 package scaffold, two variants, build/sign and 23 offline checks.
+- [x] Manager 0.8.0 receipt-authoritative `/service` Start/Stop, removal
+      safety/wants/state (offline manager tests).
 - [x] Networking tab host prototype (10 Qt 6 offscreen checks).
-- [x] Packaged AirPlay page 1280/1920 Qt 6 layout smoke (4 checks).
+- [x] Packaged AirPlay page/adapter/control Qt 6 offscreen suite (15 checks).
 - [ ] VM installer/restore scenario, including the schema-2 package apply/remove.
 - [ ] Vendor mdnsd registration test in the VM (if multicast is available).
 - [x] Package manifest/SPDX/OEM/refs/ignore gates.

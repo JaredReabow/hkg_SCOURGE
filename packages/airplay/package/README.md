@@ -1,10 +1,13 @@
 # AirPlay schema-2 package scaffolding (WIP, draft)
 
-**Status: offline-validated scaffolding. The Phase 1B schema-2 planner/apply
-and Park gate are on main (manager 0.7.0), and both bundles produce a
-successful `plan` (package-UI and unsigned-smoke hard warnings; the owner
-bundle adds the `airplay-owner-override` hard/H1). Runtime service control
-(`POST /service`) and the adapter host are still missing, and nothing here is
+**Status: offline-validated scaffolding. Manager 0.8.0 supports the schema-2
+plan/apply/remove path, but apply/rollback of these bundles is not exercised;
+both bundles produce a successful `plan` (package-UI and unsigned-smoke hard
+warnings; the owner bundle adds the `airplay-owner-override` hard/H1). Runtime
+service control is implemented:
+`POST /service` is receipt-authoritative, requires `approve:true`, gates Start
+on Park/verify, allows Stop with the receipt/guard/systemd, and bounds the
+action. The adapter host/registry is still missing, and nothing here is
 car-validated; do not deploy these bundles to a vehicle as a finished
 package.** The normal legacy USB lane
 remains `packages/airplay/scripts/build_payload.sh` until the package-platform
@@ -82,9 +85,12 @@ path.
 
 The systemd unit has no `[Install]` section, no `Wants=carplay_mdnsd.service`,
 and no `Restart=always`. The manifest declares `enable:false`, omits `start`
-and currently sets `runtime_control:false`; default Off is therefore an
-install-without-start state. `POST /service` and `runtime_control:true` remain
-unimplemented in the Phase 1B planner checkpoint. Both manifests also declare
+and sets `runtime_control:true`; default Off is therefore an
+install-without-start state, and runtime Start does not enable the unit. The
+page calls the manager's receipt-authoritative `/service` with `approve:true`;
+Start requires the stored grant and a fresh Park/verify decision, Stop is not
+Park-gated but still requires the receipt/guard/systemd, and the action is
+bounded. Both manifests also declare
 their listeners as `services[].listen` requests: `tcp/127.0.0.1:8096` loopback
 and `tcp/7100` on `wlan0` at LAN scope. The declaration is a request only; the
 manager's own net policy enforces it (`docs/28`). The package does not patch
@@ -127,24 +133,25 @@ environment variables override those paths for tests.
 python3 packages/airplay/tests/test_scpkg.py
 ```
 
-The test builds both variants unsigned with fake binaries and checks the
+The 23 checks build both variants unsigned with fake binaries and check the
 manifest shape, destination paths, service semantics, config policy, variant
 relations, absence of legacy installer files/references, archive layout, and
 an ephemeral Ed25519 signature round trip.
 
 ## Known blockers
 
-- The Phase 1B planner is on main and plans the package; apply/rollback and
-  runtime Start/Stop are not exercised. `POST /service` runtime control and
-  trust-store key distribution remain platform deliverables.
+- Manager 0.8.0 plans the package and provides receipt-authoritative
+  `/service` Start/Stop with `approve:true`, Start Park/verify, Stop
+  receipt/guard/systemd and a bounded deadline. Apply/rollback of these
+  bundles and trust-store key distribution remain deliverables.
 - The adapter spike is on main and the offline Qt 6 adapter-host test passes,
   but the vendor Qt 5 adapter and car remain
   unproven.
 - The owner override is platform-classified hard/H1 and needs `--confirm-h1`
-  at apply. It stays WIP for car evidence, `POST /service` and the other
-  entries in this list; do not install it as a finished package.
+  at apply. It stays WIP for car evidence, adapter host/registry and
+  owner-override car classification; do not install it as a finished package.
 - The page reads the receiver HTTP bind from the package config
-  (`http_bind`); it no longer embeds a port. The manager control endpoint is
-  still a separate platform deliverable.
+  (`http_bind`, 8096); the manager `/service` endpoint is 8094 and is not
+  embedded in the page config.
 - No car evidence exists for the adapter tile/page, service runtime control, or
   the owner override. Keep this work WIP.

@@ -3,11 +3,12 @@
 #
 # Package-platform unit for the SCOURGE AirPlay receiver (WIP; car validation
 # pending). The manifest declares the unit disabled and inactive
-# (enable:false, start omitted). runtime_control is false until the manager
-# service-control API exists, and the page never calls systemctl. There is
-# intentionally no [Install]
-# section and no Wants= dependency on the stock CarPlay mDNS service: the
-# helper registers through the vendor libdns_sd when it is available.
+# (enable:false, start omitted) and grants runtime_control:true. The page
+# controls it through the manager's receipt-authoritative /service with
+# approve:true; Start is Park/verify-gated, Stop is receipt/guard/systemd
+# gated, and the page never calls systemctl. There is intentionally no
+# [Install] section and no Wants= dependency on the stock CarPlay mDNS service:
+# the helper registers through the vendor libdns_sd when it is available.
 [Unit]
 Description=SCOURGE AirPlay mirroring receiver (experimental)
 After=multi-user.target Dbuslaunch.service

@@ -1,7 +1,7 @@
 {
   "format": "scourge-airplay-plan-evidence-v1",
   "recorded": "2026-12-09",
-  "manager_version": "0.7.0",
+  "manager_version": "0.8.0",
   "firmware": "NE_E.EUR.S5W_L.001.001.260128",
   "payload": "fixed fixture binaries created by tests/test_plan_evidence.py; not the built receiver",
   "trust": "unsigned",
@@ -9,8 +9,8 @@
     "airplay": {
       "version": "0.1.0",
       "files": 11,
-      "plan_id": "plan-a47bf015f5d9d647",
-      "plan_sha256": "a47bf015f5d9d647d9f5331af384142e5ad93749b7e63ecdffeb7c13da1a72aa",
+      "plan_id": "plan-46b56b4c96443d54",
+      "plan_sha256": "46b56b4c96443d547915aee751db9b488f535abc88a70afae5ee23793cec43c0",
       "warnings": [
         {"id": "warn-8c9eb3faed4c7b2f", "family": "package-ui", "severity": "hard", "h1": false},
         {"id": "warn-527e0957e6f7e93f", "family": "unsigned-bundle", "severity": "hard", "h1": true},
@@ -21,8 +21,8 @@
     "airplay-owner-override": {
       "version": "0.1.0",
       "files": 12,
-      "plan_id": "plan-6ff10c2630ed438a",
-      "plan_sha256": "6ff10c2630ed438a6d57bf1812780d7fd1559abbb9fda2d4c28a962e19073081",
+      "plan_id": "plan-f935b8b7be5c2e4b",
+      "plan_sha256": "f935b8b7be5c2e4bbe347bf81b7378595c32a073268a6f92140f0e4a6f0e8141",
       "warnings": [
         {"id": "warn-0459474aa4f898b8", "family": "airplay-owner-override", "severity": "hard", "h1": true},
         {"id": "warn-a3539841d059b015", "family": "package-ui", "severity": "hard", "h1": false},

@@ -5,15 +5,19 @@ TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware 260128 (EU).
 **Status: WIP. Offline/host validated; video mirror is car-observed, audio
 was car-observed silent (FAIL) and its ALSA/decoder isolation is pending, and
 the structured car round is pending.** The work
-is a WIP checkpoint on `main`; it must not be treated as a finished release
-before the structured car round completes and the remaining blockers close.
+is a WIP checkpoint on `airplay/wip-m1-m3`, not merged to `main`; it must not
+be treated as a finished release before the structured car round completes and
+the remaining blockers close.
 The primary install lane is the schema-2 `.scpkg` draft in
 `packages/airplay/docs/PACKAGE.md`: normal `airplay` is park-only; the separate
 `airplay-owner-override` package is the explicit unsafe video-while-driving
-variant. The package is default Off, plans successfully through the Phase 1B manager, and
-ships adapter QML rather than patching the shared HomeScreen; runtime
-Start/Stop waits for the manager `POST /service` API. The legacy
-USB lane remains for old builds.
+variant. The package is default Off and plans successfully with manager 0.8.0;
+it ships adapter QML rather than patching the shared HomeScreen. Runtime
+Start/Stop uses the manager's receipt-authoritative `/service` with
+`approve:true`; Start is Park/verify-gated, Stop is receipt/guard/systemd
+gated, actions are bounded and unknown state is never rendered as On. The
+adapter host/registry remains pending. The legacy USB lane remains for old
+builds.
 See `packages/airplay/docs/STATUS.md`, `CAR-VALIDATION.md` and `TODO.md`.
 
 ## Why this shape
@@ -71,11 +75,13 @@ SCOURGE_ROOTFS=/path/to/work/rootfs bash packages/airplay/scripts/build_payload.
 python3 packages/airplay/scripts/build_scpkg.py --allow-unsigned
 ```
 
-The package lane is documented in `packages/airplay/docs/PACKAGE.md`. The
-Phase 1B planner on main produces a successful `plan` for both variants
-(package-UI and unsigned-smoke hard warnings, plus the owner bundle's
-`airplay-owner-override` hard/H1); apply and runtime service control are not
-exercised, and the adapter host is pending.
+The package lane is documented in `packages/airplay/docs/PACKAGE.md`. Manager
+0.8.0 produces a successful `plan` for both variants (package-UI and
+unsigned-smoke hard warnings, plus the owner bundle's
+`airplay-owner-override` hard/H1). `/service` Start/Stop, removal safety,
+wants sweep and service state have offline manager tests; apply/rollback of
+these bundles and car execution are not exercised, and the adapter host is
+pending.
 
 The Cargo source is pinned in `config/third_party.lock` (`rust-airplay`
 commit `e14c9dd...`) and vendored under gitignored `third_party/`. The helper
