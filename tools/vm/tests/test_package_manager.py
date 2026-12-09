@@ -642,7 +642,7 @@ class RecoveryTests(PackageManagerTest):
 
         recovered = fixture.run("recover", "--json")
         self.assertEqual(recovered.returncode, 0, recovered.stderr)
-        result = json.loads(recovered.stdout)
+        result = json.loads(recovered.stdout)["recovered"]
         self.assertEqual(len(result), 1)
         self.assertIn("rolled back", result[0])
         self.assertEqual(target.read_bytes(), b"old")
