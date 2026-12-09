@@ -429,6 +429,7 @@ fails when this table and the router disagree.
 | `GET` | `/jobs/{id}` | shipped | job state |
 | `POST` | `/ui/seen` | shipped | UI last-seen sequence |
 | `GET` | `/ui/contributions?host=` | shipped | host registry (`tweaks`/`network`) |
+| `GET` | `/netpolicy` | shipped | daemon network policy report |
 | `GET` | `/layout/tiles` | shipped | adapter registry |
 | `GET` | `/layout/rev` | shipped | registry revision |
 | `POST` | `/layout/rebuild` | shipped | rebuild registry/layout |
