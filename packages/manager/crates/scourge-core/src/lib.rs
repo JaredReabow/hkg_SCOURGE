@@ -5,6 +5,7 @@
 pub mod adopt;
 pub mod builtin;
 pub mod gates;
+pub mod guard;
 pub mod http;
 pub mod index;
 pub mod layout;

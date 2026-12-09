@@ -363,6 +363,17 @@ A mutating apply is a daemon-owned job:
   journaled before and after; the receipt, grant, service state and registry
   commit coherently. Recovery rolls back a pending transaction on restart and
   fails closed while recovery is incomplete.
+- One mutation guard at the core boundary owns `state/install.lock` for the
+  whole operation; no inner path takes it again. A pending transaction or an
+  unfinished recovery refuses every mutator (apply, remove, adoption, config,
+  layout rebuild, service control, job accept/execute) with a stable code:
+  HTTP 409 `transaction-pending` / `recovery-required`, `scourge-pkg` exit 17 /
+  18 and the repair command `scourge-pkg recover`. There is no override flag.
+  `state/recovery.marker` is written when recovery starts, keeps its reason
+  when recovery does not verify, and is removed only by a verified recovery —
+  never at start-up. `install.lock.owner` names the holder's PID, boot id and
+  operation: a live PID is reported, never stolen, and after a reboot or PID
+  reuse the boot id decides ownership.
 - Rollback restores file bytes, modes, ownership, prior service state and
   package receipts. A rollback-incomplete state is a first-class failure and
   must be shown loudly; never claim success.

@@ -5,6 +5,7 @@
 use anyhow::{bail, Context, Result};
 use scourge_core::builtin;
 use scourge_core::gates::Gates;
+use scourge_core::guard::{self, MutationGuard, RecoveryMarker};
 use scourge_core::http::{self, Request, Response};
 use scourge_core::manifest::{sign_bundle, Bundle};
 use scourge_core::state::{new_job_id, Config, Installed, Job, Paths, Receipt, UiSeen};
@@ -50,6 +51,13 @@ current plan consent fingerprint. There is no wildcard or accept-all.
 --allow-unsigned is the owner's explicit consent to apply a bundle with no
 verified signature, which then carries the unsigned H1. It is not a signing
 requirement and needs no trust store: a missing trust directory is normal.
+
+Every mutating command is refused while a transaction is pending or a
+recovery has not verified. There is no override flag:
+
+  exit 17  transaction-pending  a transaction did not finish; run `scourge-pkg recover`
+  exit 18  recovery-required    a recovery attempt did not verify; read
+                                 state/recovery.marker, then `scourge-pkg recover`
 
 environment:
   SCOURGE_ROOT       state root (default /rw_data/scourge)
@@ -255,6 +263,10 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             if !args.bool("approve") {
                 bail!("refusing to queue without --approve");
             }
+            // Queueing a job is a mutation: the guard comes first and is held
+            // through the job save, so a pending transaction or an unfinished
+            // recovery refuses the queue with 17/18 like every other mutator.
+            let _guard = MutationGuard::acquire(&paths, "job-accept")?;
             vehicle::check_park(&paths).map_err(anyhow::Error::new)?;
             if Job::active(&paths)?.is_some() {
                 bail!("another mutating job is already active");
@@ -358,7 +370,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
         }
         "layout" => {
             let revision = if args.bool("rebuild") {
-                let _lock = util::exclusive_lock(&paths.lock())?;
+                let _guard = MutationGuard::acquire(&paths, "layout-rebuild")?;
                 let revision = paths.bump_registry_rev()?;
                 scourge_core::registry::publish(&paths, revision)?;
                 scourge_core::layout::publish(&paths, revision)?;
@@ -478,6 +490,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                 if cfg.package_mode == "root" && !args.bool("confirm-root") {
                     bail!("root mode requires --confirm-root and a parked vehicle");
                 }
+                let _guard = MutationGuard::acquire(&paths, "config")?;
                 vehicle::check_park(&paths)?;
                 cfg.save(&paths)?;
                 notify_config_changed();
@@ -555,16 +568,17 @@ fn serve(_args: &Args, paths: Paths) -> Result<i32> {
 
 fn job_worker(paths: Arc<Paths>, gates: Arc<Gates>) {
     let engine = Engine::new(&paths);
-    let marker = paths.state().join("recovery.failed");
     match engine.recover() {
         Ok(_) => {
-            let _ = fs::remove_file(&marker);
+            // `recover` cleared `recovery.marker` itself, and only after it
+            // verified. Nothing here deletes it.
             let _ = recover_jobs(&paths);
         }
         Err(error) => {
-            eprintln!("recovery refused: {error:#}");
-            let _ = fs::write(&marker, format!("{error:#}
-"));
+            // The marker keeps its reason and every mutator is refused with
+            // `recovery-required` until an owner's repair verifies, so the
+            // worker does not process jobs either.
+            eprintln!("recovery required: {error:#}");
             return;
         }
     }
@@ -637,6 +651,23 @@ pub fn run_job(paths: &Paths, gates: &Gates, job_id: &str) -> Result<Job> {
         // whether a prior transaction is proven committed or ambiguous.
         return Ok(job);
     }
+    // One guard for the whole execution. A refusal is not a job failure: the
+    // job stays queued so that the owner's repair is enough to let it run.
+    let guard = match MutationGuard::acquire(paths, "job-execute") {
+        Ok(guard) => guard,
+        Err(error) => {
+            let detail = format!("blocked: {error:#}");
+            let already = job
+                .phases
+                .iter()
+                .any(|phase| phase.name == "load" && phase.detail == detail);
+            if !already {
+                job.phase("load", "pending", &detail);
+                job.save(paths)?;
+            }
+            return Ok(job);
+        }
+    };
     job.status = "running".into();
     job.started_at = Some(util::now_epoch());
     job.phase("load", "running", "");
@@ -670,7 +701,7 @@ pub fn run_job(paths: &Paths, gates: &Gates, job_id: &str) -> Result<Job> {
         validate_accepted(&plan.warnings, &consent.accepted_warning_ids, consent.confirm_h1)?;
         job.phase("consent", "ok", "");
         job.phase("apply", "running", "");
-        let receipt = Engine::new(paths).apply_consented(&plan, &consent)?;
+        let receipt = Engine::with_guard(paths, &guard).apply_consented(&plan, &consent)?;
         job.phase("apply", "ok", "");
         job.phase("finalize", "running", "");
         Ok((plan, receipt))
@@ -809,6 +840,13 @@ fn handle_http(req: &Request, paths: &Paths, gates: &Gates) -> Response {
     let mut resp = match handle_http_inner(req, paths, gates) {
         Ok(resp) => resp,
         Err(e) if is_stale_plan(&e) => stale_response(&e),
+        Err(e) if guard::refusal_of(&e).is_some() => {
+            let refusal = guard::refusal_of(&e).expect("checked above");
+            Response::json(
+                refusal.http_status(),
+                &guard::http_body(&e).unwrap_or_else(|| json!({"ok": false})),
+            )
+        }
         Err(e) if vehicle::is_park_refusal(&e) => Response::json(
             403,
             &json!({
@@ -852,16 +890,18 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
     }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => {
-            let recovery = fs::read_to_string(paths.state().join("recovery.failed")).ok();
+            let marker = RecoveryMarker::load(paths);
             let pending = scourge_core::transaction::pending_transaction(paths)?;
             Ok(Response::json(
                 200,
                 &json!({
-                    "ok": recovery.is_none() && pending.is_none(),
+                    "ok": marker.is_none() && pending.is_none(),
                     "version": scourge_core::PLATFORM_VERSION,
                     "package_mode": Config::load(paths)?.package_mode,
                     "state_revision": state_revision(paths),
-                    "recovery": recovery,
+                    "recovery": marker.as_ref().map(|m| m.reason.clone()),
+                    "recovery_attempts": marker.as_ref().map(|m| m.attempts),
+                    "repair": guard::REPAIR_COMMAND,
                     "pending_transaction": pending,
                 }),
             ))
@@ -905,6 +945,7 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             if let Some(shell) = body.root_shell {
                 cfg.root_shell = shell;
             }
+            let _guard = MutationGuard::acquire(paths, "config")?;
             vehicle::check_park(paths).map_err(anyhow::Error::new)?;
             cfg.save(paths)?;
             notify_config_changed();
@@ -1030,10 +1071,11 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             // a driving or unknown vehicle must not learn or influence the
             // consent status.
             let _accept_lock = util::exclusive_lock(&paths.jobs().join("accept.lock"))?;
-            {
-                let _gate_lock = util::exclusive_lock(&paths.lock())?;
-                vehicle::check_park(paths).map_err(anyhow::Error::new)?;
-            }
+            // Accepting a job is a mutation: it is refused while a pending
+            // transaction or an unfinished recovery exists, under the same
+            // guard the job's execution takes.
+            let _guard = MutationGuard::acquire(paths, "job-accept")?;
+            vehicle::check_park(paths).map_err(anyhow::Error::new)?;
             if let Some(active) = Job::active(paths)? {
                 return Ok(Response::json(
                     409,
@@ -1152,7 +1194,7 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             &json!({"revision": paths.registry_rev()?}),
         )),
         ("POST", "/layout/rebuild") => {
-            let _lock = util::exclusive_lock(&paths.lock())?;
+            let _guard = MutationGuard::acquire(paths, "layout-rebuild")?;
             let revision = paths.bump_registry_rev()?;
             scourge_core::registry::publish(paths, revision)?;
             scourge_core::layout::publish(paths, revision)?;
@@ -1276,6 +1318,13 @@ pub fn exit_code(result: Result<i32>) -> i32 {
     match result {
         Ok(code) => code,
         Err(e) => {
+            if let Some(refusal) = guard::refusal_of(&e) {
+                // Stable codes for the two self-protection refusals, with the
+                // repair command on its own line so a script can act on it.
+                eprintln!("ERROR[{}]: {e:#}", refusal.code());
+                eprintln!("repair: {}", guard::REPAIR_COMMAND);
+                return refusal.exit_code();
+            }
             eprintln!("ERROR: {e:#}");
             1
         }
@@ -1733,5 +1782,212 @@ mod tests {
             .iter()
             .any(|(name, _)| name == "X-SCOURGE-State-Revision"));
     }
-}
 
+    fn guard_pending(paths: &Paths) -> String {
+        let txn = "blocked-1-1";
+        let dir = paths.transactions().join(txn);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pending"), b"pending\n").unwrap();
+        scourge_core::guard::begin_pending(paths, &dir, txn, "hash").unwrap();
+        txn.to_string()
+    }
+
+    fn guard_marker(paths: &Paths) {
+        let mut marker =
+            scourge_core::guard::RecoveryMarker::begin(paths, Some("blocked-1-1".into())).unwrap();
+        marker.fail(paths, "recovery backup missing").unwrap();
+    }
+
+    #[test]
+    fn a_pending_transaction_refuses_every_http_mutation_with_409() {
+        let root = test_root("guard-http");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let (plan, bundle) = plan_for(&root, &paths, &gates, "guard-http");
+        guard_pending(&paths);
+        let accept = json!({
+            "bundle": bundle.to_string_lossy(),
+            "plan_id": plan.plan_id,
+            "consent_fp": plan.consent_fp,
+            "accepted_warning_ids": plan.hard_warning_ids(),
+            "confirm_h1": true,
+            "allow_unsigned": true
+        });
+        let apply_body = json!({
+            "bundle": bundle.to_string_lossy(),
+            "approve": true,
+            "allow_unsigned": true,
+            "plan_id": plan.plan_id,
+            "consent_fp": plan.consent_fp,
+            "accepted_warning_ids": plan.hard_warning_ids(),
+            "confirm_h1": true
+        });
+        let cases = vec![
+            ("POST", "/jobs", Some(accept)),
+            ("POST", "/apply", Some(apply_body)),
+            ("POST", "/remove", Some(json!({"id": "demo", "approve": true}))),
+            ("POST", "/layout/rebuild", None),
+            ("POST", "/config", Some(json!({"package_mode": "permissioned", "approve": true}))),
+        ];
+        for (method, path, body) in cases {
+            let response = handle_http(&request(method, path, body), &paths, &gates);
+            let value: Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(response.status, 409, "{method} {path}: {value}");
+            assert_eq!(value["error"], "transaction-pending", "{path}: {value}");
+            assert_eq!(value["repair"], "scourge-pkg recover", "{path}: {value}");
+            assert_eq!(value["exit_code"], 17, "{path}: {value}");
+        }
+        // No job was accepted and nothing was installed.
+        assert!(Job::list(&paths).unwrap().is_empty());
+        assert!(Installed::load(&paths, "guard-http").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_failed_recovery_refuses_job_execution_and_keeps_the_job_queued() {
+        let root = test_root("guard-exec");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let (plan, bundle) = plan_for(&root, &paths, &gates, "guard-exec");
+        let job = job_for(&plan, &bundle, "job-guard-exec");
+        job.save(&paths).unwrap();
+        guard_marker(&paths);
+
+        let blocked = run_job(&paths, &gates, "job-guard-exec").unwrap();
+        assert_eq!(blocked.status, "pending", "a refusal must not fail the job");
+        assert!(blocked.receipt_id.is_none());
+        assert!(blocked
+            .phases
+            .iter()
+            .any(|phase| phase.name == "load" && phase.detail.contains("recovery-required")));
+
+        // The repair clears the marker; the same job then runs unchanged.
+        scourge_core::guard::RecoveryMarker::clear(&paths).unwrap();
+        let done = run_job(&paths, &gates, "job-guard-exec").unwrap();
+        assert_eq!(done.status, "ok");
+        assert!(done.receipt_id.is_some());
+    }
+
+    #[test]
+    fn refusals_map_to_stable_exit_codes_and_name_the_repair() {
+        use scourge_core::guard::{GuardError, Refusal};
+        let pending: anyhow::Error =
+            GuardError::new(Refusal::TransactionPending, "a pending transaction x").into();
+        assert_eq!(exit_code(Err(pending)), 17);
+        let recovery: anyhow::Error =
+            GuardError::new(Refusal::RecoveryRequired, "recovery attempt 1 did not complete").into();
+        assert_eq!(exit_code(Err(recovery)), 18);
+        let other: anyhow::Error = anyhow::anyhow!("something else");
+        assert_eq!(exit_code(Err(other)), 1);
+        assert_eq!(exit_code(Ok(0)), 0);
+    }
+
+    /// The CLI accepts `--gates FILE`, so the regression test needs a valid
+    /// table: one synthetic binary gate, firmware TEST (matches test_bundle).
+    fn write_test_gates(root: &Path) -> PathBuf {
+        let stock = b"0123456789ABCDEF";
+        let document = json!({
+            "schema": 1,
+            "firmware": "TEST",
+            "generated_by": "test",
+            "binary_order": ["launcher"],
+            "binaries": [{
+                "kind": "launcher",
+                "label": "Test",
+                "path": "/app/bin/AppLauncher",
+                "size": stock.len(),
+                "stock_sha256": util::sha256_bytes(stock),
+                "patched_sha256": util::sha256_bytes(b"patched-bytes"),
+                "stub_hex": "31c0c3",
+                "patches": []
+            }],
+            "smack_permissive": {
+                "script": "/etc/smack_setup.sh",
+                "flag": "/etc/smack_permissive",
+                "flag_text": "flag\n",
+                "stock_sha256": util::sha256_bytes(b"echo Privileged\n"),
+                "provisioned": true,
+                "replacements": [{
+                    "label": "onlycap",
+                    "old": "echo Privileged\n",
+                    "new": "if [ -f /etc/smack_permissive ]; then printf '-' > /dev/null; fi\n"
+                }]
+            },
+            "limits": {
+                "max_payload_file_bytes": 1024,
+                "max_total_backup_bytes": 4096,
+                "free_space_margin_bytes": 0
+            }
+        });
+        let path = root.join("gates.json");
+        fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn apply_detached_is_refused_while_a_transaction_or_recovery_blocks() {
+        // `run` reads its root from the environment; no other test in this
+        // crate does, so a local lock is enough to keep it deterministic.
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _env = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let root = test_root("detached-guard");
+        let paths = test_paths(&root);
+        // The plan is built here only to learn the hard warning IDs the queue
+        // must accept; the CLI rebuilds it from the same bundle and gates.
+        let (plan, dir) = plan_for(&root, &paths, &test_gates(), "detached");
+        let gates_path = write_test_gates(&root);
+        std::env::set_var("SCOURGE_ROOT", &paths.root);
+        std::env::set_var("SCOURGE_FS_ROOT", &root);
+        let argv = || {
+            let mut argv = vec![
+                "apply-detached".to_string(),
+                dir.to_string_lossy().to_string(),
+                "--approve".to_string(),
+                "--allow-unsigned".to_string(),
+                "--confirm-h1".to_string(),
+                "--gates".to_string(),
+                gates_path.to_string_lossy().to_string(),
+            ];
+            for id in plan.hard_warning_ids() {
+                argv.push("--accept-warning".to_string());
+                argv.push(id);
+            }
+            argv
+        };
+
+        // A pending transaction refuses the queue with exit 17.
+        let txn = paths.transactions().join("demo-1");
+        fs::create_dir_all(&txn).unwrap();
+        scourge_core::guard::mark_pending(&paths, &txn, "demo-1", "hash").unwrap();
+        let error = run(argv()).unwrap_err();
+        assert_eq!(
+            scourge_core::guard::refusal_of(&error),
+            Some(scourge_core::guard::Refusal::TransactionPending),
+            "{error:#}"
+        );
+        assert_eq!(exit_code(Err(error)), 17);
+        assert!(Job::list(&paths).unwrap().is_empty(), "no job may be queued");
+
+        // An unfinished recovery refuses the queue with exit 18.
+        fs::remove_dir_all(&txn).unwrap();
+        let mut marker = RecoveryMarker::begin(&paths, None).unwrap();
+        marker.fail(&paths, "backup missing").unwrap();
+        let error = run(argv()).unwrap_err();
+        assert_eq!(
+            scourge_core::guard::refusal_of(&error),
+            Some(scourge_core::guard::Refusal::RecoveryRequired),
+            "{error:#}"
+        );
+        assert_eq!(exit_code(Err(error)), 18);
+        assert!(Job::list(&paths).unwrap().is_empty(), "no job may be queued");
+
+        // After the repair the same command queues exactly one job.
+        RecoveryMarker::clear(&paths).unwrap();
+        assert_eq!(exit_code(run(argv())), 0);
+        let jobs = Job::list(&paths).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].status, "pending");
+
+        std::env::remove_var("SCOURGE_ROOT");
+        std::env::remove_var("SCOURGE_FS_ROOT");
+    }
+}
