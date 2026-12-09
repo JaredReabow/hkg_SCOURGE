@@ -35,9 +35,16 @@ case "$1" in
 esac
 EOF
 chmod 755 "$FAKE_SYSTEMCTL"
+# Also shadow the bare name on PATH: tests set and then remove the env seam,
+# so only a PATH-level stub survives the race.
+mkdir -p "$TMP/bin"
+cp "$FAKE_SYSTEMCTL" "$TMP/bin/systemctl"
+export PATH="$TMP/bin:$PATH"
 export SCOURGE_SYSTEMCTL="$FAKE_SYSTEMCTL"
 export SCOURGE_PREFLIGHT_SYSTEMCTL_LOG="$TMP/systemctl.log"
-export SCOURGE_NO_SYSTEMD=1
+# Do not export SCOURGE_NO_SYSTEMD globally: the split-migration test asserts
+# that verify() rejects a still-active legacy writer, which the var disables.
+# The PATH stub already keeps real systemd out of reach.
 
 rust_env() {
     R="$ROOT"
