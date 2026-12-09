@@ -1,0 +1,274 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# TARGET: Ioniq 5 Gen5W_L, firmware NE_E.EUR.S5W_L.001.001.260128 (EU).
+#
+# Read-only car-day preflight. It never writes to the car, never starts or
+# stops a service, and never mutates package state. Safe to run repeatedly.
+#
+# Usage:
+#   sh tools/car-day/preflight.sh
+#   ssh <car-user>@<car-host> 'sh -s' < tools/car-day/preflight.sh
+#
+# The SSH target/route is owner-supplied; see docs/23. Do not put owner or LAN
+# details in this file.
+#
+# Environment (all optional):
+#   SCOURGE_RW_DATA=/rw_data
+#   SCOURGE_MANAGER_URL=http://127.0.0.1:8094
+#   SCOURGE_CLI=/app/share/scourge/bin/scourge-pkg
+#   SCOURGE_TARGET_ROOT=/app/share/scourge
+#   SCOURGE_HOMESCREEN=/app/share/AppHomeScreen/qml_eco3.0
+#   SCOURGE_EXPECTED_FIRMWARE=NE_E.EUR.S5W_L.001.001.260128
+#   SCOURGE_MIN_FREE_MB=512
+#   SCOURGE_MIN_FREE_INODES=2000
+#
+# Exit: 0 when no check failed (warnings allowed), 1 on any FAIL.
+set -u
+
+RW=${SCOURGE_RW_DATA:-/rw_data}
+MGR=${SCOURGE_MANAGER_URL:-http://127.0.0.1:8094}
+CLI=${SCOURGE_CLI:-/app/share/scourge/bin/scourge-pkg}
+TARGET=${SCOURGE_TARGET_ROOT:-/app/share/scourge}
+HOMESCREEN=${SCOURGE_HOMESCREEN:-/app/share/AppHomeScreen/qml_eco3.0}
+EXPECTED_FIRMWARE=${SCOURGE_EXPECTED_FIRMWARE-NE_E.EUR.S5W_L.001.001.260128}
+MIN_FREE_MB=${SCOURGE_MIN_FREE_MB:-512}
+MIN_FREE_INODES=${SCOURGE_MIN_FREE_INODES:-2000}
+
+FAILS=0
+WARNS=0
+
+pass() { printf 'PASS %s\n' "$*"; }
+warn() { WARNS=$((WARNS + 1)); printf 'WARN %s\n' "$*"; }
+fail() { FAILS=$((FAILS + 1)); printf 'FAIL %s\n' "$*"; }
+
+http_get() {
+    _url=$1
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS --max-time 5 "$_url" 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T 5 -O - "$_url" 2>/dev/null
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 - "$_url" <<'PY' 2>/dev/null
+import sys
+import urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1], timeout=5) as response:
+        sys.stdout.write(response.read().decode("utf-8", "replace"))
+except Exception:
+    raise SystemExit(1)
+PY
+    else
+        return 127
+    fi
+}
+
+free_kb() {
+    df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $4 }'
+}
+
+free_inodes() {
+    df -Pi "$1" 2>/dev/null | awk 'NR == 2 { print $4 }'
+}
+
+proc_running() {
+    _name=$1
+    if command -v pidof >/dev/null 2>&1; then
+        pidof "$_name" >/dev/null 2>&1 && return 0
+    fi
+    ps 2>/dev/null | awk -v n="$_name" '
+        { for (i = 1; i <= NF; i++) if (index($i, n) > 0) found = 1 }
+        END { exit(found ? 0 : 1) }'
+}
+
+hash_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" 2>/dev/null | awk '{ print $1 }'
+    elif command -v md5sum >/dev/null 2>&1; then
+        md5sum "$1" 2>/dev/null | awk '{ print $1 }'
+    else
+        printf 'unavailable'
+    fi
+}
+
+printf 'SCOURGE car-day preflight\n'
+printf 'rw=%s manager=%s cli=%s\n' "$RW" "$MGR" "$CLI"
+
+# --- host identity ---------------------------------------------------------
+if [ "$(id -u 2>/dev/null)" = "0" ]; then
+    pass "running as root on the target"
+else
+    warn "not root; some /rw_data checks may be unreadable"
+fi
+
+arch=$(uname -m 2>/dev/null || true)
+if [ "$arch" = "x86_64" ]; then
+    pass "target architecture: $arch"
+else
+    fail "target architecture is '$arch', expected x86_64"
+fi
+
+# --- firmware and target root ---------------------------------------------
+fw=""
+for candidate in /etc/version /etc/version.txt; do
+    if [ -r "$candidate" ]; then
+        fw=$(cat "$candidate" 2>/dev/null)
+        break
+    fi
+done
+if [ -z "$EXPECTED_FIRMWARE" ]; then
+    warn "firmware check skipped (SCOURGE_EXPECTED_FIRMWARE is empty)"
+elif [ -z "$fw" ]; then
+    fail "no readable /etc/version or /etc/version.txt"
+else
+    case "$fw" in
+        *"$EXPECTED_FIRMWARE"*) pass "firmware: $fw" ;;
+        *) fail "firmware mismatch: '$fw' does not contain $EXPECTED_FIRMWARE" ;;
+    esac
+fi
+
+if [ -d "$TARGET" ] && [ -x "$TARGET/bin/scourged" ]; then
+    pass "manager target root: $TARGET"
+else
+    fail "manager target root missing or not executable: $TARGET/bin/scourged"
+fi
+if [ -d "$HOMESCREEN" ]; then
+    pass "HomeScreen adapter root: $HOMESCREEN"
+else
+    fail "HomeScreen adapter root missing: $HOMESCREEN"
+fi
+if [ -x "$CLI" ]; then
+    pass "CLI present: $CLI"
+else
+    fail "CLI missing or not executable: $CLI"
+fi
+
+# --- manager health --------------------------------------------------------
+health=$(http_get "$MGR/health") || health=""
+if [ -z "$health" ]; then
+    fail "manager health unreachable at $MGR/health (need curl/wget/python3 on this side)"
+else
+    case "$health" in
+        *'"ok":true'*) pass "manager health: $health" ;;
+        *) fail "manager health is not ok: $health" ;;
+    esac
+fi
+
+version=$(http_get "$MGR/") || version=""
+if printf '%s' "$version" | grep -q 'SCOURGE package manager' 2>/dev/null; then
+    pass "manager index responds"
+else
+    warn "manager index did not return the expected banner"
+fi
+
+layout_rev=$(http_get "$MGR/layout/rev") || layout_rev=""
+if [ -n "$layout_rev" ]; then
+    pass "layout revision: $layout_rev"
+else
+    fail "layout revision unreachable at $MGR/layout/rev"
+fi
+
+# --- package CLI / installed state ----------------------------------------
+list_json=$("$CLI" list --json 2>/dev/null) || list_json=""
+if [ -z "$list_json" ]; then
+    fail "scourge-pkg list --json failed"
+else
+    count=$(printf '%s' "$list_json" | grep -c '"id"' 2>/dev/null | tr -d ' ')
+    case "$list_json" in
+        \[*) pass "scourge-pkg list --json: $count package record(s)" ;;
+        *) fail "scourge-pkg list --json did not return an array" ;;
+    esac
+fi
+
+# --- update processes ------------------------------------------------------
+for name in AppUpgrade AppScomoDM; do
+    if proc_running "$name"; then
+        fail "$name is running; no package mutation on car day"
+    else
+        pass "$name is not running"
+    fi
+done
+
+# --- parked gate -----------------------------------------------------------
+vehicle=$(http_get "$MGR/vehicle") || vehicle=""
+if [ -z "$vehicle" ]; then
+    fail "vehicle state unreachable at $MGR/vehicle"
+else
+    case "$vehicle" in
+        *'"parked":true'*) pass "vehicle parked: $vehicle" ;;
+        *) fail "vehicle is not parked/known: $vehicle" ;;
+    esac
+fi
+
+# --- free space and inodes -------------------------------------------------
+for path in / "$RW" /app; do
+    if [ ! -d "$path" ]; then
+        fail "filesystem path missing: $path"
+        continue
+    fi
+    kb=$(free_kb "$path")
+    inodes=$(free_inodes "$path")
+    case "$kb" in
+        ''|*[!0-9]*) fail "cannot read free bytes for $path" ;;
+        *)
+            if [ "$kb" -ge $((MIN_FREE_MB * 1024)) ]; then
+                pass "$path free: $((kb / 1024)) MiB"
+            else
+                fail "$path free: $((kb / 1024)) MiB, need ${MIN_FREE_MB} MiB"
+            fi
+            ;;
+    esac
+    case "$inodes" in
+        ''|*[!0-9]*) fail "cannot read free inodes for $path" ;;
+        0) warn "$path reports no inode accounting (not an inode-limited filesystem)" ;;
+        *)
+            if [ "$inodes" -ge "$MIN_FREE_INODES" ]; then
+                pass "$path free inodes: $inodes"
+            else
+                fail "$path free inodes: $inodes, need $MIN_FREE_INODES"
+            fi
+            ;;
+    esac
+done
+
+# --- /rw_data backups ------------------------------------------------------
+backups="$RW/scourge/backups"
+if [ -d "$backups" ] && [ -n "$(ls -A "$backups" 2>/dev/null)" ]; then
+    pass "manager backups present: $backups"
+elif [ -e "$RW/backup/latest" ]; then
+    pass "legacy backup chain present: $RW/backup/latest"
+else
+    warn "no manager backups under $backups and no $RW/backup/latest; reflash is the only rollback"
+fi
+
+# --- OEM layout capture ----------------------------------------------------
+oem="$RW/scourge/ui/oem_layout.json"
+if [ -f "$oem" ] && [ -s "$oem" ]; then
+    pass "oem_layout.json: sha256/$(hash_file "$oem")"
+else
+    fail "oem_layout.json missing, empty or unreadable: $oem (capture it before car day)"
+fi
+
+# --- registry hashes -------------------------------------------------------
+registry="$RW/scourge/ui/registry"
+found=0
+if [ -d "$registry" ]; then
+    for file in "$registry"/*.json; do
+        [ -f "$file" ] || continue
+        found=$((found + 1))
+        pass "registry $(basename "$file"): $(hash_file "$file")"
+    done
+fi
+if [ "$found" -eq 0 ]; then
+    warn "no published contribution registry yet: $registry"
+fi
+
+# --- boot id ---------------------------------------------------------------
+if [ -r /proc/sys/kernel/random/boot_id ]; then
+    pass "boot id: $(cat /proc/sys/kernel/random/boot_id)"
+else
+    fail "cannot read /proc/sys/kernel/random/boot_id"
+fi
+
+printf 'SUMMARY: %d fail, %d warn\n' "$FAILS" "$WARNS"
+[ "$FAILS" -eq 0 ] || exit 1
