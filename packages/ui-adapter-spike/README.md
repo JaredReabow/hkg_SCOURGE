@@ -33,6 +33,9 @@ packages/ui-adapter-spike/
     revision_server.py       test-only revision/generation writer
     check_contracts.py       static contract checks
     check_screenshots.py     pixel gate + sidecar
+    real-registry/
+      tst_real_registry.qml  gate against the manager-generated registry
+      support/common/        first-party stubs for the stock component face
 ```
 
 `qml/demo/` is package-shaped example content. The platform-owned files are
@@ -246,6 +249,24 @@ The gate renders and asserts:
 The pixel checks are deliberately coarse (status-bar rows, tile face, banner
 colors, page accent) so they prove paint/geometry without pretending to be a
 visual-fidelity test.
+
+### Real-registry mode
+
+`python3 tools/vm/tests/test_adapter_real_registry.py` (or
+`SCOURGE_ADAPTER_REGISTRY=<staged root> sh packages/ui-adapter-spike/tests/test_adapter.sh`)
+runs the same adapter QML against what an install actually produces. The test
+installs the Tweaks host and Reboot into a disposable `SCOURGE_ROOT` with the
+real manager, then stages the published `/rw_data/scourge/ui/registry.json`
+plus the installed `AppHomeScreen/qml_eco3.0` tree. `tst_real_registry.qml`
+asserts the registry schema/revision/manifests load, no `non-conforming QML
+path` error, both tiles are activation-ready, both pages open, `qml_generation`
+equals the property the installed QML declares, and `allow_driving` is true for
+Tweaks and Reboot. It skips when the manager binaries or Qt 6 are absent.
+
+No OEM QML is read: the stock component face (`QText`, `Q_ThemeImage`,
+`QPopupAnimationItem`, `QVerticalButton`, `QHMI_ToggleButton`) is a first-party
+stub in `tests/real-registry/support/common/`, and the vendor constants are
+replaced with literals in the throwaway copy only.
 
 ## External stock-init VM
 

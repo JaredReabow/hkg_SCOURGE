@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Offline stubs for the stock AppHomeScreen component face. Staged into the
+# throwaway qml_eco3.0/component/common directory by
+# tools/vm/tests/test_adapter_real_registry.py; never installed on a unit.
+QText 1.0 QText.qml
+Q_ThemeImage 1.0 Q_ThemeImage.qml
+QPopupAnimationItem 1.0 QPopupAnimationItem.qml
+QVerticalButton 1.0 QVerticalButton.qml
+QHMI_ToggleButton 1.0 QHMI_ToggleButton.qml
