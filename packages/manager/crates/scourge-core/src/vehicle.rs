@@ -110,16 +110,22 @@ pub fn check_park(paths: &Paths) -> std::result::Result<VehicleStatus, ParkRefus
     if state.gear != "P" {
         return Err(ParkRefusal(format!("vehicle gear is {}", state.gear)));
     }
-    if state.age_ms > PARK_MAX_AGE_MS {
+    let mut age_ms = state.age_ms;
+    if let Ok(modified) = fs::metadata(&path).and_then(|meta| meta.modified()) {
+        if let Ok(elapsed) = std::time::SystemTime::now().duration_since(modified) {
+            age_ms = age_ms.saturating_add(elapsed.as_millis().min(u64::MAX as u128) as u64);
+        }
+    }
+    if age_ms > PARK_MAX_AGE_MS {
         return Err(ParkRefusal(format!(
             "vehicle state is stale ({} ms)",
-            state.age_ms
+            age_ms
         )));
     }
     Ok(VehicleStatus {
         gear: state.gear,
         known: state.known,
-        age_ms: state.age_ms,
+        age_ms,
         parked: true,
     })
 }

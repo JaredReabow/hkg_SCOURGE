@@ -475,3 +475,6 @@ represented as a published repo.
 TS0 does not implement the Tweaks host, core daemon, package manifests,
 adapter registry, legacy migration, Reboot split, or Network page loader. It
 defines and tests the contract those changes will consume.
+
+
+> Writable controls use the **core's** revision, not the manager registry generation. The core re-checks a fresh Park before every mutation; a client-only acknowledgement is not authorization.

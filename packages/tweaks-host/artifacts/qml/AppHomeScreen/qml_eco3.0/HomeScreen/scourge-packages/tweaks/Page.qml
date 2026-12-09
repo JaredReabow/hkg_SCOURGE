@@ -21,6 +21,9 @@ Item {
     property string coreUrl: "http://127.0.0.1:8091"
     property var controls: []
     property var values: ({})
+    // The registry revision is a registration generation from the manager.
+    // Writable controls use the core's own revision, fetched with each value.
+    property string registryRevision: ""
     property string stateRevision: ""
     property string errorText: ""
     property bool serviceOk: false
@@ -101,7 +104,8 @@ Item {
                     var flat = flattenRegistry(JSON.parse(xhr.responseText))
                     if (flat) {
                         controls = flat.controls
-                        stateRevision = flat.revision
+                        registryRevision = flat.revision
+                        stateRevision = ""
                         serviceOk = true
                         errorText = ""
                         loadControlOptions()
@@ -143,6 +147,7 @@ Item {
 
     function applyValue(id, value) {
         if (!serviceOk) return
+        if (!stateRevision) { refreshValue(id); errorText = "Refreshing control state…"; return }
         setLocalValue(id, value)
         var xhr = new XMLHttpRequest()
         xhr.onreadystatechange = function() {
@@ -167,6 +172,7 @@ Item {
 
     function runAction(id) {
         if (!serviceOk) return
+        if (!stateRevision) { refreshValue(id); errorText = "Refreshing control state…"; return }
         var xhr = new XMLHttpRequest()
         xhr.open("POST", coreUrl + "/control/" + encodeURIComponent(id)
                  + "?run=1&state_revision=" + encodeURIComponent(stateRevision))

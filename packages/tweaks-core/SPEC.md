@@ -10,6 +10,8 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
 - The unit starts the installed binary and creates `/rw_data/tweaks` for its
   log/config; core remains the sole writer of that tree.
 - No UI tile, no contributions, no shared HomeScreen patch.
+- `/control` and `/set` mutations require a fresh Park at the daemon; a
+  client acknowledgement is not authorization.
 - Manager plan/apply is exercised by
   `packages/common/test_tweaks_platform_plan.py`.
 - WIP/offline-only; the binary is not car-validated and still carries

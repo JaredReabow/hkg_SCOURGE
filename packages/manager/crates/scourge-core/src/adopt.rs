@@ -191,6 +191,11 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
     } else {
         None
     };
+    if approve {
+        if let Some(pending) = crate::transaction::pending_transaction(paths)? {
+            bail!("a pending transaction {pending} must be recovered before adoption");
+        }
+    }
     let catalog = load_catalog(paths)?;
     let entry = catalog
         .packages
@@ -265,6 +270,46 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
     }
 
     crate::vehicle::check_park(paths)?;
+    let mut snapshot_bytes = 0u64;
+    for file in &entry.managed {
+        let host = paths.host(&file.path)?;
+        snapshot_bytes = snapshot_bytes.saturating_add(fs::metadata(&host)?.len());
+    }
+    for path in &entry.owner_data {
+        let host = paths.host(path)?;
+        if host.is_dir() {
+            let mut tree = Vec::new();
+            list_tree(&host, &mut tree)?;
+            for file in tree {
+                snapshot_bytes = snapshot_bytes.saturating_add(fs::metadata(file)?.len());
+            }
+        } else if host.is_file() {
+            snapshot_bytes = snapshot_bytes.saturating_add(fs::metadata(&host)?.len());
+        }
+    }
+    let limits = crate::gates::Gates::embedded()
+        .map(|gates| gates.limits)
+        .unwrap_or(crate::gates::Limits {
+            max_payload_file_bytes: 32 * 1024 * 1024,
+            max_total_backup_bytes: 32 * 1024 * 1024,
+            free_space_margin_bytes: 0,
+        });
+    if snapshot_bytes > limits.max_total_backup_bytes {
+        bail!(
+            "adoption snapshot needs {} bytes, above max_total_backup_bytes {}",
+            snapshot_bytes,
+            limits.max_total_backup_bytes
+        );
+    }
+    let backup_parent = paths.backups();
+    let (free, _) = crate::util::free_space(&backup_parent)?;
+    if free < snapshot_bytes.saturating_add(limits.free_space_margin_bytes) {
+        bail!(
+            "not enough free space for the adoption snapshot: need {}, {} available",
+            snapshot_bytes.saturating_add(limits.free_space_margin_bytes),
+            free
+        );
+    }
     let stopped = active;
     if active {
         stop_service(&entry.service)?;
@@ -518,6 +563,22 @@ mod tests {
             .unwrap_err();
         assert!(format!("{err:#}").contains("modified"), "{err:#}");
         assert!(Installed::load(&paths, "legacy-app").unwrap().is_some());
+    }
+
+    #[test]
+    fn adoption_snapshot_capacity_is_preflighted() {
+        let root = unique("capacity");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let hash = sha256_bytes(b"legacy");
+        write_catalog(&paths, &root, &hash);
+        let big = root.join("rw_data/legacy/config/big");
+        let file = fs::File::create(&big).unwrap();
+        file.set_len(33 * 1024 * 1024).unwrap();
+        park(&paths);
+        let err = adopt(&paths, "legacy", true).unwrap_err();
+        assert!(format!("{err:#}").contains("max_total_backup_bytes"), "{err:#}");
+        assert!(Installed::load(&paths, "legacy-app").unwrap().is_none());
     }
 
     #[test]

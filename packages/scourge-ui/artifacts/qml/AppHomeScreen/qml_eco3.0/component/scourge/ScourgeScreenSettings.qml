@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 // Settings: grouped stock list with six domains and a danger zone. Root mode
-// persists across reboot and says so; changing it requires re-authentication.
+// persists across reboot and says so; changing it requires owner confirmation and a fresh Park; this WIP build has no password backend.
 import QtQuick 2.0
 import "../common"
 
@@ -37,7 +37,7 @@ Item {
         QText {
             x: 24
             y: 44
-            text: "six domains · owner actions require re-authentication"
+            text: "six domains · owner actions require explicit confirmation"
             color: theme.secondary
             font.pixelSize: theme.fontMicro
         }
@@ -63,7 +63,7 @@ Item {
             x: 24
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width - 48
-            text: "Root mode ON — persists across reboot; changing requires re-authentication."
+            text: "Root mode ON — persists across reboot; changing requires owner confirmation + Park."
             color: theme.danger
             font.pixelSize: theme.fontMicro
             font.bold: true

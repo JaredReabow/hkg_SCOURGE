@@ -124,7 +124,9 @@ echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["nig
 grep -q -- 'array:byte:0x06,0x3f int32:26 int32:2 int32:1' "$TMP/dbus.log"
 test "$(cat "$TMP/rw/cluster_gamma")" = "off"
 
-# HTTP server: /status, /set, /restore.
+# HTTP server: /status, /set, /restore. Mutations require a fresh Park.
+export SCOURGE_VEHICLE="$TMP/vehicle.json"
+printf '%s\n' '{"gear":"P","known":true,"age_ms":0}' > "$SCOURGE_VEHICLE"
 "$BIN" --rw-dir "$TMP/rw" --port 18091 --no-dbus >/dev/null 2>&1 &
 pid=$!
 trap 'kill $pid 2>/dev/null || true; rm -rf "$TMP"' EXIT

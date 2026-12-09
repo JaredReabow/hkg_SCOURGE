@@ -69,8 +69,8 @@
     },
     {
       "path": "qml/HomeScreen/Page.qml",
-      "sha256": "c213bedf93a588d3d12003f2535044d892564cb3ac93125245bb726ac751a5af",
-      "size": 9569
+      "sha256": "15bace44ca0c832cc1dc60d4be53a85879ea720913f511fdade3ad214eee8e48",
+      "size": 10011
     }
   ],
   "files": [
@@ -197,8 +197,8 @@
     {
       "payload": "qml/HomeScreen/Page.qml",
       "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/tweaks/Page.qml",
-      "sha256": "c213bedf93a588d3d12003f2535044d892564cb3ac93125245bb726ac751a5af",
-      "size": 9569,
+      "sha256": "15bace44ca0c832cc1dc60d4be53a85879ea720913f511fdade3ad214eee8e48",
+      "size": 10011,
       "mode": 420,
       "uid": 0,
       "gid": 0,

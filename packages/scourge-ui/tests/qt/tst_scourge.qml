@@ -110,7 +110,7 @@ Item {
             verify(findChild(page, "warningApplyButton").enabled === true)
             capture(page, "warnings-1920")
 
-            // H1 requires owner re-authentication in addition to the checkbox.
+            // H1 requires explicit owner confirmation in addition to the checkbox.
             page.openPlanForKey("h1", "detail")
             wait(120)
             verify(page.planNeedsWarningsScreen === true)

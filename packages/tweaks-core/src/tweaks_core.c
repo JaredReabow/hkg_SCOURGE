@@ -199,6 +199,156 @@ static runtime_t rt;
 static char g_rw_override[MAX_PATH];
 static volatile sig_atomic_t stop_flag;
 static unsigned long g_state_rev = 1;
+
+/* Mutating HTTP routes are owner actions, not a client-only trust boundary.
+ * Read the manager's fresh vehicle state; missing, malformed, unknown, stale
+ * and non-P all fail closed. */
+static const char *skip_ws(const char *p)
+{
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        p++;
+    return p;
+}
+
+static int parse_plain_string(const char **pp, char *out, size_t out_len)
+{
+    const char *p = *pp;
+    size_t n = 0;
+    if (*p != '"')
+        return 0;
+    p++;
+    while (*p && *p != '"') {
+        if (*p == '\\' || (unsigned char)*p < 0x20)
+            return 0;
+        if (n + 1 >= out_len)
+            return 0;
+        out[n++] = *p++;
+    }
+    if (*p != '"')
+        return 0;
+    out[n] = 0;
+    *pp = p + 1;
+    return 1;
+}
+
+static int skip_plain_value(const char **pp)
+{
+    const char *p = skip_ws(*pp);
+    char scratch[64];
+    if (*p == '"') {
+        if (!parse_plain_string(&p, scratch, sizeof(scratch)))
+            return 0;
+    } else if (!strncmp(p, "true", 4)) {
+        p += 4;
+    } else if (!strncmp(p, "false", 5)) {
+        p += 5;
+    } else if (!strncmp(p, "null", 4)) {
+        p += 4;
+    } else if (*p >= '0' && *p <= '9') {
+        while (*p >= '0' && *p <= '9')
+            p++;
+    } else {
+        return 0;
+    }
+    *pp = p;
+    return 1;
+}
+
+/* Strict, minimal decode of the manager's flat vehicle object. Missing,
+ * duplicate, malformed, unknown, stale and non-P states all fail closed. */
+static int vehicle_parked(void)
+{
+    const char *path = getenv("SCOURGE_VEHICLE");
+    char buf[1024];
+    FILE *f;
+    size_t n;
+    const char *p;
+    int have_known = 0, have_gear = 0, have_age = 0;
+    int known = 0, gear_ok = 0;
+    unsigned long age = 0;
+    if (!path || !path[0])
+        path = "/rw_data/scourge/vehicle.json";
+    f = fopen(path, "r");
+    if (!f)
+        return 0;
+    n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n == 0 || n >= sizeof(buf) - 1)
+        return 0;
+    buf[n] = 0;
+    p = skip_ws(buf);
+    if (*p != '{')
+        return 0;
+    p++;
+    for (;;) {
+        char key[32], value[64];
+        p = skip_ws(p);
+        if (*p == '}') {
+            p++;
+            break;
+        }
+        if (!parse_plain_string(&p, key, sizeof(key)))
+            return 0;
+        p = skip_ws(p);
+        if (*p != ':')
+            return 0;
+        p = skip_ws(p + 1);
+        if (!strcmp(key, "known")) {
+            if (have_known++)
+                return 0;
+            if (!strncmp(p, "true", 4) && (p[4] == ',' || p[4] == '}' || p[4] == ' ' || p[4] == '\t' || p[4] == '\r' || p[4] == '\n')) {
+                known = 1;
+                p += 4;
+            } else if (!strncmp(p, "false", 5)) {
+                p += 5;
+            } else {
+                return 0;
+            }
+        } else if (!strcmp(key, "gear")) {
+            if (have_gear++)
+                return 0;
+            if (!parse_plain_string(&p, value, sizeof(value)))
+                return 0;
+            gear_ok = !strcmp(value, "P");
+        } else if (!strcmp(key, "age_ms")) {
+            if (have_age++ || *p < '0' || *p > '9')
+                return 0;
+            age = 0;
+            while (*p >= '0' && *p <= '9') {
+                if (age > 1000000UL)
+                    return 0;
+                age = age * 10 + (unsigned long)(*p - '0');
+                p++;
+            }
+        } else if (!skip_plain_value(&p)) {
+            return 0;
+        }
+        p = skip_ws(p);
+        if (*p == ',') {
+            p = skip_ws(p + 1);
+            if (*p == '}')
+                return 0;
+            continue;
+        }
+        if (*p == '}') {
+            p++;
+            break;
+        }
+        return 0;
+    }
+    p = skip_ws(p);
+    if (*p)
+        return 0;
+    {
+        struct stat st;
+        time_t now = time(NULL);
+        if (stat(path, &st) == 0 && st.st_mtime > 0 && now > st.st_mtime)
+            age += (unsigned long)(now - st.st_mtime) * 1000UL;
+    }
+    return have_known && have_gear && have_age && known && gear_ok &&
+           age <= 30000UL;
+}
+
 static void bump_state_rev(void);
 static int listen_fd = -1;
 /* dbus-monitor state.
@@ -3384,6 +3534,18 @@ static void handle_http(int fd)
     }
     url_decode(path, decoded, sizeof(decoded));
     trace_msg("http %s %s", method, decoded);
+
+    if ((!strncmp(decoded, "/control/", 9) && !strcmp(method, "POST")) ||
+        (!strcmp(decoded, "/set") && !strcmp(method, "POST")) ||
+        (!strcmp(decoded, "/apply") && !strcmp(method, "POST")) ||
+        (!strcmp(decoded, "/restore") && !strcmp(method, "POST"))) {
+        if (!vehicle_parked()) {
+            send_response(fd, 423,
+                          "{\"ok\":false,\"error\":\"not parked\"}\n");
+            close(fd);
+            return;
+        }
+    }
 
     if (!strcmp(decoded, "/health")) {
         char smack[128], smack_json[256];

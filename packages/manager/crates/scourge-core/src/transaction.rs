@@ -3,7 +3,7 @@
 //! Transaction planning, journaling, apply, recovery and removal.
 
 use crate::builtin;
-use crate::gates::Gates;
+use crate::gates::{Gates, Limits};
 use crate::manifest::{
     Bundle, Capability, Conflict, ConflictKind, ConflictSeverity, FileSpec, Manifest, MicomRequest,
     PriorState, ReplaceSpec, ServiceSpec, ServiceStart, SystemChange,
@@ -121,6 +121,7 @@ pub struct Plan {
     /// them into the installed receipt; the registry publisher derives the
     /// host registry from receipts, never from the bundle.
     pub contributions: Vec<crate::manifest::ContributionDescriptor>,
+    pub limits: Limits,
     pub system_steps: Vec<String>,
     pub warnings: Vec<PlanWarning>,
     pub firmware: String,
@@ -282,6 +283,7 @@ impl Plan {
             "retire_services": self.retire_services,
             "tiles": tiles,
             "contributions": self.contributions,
+            "limits": self.limits,
             "system_steps": self.system_steps,
             "warnings": self.warnings,
             "firmware": self.firmware,
@@ -796,6 +798,101 @@ fn file_meta(host: &Path) -> Result<(u32, u32, u32)> {
     Ok((meta.mode() & 0o7777, meta.uid(), meta.gid()))
 }
 
+fn copy_dir(source: &Path, destination: &Path) -> Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        let meta = fs::symlink_metadata(&from)?;
+        if meta.is_dir() {
+            copy_dir(&from, &to)?;
+        } else if meta.file_type().is_symlink() {
+            bail!("refusing to snapshot symlink {}", from.display());
+        } else {
+            copy_file_with_metadata(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn snapshot_state(paths: &Paths, snapshot: &Path) -> Result<()> {
+    fs::create_dir_all(snapshot)?;
+    let installed = snapshot.join("installed");
+    fs::create_dir_all(&installed)?;
+    if paths.installed().is_dir() {
+        for entry in fs::read_dir(paths.installed())? {
+            let entry = entry?;
+            if entry.path().extension().and_then(|v| v.to_str()) == Some("json") {
+                copy_file_with_metadata(&entry.path(), &installed.join(entry.file_name()))?;
+            }
+        }
+    }
+    let micom = paths.root.join("micom.json");
+    if micom.exists() {
+        copy_file_with_metadata(&micom, &snapshot.join("micom.json"))?;
+    }
+    let tokens = paths.root.join("micom/tokens");
+    if tokens.is_dir() {
+        copy_dir(&tokens, &snapshot.join("micom/tokens"))?;
+    }
+    Ok(())
+}
+
+fn restore_state(paths: &Paths, snapshot: &Path) -> Result<()> {
+    if !snapshot.is_dir() {
+        return Ok(());
+    }
+    let installed = paths.installed();
+    fs::create_dir_all(&installed)?;
+    for entry in fs::read_dir(&installed)? {
+        let entry = entry?;
+        if entry.path().extension().and_then(|v| v.to_str()) == Some("json") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let saved = snapshot.join("installed");
+    if saved.is_dir() {
+        for entry in fs::read_dir(saved)? {
+            let entry = entry?;
+            copy_file_with_metadata(&entry.path(), &installed.join(entry.file_name()))?;
+        }
+    }
+    let micom = paths.root.join("micom.json");
+    let _ = fs::remove_file(&micom);
+    if snapshot.join("micom.json").exists() {
+        copy_file_with_metadata(&snapshot.join("micom.json"), &micom)?;
+    }
+    let tokens = paths.root.join("micom/tokens");
+    let _ = fs::remove_dir_all(&tokens);
+    if snapshot.join("micom/tokens").is_dir() {
+        copy_dir(&snapshot.join("micom/tokens"), &tokens)?;
+    }
+    Ok(())
+}
+
+pub fn pending_transaction(paths: &Paths) -> Result<Option<String>> {
+    if !paths.transactions().is_dir() {
+        return Ok(None);
+    }
+    for entry in fs::read_dir(paths.transactions())? {
+        let entry = entry?;
+        if entry.path().is_dir() && entry.path().join("pending").exists() {
+            return Ok(Some(entry.path().to_string_lossy().to_string()));
+        }
+    }
+    Ok(None)
+}
+
+fn publish_registry(paths: &Paths) -> Result<()> {
+    let revision = paths.bump_registry_rev()?;
+    crate::registry::publish(paths, revision)?;
+    // Layout needs a captured OEM occupancy; a missing capture is an
+    // activation-pending condition, not a rollback failure.
+    let _ = crate::layout::publish(paths, revision);
+    Ok(())
+}
+
 /// Enumerated system changes this Phase 1B-1 build can execute. They are all
 /// hash-gated file operations; account/namespace moves, unit replacement, the
 /// WiFi composite and adoption stay explicit fail-closed paths until their
@@ -1304,6 +1401,7 @@ pub fn sigfree_plan(gates: &Gates, paths: &Paths) -> Result<Plan> {
         retire_services: Vec::new(),
         tiles: Vec::new(),
         contributions: Vec::new(),
+        limits: gates.limits.clone(),
         system_steps: vec!["update-gates@1".into(), "smack-permissive@1".into()],
         warnings: Vec::new(),
         firmware: gates.firmware.clone(),
@@ -1364,6 +1462,17 @@ pub fn build_plan_with(
             "package {} declares legacy adoption, which is not implemented in this manager build (Phase 1B-1); refusing to plan",
             m.id
         );
+    }
+    for payload in &m.payload {
+        if payload.size > gates.limits.max_payload_file_bytes {
+            bail!(
+                "package {} payload {} is {} bytes, above the gate limit {}",
+                m.id,
+                payload.path,
+                payload.size,
+                gates.limits.max_payload_file_bytes
+            );
+        }
     }
     check_schema2_scope_and_ownership(m)?;
 
@@ -1632,6 +1741,7 @@ pub fn build_plan_with(
         retire_services,
         tiles,
         contributions: m.ui.contributions.clone(),
+        limits: gates.limits.clone(),
         system_steps,
         warnings,
         firmware: gates.firmware.clone(),
@@ -1652,6 +1762,8 @@ struct JournalStep {
     seq: u64,
     destination: String,
     backup: Option<String>,
+    #[serde(default)]
+    prior_sha: Option<String>,
     installed_sha: Option<String>,
     created: bool,
     status: String,
@@ -1760,14 +1872,38 @@ impl<'a> Engine<'a> {
 
     fn check_space(&self, plan: &Plan) -> Result<()> {
         let mut per_fs: HashMap<PathBuf, (u64, u64)> = HashMap::new();
+        let mut backup_total: u64 = 0;
         for m in &plan.mutations {
             let host = self.paths.host(&m.destination)?;
             let parent = host.parent().unwrap_or(&host).to_path_buf();
-            let existing = fs::metadata(&host).map(|md| md.len()).unwrap_or(0);
-            let need = m.contents.as_ref().map(|c| c.len() as u64).unwrap_or(0) + existing;
+            let existing = fs::metadata(&host).map(|md| Some(md.len())).unwrap_or(None).unwrap_or(0);
+            backup_total = backup_total.saturating_add(existing);
+            let new_bytes = m.contents.as_ref().map(|c| c.len() as u64).unwrap_or(0);
+            // An overwrite keeps the old inode, its backup and the new temp
+            // file at once; a create needs only the new bytes.
+            let need = new_bytes
+                .saturating_add(existing)
+                .saturating_add(existing)
+                .saturating_add(plan.limits.free_space_margin_bytes);
             let entry = per_fs.entry(parent).or_insert((0, 0));
             entry.0 = entry.0.saturating_add(need);
             entry.1 = entry.1.saturating_add(1);
+        }
+        if backup_total > plan.limits.max_total_backup_bytes {
+            bail!(
+                "backup requirement {} exceeds max_total_backup_bytes {}",
+                backup_total,
+                plan.limits.max_total_backup_bytes
+            );
+        }
+        let (backup_free, _) = free_space(&self.paths.backups())?;
+        let backup_need = backup_total.saturating_add(plan.limits.free_space_margin_bytes);
+        if backup_free < backup_need {
+            bail!(
+                "not enough free space for backups: need {}, {} available",
+                backup_need,
+                backup_free
+            );
         }
         for (parent, (need, inodes)) in per_fs {
             let (free, free_inodes) = free_space(&parent)?;
@@ -1904,6 +2040,9 @@ impl<'a> Engine<'a> {
         self.paths.ensure_dirs()?;
         self.check_space(plan)?;
         let _lock = exclusive_lock(&self.paths.lock())?;
+        if let Some(pending) = pending_transaction(self.paths)? {
+            bail!("a pending transaction {pending} must be recovered before another mutation");
+        }
         // The Park gate is server-side and read under the mutation lock, not
         // from a UI acknowledgement or a plan-time snapshot.
         crate::vehicle::check_park(self.paths).map_err(anyhow::Error::new)?;
@@ -1932,6 +2071,7 @@ impl<'a> Engine<'a> {
             0,
             None,
         )?;
+        snapshot_state(self.paths, &txn_dir.join("state-before"))?;
         atomic_write(&txn_dir.join("pending"), b"pending\n", 0o644, 0, 0, None)?;
         let mut journal = OpenOptions::new()
             .create_new(true)
@@ -1966,6 +2106,7 @@ impl<'a> Engine<'a> {
                                     seq,
                                     destination: m.destination.clone(),
                                     backup: None,
+                                    prior_sha: None,
                                     installed_sha: Some(current.clone()),
                                     created: false,
                                     status: "already-present".into(),
@@ -2002,11 +2143,26 @@ impl<'a> Engine<'a> {
                         &m.destination,
                     )?;
                     copy_file_with_metadata(&host, &path)?;
+                    File::open(&path)?.sync_all()?;
+                    util::fsync_dir(path.parent().unwrap_or(&path))?;
                     Some(path)
                 } else {
                     None
                 };
                 seq += 1;
+                Self::write_journal(
+                    &mut journal,
+                    &JournalStep {
+                        seq,
+                        destination: m.destination.clone(),
+                        backup: backup.as_ref().map(|p| p.to_string_lossy().to_string()),
+                        prior_sha: prior_sha.clone(),
+                        installed_sha: m.result_sha256.clone(),
+                        created: !exists,
+                        status: "intent".into(),
+                    },
+                )?;
+                applied.push((m.clone(), backup.clone()));
                 if m.remove {
                     fs::remove_file(&host)
                         .with_context(|| format!("cannot remove {}", host.display()))?;
@@ -2049,6 +2205,7 @@ impl<'a> Engine<'a> {
                         seq,
                         destination: m.destination.clone(),
                         backup: backup.as_ref().map(|p| p.to_string_lossy().to_string()),
+                        prior_sha: prior_sha.clone(),
                         installed_sha: m.result_sha256.clone(),
                         created: !exists,
                         status: "applied".into(),
@@ -2061,7 +2218,6 @@ impl<'a> Engine<'a> {
                     prior_sha256: prior_sha,
                     backup: backup.as_ref().map(|p| p.to_string_lossy().to_string()),
                 });
-                applied.push((m.clone(), backup));
             }
 
             if !removing {
@@ -2165,18 +2321,12 @@ impl<'a> Engine<'a> {
                 }
             }
         } else {
-            // Protected platform packages have no uninstall path; do not
-            // retain a 15 MiB copy of the updater binaries. Remove
-            // transactions also drop their in-flight backups after restore.
-            let _ = fs::remove_dir_all(self.paths.backups().join(&plan.id).join(&txn));
-            if !retain {
-                for rec in &mut receipt_files {
-                    rec.backup = None;
-                }
+            // Keep the in-flight backups until the receipt commits; recovery
+            // needs them if a state write fails after this point.
+            for rec in &mut receipt_files {
+                rec.backup = None;
             }
         }
-        atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
-        let _ = fs::remove_file(txn_dir.join("pending"));
         let mut receipt = Receipt {
             status: "ok".into(),
             package: plan.id.clone(),
@@ -2205,6 +2355,8 @@ impl<'a> Engine<'a> {
             // the original file backups.
             if plan.mutations.is_empty() && Installed::load(self.paths, &plan.id)?.is_some() {
                 receipt.save(self.paths)?;
+                atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
+                let _ = fs::remove_file(txn_dir.join("pending"));
                 return Ok(receipt);
             }
             let installed = Installed {
@@ -2273,6 +2425,11 @@ impl<'a> Engine<'a> {
                 .push(format!("installed, activation pending: {error:#}")),
         }
         receipt.save(self.paths)?;
+        atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
+        let _ = fs::remove_file(txn_dir.join("pending"));
+        if !retain {
+            let _ = fs::remove_dir_all(self.paths.backups().join(&plan.id).join(&txn));
+        }
         Ok(receipt)
     }
 
@@ -2310,12 +2467,15 @@ impl<'a> Engine<'a> {
                     seq: seq as u64 + 1,
                     destination: m.destination.clone(),
                     backup: backup.as_ref().map(|p| p.to_string_lossy().to_string()),
+                    prior_sha: None,
                     installed_sha: None,
                     created: false,
                     status: "rolled-back".into(),
                 },
             );
         }
+        restore_state(self.paths, &txn_dir.join("state-before"))?;
+        publish_registry(self.paths)?;
         let _ = fs::remove_file(txn_dir.join("pending"));
         atomic_write(&txn_dir.join("rolled-back"), b"rolled-back\n", 0o644, 0, 0, None)?;
         Ok(())
@@ -2325,6 +2485,7 @@ impl<'a> Engine<'a> {
     /// completion marker is rolled back before a new transaction is allowed.
     pub fn recover(&self) -> Result<Vec<String>> {
         self.paths.ensure_dirs()?;
+        let _lock = exclusive_lock(&self.paths.lock())?;
         let mut out = Vec::new();
         for entry in fs::read_dir(self.paths.transactions())? {
             let entry = entry?;
@@ -2334,6 +2495,15 @@ impl<'a> Engine<'a> {
             }
             let txn = entry.file_name().to_string_lossy().to_string();
             if dir.join("complete").exists() {
+                let _ = fs::remove_file(dir.join("pending"));
+                continue;
+            }
+            let committed = fs::read(self.paths.receipts().join(format!("{txn}.json")))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok())
+                .is_some_and(|receipt| receipt.status == "ok");
+            if committed {
+                atomic_write(&dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
                 let _ = fs::remove_file(dir.join("pending"));
                 continue;
             }
@@ -2349,7 +2519,7 @@ impl<'a> Engine<'a> {
                 }
             }
             for step in steps.iter().rev() {
-                if step.status != "applied" {
+                if step.status != "applied" && step.status != "intent" {
                     continue;
                 }
                 let host = self.paths.host(&step.destination)?;
@@ -2360,6 +2530,14 @@ impl<'a> Engine<'a> {
                             "recovery backup for {} is missing; refusing to report a complete rollback",
                             step.destination
                         );
+                    }
+                    if let Some(expected) = &step.prior_sha {
+                        if &sha256_file(&backup)? != expected {
+                            bail!(
+                                "recovery backup for {} does not match the journaled prior hash",
+                                step.destination
+                            );
+                        }
                     }
                     let data = read_bytes(&backup)?;
                     let meta = fs::metadata(&backup)?;
@@ -2380,22 +2558,22 @@ impl<'a> Engine<'a> {
                         seq: step.seq,
                         destination: step.destination.clone(),
                         backup: step.backup.clone(),
+                        prior_sha: None,
                         installed_sha: None,
                         created: false,
                         status: "recovered-rollback".into(),
                     },
                 );
             }
-            let _ = fs::remove_file(dir.join("pending"));
-            atomic_write(&dir.join("rolled-back"), b"rolled-back\n", 0o644, 0, 0, None)?;
+            restore_state(self.paths, &dir.join("state-before"))?;
+            publish_registry(self.paths)?;
             if let Ok(text) = fs::read_to_string(dir.join("services.json")) {
                 if let Ok(states) = serde_json::from_str::<Vec<ServicePriorState>>(&text) {
-                    if let Err(e) = self.restore_services(&states) {
-                        out.push(format!("{txn}: rolled back; service restore failed: {e:#}"));
-                        continue;
-                    }
+                    self.restore_services(&states)?;
                 }
             }
+            let _ = fs::remove_file(dir.join("pending"));
+            atomic_write(&dir.join("rolled-back"), b"rolled-back\n", 0o644, 0, 0, None)?;
             out.push(format!("{txn}: rolled back"));
         }
         Ok(out)
@@ -2559,6 +2737,13 @@ impl<'a> Engine<'a> {
             retire_services: Vec::new(),
             tiles: Vec::new(),
             contributions: Vec::new(),
+            limits: Gates::embedded()
+                .map(|gates| gates.limits)
+                .unwrap_or(Limits {
+                    max_payload_file_bytes: 32 * 1024 * 1024,
+                    max_total_backup_bytes: 32 * 1024 * 1024,
+                    free_space_margin_bytes: 0,
+                }),
             system_steps: Vec::new(),
             warnings: Vec::new(),
             firmware: String::new(),
@@ -3043,6 +3228,26 @@ mod tests {
     }
 
     #[test]
+    fn apply_refuses_while_a_transaction_is_pending() {
+        let root = unique("pending-blocks");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let txn = paths.transactions().join("stale-1-1");
+        fs::create_dir_all(&txn).unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+        let destination = "/app/share/scourge/packages/blocked/file";
+        let bundle_dir = make_schema2_bundle(&root, "blocked", &[(destination, b"x")], |_| {});
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let err = Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("pending transaction"), "{err:#}");
+        assert!(!root.join(destination.trim_start_matches('/')).exists());
+    }
+
+    #[test]
     fn recovery_refuses_a_missing_backup() {
         let root = unique("recover-missing");
         let paths = Paths::for_test(&root);
@@ -3064,6 +3269,81 @@ mod tests {
         let err = Engine::for_test(&paths).recover().unwrap_err();
         assert!(format!("{err:#}").contains("backup"), "{err:#}");
         assert!(!txn.join("rolled-back").exists());
+    }
+
+    #[test]
+    fn payload_gate_limit_is_enforced_before_planning() {
+        let root = unique("payload-limit");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let destination = "/app/share/scourge/packages/big/file";
+        let bundle_dir = make_schema2_bundle(&root, "big", &[(destination, &[0u8; 2048])], |_| {});
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("above the gate limit"), "{err:#}");
+    }
+
+    #[test]
+    fn backup_limit_is_enforced_before_writes() {
+        let root = unique("backup-limit");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let destination = "/app/share/scourge/packages/limit/file";
+        let bundle_dir = make_schema2_bundle(&root, "limit", &[(destination, b"new")], |_| {});
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let mut plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        fs::create_dir_all(root.join(destination.trim_start_matches('/')).parent().unwrap()).unwrap();
+        fs::write(root.join(destination.trim_start_matches('/')), b"old").unwrap();
+        plan.limits.max_total_backup_bytes = 1;
+        let err = Engine::for_test(&paths).check_space(&plan).unwrap_err();
+        assert!(format!("{err:#}").contains("max_total_backup_bytes"), "{err:#}");
+        assert_eq!(fs::read(root.join(destination.trim_start_matches('/'))).unwrap(), b"old");
+    }
+
+    #[test]
+    fn recovery_honours_a_committed_receipt_and_rolls_back_intent() {
+        let root = unique("recover-order");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(root.join("etc/recover.conf"), b"new").unwrap();
+        let txn = paths.transactions().join("demo-1-3");
+        fs::create_dir_all(&txn).unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+        fs::create_dir_all(paths.receipts()).unwrap();
+        fs::write(
+            paths.receipts().join("demo-1-3.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "status": "ok", "package": "demo", "version": "1.0.0",
+                "transaction": "demo-1-3", "action": "apply"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let out = Engine::for_test(&paths).recover().unwrap();
+        assert_eq!(out.len(), 0);
+        assert!(txn.join("complete").exists());
+        assert_eq!(fs::read_to_string(root.join("etc/recover.conf")).unwrap(), "new");
+
+        let root = unique("recover-intent");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::write(root.join("etc/recover.conf"), b"new").unwrap();
+        let backup = paths.backups().join("demo/txn/000-intent.conf");
+        fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        fs::write(&backup, b"old").unwrap();
+        let txn = paths.transactions().join("demo-1-4");
+        fs::create_dir_all(&txn).unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+        let step = serde_json::json!({
+            "seq": 1, "destination": "/etc/recover.conf",
+            "backup": backup.to_string_lossy(), "installed_sha": sha256_bytes(b"new"),
+            "created": false, "status": "intent"
+        });
+        fs::write(txn.join("journal.jsonl"), format!("{step}\n")).unwrap();
+        Engine::for_test(&paths).recover().unwrap();
+        assert_eq!(fs::read_to_string(root.join("etc/recover.conf")).unwrap(), "old");
     }
 
     fn installed_receipt(

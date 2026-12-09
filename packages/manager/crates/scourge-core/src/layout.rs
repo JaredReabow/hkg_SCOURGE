@@ -22,7 +22,6 @@ struct OemLayout {
     pages: u32,
     cells_per_page: u32,
     occupied: Vec<OemCell>,
-    #[serde(default = "default_all_apps")]
     all_apps: bool,
 }
 
@@ -30,10 +29,6 @@ struct OemLayout {
 struct OemCell {
     page: u32,
     cell: u32,
-}
-
-fn default_all_apps() -> bool {
-    true
 }
 
 
@@ -114,12 +109,20 @@ pub fn document(paths: &Paths, revision: u64) -> Result<LayoutDocument> {
                 page,
                 cell,
             }),
-            None => all_apps.push(json!({
-                "tile_id": tile_id,
-                "package": package,
-                "order": order,
-                "reason": "no free cell",
-            })),
+            None => {
+                if !oem.all_apps {
+                    bail!(
+                        "tile {} overflows and the OEM All Apps host is unavailable",
+                        tile_id
+                    );
+                }
+                all_apps.push(json!({
+                    "tile_id": tile_id,
+                    "package": package,
+                    "order": order,
+                    "reason": "no free cell",
+                }));
+            }
         }
     }
     Ok(LayoutDocument {
@@ -217,6 +220,24 @@ mod tests {
             legacy_service_active: false,
         };
         receipt.save(paths).unwrap();
+    }
+
+    #[test]
+    fn overflow_without_all_apps_fails_closed() {
+        let root = unique("no-allapps");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        write_oem(&paths);
+        let path = paths.root.join("ui").join("oem_layout.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        value["all_apps"] = serde_json::json!(false);
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        for index in 0..55 {
+            add_tile(&paths, &format!("p{index:02}"), &format!("t{index:02}"), index);
+        }
+        let err = document(&paths, 1).unwrap_err();
+        assert!(format!("{err:#}").contains("All Apps host is unavailable"), "{err:#}");
     }
 
     #[test]

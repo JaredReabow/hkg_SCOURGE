@@ -400,8 +400,9 @@ rejected.
 - Package execution mode is `permissioned` (default) or `root`, persisted in
   `/rw_data/scourge/config.json`. Root mode lifts MICOM grant enforcement and is
   a guardrail change, not a sandbox; it persists across reboot and must show a
-  warning banner and boot notice. Changing it requires re-authentication and
-  confirmation.
+  warning banner and boot notice. In this WIP build the manager requires an
+  explicit owner confirmation and a fresh Park; a password/credential backend
+  is not implemented, so the UI acknowledgement is not authentication.
 - The local root terminal is a privileged owner tool, not a package control
   channel. It opens only with a parked-held acknowledgement and a server-side
   fresh Park check; `park_confirmed` from the client is not authoritative.

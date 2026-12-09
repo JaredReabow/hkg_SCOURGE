@@ -122,14 +122,19 @@ pub fn is_protected_system_path(dest: &str) -> bool {
 /// Reject a destination that is a symlink. This keeps a package from being
 /// redirected through a link another package (or an owner script) controls.
 pub fn reject_symlink_destination(path: &Path) -> Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            bail!("refusing to manage a symlink destination: {}", path.display())
+    let mut current = Some(path);
+    while let Some(candidate) = current {
+        match fs::symlink_metadata(candidate) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                bail!("refusing to manage through symlink {}", candidate.display())
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("cannot stat {}", candidate.display())),
         }
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("cannot stat {}", path.display())),
+        current = candidate.parent();
     }
+    Ok(())
 }
 
 pub fn ensure_parent(path: &Path) -> Result<()> {

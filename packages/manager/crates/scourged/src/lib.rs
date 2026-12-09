@@ -38,7 +38,7 @@ usage:
   scourge-pkg adopt <legacy-id> [--approve] [--json]
   scourge-pkg layout [--rebuild] [--json]
   scourge-pkg recover [--json]
-  scourge-pkg config [--json] [--set-package-mode permissioned|root]
+  scourge-pkg config [--json] [--set-package-mode permissioned|root --approve [--confirm-root]]
   scourge-pkg probe-smack [--json]
   scourge-pkg sign <bundle-dir> --key-id ID --seed-hex HEX
   scourge-pkg keygen
@@ -468,6 +468,13 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                 changed = true;
             }
             if changed {
+                if !args.bool("approve") {
+                    bail!("refusing to change package config without --approve");
+                }
+                if cfg.package_mode == "root" && !args.bool("confirm-root") {
+                    bail!("root mode requires --confirm-root and a parked vehicle");
+                }
+                vehicle::check_park(&paths)?;
                 cfg.save(&paths)?;
                 notify_config_changed();
             }
@@ -544,8 +551,19 @@ fn serve(_args: &Args, paths: Paths) -> Result<i32> {
 
 fn job_worker(paths: Arc<Paths>, gates: Arc<Gates>) {
     let engine = Engine::new(&paths);
-    let _ = engine.recover();
-    let _ = recover_jobs(&paths);
+    let marker = paths.state().join("recovery.failed");
+    match engine.recover() {
+        Ok(_) => {
+            let _ = fs::remove_file(&marker);
+            let _ = recover_jobs(&paths);
+        }
+        Err(error) => {
+            eprintln!("recovery refused: {error:#}");
+            let _ = fs::write(&marker, format!("{error:#}
+"));
+            return;
+        }
+    }
     loop {
         if let Ok(jobs) = Job::list(&paths) {
             for job in jobs.into_iter().filter(|j| j.status == "pending") {
@@ -829,15 +847,21 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
         return Ok(Response::error(405, "job cancellation is not supported"));
     }
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/health") => Ok(Response::json(
-            200,
-            &json!({
-                "ok": true,
-                "version": scourge_core::PLATFORM_VERSION,
-                "package_mode": Config::load(paths)?.package_mode,
-                "state_revision": state_revision(paths),
-            }),
-        )),
+        ("GET", "/health") => {
+            let recovery = fs::read_to_string(paths.state().join("recovery.failed")).ok();
+            let pending = scourge_core::transaction::pending_transaction(paths)?;
+            Ok(Response::json(
+                200,
+                &json!({
+                    "ok": recovery.is_none() && pending.is_none(),
+                    "version": scourge_core::PLATFORM_VERSION,
+                    "package_mode": Config::load(paths)?.package_mode,
+                    "state_revision": state_revision(paths),
+                    "recovery": recovery,
+                    "pending_transaction": pending,
+                }),
+            ))
+        }
         ("GET", "/packages") => Ok(Response::json(200, &engine.list()?)),
         ("GET", "/config") => Ok(Response::json(
             200,
@@ -848,8 +872,25 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             struct Body {
                 package_mode: Option<String>,
                 root_shell: Option<bool>,
+                #[serde(default)]
+                approve: bool,
+                #[serde(default)]
+                confirm_root: bool,
+                #[serde(default)]
+                reauth: String,
             }
             let body: Body = req.json()?;
+            if !body.approve {
+                return Ok(Response::error(403, "explicit approval is required"));
+            }
+            if body.package_mode.as_deref() == Some("root")
+                && (!body.confirm_root || body.reauth.trim().is_empty())
+            {
+                return Ok(Response::error(
+                    403,
+                    "root mode requires confirm_root and a non-empty owner confirmation",
+                ));
+            }
             let mut cfg = Config::load(paths)?;
             if let Some(mode) = body.package_mode {
                 if !matches!(mode.as_str(), "permissioned" | "root") {
@@ -860,6 +901,7 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             if let Some(shell) = body.root_shell {
                 cfg.root_shell = shell;
             }
+            vehicle::check_park(paths).map_err(anyhow::Error::new)?;
             cfg.save(paths)?;
             notify_config_changed();
             Ok(Response::json(
@@ -1385,6 +1427,47 @@ mod tests {
                 .map(|value| serde_json::to_vec(&value).unwrap())
                 .unwrap_or_default(),
         }
+    }
+
+    #[test]
+    fn health_reports_pending_recovery_as_degraded() {
+        let root = test_root("health-pending");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let txn = paths.transactions().join("pending-1-1");
+        fs::create_dir_all(&txn).unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+        let response = handle_http_inner(&request("GET", "/health", None), &paths, &gates)
+            .unwrap();
+        let value: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(value["ok"], false);
+        assert!(value["pending_transaction"].as_str().is_some());
+    }
+
+    #[test]
+    fn root_mode_config_is_gated_by_approval_and_park() {
+        let root = test_root("root-config");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let body = json!({"package_mode": "root"});
+        let response = handle_http_inner(&request("POST", "/config", Some(body)), &paths, &gates)
+            .unwrap();
+        assert_eq!(response.status, 403);
+
+        let body = json!({
+            "package_mode": "root", "approve": true,
+            "confirm_root": true, "reauth": "owner"
+        });
+        write_vehicle(&paths, r#"{"gear":"D","known":true,"age_ms":0}"#);
+        let err = handle_http_inner(&request("POST", "/config", Some(body.clone())), &paths, &gates)
+            .unwrap_err();
+        assert!(scourge_core::vehicle::is_park_refusal(&err), "{err:#}");
+
+        write_vehicle(&paths, r#"{"gear":"P","known":true,"age_ms":0}"#);
+        let response = handle_http_inner(&request("POST", "/config", Some(body)), &paths, &gates)
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(Config::load(&paths).unwrap().package_mode, "root");
     }
 
     #[test]

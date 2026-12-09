@@ -213,6 +213,7 @@ Item {
     property var acceptedWarningIds: []
     property bool planStaleOverride: false
     property bool h1Confirmed: false
+    property string planBundle: ""
     property string pendingH1WarningId: ""
     property int warningPage: 0
     property var job: ({})
@@ -265,6 +266,11 @@ Item {
             screen = "plan"
             return
         }
+        if (key.length === 0 || key.charAt(0) !== "/") {
+            showError("bundle_invalid")
+            return
+        }
+        planBundle = key
         apiPost(baseUrl + "/plan", {bundle: key, package_id: key, allow_unsigned: false},
                 function(code, text) {
             if (code !== 200) {
@@ -441,10 +447,12 @@ Item {
             return
         }
         apiPost(baseUrl + "/jobs", {
+            bundle: planBundle,
             plan_id: plan.planId,
             plan_sha256: plan.planSha256,
             consent_fp: plan.consentFp || plan.planSha256,
-            accepted_warning_ids: acceptedWarningIds
+            accepted_warning_ids: acceptedWarningIds,
+            confirm_h1: h1Confirmed
         }, function(code, text) {
             if (code !== 202) {
                 root.showError(code === 409 ? "interrupted_job" : "daemon_unavailable")
@@ -539,7 +547,7 @@ Item {
     }
     function onSettingsRow(id) {
         if (id === "package-mode" || id === "root-shell") requestRootMode()
-        else if (id === "trust-keys") openReauth("trust", "Replacing or adding an owner trust key requires re-authentication.")
+        else if (id === "trust-keys") openReauth("trust", "Replacing or adding an owner trust key requires explicit owner confirmation.")
         else if (id === "registry" || id === "recovery") selectDestination(2)
         else if (id === "log-level" || id === "retention") selectDestination(3)
         else showNotice("Setting: " + id)
@@ -736,13 +744,13 @@ Item {
         if (vehicleLocked) { showNotice("Vehicle state is not a trusted Park — mode change locked"); return }
         reauthDesiredMode = rootMode ? "permissioned" : "root"
         openReauth("root", reauthDesiredMode === "root"
-                   ? "Enabling root mode lifts MICOM grant enforcement. It persists across reboot and requires re-authentication."
-                   : "Returning to permissioned mode enforces declared MICOM grants and requires re-authentication.")
+                   ? "Enabling root mode lifts MICOM grant enforcement. It persists across reboot; this WIP build requires owner confirmation and a fresh Park, not a password."
+                   : "Returning to permissioned mode enforces declared MICOM grants; this WIP build requires owner confirmation and a fresh Park.")
     }
     function confirmReauth() {
         var secret = reauthInput
         if (!secret || secret.length === 0) secret = reauthDialog.inputText
-        if (!secret || secret.length === 0) { showNotice("Enter the owner credential."); return }
+        if (!secret || secret.length === 0) { showNotice("Enter the owner confirmation."); return }
         var target = reauthTarget
         reauthOpen = false
         if (target === "h1") {
@@ -751,21 +759,28 @@ Item {
             pendingH1WarningId = ""
             if (id.length > 0 && acceptedWarningIds.indexOf(id) < 0)
                 acceptedWarningIds = acceptedWarningIds.concat([id])
-            showNotice("H1 warning confirmed with owner re-authentication")
+            showNotice("H1 warning confirmed by the owner in this UI")
             return
         }
         if (target === "root") {
-            rootMode = reauthDesiredMode === "root"
-            showNotice(rootMode ? "Root mode ON — persists across reboot"
-                                : "Permissioned mode restored")
-            if (!demoMode)
-                apiPost(baseUrl + "/mode/root", {mode: rootMode ? "root" : "permissioned",
-                                                reauth: secret}, function(code, text) {
-                    if (code !== 200) root.showNotice(root.errorText(code, text))
-                })
+            if (demoMode) {
+                rootMode = reauthDesiredMode === "root"
+                showNotice(rootMode ? "Root mode ON — persists across reboot"
+                                    : "Permissioned mode restored")
+                return
+            }
+            var desired = reauthDesiredMode === "root"
+            apiPost(baseUrl + "/config", {package_mode: desired ? "root" : "permissioned",
+                                           approve: true, confirm_root: desired,
+                                           reauth: secret}, function(code, text) {
+                if (code !== 200) { root.showNotice(root.errorText(code, text)); return }
+                root.rootMode = desired
+                root.showNotice(desired ? "Root mode ON — persists across reboot"
+                                        : "Permissioned mode restored")
+            })
             return
         }
-        showNotice("Trust key replacement is an owner action; the manager re-checks the credential")
+        showNotice("Trust key replacement is an owner action requiring explicit confirmation; no credential backend exists in this WIP build")
     }
 
     // ---- demo data / real refresh --------------------------------------
@@ -1160,7 +1175,7 @@ Item {
                     managerConnected: root.apiState === "online"
                     onRowClicked: root.onSettingsRow(id)
                     onRootModeClicked: root.requestRootMode()
-                    onTrustClicked: root.openReauth("trust", "Replacing the owner trust key requires re-authentication.")
+                    onTrustClicked: root.openReauth("trust", "Replacing the owner trust key requires explicit owner confirmation.")
                 }
 
                 ScourgeScreenError {
@@ -1217,12 +1232,12 @@ Item {
         id: reauthDialog
         objectName: "reauthDialog"
         visible: root.reauthOpen
-        title: "Re-authenticate"
-        body: root.reauthReason + "\n\nThe manager re-checks the owner credential server-side. Preview mode accepts any non-empty confirmation and does not verify a secret."
+        title: "Owner confirmation"
+        body: root.reauthReason + "\n\nThis WIP manager records only an explicit confirmation and a fresh Park; it does not verify a password."
         cardWidth: 972
         cardHeight: 520
         inputVisible: true
-        inputPlaceholder: "Owner credential"
+        inputPlaceholder: "Owner confirmation"
         inputText: root.reauthInput
         primaryLabel: "Confirm"
         secondaryLabel: "Cancel"
