@@ -882,4 +882,7 @@ ln -sf "$TMP/rw/real-log" "$TMP/rw/daemon.log"
 "$BIN" --rw-dir "$TMP/rw" --once --no-dbus >/dev/null
 test "$(wc -c < "$TMP/rw/real-log")" -gt 1048576
 
+# WS1b: the QML-facing loopback bridge to the manager control route.
+sh "$HERE/test_bridge.sh"
+
 echo "PASS: daemon smoke test"

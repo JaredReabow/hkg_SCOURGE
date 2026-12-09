@@ -19,6 +19,8 @@ Item {
 
     property string registryUrl: "file:///rw_data/scourge/ui/registry/tweaks.json"
     property string coreUrl: "http://127.0.0.1:8091"
+    // Apply goes through the core's loopback bridge, not to /control/<id>.
+    property string bridgeUrl: "http://127.0.0.1:8091/v1/apply"
     property var controls: []
     property var values: ({})
     // The registry revision is a registration generation from the manager.
@@ -145,11 +147,17 @@ Item {
         xhr.send()
     }
 
-    function applyValue(id, value) {
-        if (!serviceOk) return
-        if (!stateRevision) { refreshValue(id); errorText = "Refreshing control state…"; return }
-        setLocalValue(id, value)
+    // The control plane is the loopback bridge: Qt 5.4 cannot POST to a Unix
+    // socket, so the body carries {host,id,value|run,state_revision} and the
+    // bridge mints the capability on /run/scourge/control.sock. Nothing secret
+    // travels in a query string, and the capability never reaches this page.
+    function bridgeApply(id, payload) {
+        payload.host = "tweaks"
+        payload.id = id
+        payload.state_revision = stateRevision
         var xhr = new XMLHttpRequest()
+        xhr.open("POST", bridgeUrl)
+        xhr.setRequestHeader("Content-Type", "application/json")
         xhr.onreadystatechange = function() {
             if (xhr.readyState !== XMLHttpRequest.DONE) return
             if (xhr.status !== 200) {
@@ -162,35 +170,23 @@ Item {
                 if (d.value !== undefined) setLocalValue(id, d.value)
                 if (d.state_revision) stateRevision = d.state_revision
                 errorText = ""
-            } catch (e) { errorText = "Invalid core response" }
+            } catch (e) { errorText = "Invalid bridge response" }
         }
-        xhr.open("POST", coreUrl + "/control/" + encodeURIComponent(id)
-                 + "?value=" + encodeURIComponent(String(value))
-                 + "&state_revision=" + encodeURIComponent(stateRevision))
-        xhr.send()
+        xhr.send(JSON.stringify(payload))
+    }
+
+    function applyValue(id, value) {
+        if (!serviceOk) return
+        if (!stateRevision) { refreshValue(id); errorText = "Refreshing control state…"; return }
+        setLocalValue(id, value)
+        bridgeApply(id, { value: value })
     }
 
     function runAction(id) {
         if (!serviceOk) return
         if (!stateRevision) { refreshValue(id); errorText = "Refreshing control state…"; return }
-        var xhr = new XMLHttpRequest()
-        xhr.open("POST", coreUrl + "/control/" + encodeURIComponent(id)
-                 + "?run=1&state_revision=" + encodeURIComponent(stateRevision))
-        xhr.onreadystatechange = function() {
-            if (xhr.readyState !== XMLHttpRequest.DONE) return
-            if (xhr.status !== 200) {
-                errorText = "Action unavailable"
-                refreshValue(id)
-            } else {
-                try {
-                    var d = JSON.parse(xhr.responseText)
-                    if (d.state_revision) stateRevision = d.state_revision
-                    errorText = ""
-                } catch (e) { errorText = "Invalid action response" }
-                refreshValue(id)
-            }
-        }
-        xhr.send()
+        bridgeApply(id, { run: true })
+        refreshValue(id)
     }
 
     Timer {

@@ -5,12 +5,20 @@
 //! Qt 5 QML has XMLHttpRequest but no practical Unix-socket client, so the
 //! UI pollers speak a small JSON-over-HTTP protocol. Every service binds
 //! 127.0.0.1 only; this is a local trusted-owner surface, not a network API.
+//!
+//! The control route is the exception: it is a mode-0600 Unix socket at
+//! `/run/scourge/control.sock`, and its handler also receives the dialer's
+//! `SO_PEERCRED` uid. On this platform that uid is 0 for every package
+//! daemon, so it is recorded as evidence and never used as identity
+//! (docs/26 §3).
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -66,8 +74,7 @@ impl Response {
     }
 }
 
-fn read_request(mut stream: &TcpStream) -> Result<Request> {
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+fn read_request<R: Read>(mut stream: R) -> Result<Request> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let header_end;
@@ -159,7 +166,7 @@ fn parse_query(q: &str) -> HashMap<String, String> {
     out
 }
 
-fn write_response(mut stream: &TcpStream, resp: &Response) -> Result<()> {
+fn write_response<W: Write>(mut stream: W, resp: &Response) -> Result<()> {
     let reason = match resp.status {
         200 => "OK",
         201 => "Created",
@@ -209,6 +216,89 @@ where
                 });
             }
             Err(e) => eprintln!("scourge http accept: {e}"),
+        }
+    }
+    Ok(())
+}
+
+/// The dialer's uid from `SO_PEERCRED`. `None` when the kernel refuses the
+/// option; the caller treats that as "not root" and refuses the route.
+pub fn peer_uid(stream: &UnixStream) -> Option<u32> {
+    use std::os::unix::io::AsRawFd;
+    // struct ucred is pid_t, uid_t, gid_t on Linux.
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut libc::ucred as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc != 0 || len as usize != std::mem::size_of::<libc::ucred>() {
+        return None;
+    }
+    Some(cred.uid)
+}
+
+/// The uid that owns a socket file, if it exists. The control route refuses a
+/// dialer whose peer uid differs from it: in production that is root, and the
+/// 0600 mode already keeps every other account out. It is an owner check, not
+/// identity — every package daemon on the unit is root (docs/26 §3).
+pub fn socket_owner(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|meta| meta.uid())
+}
+
+/// Serve a mode-`mode` Unix socket until the process exits. The handler also
+/// receives the peer uid (see [`peer_uid`]). A leftover socket inode from a
+/// crashed daemon is replaced; any other existing file is a hard error, so a
+/// stray path cannot be silently overwritten.
+pub fn serve_unix<F>(path: &Path, mode: u32, handler: F) -> Result<()>
+where
+    F: Fn(Request, Option<u32>) -> Response + Send + Sync + 'static,
+{
+    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => {
+            std::fs::remove_file(path)
+                .with_context(|| format!("cannot replace stale {}", path.display()))?;
+        }
+        Ok(_) => bail!("{} exists and is not a socket", path.display()),
+        Err(_) => {}
+    }
+    let listener = UnixListener::bind(path)
+        .with_context(|| format!("cannot bind {}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .with_context(|| format!("cannot set mode {mode:o} on {}", path.display()))?;
+    let handler = Arc::new(handler);
+    for incoming in listener.incoming() {
+        match incoming {
+            Ok(stream) => {
+                let handler = Arc::clone(&handler);
+                thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                    let uid = peer_uid(&stream);
+                    let response = match read_request(&stream) {
+                        Ok(req) => handler(req, uid),
+                        Err(e) => Response::error(400, &e.to_string()),
+                    };
+                    let _ = write_response(&stream, &response);
+                });
+            }
+            Err(e) => eprintln!("scourge control accept: {e}"),
         }
     }
     Ok(())

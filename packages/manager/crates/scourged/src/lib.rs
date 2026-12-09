@@ -10,7 +10,7 @@ use scourge_core::guard::{self, MutationGuard, RecoveryMarker};
 use scourge_core::index::{Channel, Index, IndexEntry, SourceRef};
 use scourge_core::http::{self, Request, Response};
 use scourge_core::manifest::{sign_bundle, Bundle};
-use scourge_core::source::{self, PinRequest, SourceLock};
+use scourge_core::source::{self, PinRequest, SourceLock, SourceProvenance};
 use scourge_core::state::{new_job_id, Config, Installed, Job, Paths, Receipt, UiSeen};
 use scourge_core::transaction::{
     build_plan_with, is_stale_plan, sigfree_plan, stale_plan, Engine,
@@ -29,8 +29,10 @@ SCOURGE package manager
 
 usage:
   scourge-pkg plan <bundle-dir> [--json] [--allow-unsigned] [--gates FILE]
+      [--source ID [--channel stable|dev]]
   scourge-pkg apply <bundle-dir> --approve [--accept-warning ID]...
       [--consent-fp FP] [--confirm-h1] [--allow-unsigned]
+      [--source ID [--channel stable|dev]]
   scourge-pkg apply-detached <bundle-dir> --approve [--accept-warning ID]...
       [--consent-fp FP] [--confirm-h1] [--allow-unsigned]
   scourge-pkg job <id> | jobs
@@ -185,6 +187,36 @@ fn trust_decision(bundle: &Bundle, trust_dir: &Path, allow_unsigned: bool) -> Re
     })
 }
 
+/// The source pin a source-managed install is consented under.
+///
+/// `--source <id>` names the package whose pin in `sources.lock` these bytes
+/// came from; the pin must already describe this bundle's manifest, so
+/// provenance is never inferred from the bundle itself. No flag means a plain
+/// local/USB bundle with no source provenance.
+fn install_source(
+    paths: &Paths,
+    args: &Args,
+    bundle: &Bundle,
+) -> Result<Option<SourceProvenance>> {
+    let id = match args.flag("source") {
+        Some(id) => id.to_string(),
+        None => return Ok(None),
+    };
+    if id != bundle.manifest.id {
+        bail!(
+            "--source {id} does not name this bundle: its manifest id is {}",
+            bundle.manifest.id
+        );
+    }
+    let channel = Channel::parse(args.flag("channel").unwrap_or("stable"))?;
+    Ok(Some(source::provenance_for_bundle(
+        &paths.sources_lock_path(),
+        &id,
+        channel,
+        &bundle.manifest_sha256,
+    )?))
+}
+
 fn consent_from_args(args: &Args, plan: &scourge_core::transaction::Plan) -> Consent {
     Consent {
         plan_id: plan.plan_id.clone(),
@@ -228,7 +260,15 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             let trust_dir = args.flag("trust").map(Path::new).unwrap_or(&default_trust);
             let trust = trust_decision(&bundle, trust_dir, args.bool("allow-unsigned"))?;
             let installed = Installed::load(&paths, &bundle.manifest.id)?;
-            let plan = build_plan_with(&bundle, &gates, &paths, installed.as_ref(), &trust)?;
+            let provenance = install_source(&paths, &args, &bundle)?;
+            let plan = build_plan_with(
+                &bundle,
+                &gates,
+                &paths,
+                installed.as_ref(),
+                &trust,
+                provenance.as_ref(),
+            )?;
             if args.bool("json") {
                 print_json(&plan.view())?;
             } else {
@@ -243,7 +283,15 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             let trust_dir = args.flag("trust").map(Path::new).unwrap_or(&default_trust);
             let trust = trust_decision(&bundle, trust_dir, args.bool("allow-unsigned"))?;
             let installed = Installed::load(&paths, &bundle.manifest.id)?;
-            let plan = build_plan_with(&bundle, &gates, &paths, installed.as_ref(), &trust)?;
+            let provenance = install_source(&paths, &args, &bundle)?;
+            let plan = build_plan_with(
+                &bundle,
+                &gates,
+                &paths,
+                installed.as_ref(),
+                &trust,
+                provenance.as_ref(),
+            )?;
             if !args.bool("approve") {
                 print!("{}", plan.summary());
                 bail!("refusing to apply without --approve");
@@ -308,7 +356,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             // Validate the plan before accepting the job; a queued job must
             // not be a surprise failure caused by an obviously bad bundle.
             let installed = Installed::load(&paths, &bundle.manifest.id)?;
-            let plan = build_plan_with(&bundle, &gates, &paths, installed.as_ref(), &trust)?;
+            let plan = build_plan_with(&bundle, &gates, &paths, installed.as_ref(), &trust, None)?;
             if plan.mutations.is_empty() && !plan.protected {
                 bail!("nothing to do for {}", plan.id);
             }
@@ -1029,15 +1077,197 @@ fn serve(_args: &Args, paths: Paths) -> Result<i32> {
     let worker_paths = Arc::clone(&paths);
     let worker_gates = Arc::clone(&gates);
     std::thread::spawn(move || job_worker(worker_paths, worker_gates));
+    // The control route is loopback-only in the transport sense: a mode-0600
+    // Unix socket, never the TCP listener. QML cannot reach it; a package
+    // daemon bridges it (docs/26 §6).
+    let control_paths = Arc::clone(&paths);
+    let socket = paths.control_socket();
+    let socket_for_log = socket.clone();
+    let socket_for_log_line = socket.clone();
+    std::thread::spawn(move || {
+        if let Err(error) = http::serve_unix(&socket, 0o600, move |req, uid| {
+            handle_control(&req, uid, &control_paths)
+        }) {
+            eprintln!("control route unavailable at {}: {error:#}", socket_for_log.display());
+        }
+    });
     eprintln!(
-        "scourged {} serving on http://{} (state {})",
+        "scourged {} serving on http://{} (state {}, control {})",
         scourge_core::PLATFORM_VERSION,
         bind,
-        paths.root.display()
+        paths.root.display(),
+        socket_for_log_line.display()
     );
     http::serve(&bind, move |req| handle_http(&req, &paths, &gates))
         .map(|_| 0)
         .map_err(|e| e.into())
+}
+
+/// `POST /v1/control` mints a one-shot capability; `POST /v1/control/redeem`
+/// consumes it. Both hold the single mutation guard and re-read the registry
+/// and the owning receipt, so a removal or transfer that lands in between
+/// revokes the route. `peer_uid` is evidence, never identity: every package
+/// daemon on the unit is root (docs/26 §3).
+fn handle_control(req: &Request, peer_uid: Option<u32>, paths: &Paths) -> Response {
+    let (status, mut value) = match handle_control_request(req, peer_uid, paths) {
+        Ok(response) => match serde_json::from_slice::<serde_json::Value>(&response.body) {
+            Ok(value) => (response.status, value),
+            Err(_) => (response.status, json!({"ok": true})),
+        },
+        Err(error) => {
+            if let Some(denial) = scourge_core::control::denial_of(&error) {
+                (denial.http_status(), denial.to_json())
+            } else if guard::refusal_of(&error).is_some() {
+                let refusal = guard::refusal_of(&error).expect("checked above");
+                (
+                    refusal.http_status(),
+                    guard::http_body(&error).unwrap_or_else(|| json!({"ok": false})),
+                )
+            } else if vehicle::is_park_refusal(&error) {
+                (
+                    403,
+                    json!({
+                        "ok": false,
+                        "error": "not-parked",
+                        "message": format!("{error:#}"),
+                    }),
+                )
+            } else {
+                (
+                    400,
+                    json!({
+                        "ok": false,
+                        "error": "invalid-request",
+                        "message": format!("{error:#}"),
+                    }),
+                )
+            }
+        }
+    };
+    let outcome = value
+        .get("error")
+        .and_then(|value| value.as_str())
+        .unwrap_or("ok")
+        .to_string();
+    if let Some(object) = value.as_object_mut() {
+        object.insert("peer_uid".into(), json!(peer_uid));
+        object.insert("peer_is_root".into(), json!(peer_uid == Some(0)));
+    }
+    scourge_core::control::audit(
+        paths,
+        &format!(
+            "{} {} peer_uid={peer_uid:?} outcome={outcome}",
+            req.method, req.path
+        ),
+    );
+    Response::json(status, &value)
+}
+
+/// The dialer must be the socket's owner. In production the socket is root
+/// owned and mode 0600, so this refuses every non-root account twice over; it
+/// does not distinguish one package from another.
+fn check_peer(paths: &Paths, peer_uid: Option<u32>) -> Result<()> {
+    let owner = http::socket_owner(&paths.control_socket()).ok_or_else(|| {
+        anyhow::anyhow!("the control socket is missing; the route cannot verify its owner")
+    })?;
+    match peer_uid {
+        Some(uid) if uid == owner => Ok(()),
+        Some(uid) => Err(scourge_core::control::Denial::peer_mismatch(uid, owner).into()),
+        None => Err(scourge_core::control::Denial::peer_unknown(owner).into()),
+    }
+}
+
+fn handle_control_request(
+    req: &Request,
+    peer_uid: Option<u32>,
+    paths: &Paths,
+) -> Result<Response> {
+    check_peer(paths, peer_uid)?;
+    handle_control_inner(req, paths)
+}
+
+fn handle_control_inner(req: &Request, paths: &Paths) -> Result<Response> {
+    use scourge_core::control::{self, Counters, Intent, Target};
+
+    #[derive(serde::Deserialize)]
+    struct MintBody {
+        host: String,
+        id: String,
+        #[serde(default)]
+        value: Option<serde_json::Value>,
+        #[serde(default)]
+        run: bool,
+        #[serde(default)]
+        state_revision: String,
+        #[serde(default)]
+        core_rev: u64,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RedeemBody {
+        capability: control::Capability,
+        #[serde(default)]
+        value: Option<serde_json::Value>,
+        #[serde(default)]
+        run: bool,
+        #[serde(default)]
+        core_rev: u64,
+    }
+
+    match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/v1/control") => {
+            let body: MintBody = req.json()?;
+            let intent = Intent {
+                value: body.value,
+                run: body.run,
+            };
+            let target = Target::new(body.host, body.id);
+            let counters = Counters::new(body.state_revision, body.core_rev);
+            let guard = MutationGuard::acquire(paths, "control-mint")?;
+            let capability = control::mint(paths, &guard, &target, &intent, &counters)?;
+            Ok(Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "capability": capability,
+                    "state_revision": paths.registry_rev()?.to_string(),
+                    "core_rev": counters.core_rev,
+                    "expires_at": capability.expiry,
+                }),
+            ))
+        }
+        ("POST", "/v1/control/redeem") => {
+            let body: RedeemBody = req.json()?;
+            let intent = Intent {
+                value: body.value,
+                run: body.run,
+            };
+            let guard = MutationGuard::acquire(paths, "control-redeem")?;
+            let redemption =
+                control::redeem(paths, &guard, &body.capability, &intent, body.core_rev)?;
+            Ok(Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "redemption": redemption,
+                    "state_revision": paths.registry_rev()?.to_string(),
+                    "core_rev": body.core_rev,
+                }),
+            ))
+        }
+        ("GET", "/v1/health") => Ok(Response::json(
+            200,
+            &json!({
+                "ok": true,
+                "version": scourge_core::PLATFORM_VERSION,
+                "state_revision": paths.registry_rev()?.to_string(),
+                "socket": paths.control_socket(),
+                "capability_ttl_seconds": control::CAPABILITY_TTL_SECONDS,
+                "scope": "registration-correctness",
+            }),
+        )),
+        _ => Ok(Response::error(404, "no such control endpoint")),
+    }
 }
 
 fn job_worker(paths: Arc<Paths>, gates: Arc<Gates>) {
@@ -1156,7 +1386,7 @@ pub fn run_job(paths: &Paths, gates: &Gates, job_id: &str) -> Result<Job> {
             return Err(stale_plan("trust decision changed since the job was accepted"));
         }
         let installed = Installed::load(paths, &bundle.manifest.id)?;
-        let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), &trust)?;
+        let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), &trust, None)?;
         job.phase("load", "ok", "");
         job.phase("consent", "running", "");
         if job.plan_id != plan.plan_id
@@ -1403,7 +1633,7 @@ fn plan_for_request(
     let bundle = open_web_bundle(bundle_path)?;
     let trust = trust_decision(&bundle, &paths.trust(), allow_unsigned)?;
     let installed = Installed::load(paths, &bundle.manifest.id)?;
-    let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), &trust)?;
+    let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), &trust, None)?;
     Ok((plan, trust))
 }
 
@@ -1999,7 +2229,7 @@ mod tests {
         let dir = test_bundle(root, id);
         let bundle = Bundle::open(&dir).unwrap();
         let installed = Installed::load(paths, id).unwrap();
-        let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), "unsigned").unwrap();
+        let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), "unsigned", None).unwrap();
         (plan, dir)
     }
 
@@ -2583,5 +2813,224 @@ mod tests {
 
         std::env::remove_var("SCOURGE_ROOT");
         std::env::remove_var("SCOURGE_FS_ROOT");
+    }
+
+    // ---- WS1b: the control route over its mode-0600 Unix socket ----------
+    //
+    // Registration correctness, not authorization: these tests pin the wire
+    // shape, the socket mode, the peer-uid evidence and the one-shot
+    // capability. A forged request from a root package is a documented
+    // non-goal (docs/26 §3), not a passing security test.
+
+    fn control_receipt(paths: &Paths, package: &str, id: &str) {
+        let descriptor: scourge_core::manifest::ContributionDescriptor =
+            serde_json::from_value(json!({
+                "contract": "ui.contributions@1",
+                "schema": 1,
+                "host": "tweaks",
+                "host_abi": "ui.host.tweaks@1",
+                "package": package,
+                "type": "control",
+                "controls": [{
+                    "id": id,
+                    "kind": "toggle",
+                    "title": id,
+                    "order": 10,
+                    "default": true,
+                    "apply": {"kind": "http", "service": "tweaks-core"}
+                }]
+            }))
+            .unwrap();
+        let receipt = Installed {
+            id: package.into(),
+            version: "1.0.0".into(),
+            display_name: package.into(),
+            manifest_sha256: format!("manifest-{package}"),
+            provenance: "manager".into(),
+            protected: false,
+            removable: true,
+            requires_reboot: false,
+            installed_at: 0,
+            files: Vec::new(),
+            operations: Vec::new(),
+            services: Vec::new(),
+            data: Vec::new(),
+            micom: Vec::new(),
+            lineage: format!("scourge.{package}"),
+            class: "mod".into(),
+            scope: "package".into(),
+            provides: Vec::new(),
+            conflicts: Vec::new(),
+            replaces: Vec::new(),
+            ui_tiles: Vec::new(),
+            ui_contributions: vec![descriptor],
+            legacy_id: String::new(),
+            adoption_backup: None,
+            replaced_receipts: Vec::new(),
+            replaced_service_states: Vec::new(),
+            source: None,
+            legacy_service: None,
+            legacy_service_active: false,
+        };
+        receipt.save(paths).unwrap();
+        let revision = paths.bump_registry_rev().unwrap();
+        scourge_core::registry::publish(paths, revision).unwrap();
+    }
+
+    fn control_socket_server(paths: Paths) -> PathBuf {
+        let socket = paths.control_socket();
+        let handler_paths = paths.clone();
+        std::thread::spawn(move || {
+            http::serve_unix(&socket.clone(), 0o600, move |req, uid| {
+                handle_control(&req, uid, &handler_paths)
+            })
+            .unwrap();
+        });
+        let mut waits = 0;
+        while !paths.control_socket().exists() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            waits += 1;
+            assert!(waits < 250, "the control socket never appeared");
+        }
+        paths.control_socket()
+    }
+
+    fn control_call(
+        socket: &Path,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        let body = body
+            .map(|value| serde_json::to_vec(&value).unwrap())
+            .unwrap_or_default();
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let mut stream = UnixStream::connect(socket).unwrap();
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(&body).unwrap();
+        stream.flush().unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).unwrap();
+        let text = String::from_utf8_lossy(&raw).to_string();
+        let (head, body) = text.split_once("\r\n\r\n").expect("a complete response");
+        let status: u16 = head
+            .split_whitespace()
+            .nth(1)
+            .expect("a status line")
+            .parse()
+            .unwrap();
+        (status, serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn control_socket_is_0600_and_mints_then_redeems_over_the_wire() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = test_root("control-socket");
+        let paths = test_paths(&root);
+        control_receipt(&paths, "a", "x");
+        let revision = paths.registry_rev().unwrap().to_string();
+        let socket = control_socket_server(paths.clone());
+
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(&socket).unwrap();
+        let mode = meta.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the control route must be 0600, got {mode:o}");
+        let owner = meta.uid();
+
+        let (status, health) = control_call(&socket, "GET", "/v1/health", None);
+        assert_eq!(status, 200, "{health}");
+        assert_eq!(health["scope"], "registration-correctness");
+        assert_eq!(health["state_revision"], revision);
+        assert_eq!(health["capability_ttl_seconds"], 30);
+
+        // Unknown ids are refused at mint, with a stable code and the
+        // SO_PEERCRED uid recorded as evidence rather than identity.
+        let (status, denied) = control_call(
+            &socket,
+            "POST",
+            "/v1/control",
+            Some(json!({
+                "host": "tweaks", "id": "nope", "value": true,
+                "state_revision": revision, "core_rev": 4
+            })),
+        );
+        assert_eq!(status, 403, "{denied}");
+        assert_eq!(denied["error"], "unregistered");
+        assert_eq!(denied["peer_uid"], json!(owner));
+        assert_eq!(denied["peer_is_root"], json!(owner == 0));
+
+        let (status, minted) = control_call(
+            &socket,
+            "POST",
+            "/v1/control",
+            Some(json!({
+                "host": "tweaks", "id": "x", "value": false,
+                "state_revision": revision, "core_rev": 4
+            })),
+        );
+        assert_eq!(status, 200, "{minted}");
+        assert_eq!(minted["ok"], true);
+        assert_eq!(minted["capability"]["owner_package"], "a");
+        assert_eq!(minted["capability"]["core_rev"], 4);
+        assert_eq!(minted["capability"]["registry_generation"], revision);
+        assert!(minted["capability"]["nonce"].as_str().unwrap().len() == 32);
+
+        let capability = minted["capability"].clone();
+        let (status, redeemed) = control_call(
+            &socket,
+            "POST",
+            "/v1/control/redeem",
+            Some(json!({
+                "capability": capability, "value": false, "core_rev": 4
+            })),
+        );
+        assert_eq!(status, 200, "{redeemed}");
+        assert_eq!(redeemed["redemption"]["owner_package"], "a");
+        assert_eq!(redeemed["redemption"]["intent_kind"], "value");
+
+        // The same capability is single-use.
+        let (status, replay) = control_call(
+            &socket,
+            "POST",
+            "/v1/control/redeem",
+            Some(json!({
+                "capability": capability, "value": false, "core_rev": 4
+            })),
+        );
+        assert_eq!(status, 409, "{replay}");
+        assert_eq!(replay["error"], "replayed-nonce");
+
+        let (status, _) = control_call(&socket, "GET", "/v1/control", None);
+        assert_eq!(status, 404);
+    }
+
+    #[test]
+    fn control_socket_relays_a_pending_transaction_refusal() {
+        let root = test_root("control-pending");
+        let paths = test_paths(&root);
+        control_receipt(&paths, "a", "x");
+        let revision = paths.registry_rev().unwrap().to_string();
+        let socket = control_socket_server(paths.clone());
+
+        let txn = paths.transactions().join("pending-9-9");
+        fs::create_dir_all(&txn).unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+        let (status, refused) = control_call(
+            &socket,
+            "POST",
+            "/v1/control",
+            Some(json!({
+                "host": "tweaks", "id": "x", "value": true,
+                "state_revision": revision, "core_rev": 1
+            })),
+        );
+        assert_eq!(status, 409, "{refused}");
+        assert_eq!(refused["error"], "transaction-pending");
+        assert!(refused["repair"].as_str().unwrap().contains("recover"));
     }
 }

@@ -92,6 +92,14 @@ identity is not claimed; a forged request from a root package is out of scope
 and is documented as such. Per-package UIDs are rejected: they contradict the
 account model.
 
+The WS1 control route (§6) is the concrete form of that boundary. It holds the
+one mutation guard, re-reads the registry and the owning receipt, mints a
+one-shot capability and revokes it when the target is removed or transferred.
+The socket mode, `SO_PEERCRED` uid and capability are **not** a caller identity:
+the uid is recorded as evidence, and a root package that forges a request is a
+documented non-goal with no passing security test. There is no signing, no
+trust store and no per-package account here.
+
 - The **manager lane** publishes one coherent registry generation atomically
   from installed receipts. A replacement/removal publishes a new generation;
   a partially written or stale generation is never served.
@@ -370,6 +378,48 @@ The body carries the host (repeated for defense in depth):
 
 For an action: `{"host": "tweaks", "run": true, "state_revision": "<last seen>"}`.
 
+### 6.1 The control route (WS1)
+
+`scourged` serves the apply path on a **mode-0600 Unix socket** at
+`/run/scourge/control.sock`. Qt 5.4 cannot POST to a Unix socket, so the
+owning package daemon exposes the loopback-only HTTP bridge
+`POST 127.0.0.1:<declared-port>/v1/apply`. The Tweaks host's bridge is
+`tweaks-core` on `127.0.0.1:8091`; the control plane itself never leaves
+loopback and the bridge never returns the capability to QML.
+
+```text
+QML POST /v1/apply {host,id,value|run,state_revision}
+  -> bridge adds core_rev, POST /v1/control            (mint)
+  -> bridge validates the capability for its own core_rev
+  -> bridge POST /v1/control/redeem                    (consume)
+  -> bridge applies locally, returns {ok,id,value,status,state_revision,core_rev}
+```
+
+Under the guard the manager re-resolves `(host, id)` against the committed
+registry **and** the owning receipt, and refuses:
+
+| Code | Meaning |
+|---|---|
+| `unregistered` | the `(host, id)` was never registered, or its tombstone expired. |
+| `revoked` | the id was withdrawn, or it moved owner (a transfer) since the capability was minted. |
+| `unowned` | the registry names a package whose receipt is missing, has a different manifest hash, or no longer declares the id. |
+| `stale-generation` / `future-generation` | a counter is lower / higher than the committed one. |
+| `replayed-nonce` / `expired-capability` | the single-use capability was already redeemed / outlived its 30-second lifetime. |
+| `peer-mismatch` / `peer-unknown` | the dialer is not the socket owner, or `SO_PEERCRED` was unavailable. |
+
+The capability binds `host, id, owner_package, owner_manifest_sha256,
+registry_generation, core_rev, nonce, expiry` and a digest of the intended
+`value`/`run`, so one capability authorizes exactly one intent.
+
+**Two counters, bound separately and never compared to each other.** The
+registry `state_revision` is an opaque string; the manager owns the committed
+value, so both directions are refusals. The Tweaks `core_rev` is the core's
+own integer; the manager binds the value it was given and refuses a value that
+moved between mint and redeem, while the core itself — the only authority for
+that counter — refuses a capability whose `core_rev` is not its current
+revision. A missing or empty `state_revision` is rejected; a stale revision
+returns `409` with **no side effects**. The UI drops pending edits and re-reads.
+
 Rules:
 
 - A missing or empty `state_revision` is rejected; a stale revision returns
@@ -416,6 +466,12 @@ an unrelated installed service. It must enforce loopback
 `127.0.0.1` only, reject redirects, use a per-package capability token for the
 package call, bound response size/time, and refuse an undeclared service/port.
 The UI cannot point the manager at an arbitrary host, DNS name or port.
+
+The WS1b route keeps that shape without overclaiming: the capability is a
+one-shot registration token, **not** a credential that authenticates a
+package. Two facts bound the claim — the socket is root-owned and mode 0600,
+and every package daemon is root, so the token distinguishes *registrations*,
+not *callers*. No signing, no trust store, no per-package uid.
 
 ## 8. Duplicate and ownership blocking
 

@@ -121,7 +121,7 @@ fn unsigned_install_needs_consent_not_a_trust_store() {
     assert!(!paths.trust().exists(), "verification created a trust store");
 
     let gates = test_gates();
-    let plan = build_plan_with(&bundle, &gates, &paths, None, &trust).unwrap();
+    let plan = build_plan_with(&bundle, &gates, &paths, None, &trust, None).unwrap();
     let warning = plan
         .warnings
         .iter()

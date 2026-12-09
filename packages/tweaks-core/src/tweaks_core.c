@@ -30,6 +30,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -39,6 +41,11 @@
 
 #define DEFAULT_RW_DIR "/rw_data/tweaks"
 #define DEFAULT_PORT 8091
+#define DEFAULT_CONTROL_SOCKET "/run/scourge/control.sock"
+/* One-shot capability markers kept locally; the manager persists the real
+ * ledger, this is the bridge's own replay guard (docs/26 §6). */
+#define NONCE_SLOTS 32
+#define MAX_HTTP_BODY 16384
 #define DEFAULT_REBOOT_COMMAND "/bin/systemctl"
 #define DEFAULT_REBOOT_WDT_MS 20000
 #define REBOOT_WDT_MAX_MS 120000
@@ -3125,7 +3132,8 @@ static void send_response(int fd, int code, const char *body)
                          code == 202 ? "Accepted" :
                          code == 400 ? "Bad Request" :
                          code == 403 ? "Forbidden" :
-                         code == 409 ? "Conflict" : "Not Found";
+                         code == 409 ? "Conflict" :
+                         code == 503 ? "Service Unavailable" : "Not Found";
     snprintf(header, sizeof(header),
              "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\n"
              "Content-Length: %zu\r\nConnection: close\r\n\r\n",
@@ -3345,21 +3353,505 @@ static int control_action(const char *id)
     return 0;
 }
 
+/* --- docs/26 §6: the loopback bridge to the manager control route --------
+ *
+ * Qt 5.4 cannot POST to a Unix socket, so this daemon is the only local HTTP
+ * hop: QML posts {host,id,value|run,state_revision} to /v1/apply, the bridge
+ * mints and redeems a one-shot capability at /run/scourge/control.sock and
+ * applies the control itself. The capability never reaches QML: the response
+ * carries the confirmed value/status and both counters only.
+ *
+ * Registration correctness, not authorization: every package daemon on the
+ * unit runs as root, so a forged request from a root package is a documented
+ * non-goal (docs/26 §3), not something this bridge can refuse.
+ */
+
+static char g_control_socket[MAX_PATH] = DEFAULT_CONTROL_SOCKET;
+static char g_nonce_seen[NONCE_SLOTS][64];
+static unsigned long g_nonce_seen_expiry[NONCE_SLOTS];
+static unsigned int g_nonce_seen_next;
+
+/* The value of `key` in `body`, positioned on the first byte of the token.
+ * The key must start a member (`{` or `,` before it), so a key name appearing
+ * inside a string value cannot be mistaken for a member. */
+static const char *json_value(const char *body, const char *key)
+{
+    char pattern[96];
+    size_t plen;
+    const char *p = body;
+    if (!body || !key[0])
+        return NULL;
+    snprintf(pattern, sizeof(pattern), "\"%s\"", key);
+    plen = strlen(pattern);
+    while ((p = strstr(p, pattern)) != NULL) {
+        const char *before = p;
+        while (before > body && (before[-1] == ' ' || before[-1] == '\t' ||
+                                 before[-1] == '\r' || before[-1] == '\n'))
+            before--;
+        if (before == body || before[-1] == '{' || before[-1] == ',') {
+            const char *at = p + plen;
+            while (*at == ' ' || *at == '\t' || *at == '\r' || *at == '\n')
+                at++;
+            if (*at != ':')
+                return NULL;
+            at++;
+            while (*at == ' ' || *at == '\t' || *at == '\r' || *at == '\n')
+                at++;
+            return at;
+        }
+        p += plen;
+    }
+    return NULL;
+}
+
+/* Copy one raw JSON token (string, number, true/false/null) verbatim. */
+static int json_raw_token(const char *at, char *out, size_t size)
+{
+    size_t j = 0;
+    if (!at || !out || size < 2)
+        return 0;
+    if (*at == '"') {
+        out[j++] = *at++;
+        while (*at && j + 1 < size) {
+            if (*at == '\\') {
+                out[j++] = *at++;
+                if (!*at)
+                    return 0;
+                out[j++] = *at++;
+                continue;
+            }
+            out[j++] = *at;
+            if (*at++ == '"')
+                break;
+        }
+        out[j] = 0;
+        return *at == 0 ? j > 1 : 1;
+    }
+    while (*at && *at != ',' && *at != '}' && *at != ']' &&
+           *at != ' ' && *at != '\t' && *at != '\r' && *at != '\n') {
+        if (j + 1 >= size)
+            return 0;
+        out[j++] = *at++;
+    }
+    out[j] = 0;
+    return j > 0;
+}
+
+/* Decode a JSON string token into plain text. Escapes only for ASCII; a
+ * `\u` escape is refused rather than guessed at. */
+static int json_string_token(const char *at, char *out, size_t size)
+{
+    size_t j = 0;
+    if (!at || *at != '"' || !out || size < 2)
+        return 0;
+    at++;
+    while (*at && *at != '"') {
+        if (*at == '\\') {
+            at++;
+            switch (*at) {
+            case '"': case '\\': case '/': break;
+            case 'n': if (j + 1 < size) { out[j++] = '\n'; } at++; continue;
+            case 't': if (j + 1 < size) { out[j++] = '\t'; } at++; continue;
+            case 'r': if (j + 1 < size) { out[j++] = '\r'; } at++; continue;
+            default: return 0;
+            }
+        }
+        if (j + 1 >= size)
+            return 0;
+        out[j++] = *at++;
+    }
+    out[j] = 0;
+    return *at == '"';
+}
+
+static int json_field_string(const char *body, const char *key, char *out, size_t size)
+{
+    return json_string_token(json_value(body, key), out, size);
+}
+
+static int json_field_raw(const char *body, const char *key, char *out, size_t size)
+{
+    return json_raw_token(json_value(body, key), out, size);
+}
+
+static int json_field_long(const char *body, const char *key, long *out)
+{
+    const char *at = json_value(body, key);
+    char *end = NULL;
+    long value;
+    if (!at)
+        return 0;
+    value = strtol(at, &end, 10);
+    if (end == at)
+        return 0;
+    *out = value;
+    return 1;
+}
+
+static int json_field_bool(const char *body, const char *key, int *out)
+{
+    const char *at = json_value(body, key);
+    if (!at)
+        return 0;
+    if (!strncmp(at, "true", 4)) {
+        *out = 1;
+        return 1;
+    }
+    if (!strncmp(at, "false", 5)) {
+        *out = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* Copy a nested JSON object verbatim, balanced and quote-aware. */
+static int json_field_object(const char *body, const char *key, char *out, size_t size)
+{
+    const char *at = json_value(body, key);
+    size_t j = 0;
+    int depth = 0, in_string = 0;
+    if (!at || *at != '{' || !out || size < 3)
+        return 0;
+    while (*at) {
+        if (in_string) {
+            if (*at == '\\') {
+                if (j + 2 >= size)
+                    return 0;
+                out[j++] = *at++;
+                if (!*at)
+                    return 0;
+                out[j++] = *at++;
+                continue;
+            }
+            if (*at == '"')
+                in_string = 0;
+        } else if (*at == '"') {
+            in_string = 1;
+        } else if (*at == '{') {
+            depth++;
+        } else if (*at == '}') {
+            depth--;
+        }
+        if (j + 1 >= size)
+            return 0;
+        out[j++] = *at++;
+        if (!in_string && depth == 0)
+            break;
+    }
+    out[j] = 0;
+    return !in_string && depth == 0 && j > 1;
+}
+
+/* One JSON POST to the manager's control route. Returns 0 on a complete
+ * response, -1 when the route is unavailable, -2 on a malformed response. */
+static int control_route_post(const char *route, const char *body,
+                              char *response, size_t size, int *status)
+{
+    struct sockaddr_un addr;
+    struct timeval tv = {3, 0};
+    char request[3 * MAX_PATH + MAX_BUF];
+    char *split;
+    size_t sent = 0, got = 0;
+    int fd, n;
+
+    if (strlen(body) + sizeof(addr) + 512 > sizeof(request))
+        return -2;
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", g_control_socket);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    n = snprintf(request, sizeof(request),
+                 "POST %s HTTP/1.1\r\nHost: localhost\r\n"
+                 "Content-Type: application/json\r\nContent-Length: %zu\r\n"
+                 "Connection: close\r\n\r\n%s",
+                 route, strlen(body), body);
+    while (sent < (size_t)n) {
+        ssize_t w = send(fd, request + sent, (size_t)n - sent, MSG_NOSIGNAL);
+        if (w <= 0) {
+            close(fd);
+            return -2;
+        }
+        sent += (size_t)w;
+    }
+    while (got + 1 < size) {
+        ssize_t r = recv(fd, response + got, size - 1 - got, 0);
+        if (r <= 0)
+            break;
+        got += (size_t)r;
+    }
+    close(fd);
+    response[got] = 0;
+    if (got == 0)
+        return -2;
+    if (sscanf(response, "HTTP/1.1 %d", status) != 1)
+        return -2;
+    split = strstr(response, "\r\n\r\n");
+    if (!split)
+        return -2;
+    memmove(response, split + 4, strlen(split + 4) + 1);
+    return 0;
+}
+
+static void bridge_error(int fd, int status, const char *code, const char *message)
+{
+    char escaped[512], body[1024];
+    json_escape(message ? message : "", escaped, sizeof(escaped));
+    snprintf(body, sizeof(body),
+             "{\"ok\":false,\"error\":\"%s\",\"message\":\"%s\"}\n", code, escaped);
+    trace_msg("bridge apply refused %s", code);
+    send_response(fd, status, body);
+}
+
+static int nonce_seen(const char *nonce, unsigned long expiry)
+{
+    time_t now = time(NULL);
+    for (int i = 0; i < NONCE_SLOTS; i++) {
+        if (!g_nonce_seen[i][0])
+            continue;
+        if (strcmp(g_nonce_seen[i], nonce) != 0)
+            continue;
+        return (unsigned long)now < g_nonce_seen_expiry[i] ? 1 : 0;
+    }
+    return 0;
+}
+
+static void nonce_mark(const char *nonce, unsigned long expiry)
+{
+    snprintf(g_nonce_seen[g_nonce_seen_next % NONCE_SLOTS],
+             sizeof(g_nonce_seen[0]), "%s", nonce);
+    g_nonce_seen_expiry[g_nonce_seen_next % NONCE_SLOTS] = expiry;
+    g_nonce_seen_next++;
+}
+
+static int control_id_safe(const char *id)
+{
+    size_t len = strlen(id);
+    if (len == 0 || len > 64)
+        return 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = id[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'))
+            return 0;
+    }
+    return strstr(id, "..") == NULL;
+}
+
+/* POST /v1/apply: mint, validate, redeem, apply. Never echoes the capability. */
+static void bridge_apply(int fd, const char *body)
+{
+    char host[32], id[128], revision[64], value_raw[512], value[512];
+    char capability[4096], nonce[64], cap_host[32], cap_id[128];
+    char mint[8192], redeem[9216], response[MAX_BUF], escaped[512];
+    char out[1024], current[256], error_message[512], error_code[64];
+    long cap_rev = 0, expiry = 0;
+    int status = 0, run = 0, have_run = 0, have_value = 0, applied = 0;
+    time_t now = time(NULL);
+
+    if (!json_field_string(body, "host", host, sizeof(host)) ||
+        !json_field_string(body, "id", id, sizeof(id)) ||
+        !json_field_string(body, "state_revision", revision, sizeof(revision))) {
+        bridge_error(fd, 400, "invalid-request",
+                     "host, id and state_revision are required");
+        return;
+    }
+    if (!revision[0]) {
+        bridge_error(fd, 400, "invalid-request",
+                     "state_revision is required; re-read the registry before applying");
+        return;
+    }
+    if (strcmp(host, "tweaks") != 0 || !control_id_safe(id)) {
+        bridge_error(fd, 400, "invalid-request", "unsupported host or id");
+        return;
+    }
+    have_run = json_field_bool(body, "run", &run);
+    have_value = json_field_raw(body, "value", value_raw, sizeof(value_raw));
+    if (have_run == have_value) {
+        bridge_error(fd, 400, "invalid-request", "send either `value` or `run`");
+        return;
+    }
+    if (!have_value)
+        snprintf(value_raw, sizeof(value_raw), "null");
+
+    /* Two counters, bound separately: `state_revision` is the registry
+     * generation the UI last saw; `core_rev` is this daemon's own revision.
+     * They are never compared to each other. */
+    snprintf(mint, sizeof(mint),
+             "{\"host\":\"%s\",\"id\":\"%s\",\"%s\":%s,\"state_revision\":\"%s\","
+             "\"core_rev\":%lu}",
+             host, id, have_run ? "run" : "value",
+             have_run ? "true" : value_raw, revision, g_state_rev);
+    if (control_route_post("/v1/control", mint, response, sizeof(response), &status) != 0) {
+        bridge_error(fd, 503, "control-route-unavailable",
+                     "the SCOURGE manager control route is not reachable; nothing was applied");
+        return;
+    }
+    if (status != 200) {
+        if (!json_field_string(response, "error", error_code, sizeof(error_code)))
+            snprintf(error_code, sizeof(error_code), "control-refused");
+        if (!json_field_string(response, "message", error_message, sizeof(error_message)))
+            snprintf(error_message, sizeof(error_message), "the manager refused the apply");
+        bridge_error(fd, status >= 400 && status < 600 ? status : 409,
+                     error_code, error_message);
+        return;
+    }
+    if (!json_field_object(response, "capability", capability, sizeof(capability))) {
+        bridge_error(fd, 502, "capability-invalid", "the manager returned no capability");
+        return;
+    }
+    if (!json_field_string(capability, "nonce", nonce, sizeof(nonce)) ||
+        !json_field_string(capability, "host", cap_host, sizeof(cap_host)) ||
+        !json_field_string(capability, "id", cap_id, sizeof(cap_id))) {
+        bridge_error(fd, 502, "capability-invalid", "the capability is not for this target");
+        return;
+    }
+    if (!json_field_long(capability, "core_rev", &cap_rev) ||
+        !json_field_long(capability, "expiry", &expiry)) {
+        bridge_error(fd, 502, "capability-invalid", "the capability has no counters");
+        return;
+    }
+    if (strcmp(cap_host, host) != 0 || strcmp(cap_id, id) != 0) {
+        bridge_error(fd, 502, "capability-invalid", "the capability names another target");
+        return;
+    }
+    /* This daemon owns the core counter, so it is the only authority for it. */
+    if (cap_rev < (long)g_state_rev) {
+        bridge_error(fd, 409, "stale-generation",
+                     "the capability was minted for an older core revision");
+        return;
+    }
+    if (cap_rev > (long)g_state_rev) {
+        bridge_error(fd, 409, "future-generation",
+                     "the capability names a core revision this daemon never reported");
+        return;
+    }
+    if ((unsigned long)now >= (unsigned long)expiry) {
+        bridge_error(fd, 409, "expired-capability",
+                     "the capability expired before it was redeemed");
+        return;
+    }
+    if (nonce_seen(nonce, (unsigned long)expiry)) {
+        bridge_error(fd, 409, "replayed-nonce", "the capability was already used");
+        return;
+    }
+
+    snprintf(redeem, sizeof(redeem),
+             "{\"capability\":%s,\"%s\":%s,\"core_rev\":%lu}",
+             capability, have_run ? "run" : "value",
+             have_run ? "true" : value_raw, g_state_rev);
+    if (control_route_post("/v1/control/redeem", redeem, response, sizeof(response), &status) != 0) {
+        bridge_error(fd, 503, "control-route-unavailable",
+                     "the SCOURGE manager control route is not reachable; nothing was applied");
+        return;
+    }
+    if (status != 200) {
+        if (!json_field_string(response, "error", error_code, sizeof(error_code)))
+            snprintf(error_code, sizeof(error_code), "control-refused");
+        if (!json_field_string(response, "message", error_message, sizeof(error_message)))
+            snprintf(error_message, sizeof(error_message), "the manager refused to redeem");
+        bridge_error(fd, status >= 400 && status < 600 ? status : 409,
+                     error_code, error_message);
+        return;
+    }
+    nonce_mark(nonce, (unsigned long)expiry);
+    /* The redemption names the generation the manager committed, so QML
+     * refreshes against the generation the write actually happened under. A
+     * response without one keeps the generation the request carried. */
+    json_field_string(response, "state_revision", revision, sizeof(revision));
+
+    /* The manager confirmed the registration; apply it here, at the mutation
+     * boundary, and report the confirmed state back to QML. */
+    if (have_run) {
+        applied = control_action(id);
+        if (!applied) {
+            bridge_error(fd, 404, "unknown-control", "no such action");
+            return;
+        }
+        snprintf(out, sizeof(out),
+                 "{\"ok\":true,\"id\":\"%s\",\"status\":\"applied\","
+                 "\"state_revision\":\"%s\",\"core_rev\":%lu}\n",
+                 id, revision, g_state_rev);
+    } else {
+        if (!json_string_token(value_raw, value, sizeof(value)))
+            snprintf(value, sizeof(value), "%s", value_raw);
+        /* JSON booleans/numbers map onto the control's own text form. */
+        if (!strcmp(value_raw, "true") || !strcmp(value_raw, "false"))
+            snprintf(value, sizeof(value), "%s", value_raw);
+        applied = control_apply(id, value);
+        if (applied == 0) {
+            bridge_error(fd, 404, "unknown-control", "no such control");
+            return;
+        }
+        if (applied < 0) {
+            bridge_error(fd, 400, "invalid-value", "the control rejected that value");
+            return;
+        }
+        control_current(id, current, sizeof(current));
+        json_escape(current, escaped, sizeof(escaped));
+        snprintf(out, sizeof(out),
+                 "{\"ok\":true,\"id\":\"%s\",\"value\":%s,\"status\":\"%s\","
+                 "\"state_revision\":\"%s\",\"core_rev\":%lu}\n",
+                 id, escaped, applied == 2 ? "unchanged" : "applied", revision,
+                 g_state_rev);
+    }
+    trace_msg("bridge apply id=%s core_rev=%lu status=%s", id, g_state_rev,
+              have_run ? "run" : (applied == 2 ? "unchanged" : "applied"));
+    send_response(fd, 200, out);
+}
+
+/* Read one request, headers and body, bounded by MAX_HTTP_BODY. The bridge
+ * receives JSON bodies from QML, so a single recv is not enough. */
+static ssize_t read_http_request(int fd, char *buf, size_t size)
+{
+    struct timeval tv = {2, 0};
+    size_t got = 0, want = 0;
+    char *split, *length;
+
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    while (got + 1 < size) {
+        ssize_t n = recv(fd, buf + got, size - 1 - got, 0);
+        if (n <= 0)
+            break;
+        got += (size_t)n;
+        buf[got] = 0;
+        split = strstr(buf, "\r\n\r\n");
+        if (!split)
+            continue;
+        length = strcasestr(buf, "\r\ncontent-length:");
+        if (!length)
+            return (ssize_t)got;
+        want = (size_t)strtoul(length + strlen("\r\ncontent-length:"), NULL, 10);
+        if (want > MAX_HTTP_BODY)
+            return -1;
+        if (got >= (size_t)(split + 4 - buf) + want)
+            return (ssize_t)got;
+    }
+    return got > 0 ? (ssize_t)got : -1;
+}
+
 static void handle_http(int fd)
 {
     char buf[8192], method[16], path[2048], query[2048], body[8192], val[256];
     char decoded[2048];
     ssize_t n;
-    struct timeval tv = {2, 0};
-    char *sp1, *sp2, *q;
+    char *sp1, *sp2, *q, *body_start;
 
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    n = recv(fd, buf, sizeof(buf) - 1, 0);
+    n = read_http_request(fd, buf, sizeof(buf));
     if (n <= 0) {
         close(fd);
         return;
     }
-    buf[n] = 0;
+    /* Locate the body before the request line is split: the split writes NUL
+     * bytes, and strstr stops at the first one. */
+    body_start = strstr(buf, "\r\n\r\n");
+    body_start = body_start ? body_start + 4 : "";
     sp1 = strchr(buf, ' ');
     if (!sp1) {
         send_response(fd, 400, "{\"ok\":false,\"error\":\"bad request\"}\n");
@@ -3489,6 +3981,11 @@ static void handle_http(int fd)
         }
         build_status(body, sizeof(body));
         send_response(fd, 200, body);
+    } else if (!strcmp(decoded, "/v1/apply") && !strcmp(method, "POST")) {
+        /* The only QML-facing apply route: the body carries the host, the
+         * control id, the intent and the registry generation. No query-string
+         * values are read here, and the capability never leaves this process. */
+        bridge_apply(fd, body_start);
     } else if (!strcmp(decoded, "/apply") && !strcmp(method, "POST")) {
         rt.last_cluster_gamma[0] = 0;
         rt.last_main_gamma[0] = 0;
@@ -3579,7 +4076,8 @@ static void on_signal(int sig)
 static void print_usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--rw-dir DIR] [--port N] [--status] [--set key=value] "
+            "usage: %s [--rw-dir DIR] [--port N] [--control-socket PATH] "
+            "[--status] [--set key=value] "
             "[--dst-at EPOCH] [--no-dbus] [--foreground] "
             "[--reboot-command PATH] [--reboot-wdt-ms N]\n", argv0);
 }
@@ -3601,6 +4099,8 @@ int main(int argc, char **argv)
             snprintf(rw_override, sizeof(rw_override), "%s", argv[++i]);
         else if (!strcmp(argv[i], "--port") && i + 1 < argc)
             port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--control-socket") && i + 1 < argc)
+            snprintf(g_control_socket, sizeof(g_control_socket), "%s", argv[++i]);
         else if (!strcmp(argv[i], "--status"))
             do_status = 1;
         else if (!strcmp(argv[i], "--once"))
