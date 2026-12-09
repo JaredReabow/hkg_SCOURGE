@@ -107,6 +107,22 @@ cmp "$TMP/advanced-crlf-out.qml" "$TMP/advanced-crlf-out-2.qml" || {
     exit 1
 }
 
+# A file with mixed endings is refused, never silently normalized.
+python3 - "$TMP/advanced.qml" "$TMP/advanced-mixed.qml" <<'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+lines = text.split("\n")
+Path(sys.argv[2]).write_bytes(
+    "\n".join(lines[:2]).encode("utf-8") + b"\r\n" +
+    "\n".join(lines[2:]).encode("utf-8"))
+PY
+if python3 "$HERE/scripts/patch_adapter.py" "$TMP/advanced-mixed.qml" \
+        "$TMP/advanced-mixed-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: adapter patcher accepted mixed line endings" >&2
+    exit 1
+fi
+
 # Unknown stock variants must stop, not be best-effort patched.
 sed 's/id: menuPage2/id: menuPage9/' "$TMP/advanced.qml" > "$TMP/unknown.qml"
 if python3 "$HERE/scripts/patch_adapter.py" "$TMP/unknown.qml" "$TMP/unknown-out.qml" >/dev/null 2>&1; then
@@ -134,4 +150,4 @@ if python3 "$HERE/scripts/patch_adapter.py" "$TMP/pinned-ok.qml" \
     exit 1
 fi
 
-echo "PASS: adapter patcher idempotent, preserves CRLF, keeps the source pin verifiable, rejects unknown stock and a wrong build pin"
+echo "PASS: adapter patcher idempotent, preserves CRLF, keeps the source pin verifiable, rejects unknown stock, a wrong build pin and mixed line endings"

@@ -6,6 +6,11 @@
 // and every close hook. A package page is passive content loaded from the
 // manifest's page_qml; it cannot keep itself visible after foreground loss and
 // cannot reopen a page whose load completes after close().
+// Driving here is a spike stand-in only: `drivingRestricted` is a local flag
+// with no warning UI, no owner acknowledgement and no AppHomeModel binding.
+// The production host (packages/scourge-ui/.../AdapterPageHost.qml) owns the
+// blocked/confirm policy and re-checks it at reveal time; do not copy this
+// spike's driving behavior into a manifest path.
 import QtQuick 2.0
 
 Item {

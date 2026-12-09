@@ -368,6 +368,74 @@ Item {
             AppHomeModel.drivingRestriction = false
         }
 
+        function test_04b_driving_during_pending_load() {
+            resetHome()
+            baseSources()
+            home.currentPage = 1
+            waitVerified(home.lane1, 0)
+            waitVerified(home.lane1, 1)
+
+            // Force the asynchronous path; a cached loader item would take the
+            // synchronous loaded fast path in proceedOpen().
+            home.pageHost.loadedEntry = null
+            home.pageHost.loadedPageUrl = ""
+
+            // A non-allowed page opened while parked: the restriction arrives
+            // before its page QML finishes loading. The host must cancel the
+            // pending open and show the blocked warning.
+            home.pageHost.open(home.lane1.entries[0])
+            compare(home.pageHost.pendingOpen, true)
+            AppHomeModel.drivingRestriction = true
+            compare(home.pageHost.requested, false)
+            compare(home.pageHost.drivingWarning, true)
+            compare(home.pageHost.drivingWarningMode, "blocked")
+            compare(home.pageHost.visible, true)
+            compare(home.pageHost.pendingOpen, false)
+            // The in-flight load completes after the warning and must not
+            // resurrect the page.
+            wait(500)
+            compare(home.pageHost.requested, false)
+            compare(home.pageHost.pageShown, false)
+            compare(home.pageHost.drivingWarning, true)
+            home.pageHost.close()
+
+            // An allowed page opened while parked: the restriction arrives
+            // before the load completes and must hold it for confirmation
+            // instead of opening it without the owner acknowledgement.
+            AppHomeModel.drivingRestriction = false
+            compare(home.pageHost.drivingAcknowledged, false)
+            home.pageHost.loadedEntry = null
+            home.pageHost.loadedPageUrl = ""
+            home.pageHost.open(home.lane1.entries[1])
+            compare(home.pageHost.pendingOpen, true)
+            AppHomeModel.drivingRestriction = true
+            compare(home.pageHost.requested, false)
+            compare(home.pageHost.drivingWarning, true)
+            compare(home.pageHost.drivingWarningMode, "confirm")
+            compare(home.pageHost.pendingOpen, false)
+            wait(500)
+            compare(home.pageHost.requested, false)
+            compare(home.pageHost.drivingWarning, true)
+
+            // Continue acknowledges and opens the already-loaded page; the
+            // acknowledgement then covers the same page in this moving session.
+            mouseClick(findChild(home.pageHost, "adapterDrivingContinue"), 20, 20)
+            tryCompare(home.pageHost, "requested", true, 5000)
+            compare(home.pageHost.drivingWarning, false)
+            compare(home.pageHost.allowDriving, true)
+            compare(home.pageHost.drivingAcknowledged, true)
+            home.pageHost.close()
+
+            home.pageHost.open(home.lane1.entries[1])
+            tryCompare(home.pageHost, "requested", true, 5000)
+            compare(home.pageHost.drivingWarning, false)
+            home.pageHost.close()
+
+            // Parking clears the acknowledgement for the next moving session.
+            AppHomeModel.drivingRestriction = false
+            compare(home.pageHost.drivingAcknowledged, false)
+        }
+
         function test_05_fail_closed_sources() {
             resetHome()
             baseSources()

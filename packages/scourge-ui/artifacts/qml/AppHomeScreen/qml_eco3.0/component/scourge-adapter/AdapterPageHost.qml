@@ -83,6 +83,28 @@ Item {
         return typeof actual === "number" && actual === candidate.qml_generation
     }
 
+    // The owner-approved driving policy in one place: a page may open while
+    // moving only when its manifest allows it and this moving session was
+    // acknowledged. Every reveal path re-checks it, including a late load.
+    function drivingAllows(candidate) {
+        if (!root.drivingRestricted)
+            return true
+        return !!candidate && candidate.allow_driving === true &&
+               root.drivingAcknowledged
+    }
+
+    // Cancel a pending open and show the warning open() would have shown. The
+    // loader may still cache the item; reveal stays gated by drivingAllows().
+    function holdPendingForDriving() {
+        var held = root.entry
+        root.pendingOpen = false
+        root.pendingEntry = held
+        root.allowDriving = !!held && held.allow_driving === true
+        root.drivingWarningMode = root.allowDriving ? "confirm" : "blocked"
+        root.drivingWarning = true
+        root.requested = false
+    }
+
     function bindPage(item) {
         if (!item)
             return
@@ -274,7 +296,14 @@ Item {
                 drivingWarningMode = "blocked"
                 drivingWarning = true
             }
+            return
         }
+        // A load that began while parked must not finish into an open page:
+        // cancel the pending open and hold it behind the same warning open()
+        // would have shown. onLoaded may still cache the item, but it re-checks
+        // the policy before it reveals anything.
+        if (pendingOpen && entry && !drivingAllows(entry))
+            holdPendingForDriving()
     }
 
     Connections {
@@ -353,6 +382,14 @@ Item {
                 return
             }
             root.activationPending = false
+            // Defensive: the driving policy is authoritative at reveal time.
+            // If the restriction arrived after the decision that started this
+            // load, hold the page instead of opening it; the in-flight load
+            // must never reopen on a stale parked decision.
+            if (root.pendingOpen && !root.drivingAllows(root.entry)) {
+                root.holdPendingForDriving()
+                return
+            }
             // Never honor a late load after close(): pendingOpen is cleared by
             // close(), so this branch cannot resurrect the page. The page is
             // revealed only after its generation handshake passed.
