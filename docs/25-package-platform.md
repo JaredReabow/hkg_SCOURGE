@@ -848,7 +848,7 @@ Evidence matrix:
 | HomeScreen adapter | current page Qt offscreen only | authenticated vendor Qt tile activation, page lifecycle, cache reload, All Apps | car |
 | External authentic UI | docs/24 reference VM, `/app` read-only | test-image capture + sidecar | car |
 | Tweaks split | monolith tests | host/core/modules/reboot + legacy split/rollback | car |
-| WiFi rename | adoption/replaces + `wifi-namespace-migrate` implemented; synthetic fresh/migrate/reapply/rollback evidence | real-car migration + rollback | car |
+| WiFi rename | adoption/replaces + `wifi-namespace-migrate` implemented; `packages/wifi1b/package/tests/test_migrate.py` (`DualMigrationTests`) executes the dual case offline — apply reaches the new namespace/marker, rollback restores Wifi1b files mode-exactly (owner data, generated icons, account lines, unit/drop-in/QML, effective unit state), removes the new namespace/marker, never restores old WiFi, a missing Wifi1b snapshot blocks rollback with `rollback-snapshot-missing` and leaves the migrated state intact, and reapply after rollback succeeds (wifi1b suite 52 tests, 1 skip, OK) | real-car migration + rollback | car |
 | Network pages | no loader spike | vendor Qt 5.4 spike or fixed-map fallback | car |
 | Daemon network policy | `scourge_net` ruleset + `/proc` audit + plan rejection, Rust and host/VM tests (docs/28) | car client-mode reachability per declared port; vendor systemd 225 has no `IPAddressAllow=` (residual) | car |
 
