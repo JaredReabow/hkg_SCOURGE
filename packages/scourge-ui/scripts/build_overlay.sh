@@ -23,6 +23,12 @@ if [ -n "${SCOURGE_STOCK_QML:-}" ]; then
     }
     python3 "$HERE/scripts/patch_advanced.py" "$SCOURGE_STOCK_QML" \
         "$OUT/HomeScreen/QHMI_HomeScreenMain_Advanced.qml"
+    python3 "$HERE/scripts/patch_adapter.py" \
+        "$OUT/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" \
+        "$OUT/HomeScreen/QHMI_HomeScreenMain_Advanced.qml"
+    python3 "$HERE/scripts/check_adapter_patch.py" \
+        "$OUT/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" \
+        "$OUT/component/scourge-adapter"
     python3 - "$OUT/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" "$HERE/../common" <<'PY'
 import sys
 from pathlib import Path
