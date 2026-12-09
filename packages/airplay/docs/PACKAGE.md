@@ -91,6 +91,13 @@ standalone `open()`/`close()`/`requested` for the legacy bootstrap. The status
 port and data path come from the installed `airplay.json.example` (`http_bind`
 and `data_dir`); the QML embeds neither 8096 nor a variant data path.
 
+Both manifests declare their listeners to the manager as `services[].listen`
+requests: `tcp/127.0.0.1:8096` loopback for the status/policy API, and
+`tcp/7100` on `wlan0` at LAN scope for the AirPlay media listener. The
+declaration is a request only; enforcement is manager-owned (`docs/28`), and
+the daemon still refuses a non-loopback `http_bind` and a `POST` without a
+loopback `Host`.
+
 The package does **not** declare a UI contribution yet. The shared
 `ui.contributions@1` contract landed as `docs/26-ui-contributions.md` (TS0:
 schema and validator only); the adapter host/registry wiring is TS1+, so the
@@ -159,10 +166,10 @@ manager adoption path needs an exact inventory and is not in this draft.
   for both bundles, deterministically. The pinned evidence is the
   fixture-payload plan in `docs/plan-evidence.json` (fixed stand-in binaries;
   `tests/test_plan_evidence.py` recomputes it): normal `plan_id`
-  `plan-fdf3aa64bb7ac20c`, `plan_sha256`
-  `fdf3aa64bb7ac20cd27d1dc4514ca2929bb6506a8ecc9af432d0510619e3ccd5`
-  writes 11 files; owner `plan_id` `plan-0cdb24a4acc7bbc8`, `plan_sha256`
-  `0cdb24a4acc7bbc850ad5a18095fb141cda022f8f80281045a598d9092f48b1b`
+  `plan-3ecec2b334aa66c0`, `plan_sha256`
+  `3ecec2b334aa66c0fd95f9cf00670ea46a8571679727009d0535aa0dd25c9974`
+  writes 11 files; owner `plan_id` `plan-1aba4a6b69f73122`, `plan_sha256`
+  `1aba4a6b69f73122bd7076a5c008f70e0c8531bab0495480104eebedc4d24153`
   writes 12 files. Both emit `package-ui` hard, `unsigned-bundle` hard/H1 (the
   smoke bundle is unsigned), `missing-car-evidence` soft and
   `validation-not-car` soft warnings. The owner plan also emits
