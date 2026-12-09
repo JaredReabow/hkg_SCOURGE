@@ -2065,6 +2065,13 @@ impl<'a> Engine<'a> {
             finished_at: util::now_epoch(),
         };
         if !removing {
+            // A repeated idempotent apply must not replace the installed
+            // receipt with an empty mutation list; remove/rollback still need
+            // the original file backups.
+            if plan.mutations.is_empty() && Installed::load(self.paths, &plan.id)?.is_some() {
+                receipt.save(self.paths)?;
+                return Ok(receipt);
+            }
             let installed = Installed {
                 id: plan.id.clone(),
                 version: plan.version.clone(),
@@ -2642,9 +2649,41 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("etc/demo.conf")).unwrap(), "v1");
         let installed = Installed::load(&paths, "demo").unwrap().unwrap();
         assert_eq!(installed.files.len(), 1);
+        let noop = build_plan(&bundle, &gates, &paths, Some(&installed)).unwrap();
+        assert!(noop.mutations.is_empty());
+        Engine::for_test(&paths).apply(&noop).unwrap();
+        let kept = Installed::load(&paths, "demo").unwrap().unwrap();
+        assert_eq!(kept.files.len(), 1, "no-op apply lost the receipt files");
         Engine::for_test(&paths).remove("demo").unwrap_or_else(|e| panic!("{e:#}"));
         assert!(!root.join("etc/demo.conf").exists());
         assert!(Installed::load(&paths, "demo").unwrap().is_none());
+    }
+
+    #[test]
+    fn repeated_noop_apply_keeps_receipt_for_remove() {
+        let root = unique("noop-receipt");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let bundle_dir = make_bundle(
+            &root,
+            "demo",
+            false,
+            true,
+            &[("/etc/demo.conf", b"v1", None)],
+            &[],
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let gates = tiny_gates();
+        let plan = build_plan(&bundle, &gates, &paths, None).unwrap();
+        Engine::for_test(&paths).apply(&plan).unwrap();
+        let installed = Installed::load(&paths, "demo").unwrap().unwrap();
+        let again = build_plan(&bundle, &gates, &paths, Some(&installed)).unwrap();
+        assert!(again.mutations.is_empty());
+        Engine::for_test(&paths).apply(&again).unwrap();
+        let kept = Installed::load(&paths, "demo").unwrap().unwrap();
+        assert_eq!(kept.files.len(), 1, "no-op apply dropped the file receipt");
+        Engine::for_test(&paths).remove("demo").unwrap();
+        assert!(!root.join("etc/demo.conf").exists());
     }
 
     #[test]
