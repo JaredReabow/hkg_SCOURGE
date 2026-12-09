@@ -80,6 +80,14 @@ impl Paths {
     pub fn lock(&self) -> PathBuf {
         self.state().join("install.lock")
     }
+    /// Capability ledger and per-host control state (docs/26 §6).
+    pub fn control_dir(&self) -> PathBuf {
+        self.state().join("control")
+    }
+    /// The control route socket: `/run/scourge/control.sock`, mode 0600.
+    pub fn control_socket(&self) -> PathBuf {
+        self.run().join(crate::control::SOCKET_FILE)
+    }
     pub fn registry_rev_path(&self) -> PathBuf {
         self.state().join("registry.rev")
     }
@@ -226,6 +234,7 @@ impl Paths {
             self.audit(),
             self.trust(),
             self.run(),
+            self.control_dir(),
         ] {
             fs::create_dir_all(&dir)
                 .with_context(|| format!("cannot create {}", dir.display()))?;
