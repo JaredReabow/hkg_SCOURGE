@@ -31,7 +31,7 @@
     },
     {
       "path": "bin/reboot_daemon",
-      "sha256": "4fa05e98f0ab0e6f34619ee468749a413d05ed21dbdebe013c7734ae5894fc8b",
+      "sha256": "8de9b535707db984bd09c7e3ed00e2f99fc79758afe196c26926b7bc843ce14b",
       "size": 962000
     },
     {
@@ -78,7 +78,7 @@
     {
       "payload": "bin/reboot_daemon",
       "destination": "/app/share/scourge/packages/reboot/bin/reboot_daemon",
-      "sha256": "4fa05e98f0ab0e6f34619ee468749a413d05ed21dbdebe013c7734ae5894fc8b",
+      "sha256": "8de9b535707db984bd09c7e3ed00e2f99fc79758afe196c26926b7bc843ce14b",
       "size": 962000,
       "mode": 493,
       "uid": 0,

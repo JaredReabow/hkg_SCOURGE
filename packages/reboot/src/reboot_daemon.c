@@ -65,7 +65,6 @@ static int process_running(const char *name)
 {
     DIR *dir = opendir("/proc");
     struct dirent *ent;
-    size_t name_len = strlen(name);
     if (!dir) return 0;
     while ((ent = readdir(dir)) != NULL) {
         char path[300], comm[128];
@@ -73,8 +72,15 @@ static int process_running(const char *name)
         snprintf(path, sizeof(path), "/proc/%.20s/comm", ent->d_name);
         FILE *f = fopen(path, "r");
         if (!f) continue;
-        int hit = fgets(comm, sizeof(comm), f) &&
-                  !strncmp(comm, name, name_len);
+        int hit = 0;
+        if (fgets(comm, sizeof(comm), f)) {
+            // comm is the executable basename truncated to 15 bytes. Match it
+            // exactly: a prefix match would let a stray "AppUpgrade-helper"
+            // or "AppUpgrade (copy)" withhold the hard reset. Both OEM names
+            // fit inside the 15-byte limit.
+            comm[strcspn(comm, "\r\n")] = 0;
+            hit = strcmp(comm, name) == 0;
+        }
         fclose(f);
         if (hit) { closedir(dir); return 1; }
     }

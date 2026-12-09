@@ -40,6 +40,7 @@ keys on the car.
 | Eight signed bundles | External release tooling | Each directory has `manifest.json`, `manifest.sig` and `payload/`. |
 | Trust public key | Owner/release process | Provisioned under `/rw_data/scourge/trust/<key-id>.pub` before planning. Never commit it. |
 | OEM Home layout capture | Owner | `/rw_data/scourge/ui/oem_layout.json`; the adapter/layout allocator reads it. |
+| OEM capture validator | This repo | `packages/manager/scripts/oem_layout.py`; the car-side preflight needs it for schema validation when `python3` exists. Copy it to `/app/share/scourge/scripts/oem_layout.py` or set `SCOURGE_OEM_VALIDATOR`. |
 | `/rw_data` backup | Owner | Manager backups under `/rw_data/scourge/backups`, or a documented reflash plan. |
 | Evidence template | This repo | `tools/car-day/evidence-template.md`, copied outside git for the run. |
 
@@ -57,10 +58,32 @@ ssh <car-user>@<car-host> 'sh -s' < tools/car-day/preflight.sh
 
 The script never writes to the car. It checks the firmware string, target and
 HomeScreen roots, manager health at `127.0.0.1:8094`, `scourge-pkg list
---json`, free bytes/inodes, `AppUpgrade`/`AppScomoDM`, the Park gate,
-`/rw_data` backup presence, `oem_layout.json`, registry hashes and the boot
+--json`, installed receipts, free bytes/inodes, `AppUpgrade`/`AppScomoDM`, the
+Park gate, `/rw_data` backup presence, `oem_layout.json` (non-empty, plus a
+schema check), the adapter pair and contribution registry hashes, and the boot
 ID. Every `FAIL` is a stop. Warnings are recorded in the evidence file and
 accepted explicitly.
+
+`PENDING` is a third status: the check could not run on this side. It does not
+fail the script, but it is not validation either — record it and resolve it
+before the action it guards (for the OEM capture, before the first apply). Today the only `PENDING` is the `oem_layout.json` schema
+check when `python3` is absent: copy the capture off the car and run
+`python3 packages/manager/scripts/oem_layout.py --validate <capture>`
+host-side. The preflight's `sha256` belongs to the car file; the copy you
+validate must have the same hash, so the host-side verdict applies to it.
+
+When `python3` exists, the schema check runs on the car. The validator is
+found through `SCOURGE_OEM_VALIDATOR`, then
+`/app/share/scourge/scripts/oem_layout.py`, then the repo-relative
+`packages/manager/scripts/oem_layout.py` when the script starts from a
+checkout. With `python3` present but no validator reachable, the check is a
+`FAIL`, not a skip: a non-empty capture is not a validated capture.
+
+`/rw_data/scourge/ui/layout.json` and `ui/registry.json` are published by the
+manager on apply. The preflight records `sha256/layout.json` and
+`sha256/registry.json`. Before any package is installed they are labelled
+`not yet published` (a warning); once `scourge-pkg list --json` or
+`state/installed` shows a package, either file missing is a `FAIL`.
 
 Record the full output verbatim in the evidence file.
 
@@ -173,7 +196,8 @@ it during the run. Attach:
 - the preflight output before install and after the reboot;
 - every plan JSON, consent fingerprint, accepted warning ID and receipt;
 - `status`/`verify` JSON for all eight packages;
-- service states and registry/layout hashes;
+- service states and the `sha256/layout.json`, `sha256/registry.json` and
+  contribution registry hashes;
 - parked screenshots with filenames and hashes;
 - boot IDs and the image/bundle hashes.
 
@@ -184,8 +208,14 @@ in git. Screenshots and logs stay local until the owner approves publication.
 
 Stop, do not improvise, on any of:
 
-- a preflight `FAIL`, an unknown firmware string, or a missing signed bundle,
-  `manifest.sig`, trust key or `oem_layout.json`;
+- a preflight `FAIL`, an unknown firmware string, or a missing/invalid
+  `oem_layout.json` (the schema check is part of the gate), a missing signed
+  bundle, `manifest.sig` or trust key;
+- an unresolved `PENDING` before the action it guards: validate the copied
+  capture host-side before the first apply and record the result, not at
+  sign-off only;
+- a bundle whose plan trust result is `unsigned` (a car run needs
+  `signed:<key-id>`); never substitute `--allow-unsigned` on a car;
 - `AppUpgrade`/`AppScomoDM` running, a vehicle that is not freshly Parked, or
   free space/inode shortfall;
 - a plan showing an unexpected file/destination, a hash/prior mismatch, a

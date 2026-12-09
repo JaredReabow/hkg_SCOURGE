@@ -19,12 +19,19 @@
 #   SCOURGE_CLI=/app/share/scourge/bin/scourge-pkg
 #   SCOURGE_TARGET_ROOT=/app/share/scourge
 #   SCOURGE_HOMESCREEN=/app/share/AppHomeScreen/qml_eco3.0
+#   SCOURGE_OEM_VALIDATOR=/app/share/scourge/scripts/oem_layout.py
+#     Schema validator for oem_layout.json. When unset, the script looks at
+#     <target-root>/scripts/oem_layout.py and, when started from a checkout,
+#     the repo's packages/manager/scripts/oem_layout.py. Validation is
+#     read-only; the validator is never asked to write the capture.
 #   SCOURGE_EXPECTED_FIRMWARE=NE_E.EUR.S5W_L.001.001.260128
 #     Setting it empty is a FAIL: an unknown firmware string is a stop.
 #   SCOURGE_MIN_FREE_MB=512
 #   SCOURGE_MIN_FREE_INODES=2000
 #
-# Exit: 0 when no check failed (warnings allowed), 1 on any FAIL.
+# Exit: 0 when no check failed (warnings and PENDING items allowed), 1 on any
+# FAIL. PENDING marks a check that could not run on this side; it is not a
+# pass and must be resolved or explicitly accepted in the evidence file.
 set -u
 
 RW=${SCOURGE_RW_DATA:-/rw_data}
@@ -32,15 +39,18 @@ MGR=${SCOURGE_MANAGER_URL:-http://127.0.0.1:8094}
 CLI=${SCOURGE_CLI:-/app/share/scourge/bin/scourge-pkg}
 TARGET=${SCOURGE_TARGET_ROOT:-/app/share/scourge}
 HOMESCREEN=${SCOURGE_HOMESCREEN:-/app/share/AppHomeScreen/qml_eco3.0}
+OEM_VALIDATOR=${SCOURGE_OEM_VALIDATOR:-}
 EXPECTED_FIRMWARE=${SCOURGE_EXPECTED_FIRMWARE-NE_E.EUR.S5W_L.001.001.260128}
 MIN_FREE_MB=${SCOURGE_MIN_FREE_MB:-512}
 MIN_FREE_INODES=${SCOURGE_MIN_FREE_INODES:-2000}
 
 FAILS=0
 WARNS=0
+PENDING=0
 
 pass() { printf 'PASS %s\n' "$*"; }
 warn() { WARNS=$((WARNS + 1)); printf 'WARN %s\n' "$*"; }
+pending() { PENDING=$((PENDING + 1)); printf 'PENDING %s\n' "$*"; }
 fail() { FAILS=$((FAILS + 1)); printf 'FAIL %s\n' "$*"; }
 
 http_get() {
@@ -96,6 +106,27 @@ hash_file() {
     else
         printf 'unavailable'
     fi
+}
+
+find_oem_validator() {
+    if [ -n "$OEM_VALIDATOR" ]; then
+        [ -r "$OEM_VALIDATOR" ] || return 1
+        printf '%s' "$OEM_VALIDATOR"
+        return 0
+    fi
+    if [ -r "$TARGET/scripts/oem_layout.py" ]; then
+        printf '%s' "$TARGET/scripts/oem_layout.py"
+        return 0
+    fi
+    if [ -f "$0" ]; then
+        _self_dir=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || _self_dir=""
+        if [ -n "$_self_dir" ] && \
+           [ -r "$_self_dir/../../packages/manager/scripts/oem_layout.py" ]; then
+            printf '%s' "$_self_dir/../../packages/manager/scripts/oem_layout.py"
+            return 0
+        fi
+    fi
+    return 1
 }
 
 printf 'SCOURGE car-day preflight\n'
@@ -176,15 +207,76 @@ else
 fi
 
 # --- package CLI / installed state ----------------------------------------
+count=0
 list_json=$("$CLI" list --json 2>/dev/null) || list_json=""
 if [ -z "$list_json" ]; then
     fail "scourge-pkg list --json failed"
 else
     count=$(printf '%s' "$list_json" | grep -c '"id"' 2>/dev/null | tr -d ' ')
     case "$list_json" in
-        \[*) pass "scourge-pkg list --json: $count package record(s)" ;;
+        \[*) pass "scourge-pkg list --json: ${count:-0} package record(s)" ;;
         *) fail "scourge-pkg list --json did not return an array" ;;
     esac
+fi
+
+# Installed receipts are the second signal: the manager writes one record per
+# installed package under state/installed. An unreadable or empty CLI list must
+# not be mistaken for "nothing installed" when the UI artifacts below are
+# missing. state/receipts is transaction history and is deliberately ignored.
+case "${count:-0}" in
+    ''|*[!0-9]*) installed=0 ;;
+    *) installed=$count ;;
+esac
+if [ "$installed" -eq 0 ] && [ -d "$RW/scourge/state/installed" ]; then
+    for record in "$RW/scourge/state/installed"/*.json; do
+        [ -f "$record" ] || continue
+        installed=$((installed + 1))
+    done
+fi
+
+# --- OEM layout capture ----------------------------------------------------
+oem="$RW/scourge/ui/oem_layout.json"
+if [ ! -f "$oem" ] || [ ! -s "$oem" ]; then
+    fail "oem_layout.json missing, empty or unreadable: $oem (capture it before car day)"
+else
+    pass "oem_layout.json: sha256/$(hash_file "$oem")"
+    if ! command -v python3 >/dev/null 2>&1; then
+        pending "oem_layout.json schema validation: python3 is absent on this side; copy the capture off the car and run oem_layout.py --validate host-side"
+    elif validator=$(find_oem_validator); then
+        if oem_err=$(python3 "$validator" --validate "$oem" 2>&1 >/dev/null); then
+            pass "oem_layout.json schema valid: $validator"
+        else
+            fail "oem_layout.json invalid: $(printf '%s' "$oem_err" | tr '\012\015' '  ')"
+        fi
+    else
+        fail "oem_layout.json not schema-validated: oem_layout.py not found or unreadable (set SCOURGE_OEM_VALIDATOR or install it at $TARGET/scripts/oem_layout.py)"
+    fi
+fi
+
+# --- adapter and registry hashes ------------------------------------------
+ui="$RW/scourge/ui"
+for name in layout.json registry.json; do
+    file="$ui/$name"
+    if [ -f "$file" ] && [ -s "$file" ]; then
+        pass "sha256/$name: $(hash_file "$file")"
+    elif [ "$installed" -gt 0 ]; then
+        fail "sha256/$name missing: $file ($installed package record(s) installed; the manager publishes it on apply)"
+    else
+        warn "sha256/$name not yet published: $file (no packages installed)"
+    fi
+done
+
+registry="$ui/registry"
+found=0
+if [ -d "$registry" ]; then
+    for file in "$registry"/*.json; do
+        [ -f "$file" ] || continue
+        found=$((found + 1))
+        pass "registry $(basename "$file"): sha256/$(hash_file "$file")"
+    done
+fi
+if [ "$found" -eq 0 ]; then
+    warn "no published contribution registry yet: $registry"
 fi
 
 # --- update processes ------------------------------------------------------
@@ -248,28 +340,6 @@ else
     warn "no manager backups under $backups and no $RW/backup/latest; reflash is the only rollback"
 fi
 
-# --- OEM layout capture ----------------------------------------------------
-oem="$RW/scourge/ui/oem_layout.json"
-if [ -f "$oem" ] && [ -s "$oem" ]; then
-    pass "oem_layout.json: sha256/$(hash_file "$oem")"
-else
-    fail "oem_layout.json missing, empty or unreadable: $oem (capture it before car day)"
-fi
-
-# --- registry hashes -------------------------------------------------------
-registry="$RW/scourge/ui/registry"
-found=0
-if [ -d "$registry" ]; then
-    for file in "$registry"/*.json; do
-        [ -f "$file" ] || continue
-        found=$((found + 1))
-        pass "registry $(basename "$file"): sha256/$(hash_file "$file")"
-    done
-fi
-if [ "$found" -eq 0 ]; then
-    warn "no published contribution registry yet: $registry"
-fi
-
 # --- boot id ---------------------------------------------------------------
 if [ -r /proc/sys/kernel/random/boot_id ]; then
     pass "boot id: $(cat /proc/sys/kernel/random/boot_id)"
@@ -277,5 +347,5 @@ else
     fail "cannot read /proc/sys/kernel/random/boot_id"
 fi
 
-printf 'SUMMARY: %d fail, %d warn\n' "$FAILS" "$WARNS"
+printf 'SUMMARY: %d fail, %d warn, %d pending\n' "$FAILS" "$WARNS" "$PENDING"
 [ "$FAILS" -eq 0 ] || exit 1

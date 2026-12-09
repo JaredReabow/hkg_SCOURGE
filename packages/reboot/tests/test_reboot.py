@@ -166,11 +166,33 @@ def main() -> int:
         procs[-1].kill()
         procs[-1].wait()
 
-        # --- update interlock: POST guard and WDT withholding --------------
+        # --- exact comm match: a prefixed updater name is not the OEM one ---
+        # /proc/<pid>/comm is the executable basename truncated to 15 bytes.
+        # A prefix match would treat "AppUpgrade-helper" as the OEM updater and
+        # withhold the hard reset, so a stray copy could poison a run.
         port = free_port()
         sleep_cmd = TMP / "sleepy"
         sleep_cmd.write_text("#!/bin/sh\n/bin/sleep 30\n")
         sleep_cmd.chmod(0o755)
+        (TMP / "wdt4.log").unlink(missing_ok=True)
+        wdt_output().unlink(missing_ok=True)
+        wdt_cmd4 = script("wdt4", TMP / "wdt4.log")
+        start(port, sleep_cmd, wdt_cmd4, 1200)
+        decoy = TMP / "AppUpgrade-helper"
+        shutil.copy(shutil.which("sleep") or "/bin/sleep", decoy)
+        decoy_proc = subprocess.Popen([str(decoy), "30"])
+        procs.append(decoy_proc)
+        assert post(port, {"X-Reboot-App": "1"}) == 202
+        d = wait_sent(port)
+        assert d["state"] == "error" and d["wdt_sent"] == 1 and d["wdt_ok"] == 1, d
+        assert (TMP / "wdt4.log").exists(), "watchdog withheld by a prefixed decoy"
+        decoy_proc.kill()
+        decoy_proc.wait()
+        procs[-2].kill()
+        procs[-2].wait()
+
+        # --- update interlock: POST guard and WDT withholding --------------
+        port = free_port()
         (TMP / "wdt2.log").unlink(missing_ok=True)
         wdt_output().unlink(missing_ok=True)
         wdt_cmd2 = script("wdt2", TMP / "wdt2.log")

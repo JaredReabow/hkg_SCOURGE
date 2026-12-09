@@ -78,12 +78,14 @@ The on-unit pieces are static-musl binaries installed under
 | `scourge-logd` | bounded local logger |
 
 A package bundle is a directory with the following layout. A `.scpkg` archive
-is an optional wrapper containing the same three entries; the manifest
-signature is the trust boundary, not the archive name.
+is an optional wrapper containing the same three entries; the pinned manifest
+and payload hashes are the trust boundary, not the archive name. A
+`manifest.sig`, when Package Management supplies one, adds key trust on top of
+that pin.
 
 ```text
 manifest.json
-manifest.sig          # Ed25519 over manifest.json; owner key
+manifest.sig          # optional Ed25519 over manifest.json; Package Management key
 payload/              # files referenced by the manifest
 ```
 
@@ -92,17 +94,23 @@ manager performs the enumerated operations and records a receipt. MICOM
 requests carry forward from schema 1; grants are broker-side authorization
 records, not a sandbox.
 
-Bundles may be signed with a trusted Ed25519 key or accepted as unsigned. The
-phase-1 mode is **repo trust plus hash pinning, not signing**: packages come
-from the owner's own repo/build, the manifest and payload hashes are pinned,
-and the manager accepts an unsigned bundle only when the owner passes
-`--allow-unsigned`. That flag is an explicit consent gate, not a signing
-requirement: it needs no key, keyring or trust store, and a missing
-`/rw_data/scourge/trust` directory is a normal state. An unsigned bundle always
-carries the unsigned H1, whatever the trust label (`unsigned` or
-`repo-trust`); only a verified signature (`signed:<key-id>`) removes it. The
-receipt records the trust decision and the accepted warning IDs. Package
-signing is deferred (issue #9).
+Bundles may carry an Ed25519 `manifest.sig` from a trusted key, or arrive
+unsigned. The current phase-1 mode is **repo trust plus hash pinning, not
+signing**: packages come from the owner's own repo/build, the manifest and
+payload hashes are pinned, and the manager accepts an unsigned bundle only when
+the owner passes `--allow-unsigned`. That flag is an explicit consent gate for
+local testing, not a signing requirement: it needs no key, keyring or trust
+store, and a missing `/rw_data/scourge/trust` directory is a normal state. An
+unsigned bundle always carries the unsigned H1, whatever the trust label
+(`unsigned` or `repo-trust`); only a verified signature (`signed:<key-id>`)
+removes it. The receipt records the trust decision and the accepted warning
+IDs.
+
+Signing is **external to this workstream and out of scope here**: generating
+`manifest.sig`, provisioning trust keys and publishing the signed release set
+belong to Package Management (`docs/26`). The car runbook (`docs/28`) requires
+that signed set and forbids `--allow-unsigned` on a car; the unsigned path is
+for local testing only.
 
 ### 2.1 Schema 2 manifest
 
@@ -446,8 +454,9 @@ rejected.
   output is not logged by default. The view is fixed-pitch/whitespace-preserving
   and does not claim full-screen TUI support.
 - Package UI is trusted code running with AppHomeScreen's privilege. Only
-  owner-approved bundles (repo trust plus hash pinning; signing deferred, issue
-  #9) may contribute UI. The manager's mutating API remains server-authorized;
+  owner-approved bundles (repo trust plus hash pinning; signing is external to
+  this workstream and owned by Package Management, `docs/26`) may contribute
+  UI. The manager's mutating API remains server-authorized;
   a package page cannot bypass the Park/consent gates.
 
 ---

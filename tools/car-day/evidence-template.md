@@ -22,10 +22,10 @@ filled copy. Use absolute paths only in the local copy, never in git.
 
 ## Preflight
 
-| Run | Exit | FAIL count | WARN count | Output file |
-|---|---:|---:|---:|---|
-| Before install | `<0/1>` | `<n>` | `<n>` | `<path>` |
-| After reboot | `<0/1>` | `<n>` | `<n>` | `<path>` |
+| Run | Exit | FAIL count | WARN count | PENDING count | Output file |
+|---|---:|---:|---:|---:|---|
+| Before install | `<0/1>` | `<n>` | `<n>` | `<n>` | `<path>` |
+| After reboot | `<0/1>` | `<n>` | `<n>` | `<n>` | `<path>` |
 
 Accepted warnings (ID and reason):
 
@@ -35,9 +35,17 @@ Unexpected warnings:
 
 - `<none | ...>`
 
+PENDING checks and how each was resolved (`PENDING` is not a pass):
+
+- `<check>` — `<host-side validation / accepted, reason>`
+
 ## Bundles
 
-| Package | Bundle sha256 | Trust (`signed:<key-id>` / unsigned) | Plan ID | consent_fp | Receipt ID | Apply status |
+**A plan trust result of `unsigned` is a STOP on a car.** Record it under Stop
+conditions and do not apply. A car run needs `signed:<key-id>`; `--allow-unsigned`
+is host/VM local testing only and is never a car-side substitute (docs/28 §1).
+
+| Package | Bundle sha256 | Trust (`signed:<key-id>`; unsigned = STOP) | Plan ID | consent_fp | Receipt ID | Apply status |
 |---|---|---|---|---|---|---|
 | `tweaks-core` | `<sha>` | `<signed:...>` | `<plan-...>` | `<sha>` | `<...>` | `<ok/failed>` |
 | `tweaks` | `<sha>` | `<...>` | `<...>` | `<...>` | `<...>` | `<...>` |
@@ -96,6 +104,8 @@ Soft warnings and notes:
 | Item | Before reboot | After reboot |
 |---|---|---|
 | `GET /layout/rev` | `<json>` | `<json>` |
+| `sha256/layout.json` (`/rw_data/scourge/ui/layout.json`) | `<sha>` | `<sha>` |
+| `sha256/registry.json` (`/rw_data/scourge/ui/registry.json`) | `<sha>` | `<sha>` |
 | `tweaks.json` sha256 (`/rw_data/scourge/ui/registry/tweaks.json`) | `<sha>` | `<sha>` |
 | `network.json` sha256 (if present) | `<sha>` | `<sha>` |
 | `oem_layout.json` sha256 | `<sha>` | `<sha>` |
@@ -134,7 +144,7 @@ Record every stop, even if recovered:
 
 | Time | Condition | Action | Evidence |
 |---|---|---|---|
-| `<...>` | `<preflight FAIL / missing signature / not parked / stale plan / ...>` | `<stopped / rolled back>` | `<path>` |
+| `<...>` | `<preflight FAIL / unsigned trust / missing signature / not parked / stale plan / ...>` | `<stopped / rolled back>` | `<path>` |
 
 ## Result
 
