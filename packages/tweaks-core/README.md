@@ -10,7 +10,8 @@ split out in later checkpoints.
 
 - binary: `/rw_data/tweaks/tweaks-core`
 - unit: `tweaks-core.service`
-- API: `127.0.0.1:8091`
+- API: `127.0.0.1:8091`; `GET/POST /control/<id>` for the docs/26 control ids
+- `/reboot` is not served by core; Reboot extraction is TS5
 - no UI tile, no shared HomeScreen QML patch
 - no installer/managed manifest in this checkpoint; the package-platform lane
   owns bundle/install integration
@@ -20,6 +21,7 @@ sh scripts/build_payload.sh
 sh tests/test_core.sh
 ```
 
-The copy is deliberately WIP: it still contains the Reboot endpoint and the
-monolithic configuration until the Reboot extraction and module split land.
+The copy is deliberately WIP: it still contains monolithic configuration and
+idle Reboot state fields until the Reboot extraction and module split land.
+The `/reboot` endpoint is removed from core; Reboot is not functional here.
 Do not treat this as a finished package.

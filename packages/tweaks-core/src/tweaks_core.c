@@ -12,10 +12,6 @@
  * The daemon itself is static.  A small dynamically linked helper
  * (tweaks_persist) reads the vendor GENIVI persistence keys.
  *
- * It also serves the Reboot app: /reboot asks systemd for a clean reboot and,
- * if the daemon is still alive after reboot_wdt_ms, syncs and sends the
- * vendor micom SetETCCPUWDTReset hard-reset call.  Both paths run from the
- * same SMACK floor label `_` as the cluster CAN writes.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -202,6 +198,7 @@ static config_t cfg;
 static runtime_t rt;
 static char g_rw_override[MAX_PATH];
 static volatile sig_atomic_t stop_flag;
+static unsigned long g_state_rev = 1;
 static int listen_fd = -1;
 /* dbus-monitor state.
  *
@@ -2886,38 +2883,6 @@ static void reboot_wdt_now(void)
     write_status();
 }
 
-static void start_reboot(void)
-{
-    pid_t pid;
-
-    rt.reboot_state = 1;
-    rt.reboot_child = -1;
-    rt.reboot_wdt_sent = 0;
-    rt.reboot_wdt_ok = -1;
-    rt.reboot_error[0] = 0;
-    rt.reboot_started_ms = mono_ms();
-    rt.reboot_wdt_at_ms = rt.reboot_started_ms + cfg.reboot_wdt_ms;
-    snprintf(rt.reboot_message, sizeof(rt.reboot_message),
-             "clean reboot requested");
-    log_msg("reboot: clean reboot requested (%s)", cfg.reboot_command);
-
-    pid = fork();
-    if (pid == 0) {
-        execl(cfg.reboot_command, "systemctl", "reboot", "--no-block",
-              (char *)NULL);
-        _exit(127);
-    }
-    if (pid < 0) {
-        snprintf(rt.reboot_error, sizeof(rt.reboot_error),
-                 "cannot start clean reboot");
-        log_msg("reboot: fork failed");
-        reboot_wdt_now();
-    } else {
-        rt.reboot_child = pid;
-    }
-    write_status();
-}
-
 static void reboot_tick(void)
 {
     int status = 0;
@@ -3210,48 +3175,6 @@ static int query_param(const char *query, const char *key, char *out, size_t siz
     return 0;
 }
 
-/* A browser cross-site request carries an http(s) Origin.  The QML app is
- * not a web origin; allow a file/qrc/none origin so the local UI is not
- * rejected by its own network stack. */
-static int remote_origin(const char *request)
-{
-    const char *p = strcasestr(request, "\r\nOrigin:");
-    if (!p)
-        return 0;
-    p += strlen("\r\nOrigin:");
-    while (*p == ' ' || *p == '\t')
-        p++;
-    return !strncasecmp(p, "http://", 7) || !strncasecmp(p, "https://", 8);
-}
-
-static int header_value_is(const char *request, const char *name,
-                           const char *value)
-{
-    const char *p = strstr(request, "\r\n");
-    size_t n = strlen(name), vn = strlen(value);
-    if (!p)
-        return 0;
-    while (p) {
-        const char *end;
-        p += 2;
-        end = strstr(p, "\r\n");
-        if (!end)
-            break;
-        if ((size_t)(end - p) > n && !strncasecmp(p, name, n) && p[n] == ':') {
-            const char *v = p + n + 1;
-            size_t have;
-            while (v < end && (*v == ' ' || *v == '\t'))
-                v++;
-            have = (size_t)(end - v);
-            while (have > 0 && (v[have - 1] == ' ' || v[have - 1] == '\t'))
-                have--;
-            return have == vn && !strncasecmp(v, value, vn);
-        }
-        p = end;
-    }
-    return 0;
-}
-
 static int apply_config_key(const char *k, const char *v)
 {
     if (!strcmp(k, "cluster_fix"))
@@ -3291,13 +3214,94 @@ static int apply_config_key(const char *k, const char *v)
     return 1;
 }
 
+
+/* --- docs/26 control API (TS2) -----------------------------------------
+ * The host sends stable control ids; the core maps them to the existing
+ * config keys. Actions are added with the host in TS3/TS4.
+ */
+static const char *control_key(const char *id)
+{
+    if (!strcmp(id, "night-mode.cluster")) return "cluster_fix";
+    if (!strcmp(id, "night-mode.projection")) return "infotainment_fix";
+    if (!strcmp(id, "deep-red.enabled")) return "deep_red";
+    if (!strcmp(id, "disclaimer.enabled")) return "disclaimer_auto";
+    if (!strcmp(id, "disclaimer.timeout")) return "disclaimer_timeout_ms";
+    if (!strcmp(id, "auto-dst.enabled")) return "auto_dst";
+    if (!strcmp(id, "auto-dst.zone")) return "dst_zone";
+    if (!strcmp(id, "ota-block.enabled")) return "ota_block";
+    return NULL;
+}
+
+static int control_current(const char *id, char *out, size_t size)
+{
+    if (!strcmp(id, "night-mode.cluster"))
+        snprintf(out, size, "%s", cfg.cluster_fix ? "true" : "false");
+    else if (!strcmp(id, "night-mode.projection"))
+        snprintf(out, size, "%s", cfg.infotainment_fix ? "true" : "false");
+    else if (!strcmp(id, "deep-red.enabled"))
+        snprintf(out, size, "%s", cfg.deep_red ? "true" : "false");
+    else if (!strcmp(id, "disclaimer.enabled"))
+        snprintf(out, size, "%s", cfg.disclaimer_auto ? "true" : "false");
+    else if (!strcmp(id, "disclaimer.timeout"))
+        snprintf(out, size, "%d", cfg.disclaimer_timeout_ms);
+    else if (!strcmp(id, "auto-dst.enabled"))
+        snprintf(out, size, "%s", cfg.auto_dst ? "true" : "false");
+    else if (!strcmp(id, "auto-dst.zone")) {
+        char escaped[512];
+        json_escape(cfg.dst_zone, escaped, sizeof(escaped));
+        snprintf(out, size, "\"%s\"", escaped);
+    }
+    else if (!strcmp(id, "ota-block.enabled"))
+        snprintf(out, size, "%s", cfg.ota_block ? "true" : "false");
+    else
+        return 0;
+    return 1;
+}
+
+static int control_apply(const char *id, const char *value)
+{
+    const char *key = control_key(id);
+    char before[256], after[256];
+    int parsed;
+    if (!key || !control_current(id, before, sizeof(before)))
+        return 0;
+    if (!strcmp(id, "auto-dst.zone")) {
+        if (!value[0] || !zone_is_safe(value))
+            return -2;
+    } else if (!strcmp(id, "disclaimer.timeout")) {
+        parsed = atoi(value);
+        if (parsed < 1000 || parsed > 10000 || (parsed - 1000) % 250 != 0)
+            return -2;
+    } else {
+        parsed = parse_bool(value);
+        if (parsed < 0)
+            return -2;
+    }
+    if (!apply_config_key(key, value))
+        return -2;
+    if (control_current(id, after, sizeof(after)) && !strcmp(before, after))
+        return 2;
+    g_state_rev++;
+    save_config();
+    write_disclaimer_runtime();
+    g_last_vendor_read = 0;
+    rt.last_cluster_gamma[0] = 0;
+    rt.last_main_gamma[0] = 0;
+    rt.dst_checked_at = 0;
+    rt.dst_checked_ms = 0;
+    rt.ota_last_attempt = 0;
+    rt.ota_client_pid = 0;
+    tick();
+    return 1;
+}
+
 static void handle_http(int fd)
 {
     char buf[8192], method[16], path[2048], query[2048], body[8192], val[256];
     char decoded[2048];
     ssize_t n;
     struct timeval tv = {2, 0};
-    char *sp1, *sp2, *q, *headers;
+    char *sp1, *sp2, *q;
 
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     n = recv(fd, buf, sizeof(buf) - 1, 0);
@@ -3306,9 +3310,6 @@ static void handle_http(int fd)
         return;
     }
     buf[n] = 0;
-    /* Keep a pointer to the header block: the request-line parser below
-     * inserts NULs, which would hide it from a later strstr(buf, ...). */
-    headers = strstr(buf, "\r\n");
     sp1 = strchr(buf, ' ');
     if (!sp1) {
         send_response(fd, 400, "{\"ok\":false,\"error\":\"bad request\"}\n");
@@ -3357,31 +3358,38 @@ static void handle_http(int fd)
     } else if (!strcmp(decoded, "/status")) {
         build_status(body, sizeof(body));
         send_response(fd, 200, body);
-    } else if (!strcmp(decoded, "/reboot") && !strcmp(method, "POST")) {
-        /* Reject browser cross-origin calls.  A custom header cannot be sent
-         * by a plain cross-site form/fetch without a preflight, which this
-         * server does not answer. */
-        if (!headers || remote_origin(headers) ||
-            !header_value_is(headers, "X-Reboot-App", "1")) {
-            send_response(fd, 403,
-                          "{\"ok\":false,\"reason\":\"forbidden\"}\n");
-        } else if (rt.reboot_state == 1) {
-            send_response(fd, 409,
-                          "{\"ok\":false,\"reason\":\"already_rebooting\"}\n");
-        } else if (update_running()) {
-            send_response(fd, 409,
-                          "{\"ok\":false,\"reason\":\"update_in_progress\","
-                          "\"error\":\"An update is running\"}\n");
+    } else if (!strncmp(decoded, "/control/", 9) && !strcmp(method, "GET")) {
+        const char *id = decoded + 9;
+        char value[256];
+        if (!control_current(id, value, sizeof(value))) {
+            send_response(fd, 404, "{\"ok\":false,\"error\":\"unknown control\"}\n");
         } else {
             snprintf(body, sizeof(body),
-                     "{\"ok\":true,\"state\":\"rebooting\","
-                     "\"wdt_ms\":%d}\n", cfg.reboot_wdt_ms);
-            /* Answer first so the UI can render "Restarting" before the
-             * clean shutdown starts. */
-            send_response(fd, 202, body);
-            start_reboot();
-            close(fd);
-            return;
+                     "{\"ok\":true,\"id\":\"%s\",\"value\":%s,"
+                     "\"state_revision\":\"%lu\"}\n", id, value, g_state_rev);
+            send_response(fd, 200, body);
+        }
+    } else if (!strncmp(decoded, "/control/", 9) && !strcmp(method, "POST")) {
+        const char *id = decoded + 9;
+        char value[256];
+        if (!query_param(query, "value", value, sizeof(value))) {
+            send_response(fd, 400, "{\"ok\":false,\"error\":\"value required\"}\n");
+        } else {
+            int applied = control_apply(id, value);
+            if (applied == 0) {
+                send_response(fd, 404, "{\"ok\":false,\"error\":\"unknown control\"}\n");
+            } else if (applied < 0) {
+                send_response(fd, 400, "{\"ok\":false,\"error\":\"rejected value\"}\n");
+            } else {
+                char current[256];
+                control_current(id, current, sizeof(current));
+                snprintf(body, sizeof(body),
+                         "{\"ok\":true,\"id\":\"%s\",\"value\":%s,"
+                         "\"state_revision\":\"%lu\",\"status\":\"%s\"}\n",
+                         id, current, g_state_rev,
+                         applied == 2 ? "unchanged" : "applied");
+                send_response(fd, 200, body);
+            }
         }
     } else if (!strcmp(decoded, "/set") && !strcmp(method, "POST")) {
         static const char *keys[] = {
@@ -3398,6 +3406,7 @@ static void handle_http(int fd)
             }
         }
         if (changed) {
+            g_state_rev++;
             save_config();
             write_disclaimer_runtime();
             g_last_vendor_read = 0;
@@ -3418,6 +3427,7 @@ static void handle_http(int fd)
         build_status(body, sizeof(body));
         send_response(fd, 200, body);
     } else if (!strcmp(decoded, "/restore") && !strcmp(method, "POST")) {
+        g_state_rev++;
         cfg.cluster_fix = 0;
         cfg.infotainment_fix = 0;
         cfg.deep_red = 0;
@@ -3569,6 +3579,7 @@ int main(int argc, char **argv)
     if (rw_override[0])
         snprintf(g_rw_override, sizeof(g_rw_override), "%s", rw_override);
     load_config();
+    g_state_rev = (unsigned long)mono_s();
     if (reboot_override[0])
         snprintf(cfg.reboot_command, sizeof(cfg.reboot_command), "%s",
                  reboot_override);

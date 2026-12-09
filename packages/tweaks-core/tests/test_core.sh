@@ -142,6 +142,32 @@ import json,os,sys,urllib.request
 cfg=sys.argv[1]
 d=json.load(urllib.request.urlopen("http://127.0.0.1:18091/status", timeout=3))
 assert d["ok"] is True and d["cluster_fix"] == 1
+# docs/26 control API: stable id, current value, state revision.
+d=json.load(urllib.request.urlopen("http://127.0.0.1:18091/control/night-mode.cluster", timeout=3))
+assert d["ok"] is True and d["id"] == "night-mode.cluster" and d["value"] is True
+rev0 = d["state_revision"]
+req=urllib.request.Request("http://127.0.0.1:18091/control/night-mode.cluster?value=0", method="POST")
+d=json.load(urllib.request.urlopen(req, timeout=3))
+assert d["status"] == "applied" and d["value"] is False and d["state_revision"] != rev0
+for bad, path in (("value=banana","/control/deep-red.enabled"),("value=0","/control/disclaimer.timeout"),
+                  ("value=..%2F..%2Fetc","/control/auto-dst.zone")):
+    try:
+        urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18091"+path+"?"+bad, method="POST"), timeout=3)
+    except urllib.error.HTTPError as e:
+        assert e.code == 400, (path, bad, e.code)
+    else:
+        raise AssertionError(path+" accepted invalid value "+bad)
+revb = json.load(urllib.request.urlopen("http://127.0.0.1:18091/control/night-mode.cluster", timeout=3))["state_revision"]
+urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18091/restore", method="POST"), timeout=3)
+reva = json.load(urllib.request.urlopen("http://127.0.0.1:18091/control/night-mode.cluster", timeout=3))["state_revision"]
+assert reva != revb, "restore did not advance state_revision"
+for path, method in (("/control/not-a-control","GET"),("/control/not-a-control?value=1","POST"),("/reboot","POST")):
+    try:
+        urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18091"+path, method=method), timeout=3)
+    except urllib.error.HTTPError as e:
+        assert e.code == 404, (path, e.code)
+    else:
+        raise AssertionError(path+" must not be served by tweaks-core")
 req=urllib.request.Request("http://127.0.0.1:18091/set?cluster_fix=0", method="POST")
 d=json.load(urllib.request.urlopen(req, timeout=3))
 assert d["cluster_fix"] == 0

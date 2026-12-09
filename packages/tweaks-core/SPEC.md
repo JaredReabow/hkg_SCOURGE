@@ -22,7 +22,7 @@
 
 ## Non-goals in this checkpoint
 
-- Reboot extraction (still present in the copied daemon).
+- Reboot extraction (TS5; `/reboot` is no longer served by core).
 - Per-module daemons and contributions.
 - Managed schema-2 manifest, signed bundle, installer, migration.
 - Any car-validation claim.
