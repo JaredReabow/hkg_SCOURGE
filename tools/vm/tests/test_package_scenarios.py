@@ -4,7 +4,7 @@
 
 A scenario JSON that points at a missing `scenarios.sh` case is a silent
 no-suite at the guest boundary: the run "passes" with nothing emitted. These
-tests hold the three package-manager scenarios to the same contract the
+tests hold the package-manager scenarios to the same contract the
 `package-netpolicy` case established:
 
 * the JSON is registered and validates;
@@ -34,6 +34,7 @@ SCENARIOS = (
     "package-manager-install",
     "package-source",
     "package-recovery",
+    "package-manager-selfupdate",
 )
 
 
@@ -162,6 +163,17 @@ class PackageScenarioRealBinaryTests(unittest.TestCase):
         result = self.run_case("package-recovery")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for check in load_scenario("package-recovery")["checks"]:
+            self.assertIn(f"HARNESS_CHECK {check} PASS", result.stdout)
+
+    @unittest.skipUnless(
+        all((_MANAGER_BIN / name).is_file()
+            for name in ("scourge-pkg", "scourged", "scourge-term")),
+        "manager binaries are not built",
+    )
+    def test_real_selfupdate_case(self) -> None:
+        result = self.run_case("package-manager-selfupdate")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for check in load_scenario("package-manager-selfupdate")["checks"]:
             self.assertIn(f"HARNESS_CHECK {check} PASS", result.stdout)
 
 
