@@ -191,6 +191,13 @@ policy_tests() {
     python3 scripts/policy_check.py tests
 }
 
+clean_image_tests() {
+    cd "$ROOT"
+    sh scripts/tests/test_preflight_strict.sh
+    sh scripts/tests/test_tools_image.sh
+    sh scripts/tests/test_sbom_coverage.sh
+}
+
 # Static checklist: catches the mechanical misses that cost review cycles.
 static_checks() {
     cd "$ROOT"
@@ -232,6 +239,7 @@ step "adapter real registry" adapter_real_registry
 step "scourge UI" ui_gate
 step "VM scenarios" vm_scenarios
 step "policy tests" policy_tests
+step "clean image tests" clean_image_tests
 
 printf '\n'
 if [ "$FAILED" = 0 ]; then

@@ -38,11 +38,14 @@ pub const MANAGER_JSON: &str = "manager.json";
 /// The selector's name inside `state/versions/`.
 pub const CURRENT_LINK: &str = "current";
 /// Release 1 keeps the unit set fixed: a candidate may ship a subset of the
-/// reserved names, never a change.
+/// reserved names, never a change. The recovery units are image-fixed in
+/// practice (they exec the factory path), but they are part of the set the
+/// release installs, so a record that lists them is not a unit change.
 pub const FIXED_UNITS: &[&str] = &[
     "scourged.service",
     "scourge-logd.service",
     "scourge-manager-healthcheck.service",
+    "scourge-manager-rollback.service",
     "scourge-micomd.service",
     "scourge-recover.service",
     "scourge-term.service",

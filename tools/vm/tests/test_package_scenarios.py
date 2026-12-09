@@ -32,6 +32,7 @@ _MANAGER_BIN = Path(os.environ.get(
 
 SCENARIOS = (
     "package-manager-install",
+    "package-manager-selfupdate",
     "package-source",
     "package-recovery",
     "package-manager-selfupdate",

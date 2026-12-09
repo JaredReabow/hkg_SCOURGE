@@ -4,13 +4,15 @@
 Description=SCOURGE factory recovery (image-baked, outside the manager switch)
 # WS1a §1: recovery runs from the factory tree and never references `current`,
 # so a broken generation cannot stop its own repair. The path is spelled out,
-# not resolved through the selector.
-ConditionPathExists=/app/share/scourge/factory/bin/scourge-recover
+# not resolved through the selector, and it is the implemented `recover`
+# subcommand of the factory binary (this release ships no separate
+# scourge-recover binary).
+ConditionPathExists=/app/share/scourge/factory/bin/scourge-pkg
 After=local-fs.target
 
 [Service]
 Type=oneshot
-ExecStart=/app/share/scourge/factory/bin/scourge-recover
+ExecStart=/app/share/scourge/factory/bin/scourge-pkg recover
 TimeoutStartSec=120s
 # No restart: recovery is one attempt per boot, and the boot hand-off that
 # enables this unit lands with the WS1a loop. This slice ships the fixed file

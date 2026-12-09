@@ -65,7 +65,8 @@ usage:
   scourge-pkg self install <generation-dir> --approve [--json]
   scourge-pkg self apply <generation-dir> --approve [--json]
   scourge-pkg self rollback --approve [--json]
-  scourge-pkg self healthcheck [--json]
+  scourge-pkg self revert --approve [--reason TEXT] [--json]
+  scourge-pkg self healthcheck [--budget SECS] [--interval-ms MS] [--if-pending] [--json]
   scourge-launch --ready [--resolve <role>]
   scourge-pkg config [--json] [--set-package-mode permissioned|root --approve [--confirm-root]]
   scourge-pkg probe-smack [--json]
@@ -131,6 +132,16 @@ self status, package list, audit, last receipt, recovery state, netpolicy,
 manifest digests and `ss`), capped at 8 MiB. Owner data, credentials, Wi-Fi and
 SSH keys, environment dumps and full logs are not on the list and have no path
 into a bundle; a name outside it is refused with the reason.
+
+`self healthcheck --budget SECS` is the boot probe: it polls readiness until it
+commits or reverts, or until the clock runs out, and `--if-pending` makes an
+idle boot green (nothing was awaiting health). The shipped
+scourge-manager-healthcheck.service runs the factory binary with the 120 s
+budget; on a failed probe it starts scourge-manager-rollback.service, which runs
+`self revert --approve` from the factory tree and records why in
+state/manager/degraded.json. A revert is not a lockout: the next verified
+handoff clears the record, and `self rollback` still returns to the previous
+generation.
 
 Every mutating command is refused while a transaction is pending or a
 recovery has not verified. There is no override flag:
@@ -284,6 +295,20 @@ fn consent_from_args(args: &Args, plan: &scourge_core::transaction::Plan) -> Con
 fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
+}
+
+/// A numeric flag, refused as a usage error when it is not a plain integer.
+/// Silently ignoring a malformed `--budget` would let a unit claim a clock it
+/// never used, so it is a stop (exit 64), never a default.
+fn number_flag(args: &Args, name: &str) -> Result<Option<u64>> {
+    match args.flag(name) {
+        None => Ok(None),
+        Some(text) => text
+            .trim()
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| manager::usage(format!("--{name} must be a whole number of units"))),
+    }
 }
 
 fn require_bundle(args: &Args) -> Result<&str> {
@@ -1124,18 +1149,51 @@ fn self_command(paths: &Paths, args: &Args) -> Result<i32> {
         "healthcheck" => {
             // Reachable while the fence is held: it is the only writer of a
             // healthy record, and the only caller that releases the fence.
-            let guard = MutationGuard::acquire_selector(paths, "self-healthcheck")?;
-            let outcome = upgrade::healthcheck(&guard)?;
-            drop(guard);
+            // `--budget` is the readiness clock the boot unit passes in; the
+            // lock is taken per poll so a waiting probe never blocks recovery.
+            let budget = number_flag(&args, "budget")?.unwrap_or(0);
+            let interval = number_flag(&args, "interval-ms")?
+                .unwrap_or(upgrade::HEALTH_INTERVAL_MS);
+            let outcome = upgrade::healthcheck_wait(
+                paths,
+                std::time::Duration::from_secs(budget),
+                std::time::Duration::from_millis(interval),
+            )?;
             if args.bool("json") {
                 print_json(&outcome)?;
             } else {
                 println!("{}", outcome.line());
             }
+            if outcome.committed || (args.bool("if-pending") && outcome.is_idle()) {
+                return Ok(0);
+            }
             Ok(outcome.exit_code())
         }
+        "revert" => {
+            // The rollback unit's entry point: give up on the selection and put
+            // the image-baked factory tree back, recording why. Reachable while
+            // the fence is held, like `self rollback` (WS1a §6).
+            if !args.bool("approve") {
+                return Err(manager::refused(
+                    "approval-required",
+                    "refusing to revert the manager selection without --approve",
+                ));
+            }
+            let reason = args.flag("reason").unwrap_or(upgrade::REVERT_REASON);
+            let outcome = {
+                let guard = MutationGuard::acquire_selector(paths, "self-revert")?;
+                upgrade::revert_to_factory(&guard, reason)?
+            };
+            if args.bool("json") {
+                print_json(&outcome)?;
+            } else {
+                println!("{}", outcome.line());
+            }
+            Ok(0)
+        }
         other => Err(manager::usage(format!(
-            "unknown self subcommand {other}; try status, install, apply, rollback or healthcheck"
+            "unknown self subcommand {other}; try status, install, apply, rollback, revert or \
+             healthcheck"
         ))),
     }
 }

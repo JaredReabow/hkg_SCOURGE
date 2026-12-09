@@ -41,6 +41,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Name of the durable fence inside `state/`.
 pub const FENCE: &str = "upgrade.fence";
@@ -59,14 +60,34 @@ pub const FACTORY: &str = "factory";
 /// Verdict a healthy record carries. Anything else never counts.
 pub const VERDICT_HEALTHY: &str = "healthy";
 /// Units a switch restarts, in order. The healthcheck unit is deliberately
-/// absent: it observes the handoff, so it is started after the fence is
-/// released, never restarted by the switch itself.
+/// absent: it observes the handoff, so the switch only ever *starts* it (once,
+/// after the restart), never restarts it. A restart would re-probe inside the
+/// same boot and buy the candidate nothing: [`record_attempt`] counts once per
+/// boot, so a retry loop could spend no second attempt and would only spin.
 pub const RESTART_UNITS: &[&str] = &[
     "scourged.service",
     "scourge-logd.service",
     "scourge-micomd.service",
     "scourge-term.service",
 ];
+/// The boot probe. It runs the factory binary, so it cannot be a generation's.
+pub const HEALTHCHECK_UNIT: &str = "scourge-manager-healthcheck.service";
+/// The explicit repair. The healthcheck unit starts it after a failed probe;
+/// it is never enabled, because a boot with no handoff in flight has nothing
+/// to roll back.
+pub const ROLLBACK_UNIT: &str = "scourge-manager-rollback.service";
+/// The readiness clock the healthcheck unit passes in (seconds). The unit's
+/// `TimeoutStartSec` is larger, so the probe reports its own failure and can
+/// still hand off to the rollback unit instead of being killed mid-write.
+pub const HEALTH_BUDGET_SECS: u64 = 120;
+/// Default gap between readiness polls. The unit leaves it at the default; the
+/// offline tests shorten it so a simulated slow restart stays cheap.
+pub const HEALTH_INTERVAL_MS: u64 = 2000;
+/// Why a rollback fell back to the factory tree. Kept in `degraded.json`, and
+/// stable enough that `self status` can be grepped for it.
+pub const REVERT_REASON: &str =
+    "the manager healthcheck reported an unhealthy handoff; the factory tree runs until the next \
+     verified handoff";
 
 /// One journal step. Serialized kebab-case: the spellings are part of the
 /// contract (`recover --json` and the boot log quote them).
@@ -147,6 +168,30 @@ pub struct HealthRecord {
     pub verdict: String,
     #[serde(default)]
     pub checked_at: u64,
+}
+
+/// What an explicit rollback did: `reverted` means the selector was dropped and
+/// the reason recorded, `already-factory` means the factory tree already ran.
+#[derive(Debug, Clone, Serialize)]
+pub struct RevertOutcome {
+    pub state: &'static str,
+    /// The generation the revert gave up on. Empty when the factory tree ran
+    /// and no record named a failed generation.
+    pub generation: String,
+    pub reason: String,
+    pub step: String,
+    pub attempts: u32,
+}
+
+impl RevertOutcome {
+    pub fn line(&self) -> String {
+        let mut out = format!("revert={} generation={}", self.state, self.generation);
+        if !self.reason.is_empty() {
+            out.push_str(&format!(" reason={}", self.reason));
+        }
+        out.push_str(&format!(" step={} attempts={}", self.step, self.attempts));
+        out
+    }
 }
 
 /// Why a handoff fell back. Kept after the counters are cleared, so the owner
@@ -261,6 +306,14 @@ impl HealthOutcome {
             // 2 = degraded: the handoff is not healthy (spec, WS0 §4).
             2
         }
+    }
+
+    /// True when nothing was awaiting health: no `renamed` handoff and no
+    /// attempt spent. `--if-pending` maps only this to exit 0, so the boot
+    /// probe is green on a boot with no handoff in flight, while a handoff
+    /// that is merely *waiting* for its next attempt still fails the unit.
+    pub fn is_idle(&self) -> bool {
+        !self.committed && !self.reverted && self.attempt.is_none()
     }
 
     pub fn line(&self) -> String {
@@ -977,6 +1030,18 @@ pub fn restart(_paths: &Paths) -> Result<String> {
     let mut args = vec!["restart"];
     args.extend_from_slice(RESTART_UNITS);
     run(&args)?;
+    // Start the probe once the units are back. It is never in RESTART_UNITS
+    // (no recursion: the healthcheck must not be restarted by the switch that
+    // it judges), and starting an already-active unit is a no-op, so a second
+    // apply inside one boot cannot stack probes. A failure here is reported and
+    // not fatal: the switch already happened, and the fence stays held so the
+    // next boot's probe retries it.
+    if let Err(error) = run(&["start", HEALTHCHECK_UNIT]) {
+        eprintln!(
+            "warning: {HEALTHCHECK_UNIT} was not started; the handoff stays fenced until the \
+             next boot probe: {error:#}"
+        );
+    }
     Ok("restarted".to_string())
 }
 
@@ -1079,5 +1144,136 @@ pub fn healthcheck(guard: &MutationGuard<'_>) -> Result<HealthOutcome> {
         step: journal.step.name().to_string(),
         attempt: Some(attempt),
         reason: mismatch,
+    })
+}
+
+/// The boot probe with a readiness clock (WS1a §4): poll [`healthcheck`] until
+/// it commits or reverts, or until `budget` is spent. A restart that takes most
+/// of the budget is therefore fine — the probe is what waits, not the unit.
+///
+/// The mutation lock is taken per poll and released before sleeping: a probe
+/// that held the lock for 120 s would block the very `recover`/`self status`
+/// calls the owner needs while it waits. `budget` of zero is one probe, which
+/// is what every caller that just wants today's answer passes.
+pub fn healthcheck_wait(paths: &Paths, budget: Duration, interval: Duration) -> Result<HealthOutcome> {
+    // A budget is a clock, not a lease: clamp it so an absurd value cannot
+    // overflow the deadline, and so a unit can never outlive its own
+    // `TimeoutStartSec` by an unbounded margin.
+    let budget = budget.min(Duration::from_secs(3600));
+    let deadline = Instant::now() + budget;
+    let interval = interval.max(Duration::from_millis(1));
+    loop {
+        let outcome = {
+            let guard = MutationGuard::acquire_selector(paths, "self-healthcheck")?;
+            healthcheck(&guard)?
+        };
+        // An idle boot has nothing to wait for: no journal, or a handoff that
+        // is not awaiting health. Waiting out the budget there would make every
+        // ordinary boot pay 120 s for an answer that is already final.
+        if outcome.committed || outcome.reverted || outcome.is_idle() {
+            return Ok(outcome);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(outcome);
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        std::thread::sleep(interval.min(remaining));
+    }
+}
+
+/// Give up on the selection and put the factory tree back (the rollback unit's
+/// entry point). This is deliberately *not* [`replay`]: a replay resolves a
+/// torn handoff the way the journal says, which can commit a healthy candidate;
+/// an explicit rollback is the owner (or the boot probe) saying the selection
+/// must go, so the selector is dropped and the reason kept.
+///
+/// The fence is cleared first, at the step the journal records, so the record
+/// left behind is one [`replay`] can read as released. The failed generation's
+/// counters are cleared and no other generation's are touched.
+pub fn revert_to_factory(guard: &MutationGuard<'_>, reason: &str) -> Result<RevertOutcome> {
+    let paths = guard.paths();
+    let reason = if reason.trim().is_empty() {
+        REVERT_REASON.to_string()
+    } else {
+        reason.trim().to_string()
+    };
+    let journal = load_journal(paths)?;
+    let step = journal
+        .as_ref()
+        .map(|j| j.step.name().to_string())
+        .unwrap_or_else(|| "none".to_string());
+    let held = fence_held(paths);
+    if held {
+        if let Some(mut done) = journal.clone() {
+            close_fence(paths)?;
+            advance(paths, &mut done, Step::Released)?;
+        } else {
+            // A fence with no journal still blocks mutations; clear exactly
+            // that, and name nothing.
+            close_fence(paths)?;
+        }
+    }
+    let selected = manager::read_current(paths)?;
+    // An explicit rollback means the factory tree must run. The *reason* names
+    // the handoff that was in flight when one was (that is the generation the
+    // probe gave up on), and the selection otherwise. A fence before the rename
+    // therefore names the candidate that never ran, not the healthy generation
+    // the selector still points at.
+    let generation = if held {
+        journal
+            .as_ref()
+            .map(|j| j.generation.clone())
+            .filter(|id| !id.is_empty())
+    } else {
+        selected.clone()
+    };
+    let gave_up = selected.is_some() || held;
+    let generation = generation.unwrap_or_default();
+    let attempts = if generation.is_empty() {
+        0
+    } else {
+        attempts_for(paths, &generation)
+    };
+    clear_health(paths);
+    if !gave_up {
+        // Already on the factory tree with no handoff in flight: report the
+        // record that is there, never rewrite it under a different clock.
+        let existing = load_degraded(paths);
+        return Ok(RevertOutcome {
+            state: "already-factory",
+            generation: existing
+                .as_ref()
+                .map(|record| record.generation.clone())
+                .unwrap_or_default(),
+            reason: existing
+                .as_ref()
+                .map(|record| record.reason.clone())
+                .unwrap_or_default(),
+            step,
+            attempts,
+        });
+    }
+    manager::drop_current(paths)?;
+    if !generation.is_empty() {
+        save_degraded(
+            paths,
+            &Degraded {
+                schema: 1,
+                generation: generation.clone(),
+                reason: reason.clone(),
+                boot_id: paths.boot_id(),
+                attempts,
+                at: now_epoch(),
+            },
+        )?;
+        clear_attempts(paths, &generation)?;
+    }
+    Ok(RevertOutcome {
+        state: "reverted",
+        generation,
+        reason,
+        step,
+        attempts,
     })
 }

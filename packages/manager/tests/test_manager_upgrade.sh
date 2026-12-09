@@ -34,7 +34,7 @@ export SCOURGE_NO_SYSTEMD=1
 unset SCOURGE_BOOT_ID || true
 FACTORY="$WORK/app/share/scourge"
 STATE="$SCOURGE_ROOT/state"
-UNITS="scourged.service,scourge-logd.service,scourge-manager-healthcheck.service,scourge-micomd.service,scourge-recover.service,scourge-term.service"
+UNITS="scourged.service,scourge-logd.service,scourge-manager-healthcheck.service,scourge-manager-rollback.service,scourge-micomd.service,scourge-recover.service,scourge-term.service"
 
 fail() {
     echo "FAIL: $*" >&2
