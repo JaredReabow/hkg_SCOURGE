@@ -21,6 +21,7 @@ pub mod migrate;
 pub mod netpolicy;
 pub mod registry;
 pub mod remove_migrated;
+pub mod service;
 pub mod source;
 pub mod state;
 pub mod support;

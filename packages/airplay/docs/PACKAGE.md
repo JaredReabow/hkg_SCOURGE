@@ -166,10 +166,10 @@ manager adoption path needs an exact inventory and is not in this draft.
   for both bundles, deterministically. The pinned evidence is the
   fixture-payload plan in `docs/plan-evidence.json` (fixed stand-in binaries;
   `tests/test_plan_evidence.py` recomputes it): normal `plan_id`
-  `plan-3ecec2b334aa66c0`, `plan_sha256`
-  `3ecec2b334aa66c0fd95f9cf00670ea46a8571679727009d0535aa0dd25c9974`
-  writes 11 files; owner `plan_id` `plan-1aba4a6b69f73122`, `plan_sha256`
-  `1aba4a6b69f73122bd7076a5c008f70e0c8531bab0495480104eebedc4d24153`
+  `plan-a47bf015f5d9d647`, `plan_sha256`
+  `a47bf015f5d9d647d9f5331af384142e5ad93749b7e63ecdffeb7c13da1a72aa`
+  writes 11 files; owner `plan_id` `plan-6ff10c2630ed438a`, `plan_sha256`
+  `6ff10c2630ed438a6d57bf1812780d7fd1559abbb9fda2d4c28a962e19073081`
   writes 12 files. Both emit `package-ui` hard, `unsigned-bundle` hard/H1 (the
   smoke bundle is unsigned), `missing-car-evidence` soft and
   `validation-not-car` soft warnings. The owner plan also emits

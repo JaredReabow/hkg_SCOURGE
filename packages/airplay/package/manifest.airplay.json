@@ -56,7 +56,7 @@
     {
       "unit": "airplay-receiver.service",
       "enable": false,
-      "runtime_control": false,
+      "runtime_control": true,
       "listen": [
         {
           "protocol": "tcp",

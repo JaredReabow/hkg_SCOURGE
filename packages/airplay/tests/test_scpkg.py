@@ -310,7 +310,7 @@ class ScpkgTest(unittest.TestCase):
             self.assertIs(service["enable"], False)
             self.assertNotIn("start", service)
             self.assertNotIn("require_active", service)
-            self.assertIs(service["runtime_control"], False)
+            self.assertIs(service["runtime_control"], True)
         unit = self.normal_members[
             "payload/etc/systemd/system/airplay-receiver.service"].decode()
         active = "\n".join(

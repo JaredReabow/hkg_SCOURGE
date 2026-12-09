@@ -1,0 +1,1464 @@
+// SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Receipt-scoped runtime service control for `POST /service`.
+//!
+//! The installed receipt is the only authority. A unit is controllable only
+//! when the receipt records it in `service_specs`, lists it in `services` and
+//! owns the unit file in its file list; the caller never supplies a path. A
+//! Start additionally needs `runtime_control: true` on that exact unit, a
+//! fresh parked/verified decision and an undrifted receipt. Stop is not
+//! Park-gated but still needs the receipt, the mutation guard and systemd.
+//!
+//! Every call runs under one absolute deadline. `systemctl --no-block` queues
+//! the action, `is-active` is polled, and a deadline that arrives first is
+//! reported as "not confirmed" — never as a failed action and never as
+//! systemd's own 90 s wait.
+
+use crate::state::{Installed, Paths};
+use crate::transaction::{Cmd, Engine, Observation};
+use crate::util::{append_bounded, atomic_write, now_epoch};
+use crate::vehicle;
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::time::{Duration, Instant};
+
+/// The whole action's bound, comfortably under the page's 20 s request.
+pub const DEFAULT_CONFIRM: Duration = Duration::from_secs(10);
+pub const DEFAULT_INTERVAL: Duration = Duration::from_millis(200);
+/// `is-enabled` is reported, never gating, so it gets its own short budget.
+pub const ENABLED_PROBE: Duration = Duration::from_secs(1);
+pub const STATE_FORMAT: &str = "scourge-service-state-v1";
+const AUDIT_MAX_BYTES: u64 = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Start,
+    Stop,
+}
+
+impl Action {
+    pub fn parse(value: &str) -> Option<Action> {
+        match value {
+            "start" => Some(Action::Start),
+            "stop" => Some(Action::Stop),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Action::Start => "start",
+            Action::Stop => "stop",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub id: String,
+    pub action: Action,
+    /// Explicit unit, only accepted when the receipt resolves it exactly.
+    pub unit: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub confirm: Duration,
+    pub interval: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            confirm: DEFAULT_CONFIRM,
+            interval: DEFAULT_INTERVAL,
+        }
+    }
+}
+
+/// A successful 200 body. `active`/`enabled` are observations, omitted when
+/// no probe answered; `changed` is false for a no-op and when the post-action
+/// observation never landed.
+#[derive(Debug, Clone, Serialize)]
+pub struct Outcome {
+    pub ok: bool,
+    pub id: String,
+    pub unit: String,
+    pub action: String,
+    pub changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    pub parked: bool,
+    pub updated: u64,
+}
+
+/// Last observation, written from the first action attempt onward. It is an
+/// audit trail, not recovery state: a write failure is logged, never turned
+/// into a different verdict.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StateRecord {
+    format: String,
+    id: String,
+    unit: String,
+    action: String,
+    ok: bool,
+    code: String,
+    changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    parked: bool,
+    updated: u64,
+}
+
+/// Every `/service` failure the route itself can emit. The guard's
+/// `transaction-pending`/`recovery-required` and the origin refusal keep their
+/// own emitters in `scourged`.
+#[derive(Debug)]
+pub enum Refusal {
+    BadRequest(String),
+    ApprovalRequired,
+    UnknownPackage(String),
+    RuntimeControlDenied(String),
+    UnitMismatch { id: String, unit: String },
+    UnitRequired(String),
+    ParkRequired(String),
+    Integrity { id: String, drift: Vec<String> },
+    StartFailed { unit: String },
+    StopFailed { unit: String },
+    StartTimeout { unit: String },
+    StopTimeout { unit: String },
+    SystemdUnavailable(String),
+    Internal(String),
+}
+
+impl Refusal {
+    pub fn status(&self) -> u16 {
+        match self {
+            Refusal::BadRequest(_) | Refusal::UnitRequired(_) => 400,
+            Refusal::ApprovalRequired
+            | Refusal::RuntimeControlDenied(_)
+            | Refusal::UnitMismatch { .. }
+            | Refusal::ParkRequired(_) => 403,
+            Refusal::UnknownPackage(_) => 404,
+            Refusal::Integrity { .. } => 409,
+            Refusal::StartFailed { .. }
+            | Refusal::StopFailed { .. }
+            | Refusal::StartTimeout { .. }
+            | Refusal::StopTimeout { .. }
+            | Refusal::SystemdUnavailable(_) => 503,
+            Refusal::Internal(_) => 500,
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Refusal::BadRequest(_) => "bad_request",
+            Refusal::ApprovalRequired => "approval_required",
+            Refusal::UnknownPackage(_) => "unknown_package",
+            Refusal::RuntimeControlDenied(_) => "runtime_control_denied",
+            Refusal::UnitMismatch { .. } => "unit_mismatch",
+            Refusal::UnitRequired(_) => "unit_required",
+            Refusal::ParkRequired(_) => "park_required",
+            Refusal::Integrity { .. } => "integrity_failed",
+            Refusal::StartFailed { .. } => "service_start_failed",
+            Refusal::StopFailed { .. } => "service_stop_failed",
+            Refusal::StartTimeout { .. } => "service_start_timeout",
+            Refusal::StopTimeout { .. } => "service_stop_timeout",
+            Refusal::SystemdUnavailable(_) => "systemd_unavailable",
+            Refusal::Internal(_) => "internal_error",
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Refusal::BadRequest(detail) => detail.clone(),
+            Refusal::ApprovalRequired => "explicit approval is required".into(),
+            Refusal::UnknownPackage(id) => format!("no package {id} is installed"),
+            Refusal::RuntimeControlDenied(id) => {
+                format!("{id} is not granted runtime control of a service")
+            }
+            Refusal::UnitMismatch { id, unit } if unit.is_empty() => {
+                format!("{id} installs no controllable unit")
+            }
+            Refusal::UnitMismatch { id, unit } => {
+                format!("{unit} is not an installed, granted unit of {id}")
+            }
+            Refusal::UnitRequired(id) => {
+                format!("{id} grants more than one unit; name one with `unit`")
+            }
+            Refusal::ParkRequired(detail) => detail.clone(),
+            Refusal::Integrity { id, drift } => {
+                format!("{id} has drifted: {}", drift.join("; "))
+            }
+            Refusal::StartFailed { unit } => {
+                format!("systemctl --no-block start {unit} exited non-zero")
+            }
+            Refusal::StopFailed { unit } => {
+                format!("systemctl --no-block stop {unit} exited non-zero")
+            }
+            Refusal::StartTimeout { unit } => format!(
+                "start of {unit} was not confirmed within the deadline (it may still be activating)"
+            ),
+            Refusal::StopTimeout { unit } => format!(
+                "stop of {unit} was not confirmed within the deadline (it may still be deactivating)"
+            ),
+            Refusal::SystemdUnavailable(detail) => detail.clone(),
+            Refusal::Internal(detail) => detail.clone(),
+        }
+    }
+
+    /// The exact error body, for every `/service` refusal.
+    pub fn response(&self) -> crate::http::Response {
+        crate::http::Response::json(
+            self.status(),
+            &serde_json::json!({
+                "ok": false,
+                "error": self.code(),
+                "message": self.message(),
+            }),
+        )
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code(), self.message())
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// A `bad_request` that keeps its code through `anyhow`.
+pub fn bad_request(message: impl Into<String>) -> anyhow::Error {
+    Refusal::BadRequest(message.into()).into()
+}
+
+/// The refusal a failed call carries, if a `/service` layer refused it.
+pub fn refusal_of(error: &anyhow::Error) -> Option<&Refusal> {
+    error.chain().find_map(|cause| cause.downcast_ref::<Refusal>())
+}
+
+/// A bare `*.service` name: no path, no whitespace, no options.
+pub fn unit_name_is_safe(unit: &str) -> bool {
+    let Some(first) = unit.chars().next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && unit.len() <= 128
+        && unit.ends_with(".service")
+        && !unit.contains('/')
+        && !unit.contains("..")
+        && unit
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// `active | reloading` is running; `activating` and `deactivating` are not.
+pub fn is_running(state: &str) -> bool {
+    matches!(state, "active" | "reloading")
+}
+
+/// The only "down" predicate: shared with removal's confirmation later.
+pub fn is_down(state: &str) -> bool {
+    matches!(state, "inactive" | "failed")
+}
+
+pub fn control(paths: &Paths, engine: &Engine<'_>, req: &Request) -> Result<Outcome> {
+    control_with(paths, engine, req, &Limits::default())
+}
+
+pub fn control_with(
+    paths: &Paths,
+    engine: &Engine<'_>,
+    req: &Request,
+    limits: &Limits,
+) -> Result<Outcome> {
+    let deadline = Instant::now() + limits.confirm;
+    let mut audit = Audit::new(paths, req);
+    let result = control_inner(paths, engine, req, limits, deadline, &mut audit);
+    audit.finish(&result);
+    result
+}
+
+fn control_inner(
+    paths: &Paths,
+    engine: &Engine<'_>,
+    req: &Request,
+    limits: &Limits,
+    deadline: Instant,
+    audit: &mut Audit<'_>,
+) -> Result<Outcome> {
+    if !Paths::id_is_safe(&req.id) {
+        return Err(Refusal::BadRequest("invalid package id".into()).into());
+    }
+    if let Some(unit) = req.unit.as_deref() {
+        if !unit_name_is_safe(unit) {
+            return Err(Refusal::BadRequest("invalid unit name".into()).into());
+        }
+    }
+
+    // One guard for the whole action: pending/recovery refuse before any
+    // package state is read, and contention keeps the manager's existing body.
+    let _guard = crate::guard::MutationGuard::acquire(paths, "service")?;
+
+    let parked = if req.action == Action::Start {
+        match vehicle::check_park(paths) {
+            Ok(status) => status.parked,
+            Err(refusal) => return Err(Refusal::ParkRequired(refusal.to_string()).into()),
+        }
+    } else {
+        vehicle::read(paths).parked
+    };
+
+    let installed = match Installed::load(paths, &req.id) {
+        Ok(Some(installed)) => installed,
+        Ok(None) => return Err(Refusal::UnknownPackage(req.id.clone()).into()),
+        Err(error) => return Err(Refusal::Internal(format!("{error:#}")).into()),
+    };
+    // The audit boundary is the receipt hop: every outcome from here is
+    // recorded exactly once, and nothing before it is.
+    audit.arm();
+
+    let unit = match resolve_unit(&installed, req) {
+        Ok(unit) => unit,
+        Err(refusal) => return Err(refusal.into()),
+    };
+    audit.set_unit(&unit);
+
+    if req.action == Action::Start {
+        let drift = installed
+            .verify_current(paths)
+            .map_err(|error| Refusal::Internal(format!("{error:#}")))?;
+        if !drift.is_empty() {
+            return Err(Refusal::Integrity {
+                id: installed.id.clone(),
+                drift,
+            }
+            .into());
+        }
+    }
+
+    if engine.no_systemd {
+        return Err(Refusal::SystemdUnavailable(
+            "service control is disabled on this unit".into(),
+        )
+        .into());
+    }
+
+    let before = match engine.unit_state(&unit, deadline) {
+        Ok(Observation::State(state)) => state,
+        Ok(Observation::Deadline) => {
+            return finish_timeout(paths, req, &unit, parked, None, false);
+        }
+        Err(error) => return Err(Refusal::SystemdUnavailable(format!("{error:#}")).into()),
+    };
+
+    let satisfied = match req.action {
+        Action::Start => is_running(&before),
+        Action::Stop => is_down(&before),
+    };
+    if satisfied {
+        let enabled = best_effort_enabled(engine, &unit);
+        let outcome = Outcome {
+            ok: true,
+            id: req.id.clone(),
+            unit: unit.clone(),
+            action: req.action.as_str().into(),
+            changed: false,
+            active: Some(is_running(&before)),
+            enabled,
+            parked,
+            updated: now_epoch(),
+        };
+        write_state(paths, &outcome, true, "");
+        return Ok(outcome);
+    }
+
+    let queued = match req.action {
+        Action::Start => engine.start_unit(&unit, deadline),
+        Action::Stop => engine.stop_unit(&unit, deadline),
+    }
+    .map_err(|error| Refusal::SystemdUnavailable(format!("{error:#}")))?;
+
+    let mut last: Option<String> = None;
+    if queued != Cmd::TimedOut {
+        match engine.unit_state(&unit, deadline) {
+            Ok(Observation::State(state)) => last = Some(state),
+            Ok(Observation::Deadline) => {}
+            Err(error) => {
+                return Err(Refusal::SystemdUnavailable(format!("{error:#}")).into())
+            }
+        }
+    }
+    if queued == Cmd::TimedOut {
+        return finish_timeout(paths, req, &unit, parked, last, false);
+    }
+    if queued == Cmd::Failed {
+        let active = last.as_deref().map(is_running);
+        let changed = last
+            .as_deref()
+            .map_or(false, |state| state != before.as_str());
+        write_state_fields(
+            paths,
+            &req.id,
+            req.action,
+            &unit,
+            false,
+            failed_code(req.action),
+            changed,
+            active,
+            None,
+            parked,
+        );
+        return Err(match req.action {
+            Action::Start => Refusal::StartFailed { unit: unit.clone() }.into(),
+            Action::Stop => Refusal::StopFailed { unit: unit.clone() }.into(),
+        });
+    }
+
+    let mut reached = false;
+    loop {
+        if last
+            .as_deref()
+            .map_or(false, |state| target_state(req.action, state))
+        {
+            reached = true;
+            break;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        std::thread::sleep(limits.interval.min(deadline.saturating_duration_since(now)));
+        match engine.unit_state(&unit, deadline) {
+            Ok(Observation::State(state)) => last = Some(state),
+            Ok(Observation::Deadline) => break,
+            Err(error) => {
+                return Err(Refusal::SystemdUnavailable(format!("{error:#}")).into())
+            }
+        }
+    }
+
+    let active = last.as_deref().map(is_running);
+    let changed = last
+        .as_deref()
+        .map_or(false, |state| state != before.as_str());
+    if !reached {
+        return finish_timeout(paths, req, &unit, parked, last, changed);
+    }
+
+    let enabled = best_effort_enabled(engine, &unit);
+    let outcome = Outcome {
+        ok: true,
+        id: req.id.clone(),
+        unit: unit.clone(),
+        action: req.action.as_str().into(),
+        changed,
+        active,
+        enabled,
+        parked,
+        updated: now_epoch(),
+    };
+    write_state(paths, &outcome, true, "");
+    Ok(outcome)
+}
+
+/// The receipt's declared units that are also exactly owned. A caller-supplied
+/// string never widens this set; it can only select an exact member of it.
+/// Stop uses this set alone: a manifest update that drops `service_specs`
+/// cannot revoke Stop.
+fn declared_units(installed: &Installed) -> Vec<String> {
+    let mut units: Vec<String> = installed
+        .services
+        .iter()
+        .filter(|unit| unit_name_is_safe(unit))
+        .filter(|unit| unit_file_owned(installed, unit))
+        .cloned()
+        .collect();
+    units.sort();
+    units.dedup();
+    units
+}
+
+/// The two systemd bases a package may install a unit file into. No `/lib`
+/// convenience, no nested paths, no wants/drop-in links.
+const UNIT_BASES: [&str; 2] = ["/etc/systemd/system", "/usr/lib/systemd/system"];
+
+/// Only an installed record is proof of ownership. `remove`, `retire` and
+/// `restore-replaced` records describe bytes the package no longer owns, and
+/// an empty hash is not an installed file.
+fn installed_record(file: &crate::state::FileRecord) -> bool {
+    matches!(file.operation.as_str(), "" | "write" | "adopt") && !file.sha256.is_empty()
+}
+
+fn unit_file_owned(installed: &Installed, unit: &str) -> bool {
+    UNIT_BASES.iter().any(|base| {
+        let exact = format!("{base}/{unit}");
+        installed
+            .files
+            .iter()
+            .any(|file| file.destination == exact && installed_record(file))
+    })
+}
+
+fn resolve_unit(installed: &Installed, req: &Request) -> std::result::Result<String, Refusal> {
+    let candidates: Vec<String> = declared_units(installed)
+        .into_iter()
+        .filter(|unit| {
+            req.action == Action::Stop
+                || installed.runtime_control_granted(&installed.id, unit)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Err(match req.action {
+            Action::Start => Refusal::RuntimeControlDenied(installed.id.clone()),
+            Action::Stop => Refusal::UnitMismatch {
+                id: installed.id.clone(),
+                unit: String::new(),
+            },
+        });
+    }
+    match req.unit.as_deref() {
+        Some(unit) if candidates.iter().any(|candidate| candidate == unit) => {
+            Ok(unit.to_string())
+        }
+        Some(unit) => Err(Refusal::UnitMismatch {
+            id: installed.id.clone(),
+            unit: unit.to_string(),
+        }),
+        None if candidates.len() == 1 => Ok(candidates[0].clone()),
+        None => Err(Refusal::UnitRequired(installed.id.clone())),
+    }
+}
+
+fn best_effort_enabled(engine: &Engine<'_>, unit: &str) -> Option<bool> {
+    engine
+        .unit_enabled(unit, Instant::now() + ENABLED_PROBE)
+        .ok()
+        .flatten()
+}
+
+fn finish_timeout(
+    paths: &Paths,
+    req: &Request,
+    unit: &str,
+    parked: bool,
+    last: Option<String>,
+    changed: bool,
+) -> Result<Outcome> {
+    let active = last.as_deref().map(is_running);
+    write_state_fields(
+        paths,
+        &req.id,
+        req.action,
+        unit,
+        false,
+        timeout_code(req.action),
+        changed,
+        active,
+        None,
+        parked,
+    );
+    Err(match req.action {
+        Action::Start => Refusal::StartTimeout {
+            unit: unit.to_string(),
+        }
+        .into(),
+        Action::Stop => Refusal::StopTimeout {
+            unit: unit.to_string(),
+        }
+        .into(),
+    })
+}
+
+fn target_state(action: Action, state: &str) -> bool {
+    match action {
+        Action::Start => is_running(state),
+        Action::Stop => is_down(state),
+    }
+}
+
+fn failed_code(action: Action) -> &'static str {
+    match action {
+        Action::Start => "service_start_failed",
+        Action::Stop => "service_stop_failed",
+    }
+}
+
+fn timeout_code(action: Action) -> &'static str {
+    match action {
+        Action::Start => "service_start_timeout",
+        Action::Stop => "service_stop_timeout",
+    }
+}
+
+fn write_state(paths: &Paths, outcome: &Outcome, ok: bool, code: &str) {
+    write_state_fields(
+        paths,
+        &outcome.id,
+        Action::parse(&outcome.action).unwrap_or(Action::Stop),
+        &outcome.unit,
+        ok,
+        code,
+        outcome.changed,
+        outcome.active,
+        outcome.enabled,
+        outcome.parked,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_state_fields(
+    paths: &Paths,
+    id: &str,
+    action: Action,
+    unit: &str,
+    ok: bool,
+    code: &str,
+    changed: bool,
+    active: Option<bool>,
+    enabled: Option<bool>,
+    parked: bool,
+) {
+    let record = StateRecord {
+        format: STATE_FORMAT.into(),
+        id: id.to_string(),
+        unit: unit.to_string(),
+        action: action.as_str().into(),
+        ok,
+        code: code.to_string(),
+        changed,
+        active,
+        enabled,
+        parked,
+        updated: now_epoch(),
+    };
+    let path = paths.service_state_dir().join(format!("{id}.json"));
+    let bytes = match serde_json::to_vec_pretty(&record) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("service: cannot encode {}: {error}", path.display());
+            return;
+        }
+    };
+    if let Err(error) = atomic_write(&path, &bytes, 0o600, 0, 0, None) {
+        eprintln!("service: cannot write {}: {error}", path.display());
+    }
+}
+
+/// Deferred audit line: created before the receipt read, armed only once a
+/// receipt exists, written once at the single exit of `control_with`.
+struct Audit<'a> {
+    paths: &'a Paths,
+    req: &'a Request,
+    armed: bool,
+    unit: Option<String>,
+}
+
+impl<'a> Audit<'a> {
+    fn new(paths: &'a Paths, req: &'a Request) -> Audit<'a> {
+        Audit {
+            paths,
+            req,
+            armed: false,
+            unit: None,
+        }
+    }
+
+    fn arm(&mut self) {
+        self.armed = true;
+    }
+
+    fn set_unit(&mut self, unit: &str) {
+        self.unit = Some(unit.to_string());
+    }
+
+    fn finish(&self, result: &Result<Outcome>) {
+        if !self.armed {
+            return;
+        }
+        let (unit, action, word, code) = match result {
+            Ok(outcome) => (
+                outcome.unit.clone(),
+                outcome.action.clone(),
+                "ok",
+                String::new(),
+            ),
+            Err(error) => {
+                let refusal = refusal_of(error);
+                let status = refusal.map(Refusal::status).unwrap_or(500);
+                let code = refusal
+                    .map(Refusal::code)
+                    .unwrap_or("internal_error")
+                    .to_string();
+                let word = if status < 500 {
+                    "refused"
+                } else if code.ends_with("_timeout") {
+                    "timeout"
+                } else {
+                    "failed"
+                };
+                (
+                    self.unit
+                        .clone()
+                        .or_else(|| self.req.unit.clone())
+                        .unwrap_or_default(),
+                    self.req.action.as_str().to_string(),
+                    word,
+                    code,
+                )
+            }
+        };
+        let line = serde_json::json!({
+            "at": now_epoch(),
+            "id": self.req.id,
+            "unit": unit,
+            "action": action,
+            "result": word,
+            "code": code,
+        });
+        let _ = append_bounded(
+            &self.paths.audit().join("service.jsonl"),
+            &line.to_string(),
+            AUDIT_MAX_BYTES,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::ServiceSpec;
+    use crate::state::{FileRecord, Installed};
+    use crate::util::sha256_bytes;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn unique(prefix: &str) -> PathBuf {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "scourge-service-{prefix}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn spec(unit: &str, runtime_control: bool) -> ServiceSpec {
+        ServiceSpec {
+            unit: unit.into(),
+            enable: false,
+            start: None,
+            runtime_control,
+            listen: Vec::new(),
+        }
+    }
+
+    /// A manifest-installed receipt that owns `unit` at the canonical `/etc`
+    /// base and, optionally, records it in `services` and `service_specs`.
+    fn receipt(
+        paths: &Paths,
+        id: &str,
+        unit: &str,
+        runtime_control: bool,
+        declared: bool,
+        spec_present: bool,
+    ) -> Installed {
+        let destination = format!("/etc/systemd/system/{unit}");
+        let body = format!("[Unit]\nDescription={id}\n");
+        receipt_with_files(
+            paths,
+            id,
+            unit,
+            runtime_control,
+            declared,
+            spec_present,
+            &[(destination, body, "write", true)],
+        )
+    }
+
+    /// A receipt with an explicit file set. `operation` is the receipt's own
+    /// bookkeeping; only installed operations carry a hash.
+    fn receipt_with_files(
+        paths: &Paths,
+        id: &str,
+        unit: &str,
+        runtime_control: bool,
+        declared: bool,
+        spec_present: bool,
+        files: &[(String, String, &str, bool)],
+    ) -> Installed {
+        let mut records = Vec::new();
+        for (destination, body, operation, write) in files {
+            let installed = matches!(*operation, "" | "write" | "adopt");
+            if installed && *write {
+                let host = paths.host(destination).unwrap();
+                fs::create_dir_all(host.parent().unwrap()).unwrap();
+                fs::write(&host, body).unwrap();
+            }
+            records.push(FileRecord {
+                destination: destination.clone(),
+                sha256: if installed {
+                    sha256_bytes(body.as_bytes())
+                } else {
+                    String::new()
+                },
+                operation: (*operation).into(),
+                prior_sha256: None,
+                backup: None,
+            });
+        }
+        Installed {
+            id: id.into(),
+            version: "1.0.0".into(),
+            display_name: String::new(),
+            manifest_sha256: format!("manifest-{id}"),
+            provenance: "manager".into(),
+            trust: "manager".into(),
+            protected: false,
+            removable: true,
+            requires_reboot: false,
+            installed_at: 0,
+            files: records,
+            operations: Vec::new(),
+            services: if declared { vec![unit.into()] } else { Vec::new() },
+            service_specs: if spec_present {
+                vec![spec(unit, runtime_control)]
+            } else {
+                Vec::new()
+            },
+            data: Vec::new(),
+            micom: Vec::new(),
+            lineage: format!("scourge.{id}"),
+            class: "app".into(),
+            scope: "package".into(),
+            provides: Vec::new(),
+            conflicts: Vec::new(),
+            replaces: Vec::new(),
+            ui_tiles: Vec::new(),
+            ui_contributions: Vec::new(),
+            legacy_id: String::new(),
+            adoption_backup: None,
+            replaced_receipts: Vec::new(),
+            replaced_service_states: Vec::new(),
+            owner_links: Vec::new(),
+            legacy_service: None,
+            legacy_service_active: false,
+            legacy_service_enabled: None,
+            source: None,
+            migration: None,
+        }
+    }
+
+    fn park(paths: &Paths) {
+        fs::write(
+            vehicle::vehicle_path(paths),
+            r#"{"gear":"P","known":true,"age_ms":0}"#,
+        )
+        .unwrap();
+    }
+
+    fn unpark(paths: &Paths) {
+        fs::write(
+            vehicle::vehicle_path(paths),
+            r#"{"gear":"D","known":true,"age_ms":0}"#,
+        )
+        .unwrap();
+    }
+
+    /// A fake `systemctl`; `mode` selects how start behaves.
+    fn fake_systemctl(root: &Path, mode: &str) -> PathBuf {
+        let script = r#"#!/bin/sh
+echo "$*" >> "__DIR__/calls.log"
+case "$1" in
+  is-active)
+    state=$(cat "__DIR__/unit-state" 2>/dev/null || echo inactive)
+    echo "$state"
+    case "$state" in inactive|failed) exit 3;; *) exit 0;; esac
+    ;;
+  is-enabled)
+    echo disabled
+    exit 1
+    ;;
+  --no-block)
+    case "$2" in
+      start)
+        case "__MODE__" in
+          stuck) exit 0;;
+          slow) sleep 5; exit 0;;
+          fail) exit 1;;
+          *) echo active > "__DIR__/unit-state"; exit 0;;
+        esac
+        ;;
+      stop) echo inactive > "__DIR__/unit-state"; exit 0;;
+    esac
+    ;;
+esac
+exit 0
+"#
+        .replace("__DIR__", &root.to_string_lossy())
+        .replace("__MODE__", mode);
+        let path = root.join(format!("systemctl-{mode}"));
+        fs::write(&path, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn engine<'a>(paths: &'a Paths, script: &Path) -> Engine<'a> {
+        let mut engine = Engine::for_test(paths);
+        engine.no_systemd = false;
+        engine.systemctl = script.to_path_buf();
+        engine
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            confirm: Duration::from_millis(300),
+            interval: Duration::from_millis(20),
+        }
+    }
+
+    fn audit_lines(paths: &Paths) -> Vec<String> {
+        let path = paths.audit().join("service.jsonl");
+        match fs::read_to_string(path) {
+            Ok(text) => text.lines().map(str::to_string).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn state_path(paths: &Paths, id: &str) -> PathBuf {
+        paths.service_state_dir().join(format!("{id}.json"))
+    }
+
+    fn start(id: &str) -> Request {
+        Request {
+            id: id.into(),
+            action: Action::Start,
+            unit: None,
+        }
+    }
+
+    fn stop(id: &str) -> Request {
+        Request {
+            id: id.into(),
+            action: Action::Stop,
+            unit: None,
+        }
+    }
+
+    #[test]
+    fn unit_names_are_bare_service_names() {
+        assert!(unit_name_is_safe("airplay-receiver.service"));
+        assert!(unit_name_is_safe("demo2.service"));
+        assert!(!unit_name_is_safe(""));
+        assert!(!unit_name_is_safe("demo"));
+        assert!(!unit_name_is_safe("../demo.service"));
+        assert!(!unit_name_is_safe("/etc/systemd/system/demo.service"));
+        assert!(!unit_name_is_safe("demo.service --now"));
+        assert!(!unit_name_is_safe("demo..service"));
+        assert!(!unit_name_is_safe("--now.service"));
+        // D5: templates/instances are out, and the first character must be
+        // ASCII alphanumeric (no `.service`, `_foo`, or `getty@tty1`).
+        assert!(!unit_name_is_safe("getty@tty1.service"));
+        assert!(!unit_name_is_safe("x@1.service"));
+        assert!(!unit_name_is_safe("x@.service"));
+        assert!(!unit_name_is_safe(".service"));
+        assert!(!unit_name_is_safe("_foo.service"));
+        assert!(!unit_name_is_safe("-foo.service"));
+        assert_eq!(Action::parse("start"), Some(Action::Start));
+        assert_eq!(Action::parse("stop"), Some(Action::Stop));
+        assert_eq!(Action::parse("restart"), None);
+    }
+
+    #[test]
+    fn unknown_package_is_404_without_audit_or_state() {
+        let root = unique("unknown");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+
+        let error = control_with(&paths, &engine, &start("nope"), &limits()).unwrap_err();
+        let refusal = refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 404);
+        assert_eq!(refusal.code(), "unknown_package");
+        assert!(audit_lines(&paths).is_empty());
+        assert!(!state_path(&paths, "nope").exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn old_receipt_can_stop_but_not_start() {
+        let root = unique("no-grant");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        // Old receipt: services only, no service_specs.
+        receipt(&paths, "airplay", "airplay-receiver.service", false, true, false)
+            .save(&paths)
+            .unwrap();
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+
+        let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+        let refusal = refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 403);
+        assert_eq!(refusal.code(), "runtime_control_denied");
+        assert_eq!(audit_lines(&paths).len(), 1, "the receipt hop is audited");
+        assert!(!state_path(&paths, "airplay").exists());
+
+        // A manifest update cannot revoke Stop: the unit is declared and the
+        // exact installed unit file is present even with no service_specs.
+        let outcome = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap();
+        assert_eq!(outcome.active, Some(false));
+        assert_eq!(audit_lines(&paths).len(), 2);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn start_with_runtime_control_false_is_403_but_stop_is_allowed() {
+        let root = unique("flag-false");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        receipt(&paths, "airplay", "airplay-receiver.service", false, true, true)
+            .save(&paths)
+            .unwrap();
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+
+        let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+        assert_eq!(refusal_of(&error).map(Refusal::code), Some("runtime_control_denied"));
+
+        let outcome = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap();
+        assert!(!outcome.changed);
+        assert_eq!(outcome.active, Some(false));
+        assert_eq!(audit_lines(&paths).len(), 2);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_spec_outside_services_denies_both_actions() {
+        let root = unique("not-in-services");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        receipt(&paths, "airplay", "airplay-receiver.service", true, false, true)
+            .save(&paths)
+            .unwrap();
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+
+        let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+        assert_eq!(refusal_of(&error).map(Refusal::code), Some("runtime_control_denied"));
+        let error = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap_err();
+        assert_eq!(refusal_of(&error).map(Refusal::code), Some("unit_mismatch"));
+        assert_eq!(audit_lines(&paths).len(), 2);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_caller_unit_must_be_the_exact_granted_unit() {
+        let root = unique("unit-mismatch");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
+            .save(&paths)
+            .unwrap();
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+
+        let request = Request {
+            id: "airplay".into(),
+            action: Action::Start,
+            unit: Some("airplay-helper.service".into()),
+        };
+        let error = control_with(&paths, &engine, &request, &limits()).unwrap_err();
+        let refusal = refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 403);
+        assert_eq!(refusal.code(), "unit_mismatch");
+
+        let unsafe_unit = Request {
+            id: "airplay".into(),
+            action: Action::Start,
+            unit: Some("../airplay-receiver.service".into()),
+        };
+        let error = control_with(&paths, &engine, &unsafe_unit, &limits()).unwrap_err();
+        assert_eq!(refusal_of(&error).map(Refusal::code), Some("bad_request"));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn park_blocks_start_but_not_stop() {
+        let root = unique("park");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
+            .save(&paths)
+            .unwrap();
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+        unpark(&paths);
+
+        let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+        let refusal = refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 403);
+        assert_eq!(refusal.code(), "park_required");
+        assert!(audit_lines(&paths).is_empty(), "Park refuses before the receipt hop");
+
+        // Stop is not Park-gated, even though the receipt has the grant.
+        let outcome = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap();
+        assert_eq!(outcome.active, Some(false));
+        assert_eq!(audit_lines(&paths).len(), 1);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn start_and_stop_reach_the_target_and_repeat_idempotently() {
+        let root = unique("roundtrip");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
+            .save(&paths)
+            .unwrap();
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+
+        let started = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap();
+        assert!(started.changed);
+        assert_eq!(started.active, Some(true));
+        assert_eq!(started.enabled, Some(false));
+        assert_eq!(started.unit, "airplay-receiver.service");
+
+        let again = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap();
+        assert!(!again.changed);
+        assert_eq!(again.active, Some(true));
+
+        let stopped = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap();
+        assert!(stopped.changed);
+        assert_eq!(stopped.active, Some(false));
+
+        let stopped_again = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap();
+        assert!(!stopped_again.changed);
+        assert_eq!(stopped_again.active, Some(false));
+
+        assert_eq!(audit_lines(&paths).len(), 4, "one line per audited call");
+        let calls = fs::read_to_string(root.join("calls.log")).unwrap();
+        assert_eq!(calls.matches("--no-block start").count(), 1);
+        assert_eq!(calls.matches("--no-block stop").count(), 1);
+        assert!(
+            !calls.lines().any(|line| line.starts_with("enable ")),
+            "runtime control never enables: {calls}"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_deadline_that_arrives_first_is_a_timeout_not_a_failure() {
+        let root = unique("timeout");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
+            .save(&paths)
+            .unwrap();
+        let script = fake_systemctl(&root, "stuck");
+        let engine = engine(&paths, &script);
+
+        let began = Instant::now();
+        let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+        let elapsed = began.elapsed();
+        let refusal = refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 503);
+        assert_eq!(refusal.code(), "service_start_timeout");
+        assert!(refusal.message().contains("not confirmed"), "{refusal}");
+        assert!(!refusal.message().contains("failed"), "{refusal}");
+        assert!(elapsed < Duration::from_secs(2), "bounded: {elapsed:?}");
+
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(state_path(&paths, "airplay")).unwrap()).unwrap();
+        assert_eq!(record["ok"], false);
+        assert_eq!(record["code"], "service_start_timeout");
+        assert_eq!(record["active"], false, "the last observation is reported");
+        assert_eq!(audit_lines(&paths).len(), 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&audit_lines(&paths)[0]).unwrap()
+                ["result"],
+            "timeout"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_hung_systemctl_is_killed_at_the_deadline() {
+        let root = unique("hung");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
+            .save(&paths)
+            .unwrap();
+        let script = fake_systemctl(&root, "slow");
+        let engine = engine(&paths, &script);
+
+        let began = Instant::now();
+        let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+        let elapsed = began.elapsed();
+        assert_eq!(
+            refusal_of(&error).map(Refusal::code),
+            Some("service_start_timeout")
+        );
+        assert!(elapsed < Duration::from_secs(2), "bounded: {elapsed:?}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_spawn_failure_is_systemd_unavailable() {
+        let root = unique("no-systemd");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
+            .save(&paths)
+            .unwrap();
+        let mut engine = Engine::for_test(&paths);
+        engine.no_systemd = false;
+        engine.systemctl = root.join("missing-systemctl");
+
+        let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+        assert_eq!(
+            refusal_of(&error).map(Refusal::code),
+            Some("systemd_unavailable")
+        );
+        let mut disabled = Engine::for_test(&paths);
+        disabled.no_systemd = true;
+        let error = control_with(&paths, &disabled, &start("airplay"), &limits()).unwrap_err();
+        assert_eq!(
+            refusal_of(&error).map(Refusal::code),
+            Some("systemd_unavailable")
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_non_zero_queued_action_is_a_failure_with_the_specific_code() {
+        let root = unique("fail");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
+            .save(&paths)
+            .unwrap();
+        let script = fake_systemctl(&root, "fail");
+        let engine = engine(&paths, &script);
+
+        let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+        let refusal = refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 503);
+        assert_eq!(refusal.code(), "service_start_failed");
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(state_path(&paths, "airplay")).unwrap()).unwrap();
+        assert_eq!(record["code"], "service_start_failed");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn only_exact_installed_unit_files_authorize() {
+        let cases: [(&str, &str, &str, bool); 7] = [
+            ("app", "/app/share/airplay-receiver.service", "write", true),
+            (
+                "wants",
+                "/etc/systemd/system/multi-user.target.wants/airplay-receiver.service",
+                "write",
+                true,
+            ),
+            ("lib", "/lib/systemd/system/airplay-receiver.service", "write", false),
+            (
+                "nested",
+                "/etc/systemd/system/nested/airplay-receiver.service",
+                "write",
+                true,
+            ),
+            (
+                "remove",
+                "/etc/systemd/system/airplay-receiver.service",
+                "remove",
+                false,
+            ),
+            (
+                "retire",
+                "/etc/systemd/system/airplay-receiver.service",
+                "retire",
+                false,
+            ),
+            (
+                "restore",
+                "/etc/systemd/system/airplay-receiver.service",
+                "restore-replaced",
+                false,
+            ),
+        ];
+        for (label, destination, operation, write) in cases {
+            let root = unique(&format!("decoy-{label}"));
+            let paths = Paths::for_test(&root);
+            paths.ensure_dirs().unwrap();
+            park(&paths);
+            receipt_with_files(
+                &paths,
+                "airplay",
+                "airplay-receiver.service",
+                true,
+                true,
+                true,
+                &[(destination.to_string(), "[Unit]\n".into(), operation, write)],
+            )
+            .save(&paths)
+            .unwrap();
+            let script = fake_systemctl(&root, "normal");
+            let engine = engine(&paths, &script);
+
+            let error =
+                control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+            assert_eq!(
+                refusal_of(&error).map(Refusal::code),
+                Some("runtime_control_denied"),
+                "{label}: a decoy must not authorize Start"
+            );
+            let error = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap_err();
+            assert_eq!(
+                refusal_of(&error).map(Refusal::code),
+                Some("unit_mismatch"),
+                "{label}: a decoy must not authorize Stop"
+            );
+            let calls = root.join("calls.log");
+            assert!(
+                !calls.exists() || fs::read_to_string(&calls).unwrap().is_empty(),
+                "{label}: systemctl ran for a non-owned unit"
+            );
+            fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    #[test]
+    fn a_usr_lib_unit_file_authorizes_start() {
+        let root = unique("usr-lib");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        receipt_with_files(
+            &paths,
+            "airplay",
+            "airplay-receiver.service",
+            true,
+            true,
+            true,
+            &[(
+                "/usr/lib/systemd/system/airplay-receiver.service".into(),
+                "[Unit]\nDescription=airplay\n".into(),
+                "write",
+                true,
+            )],
+        )
+        .save(&paths)
+        .unwrap();
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+
+        let outcome = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap();
+        assert_eq!(outcome.active, Some(true));
+        let calls = fs::read_to_string(root.join("calls.log")).unwrap();
+        assert!(calls.contains("--no-block start"), "{calls}");
+        assert!(
+            !calls.lines().any(|line| line.starts_with("enable ")),
+            "{calls}"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn retired_removed_and_restored_records_are_not_start_drift() {
+        let root = unique("retire-drift");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        let unit = "/etc/systemd/system/airplay-receiver.service";
+        let unit_body = "[Unit]\nDescription=airplay\n";
+        let retired = "/app/share/scourge/packages/airplay/retired.bin";
+        let removed = "/app/share/scourge/packages/airplay/removed.bin";
+        let restored = "/app/share/scourge/packages/airplay/restored.bin";
+        receipt_with_files(
+            &paths,
+            "airplay",
+            "airplay-receiver.service",
+            true,
+            true,
+            true,
+            &[
+                (unit.into(), unit_body.into(), "write", true),
+                (retired.into(), "retired".into(), "write", true),
+                (removed.into(), "removed".into(), "write", true),
+                (restored.into(), "restored".into(), "write", true),
+            ],
+        )
+        .save(&paths)
+        .unwrap();
+
+        // A later manifest update retires all three; the bytes are gone and
+        // the records no longer describe installed files.
+        for destination in [retired, removed, restored] {
+            fs::remove_file(paths.host(destination).unwrap()).unwrap();
+        }
+        receipt_with_files(
+            &paths,
+            "airplay",
+            "airplay-receiver.service",
+            true,
+            true,
+            true,
+            &[
+                (unit.into(), unit_body.into(), "write", true),
+                (retired.into(), String::new(), "retire", false),
+                (removed.into(), String::new(), "remove", false),
+                (restored.into(), String::new(), "restore-replaced", false),
+            ],
+        )
+        .save(&paths)
+        .unwrap();
+
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+        let outcome = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap();
+        assert_eq!(outcome.active, Some(true), "retired records must not drift");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn refusal_bodies_have_exactly_the_contract_keys() {
+        let body: serde_json::Value = serde_json::from_slice(
+            &Refusal::UnitMismatch {
+                id: "airplay".into(),
+                unit: "other.service".into(),
+            }
+            .response()
+            .body,
+        )
+        .unwrap();
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"], "unit_mismatch");
+        assert!(body["message"].as_str().is_some());
+        assert_eq!(body.as_object().unwrap().len(), 3);
+        assert_eq!(Refusal::StartTimeout { unit: "x.service".into() }.status(), 503);
+    }
+}

@@ -26,10 +26,11 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -2944,6 +2945,44 @@ pub struct ServicePriorState {
     pub active: Option<bool>,
 }
 
+/// One `is-active` answer. `Deadline` is "no answer before the bound", never
+/// an assumption about the unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Observation {
+    State(String),
+    Deadline,
+}
+
+/// A queued `--no-block` action's outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cmd {
+    Done,
+    Failed,
+    TimedOut,
+}
+
+struct Bounded {
+    success: bool,
+    stdout: String,
+    timed_out: bool,
+}
+
+/// The first word of `systemctl`'s answer, with the tool's own vocabulary
+/// left intact; an empty answer is `unknown`, not `inactive`.
+fn unit_word(stdout: &str) -> String {
+    let word = stdout
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if word.is_empty() {
+        "unknown".to_string()
+    } else {
+        word
+    }
+}
+
 pub struct Engine<'a> {
     pub paths: &'a Paths,
     pub no_systemd: bool,
@@ -2997,6 +3036,98 @@ impl<'a> Engine<'a> {
             bail!("systemctl {} failed", args.join(" "));
         }
         Ok(())
+    }
+
+    /// One `systemctl` invocation under an absolute deadline. A non-zero exit
+    /// is data, not an error; only a spawn failure is. A child that outlives
+    /// the deadline is killed, so no caller can inherit systemd's 90 s wait.
+    fn systemctl_bounded(&self, args: &[&str], deadline: Instant) -> Result<Bounded> {
+        let mut child = Command::new(&self.systemctl)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| {
+                format!("cannot run {} {}", self.systemctl.display(), args.join(" "))
+            })?;
+        let mut stdout = child.stdout.take();
+        loop {
+            match child.try_wait()? {
+                Some(status) => {
+                    let mut text = String::new();
+                    if let Some(out) = stdout.as_mut() {
+                        let _ = out.read_to_string(&mut text);
+                    }
+                    return Ok(Bounded {
+                        success: status.success(),
+                        stdout: text,
+                        timed_out: false,
+                    });
+                }
+                None => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(Bounded {
+                            success: false,
+                            stdout: String::new(),
+                            timed_out: true,
+                        });
+                    }
+                    std::thread::sleep(
+                        Duration::from_millis(10).min(deadline.saturating_duration_since(now)),
+                    );
+                }
+            }
+        }
+    }
+
+    /// `is-active <unit>` under the caller's deadline. A non-zero exit is the
+    /// tool's "not active" answer and is read from stdout, never treated as a
+    /// probe failure.
+    pub fn unit_state(&self, unit: &str, deadline: Instant) -> Result<Observation> {
+        let out = self.systemctl_bounded(&["is-active", "--", unit], deadline)?;
+        if out.timed_out {
+            return Ok(Observation::Deadline);
+        }
+        Ok(Observation::State(unit_word(&out.stdout)))
+    }
+
+    /// `is-enabled <unit>` under its own short budget. `None` means the probe
+    /// did not answer; it is reported, never written and never gating.
+    pub fn unit_enabled(&self, unit: &str, deadline: Instant) -> Result<Option<bool>> {
+        let out = self.systemctl_bounded(&["is-enabled", "--", unit], deadline)?;
+        if out.timed_out {
+            return Ok(None);
+        }
+        Ok(Some(matches!(
+            unit_word(&out.stdout).as_str(),
+            "enabled" | "enabled-runtime"
+        )))
+    }
+
+    /// `--no-block start <unit>`: queue the start and return, never wait for
+    /// systemd's activation job.
+    pub fn start_unit(&self, unit: &str, deadline: Instant) -> Result<Cmd> {
+        self.unit_action("start", unit, deadline)
+    }
+
+    /// `--no-block stop <unit>`: the same bound as Start.
+    pub fn stop_unit(&self, unit: &str, deadline: Instant) -> Result<Cmd> {
+        self.unit_action("stop", unit, deadline)
+    }
+
+    fn unit_action(&self, verb: &str, unit: &str, deadline: Instant) -> Result<Cmd> {
+        let out = self.systemctl_bounded(&["--no-block", verb, "--", unit], deadline)?;
+        Ok(if out.timed_out {
+            Cmd::TimedOut
+        } else if out.success {
+            Cmd::Done
+        } else {
+            Cmd::Failed
+        })
     }
 
     /// `systemctl is-enabled/is-active` style probe: a non-zero exit is a

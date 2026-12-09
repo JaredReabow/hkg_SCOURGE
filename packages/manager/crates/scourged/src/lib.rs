@@ -13,6 +13,7 @@ use scourge_core::manager;
 use scourge_core::migrate::{self, MigrationRequest};
 use scourge_core::remove_migrated::{self, RemoveRequest};
 use scourge_core::manifest::{sign_bundle, Bundle};
+use scourge_core::service;
 use scourge_core::source::{self, PinRequest, SourceLock, SourceProvenance};
 use scourge_core::state::{new_job_id, Config, Installed, Job, Paths, Receipt, UiSeen};
 use scourge_core::transaction::{
@@ -2317,10 +2318,59 @@ fn netpolicy_json(paths: &Paths) -> serde_json::Value {
     })
 }
 
+/// A browser `Origin` is trusted only when it is exactly a loopback HTTP
+/// origin: `http://127.0.0.1`, `http://localhost` or `http://[::1]`, each with
+/// an optional all-digit port and nothing else (no userinfo, path or suffix).
 fn origin_allowed(origin: &str) -> bool {
-    origin.starts_with("http://127.0.0.1")
-        || origin.starts_with("http://localhost")
-        || origin.starts_with("http://[::1]")
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.chars().any(|c| matches!(c, '@' | '/' | '?' | '#')) {
+        return false;
+    }
+    let (host, port): (&str, Option<&str>) = if let Some(after) = rest.strip_prefix('[') {
+        let Some(end) = after.find(']') else {
+            return false;
+        };
+        let tail = &after[end + 1..];
+        if tail.is_empty() {
+            (&after[..end], None)
+        } else if let Some(digits) = tail.strip_prefix(':') {
+            (&after[..end], Some(digits))
+        } else {
+            return false;
+        }
+    } else {
+        match rest.rsplit_once(':') {
+            Some((host, digits)) => (host, Some(digits)),
+            None => (rest, None),
+        }
+    };
+    let host_ok = match host {
+        "127.0.0.1" | "::1" => true,
+        _ => host.eq_ignore_ascii_case("localhost"),
+    };
+    let port_ok = match port {
+        None => true,
+        Some(digits) => !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()),
+    };
+    !host.is_empty() && host_ok && port_ok
+}
+
+fn origin_response(req: &Request) -> Option<Response> {
+    req.headers
+        .get("origin")
+        .filter(|origin| !origin_allowed(origin))
+        .map(|_| {
+            Response::json(
+                403,
+                &json!({
+                    "ok": false,
+                    "error": "cross_origin",
+                    "message": "cross-origin browser requests are not allowed",
+                }),
+            )
+        })
 }
 
 fn stale_response(error: &anyhow::Error) -> Response {
@@ -2335,30 +2385,35 @@ fn stale_response(error: &anyhow::Error) -> Response {
 }
 
 fn handle_http(req: &Request, paths: &Paths, gates: &Gates) -> Response {
-    if let Some(origin) = req.headers.get("origin") {
-        if !origin_allowed(origin) {
-            return Response::error(403, "cross-origin browser requests are not allowed");
-        }
-    }
-    let mut resp = match handle_http_inner(req, paths, gates) {
-        Ok(resp) => resp,
-        Err(e) if is_stale_plan(&e) => stale_response(&e),
-        Err(e) if guard::refusal_of(&e).is_some() => {
-            let refusal = guard::refusal_of(&e).expect("checked above");
-            Response::json(
-                refusal.http_status(),
-                &guard::http_body(&e).unwrap_or_else(|| json!({"ok": false})),
-            )
-        }
-        Err(e) if vehicle::is_park_refusal(&e) => Response::json(
-            403,
-            &json!({
-                "ok": false,
-                "error": "not_parked",
-                "message": format!("{e:#}"),
-            }),
-        ),
-        Err(e) => Response::error(400, &format!("{e:#}")),
+    dispatch(req, paths, gates, &Engine::new(paths))
+}
+
+/// The one response exit: origin first, then the route's typed refusals in
+/// the order the guard, Park and service arms expect, then the generic 400.
+fn dispatch(req: &Request, paths: &Paths, gates: &Gates, engine: &Engine<'_>) -> Response {
+    let mut resp = match origin_response(req) {
+        Some(resp) => resp,
+        None => match handle_http_inner_with(req, paths, gates, engine) {
+            Ok(resp) => resp,
+            Err(e) if is_stale_plan(&e) => stale_response(&e),
+            Err(e) if guard::refusal_of(&e).is_some() => {
+                let refusal = guard::refusal_of(&e).expect("checked above");
+                Response::json(
+                    refusal.http_status(),
+                    &guard::http_body(&e).unwrap_or_else(|| json!({"ok": false})),
+                )
+            }
+            Err(e) if vehicle::is_park_refusal(&e) => Response::json(
+                403,
+                &json!({
+                    "ok": false, "error": "not_parked", "message": format!("{e:#}"),
+                }),
+            ),
+            Err(e) if service::refusal_of(&e).is_some() => {
+                service::refusal_of(&e).expect("checked above").response()
+            }
+            Err(e) => Response::error(400, &format!("{e:#}")),
+        },
     };
     if !resp
         .headers
@@ -2386,8 +2441,17 @@ fn plan_for_request(
     Ok((plan, trust))
 }
 
+#[cfg(test)]
 fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Response> {
-    let engine = Engine::new(paths);
+    handle_http_inner_with(req, paths, gates, &Engine::new(paths))
+}
+
+fn handle_http_inner_with(
+    req: &Request,
+    paths: &Paths,
+    gates: &Gates,
+    engine: &Engine<'_>,
+) -> Result<Response> {
     if req.path.starts_with("/jobs/") && req.method == "DELETE" {
         return Ok(Response::error(405, "job cancellation is not supported"));
     }
@@ -2856,6 +2920,38 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             let receipt = remove_migrated::apply(paths, gates, &request, &consent)?;
             netpolicy_refresh(paths);
             Ok(Response::json(200, &with_state_revision(&receipt, paths)))
+        }
+        ("POST", "/service") => {
+            #[derive(serde::Deserialize)]
+            struct Body {
+                #[serde(default)]
+                id: String,
+                #[serde(default)]
+                action: String,
+                #[serde(default)]
+                approve: bool,
+                #[serde(default)]
+                unit: String,
+            }
+            let body: Body = req
+                .json()
+                .map_err(|e| service::bad_request(format!("invalid JSON body: {e:#}")))?;
+            if !body.approve {
+                return Err(service::Refusal::ApprovalRequired.into());
+            }
+            let action = service::Action::parse(&body.action)
+                .ok_or_else(|| service::bad_request("action must be `start` or `stop`"))?;
+            let request = service::Request {
+                id: body.id,
+                action,
+                unit: if body.unit.is_empty() {
+                    None
+                } else {
+                    Some(body.unit)
+                },
+            };
+            let outcome = service::control(paths, engine, &request)?;
+            Ok(Response::json(200, &with_state_revision(&outcome, paths)))
         }
         ("GET", "/adopt") => {
             let legacy_id = req.param("legacy_id").unwrap_or("");
@@ -3530,12 +3626,124 @@ mod tests {
         );
     }
 
+    fn service_receipt(
+        paths: &Paths,
+        id: &str,
+        unit: &str,
+        runtime_control: bool,
+    ) -> Installed {
+        let destination = format!("/etc/systemd/system/{unit}");
+        let body = format!("[Unit]\nDescription={id}\n");
+        let host = paths.host(&destination).unwrap();
+        fs::create_dir_all(host.parent().unwrap()).unwrap();
+        fs::write(&host, &body).unwrap();
+        let installed = Installed {
+            id: id.into(),
+            version: "1.0.0".into(),
+            display_name: String::new(),
+            manifest_sha256: format!("manifest-{id}"),
+            provenance: "manager".into(),
+            trust: "manager".into(),
+            protected: false,
+            removable: true,
+            requires_reboot: false,
+            installed_at: 0,
+            files: vec![scourge_core::state::FileRecord {
+                destination,
+                sha256: util::sha256_bytes(body.as_bytes()),
+                operation: String::new(),
+                prior_sha256: None,
+                backup: None,
+            }],
+            operations: Vec::new(),
+            services: vec![unit.into()],
+            service_specs: vec![scourge_core::manifest::ServiceSpec {
+                unit: unit.into(),
+                enable: false,
+                start: None,
+                runtime_control,
+                listen: Vec::new(),
+            }],
+            data: Vec::new(),
+            micom: Vec::new(),
+            lineage: format!("scourge.{id}"),
+            class: "app".into(),
+            scope: "package".into(),
+            provides: Vec::new(),
+            conflicts: Vec::new(),
+            replaces: Vec::new(),
+            ui_tiles: Vec::new(),
+            ui_contributions: Vec::new(),
+            legacy_id: String::new(),
+            adoption_backup: None,
+            replaced_receipts: Vec::new(),
+            replaced_service_states: Vec::new(),
+            owner_links: Vec::new(),
+            legacy_service: None,
+            legacy_service_active: false,
+            legacy_service_enabled: None,
+            source: None,
+            migration: None,
+        };
+        installed.save(paths).unwrap();
+        installed
+    }
+
+    /// A fake `systemctl` that logs every call and flips one state file.
+    fn fake_systemctl(root: &Path) -> PathBuf {
+        let script = r#"#!/bin/sh
+echo "$*" >> "__DIR__/calls.log"
+case "$1" in
+  is-active)
+    state=$(cat "__DIR__/unit-state" 2>/dev/null || echo inactive)
+    echo "$state"
+    case "$state" in inactive|failed) exit 3;; *) exit 0;; esac
+    ;;
+  is-enabled) echo disabled; exit 1;;
+  --no-block)
+    case "$2" in
+      start) echo active > "__DIR__/unit-state"; exit 0;;
+      stop) echo inactive > "__DIR__/unit-state"; exit 0;;
+    esac
+    ;;
+esac
+exit 0
+"#
+        .replace("__DIR__", &root.to_string_lossy());
+        let path = root.join("systemctl");
+        fs::write(&path, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn service_engine<'a>(paths: &'a Paths, root: &Path) -> Engine<'a> {
+        let mut engine = Engine::for_test(paths);
+        engine.no_systemd = false;
+        engine.systemctl = fake_systemctl(root);
+        engine
+    }
+
+    fn service_audit(paths: &Paths) -> Vec<String> {
+        match fs::read_to_string(paths.audit().join("service.jsonl")) {
+            Ok(text) => text.lines().map(str::to_string).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn error_body(response: &Response) -> Value {
+        serde_json::from_slice(&response.body).unwrap()
+    }
+
     #[test]
-    fn service_route_is_not_registered_yet() {
-        let root = test_root("service-route-absent");
+    fn service_route_success_and_idempotent_repeat() {
+        let root = test_root("service-route");
         let paths = test_paths(&root);
         let gates = test_gates();
-        let response = handle_http(
+        service_receipt(&paths, "airplay", "airplay-receiver.service", true);
+        let engine = service_engine(&paths, &root);
+
+        let response = dispatch(
             &request(
                 "POST",
                 "/service",
@@ -3543,11 +3751,254 @@ mod tests {
             ),
             &paths,
             &gates,
+            &engine,
+        );
+        assert_eq!(response.status, 200);
+        let value = error_body(&response);
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["id"], "airplay");
+        assert_eq!(value["unit"], "airplay-receiver.service");
+        assert_eq!(value["action"], "start");
+        assert_eq!(value["changed"], true);
+        assert_eq!(value["active"], true);
+        assert_eq!(value["enabled"], false);
+        assert_eq!(value["parked"], true);
+        assert!(value["updated"].as_u64().is_some());
+        assert_eq!(value["state_revision"], 0);
+        assert!(response
+            .headers
+            .iter()
+            .any(|(name, _)| name == "X-SCOURGE-State-Revision"));
+
+        let again = dispatch(
+            &request(
+                "POST",
+                "/service",
+                Some(json!({"id": "airplay", "action": "start", "approve": true})),
+            ),
+            &paths,
+            &gates,
+            &engine,
+        );
+        assert_eq!(again.status, 200);
+        assert_eq!(error_body(&again)["changed"], false);
+
+        let stopped = dispatch(
+            &request(
+                "POST",
+                "/service",
+                Some(json!({"id": "airplay", "action": "stop", "approve": true})),
+            ),
+            &paths,
+            &gates,
+            &engine,
+        );
+        assert_eq!(stopped.status, 200);
+        assert_eq!(error_body(&stopped)["active"], false);
+        assert_eq!(service_audit(&paths).len(), 3, "one line per audited call");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn service_route_rejects_bad_json_actions_and_missing_approval() {
+        let root = test_root("service-route-shape");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        service_receipt(&paths, "airplay", "airplay-receiver.service", true);
+        let engine = service_engine(&paths, &root);
+
+        let mut invalid = request("POST", "/service", None);
+        invalid.body = b"not json".to_vec();
+        let response = dispatch(&invalid, &paths, &gates, &engine);
+        assert_eq!(response.status, 400);
+        assert_eq!(error_body(&response)["error"], "bad_request");
+
+        let response = dispatch(
+            &request(
+                "POST",
+                "/service",
+                Some(json!({"id": "airplay", "action": "restart", "approve": true})),
+            ),
+            &paths,
+            &gates,
+            &engine,
+        );
+        assert_eq!(response.status, 400);
+        assert_eq!(error_body(&response)["error"], "bad_request");
+
+        let response = dispatch(
+            &request(
+                "POST",
+                "/service",
+                Some(json!({"id": "airplay", "action": "start"})),
+            ),
+            &paths,
+            &gates,
+            &engine,
+        );
+        assert_eq!(response.status, 403);
+        assert_eq!(error_body(&response)["error"], "approval_required");
+        assert!(service_audit(&paths).is_empty(), "refusals before the receipt");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn service_route_unknown_package_is_404_and_unaudited() {
+        let root = test_root("service-route-unknown");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let engine = service_engine(&paths, &root);
+
+        let response = dispatch(
+            &request(
+                "POST",
+                "/service",
+                Some(json!({"id": "nope", "action": "start", "approve": true})),
+            ),
+            &paths,
+            &gates,
+            &engine,
         );
         assert_eq!(response.status, 404);
-        let value: Value = serde_json::from_slice(&response.body).unwrap();
-        assert_eq!(value["ok"], false);
-        assert_eq!(value["error"], "no such endpoint");
+        assert_eq!(error_body(&response)["error"], "unknown_package");
+        assert!(service_audit(&paths).is_empty());
+        assert!(!paths
+            .service_state_dir()
+            .join("nope.json")
+            .exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn service_route_denies_a_receipt_without_runtime_control() {
+        let root = test_root("service-route-flag");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        service_receipt(&paths, "airplay", "airplay-receiver.service", false);
+        let engine = service_engine(&paths, &root);
+
+        let response = dispatch(
+            &request(
+                "POST",
+                "/service",
+                Some(json!({"id": "airplay", "action": "start", "approve": true})),
+            ),
+            &paths,
+            &gates,
+            &engine,
+        );
+        assert_eq!(response.status, 403);
+        let value = error_body(&response);
+        assert_eq!(value["error"], "runtime_control_denied");
+        assert_eq!(value.as_object().unwrap().len(), 3);
+        assert_eq!(service_audit(&paths).len(), 1);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn service_route_rejects_a_caller_supplied_unit() {
+        let root = test_root("service-route-unit");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        service_receipt(&paths, "airplay", "airplay-receiver.service", true);
+        let engine = service_engine(&paths, &root);
+
+        let response = dispatch(
+            &request(
+                "POST",
+                "/service",
+                Some(json!({
+                    "id": "airplay", "action": "start", "approve": true,
+                    "unit": "airplay-helper.service"
+                })),
+            ),
+            &paths,
+            &gates,
+            &engine,
+        );
+        assert_eq!(response.status, 403);
+        assert_eq!(error_body(&response)["error"], "unit_mismatch");
+
+        let response = dispatch(
+            &request(
+                "POST",
+                "/service",
+                Some(json!({
+                    "id": "airplay", "action": "start", "approve": true,
+                    "unit": "../../etc/passwd"
+                })),
+            ),
+            &paths,
+            &gates,
+            &engine,
+        );
+        assert_eq!(response.status, 400);
+        assert_eq!(error_body(&response)["error"], "bad_request");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn service_route_origin_rejects_foreign_and_accepts_loopback_ports() {
+        let root = test_root("service-route-origin");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        service_receipt(&paths, "airplay", "airplay-receiver.service", true);
+        let engine = service_engine(&paths, &root);
+        let body = Some(json!({"id": "airplay", "action": "stop", "approve": true}));
+
+        for origin in ["http://evil.example", "http://localhost.evil.com", "null"] {
+            let mut cross = request("POST", "/service", body.clone());
+            cross.headers.insert("origin".into(), origin.into());
+            let response = dispatch(&cross, &paths, &gates, &engine);
+            assert_eq!(response.status, 403, "{origin}");
+            let value = error_body(&response);
+            assert_eq!(value["error"], "cross_origin", "{origin}");
+            assert_eq!(value.as_object().unwrap().len(), 3);
+        }
+        assert!(service_audit(&paths).is_empty(), "origin refuses before anything");
+
+        for origin in [
+            "http://127.0.0.1",
+            "http://127.0.0.1:8094",
+            "http://LOCALHOST:1",
+            "http://[::1]",
+            "http://[::1]:8094",
+        ] {
+            let mut allowed = request("POST", "/service", body.clone());
+            allowed.headers.insert("origin".into(), origin.into());
+            let response = dispatch(&allowed, &paths, &gates, &engine);
+            assert_eq!(response.status, 200, "{origin}");
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn service_route_reports_a_pending_transaction_as_409_without_audit() {
+        let root = test_root("service-route-pending");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        service_receipt(&paths, "airplay", "airplay-receiver.service", true);
+        let engine = service_engine(&paths, &root);
+        let txn = paths.transactions().join("pending-1-1");
+        fs::create_dir_all(&txn).unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+
+        let response = dispatch(
+            &request(
+                "POST",
+                "/service",
+                Some(json!({"id": "airplay", "action": "start", "approve": true})),
+            ),
+            &paths,
+            &gates,
+            &engine,
+        );
+        assert_eq!(response.status, 409);
+        let value = error_body(&response);
+        assert_eq!(value["error"], "transaction-pending");
+        assert_eq!(value["repair"], guard::REPAIR_COMMAND);
+        assert_eq!(value["exit_code"], 17);
+        assert!(service_audit(&paths).is_empty());
         fs::remove_dir_all(&root).ok();
     }
 

@@ -94,6 +94,10 @@ impl Paths {
     pub fn control_dir(&self) -> PathBuf {
         self.state().join("control")
     }
+    /// Last observed runtime-service state, one record per package.
+    pub fn service_state_dir(&self) -> PathBuf {
+        self.state().join("service")
+    }
     /// The control route socket: `/run/scourge/control.sock`, mode 0600.
     pub fn control_socket(&self) -> PathBuf {
         self.run().join(crate::control::SOCKET_FILE)
@@ -747,6 +751,14 @@ impl Installed {
     pub fn verify_current(&self, paths: &Paths) -> Result<Vec<String>> {
         let mut drift = Vec::new();
         for file in &self.files {
+            // `remove`, `retire` and `restore-replaced` records describe bytes
+            // this receipt no longer owns; only an installed record with a
+            // hash is drift-checkable.
+            if !matches!(file.operation.as_str(), "" | "write" | "adopt")
+                || file.sha256.is_empty()
+            {
+                continue;
+            }
             let host = paths.host(&file.destination)?;
             if !host.exists() {
                 drift.push(format!("missing: {}", file.destination));
@@ -1213,6 +1225,7 @@ mod tests {
             display_name: String::new(),
             manifest_sha256: "manifest-airplay".into(),
             provenance: "manager".into(),
+            trust: "manager".into(),
             protected: false,
             removable: true,
             requires_reboot: false,
@@ -1241,9 +1254,12 @@ mod tests {
             adoption_backup: None,
             replaced_receipts: Vec::new(),
             replaced_service_states: Vec::new(),
+            owner_links: Vec::new(),
             legacy_service: None,
             legacy_service_active: false,
+            legacy_service_enabled: None,
             source: None,
+            migration: None,
         };
         installed.save(&paths).unwrap();
 
