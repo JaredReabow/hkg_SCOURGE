@@ -432,13 +432,6 @@ def _validate_manifest(manifest: dict[str, Any], payload_dir: Path) -> None:
         require(facet.get("name") and facet.get("level") in VALIDATION_LEVELS,
                 "validation facet name/level is invalid")
 
-    if manifest.get("scope") != "system" and changes:
-        print("battery-package: WARNING: the Phase 1B planner currently rejects "
-              "scope=package manifests that declare system_changes "
-              "('system changes require scope: system'). The fresh Battery "
-              "manifest deliberately keeps the docs/25 app/package shape; see "
-              "package/README.md for the blocker.")
-
     raw = json.dumps(manifest, sort_keys=True)
     require("{{" not in raw,
             "manifest still has an unresolved template token")

@@ -1,12 +1,11 @@
 # Manager parser/planner check
 
-The Phase 1B model/planner is branch `e05e38e`. To check the generated
-fresh-install manifest:
+The Phase 1B model/planner is main `9c2bc34`. The fresh-install manifest has no
+`adopt` object and only the package-owned vendor-copy system change.
 
-1. Use a manager tree containing `e05e38e` with the pinned toolchain
-   (`RUST_TOOLCHAIN_DIR`, `CARGO_HOME`, `CARGO_TARGET_DIR` as for
-   `packages/manager/scripts/test.sh`).
-2. Add a temporary test under `crates/scourge-core/tests/`:
+## Parser
+
+Add a temporary test under `crates/scourge-core/tests/`:
 
 ```rust
 use scourge_core::manifest::Manifest;
@@ -20,26 +19,33 @@ fn battery_manifest_parses() {
 }
 ```
 
-3. Run `cargo test --offline --locked -p scourge-core --test battery_manifest`.
-
-Observed with the fresh-install manifest (no `adopt`, `manager_min: 0.7.0`):
-`Manifest::from_json` **passes**. The read-only vendor source
+Run `cargo test --offline --locked -p scourge-core --test battery_manifest`.
+The fresh manifest **passes**; the read-only vendor source
 `/usr/bin/dbus-send -> /rw_data/battery/bin/CANService` is accepted.
 
-The next Phase 1B gate is the planner:
+## Planner
+
+Prepare a disposable filesystem root containing the pinned 260128
+`/usr/bin/dbus-send`, then run the Phase 1B `scourge-pkg plan` with
+`--allow-unsigned` for the locally generated manifest:
 
 ```text
-ERROR: package battery has scope package but declares system_changes; system changes require scope: system
+Battery 1.0.0 (battery)
+  write /app/share/scourge/packages/battery/bin/battery_daemon [absent] ...
+  ...
+  write /rw_data/battery/bin/CANService [absent] -> a7f3eb2b5cde
+  warning [hard]: Multi-step plan
+  warning [hard]: Installs package UI code
+  warning [hard,h1]: Unsigned bundle
+  warning [hard]: Copies a vendor/OEM file
+  warning [soft]: No car evidence recorded
+  warning [soft]: Service may remain inactive
+  warning [soft]: Not car-validated
+plan_id: plan-1ee10c7cfdc00b66
+consent_fp: f389c766d1135a5041d9dc3289752f03802a40b9e6741327219fcb2da25e15af
 ```
 
-That is a scope-policy blocker, not a Battery hash/shape error. A temporary
-copy with only `scope: system` and the single vendor-copy entry plans
-successfully on `e05e38e` (`plan_id: plan-b14945fb4db7091d`), isolating the
-remaining issue to the scope policy. The committed manifest keeps the docs/25
-Battery shape (`class: app`, `scope: package`); either the planner must allow
-package-owned system changes or the owner must explicitly choose
-`scope: system`. Adoption is still explicitly refused by Phase 1B, so the
-fresh profile omits `adopt` and keeps `adopt_inventory.json` for Phase 4.
-
-The Phase 1B workspace suite at `e05e38e` passes 56 tests (`48` core + `1` +
-`2` + `3` + `2`).
+The plan succeeds. It is a local preview only: the unsigned-bundle warning is
+expected, no install was applied, and no car/adoption validation is claimed.
+Adoption is still refused by Phase 1B; the fresh profile deliberately omits it
+and keeps `adopt_inventory.json` for Phase 4.

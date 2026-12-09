@@ -51,14 +51,13 @@ refresh `adopt_inventory.json` for the Phase 4 catalog.
 
 ## Model compatibility (Phase 1A)
 
-The integrated Phase 1B model is branch `e05e38e` (`Manifest::from_json` and
-planner). The generated fresh-install manifest uses its strict shapes:
+The integrated Phase 1B model/planner is main `9c2bc34`. The generated
+fresh-install manifest uses its strict shapes:
 
 - `relations.requires` is `[{name, version:int}]`; `conflicts` is
   `[{name, version:int, severity}]`; `ui` has only `tiles`.
-- `vendor-copy` is exactly `{kind, source, destination, sha256, mode}`. The
-  fresh profile has no `home-ui-refresh` entry because Phase 1B-1 does not
-  implement that system change yet; the manager/registry owns the UI refresh.
+- `vendor-copy` is exactly `{kind, source, destination, sha256, mode}`. Phase
+  1B permits package-scope vendor-copy when the destination is package-owned.
 - The **fresh-install** manifest omits `adopt`; Phase 1B still refuses
   adoption. The rich Phase 4 inventory stays in `adopt_inventory.json` and is
   not a planner input.
@@ -68,29 +67,20 @@ planner). The generated fresh-install manifest uses its strict shapes:
   package upgrades).
 - `payload` entries are `{path, sha256, size}` and files reference `path`.
 
-**Phase 1B result:** `e05e38e` parses this fresh manifest successfully,
-including the read-only vendor source
-`/usr/bin/dbus-send -> /rw_data/battery/bin/CANService`. The parser is no
-longer the blocker.
-
-**Remaining planner blocker:** the Phase 1B planner still enforces
+**Phase 1B plan evidence:** main `9c2bc34` parses the fresh manifest and plans
+it successfully with the package-scope vendor copy. A local plan against a
+disposable filesystem root containing the pinned 260128 `/usr/bin/dbus-send`
+produces:
 
 ```text
-package battery has scope package but declares system_changes; system changes require scope: system
+plan_id: plan-1ee10c7cfdc00b66
+consent_fp: f389c766d1135a5041d9dc3289752f03802a40b9e6741327219fcb2da25e15af
 ```
 
-The Battery spec is `class: app`, `scope: package`, and the package-owned
-vendor copy is declared as a system change. The planner needs to permit
-package-scoped system changes whose destinations are package-owned, or the
-owner must explicitly choose `scope: system`; this manifest keeps the docs/25
-Battery shape and does not silently change scope. A temporary `scope: system`
-copy (vendor-copy only) plans successfully on `e05e38e` (`plan_id:
-plan-b14945fb4db7091d`), which isolates the remaining issue to the scope policy.
-Adoption is also explicitly refused by Phase 1B, which is why `adopt` is
-omitted from this fresh-install profile.
-
-`manager_min` is `0.7.0` to match the Phase 1B branch; bump it with the release
-manager if required. This package remains offline-validated only.
+This was an unsigned local bundle, so the plan carries the platform `Unsigned
+bundle` hard/H1 warning; it is not an install or a car claim. `manager_min` is
+`0.7.0` to match the Phase 1B manager. The package remains offline-validated
+only.
 
 ## Unit and data
 
