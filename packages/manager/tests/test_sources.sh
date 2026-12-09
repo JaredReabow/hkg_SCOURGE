@@ -5,7 +5,9 @@
 #
 # Usage: sh packages/manager/tests/test_sources.sh [path-to-scourge-pkg]
 # The binary defaults to the pinned host build tree. Nothing here reaches the
-# network: every repository is a throwaway under $TMPDIR.
+# network: every repository is a throwaway under $TMPDIR, and the one loopback
+# HTTP server exists only to prove that an `http://` asset URL is refused before
+# it is contacted (its request log must stay empty).
 set -eu
 
 HERE=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -191,5 +193,107 @@ esac
 echo "== offline uses a local path (USB mode)"
 run 0 source check wifi --offline
 echo "$OUT" | grep -q 'no change' || fail "offline local check failed: $OUT"
+
+echo "== release asset from --media verifies its digest before it pins"
+mkdir -p "$WORK/assets"
+printf 'release asset bytes\n' > "$WORK/assets/wifi-1.2.1.scpkg"
+ASSET_SHA=$(sha256sum "$WORK/assets/wifi-1.2.1.scpkg" | cut -d' ' -f1)
+cat > "$WORK/media.json" <<EOF
+{
+  "schema": "scourge-index@1",
+  "packages": [{
+    "id": "media-asset",
+    "repo": "$REPO",
+    "channel": "stable",
+    "ref": {"kind": "asset", "name": "v1.2.1"},
+    "asset": {"name": "wifi-1.2.1.scpkg", "sha256": "$ASSET_SHA"}
+  }]
+}
+EOF
+run 0 source add "$WORK/media.json"
+set +e
+OUT=$("$BIN" source check media-asset --media "$WORK/assets" 2>&1)
+code=$?
+set -e
+[ "$code" = 10 ] || fail "a media asset should be a first pin (10), got $code: $OUT"
+echo "$OUT" | grep -q 'first pin' || fail "check did not report a first pin: $OUT"
+run 0 source switch media-asset --ref asset:v1.2.1 --allow-unsigned --media "$WORK/assets"
+grep -q "$ASSET_SHA" "$STATE/state/sources.lock" ||
+    fail "the verified artifact digest was not pinned"
+# The bytes on the medium are no longer the pinned bytes: a stop, not a re-pin.
+printf 'tampered\n' >> "$WORK/assets/wifi-1.2.1.scpkg"
+run 1 source check media-asset --media "$WORK/assets"
+echo "$OUT" | grep -q 'asset-digest:' || fail "a tampered asset was not a digest stop: $OUT"
+
+echo "== an http:// asset origin is refused with the scheme named, before any request"
+cat > "$WORK/http-server.py" <<'PYEOF'
+import http.server, sys
+
+port_file, log_file = sys.argv[1], sys.argv[2]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        with open(log_file, 'a') as handle:
+            handle.write(self.path + "\n")
+        self.send_response(200)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+with open(port_file, 'w') as handle:
+    handle.write(str(server.server_address[1]))
+server.serve_forever()
+PYEOF
+python3 "$WORK/http-server.py" "$WORK/http.port" "$WORK/http.log" &
+HTTP_PID=$!
+trap 'kill "$HTTP_PID" 2>/dev/null; rm -rf "$WORK"' EXIT INT TERM
+i=0
+while [ ! -s "$WORK/http.port" ] && [ "$i" -lt 200 ]; do
+    i=$((i + 1))
+    sleep 0.05
+done
+HTTP_PORT=$(cat "$WORK/http.port")
+cat > "$WORK/http.json" <<EOF
+{
+  "schema": "scourge-index@1",
+  "packages": [{
+    "id": "http-asset",
+    "repo": "http://127.0.0.1:$HTTP_PORT/scourge/wifi",
+    "channel": "stable",
+    "ref": {"kind": "asset", "name": "v1.2.1"},
+    "asset": {"name": "wifi-1.2.1.scpkg", "sha256": "$ASSET_SHA"}
+  }]
+}
+EOF
+run 0 source add "$WORK/http.json"
+run 1 source check http-asset
+echo "$OUT" | grep -q 'asset-scheme:' || fail "an http origin was not refused by scheme: $OUT"
+echo "$OUT" | grep -q '`http`' || fail "the refusal did not name the scheme: $OUT"
+[ ! -s "$WORK/http.log" ] || fail "an http asset URL was requested: $(cat "$WORK/http.log")"
+
+echo "== --offline never touches the network for a release asset"
+cat > "$WORK/net-asset.json" <<EOF
+{
+  "schema": "scourge-index@1",
+  "packages": [{
+    "id": "net-asset",
+    "repo": "https://127.0.0.1:1/scourge/wifi",
+    "channel": "stable",
+    "ref": {"kind": "asset", "name": "v1.2.1"},
+    "asset": {"name": "wifi-1.2.1.scpkg", "sha256": "$ASSET_SHA"}
+  }]
+}
+EOF
+run 0 source add "$WORK/net-asset.json"
+run 1 source check net-asset --offline
+echo "$OUT" | grep -q 'offline:' || fail "offline did not refuse the network asset: $OUT"
+case "$OUT" in
+    *"Connection refused"*|*connect*) fail "offline reached the network: $OUT" ;;
+esac
 
 echo "PASS: scourge-pkg source add/list/check/switch/reset, CAS, approvals and offline"

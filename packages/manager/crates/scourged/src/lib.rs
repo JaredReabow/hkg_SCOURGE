@@ -53,11 +53,12 @@ usage:
   scourge-pkg source list [--json]
   scourge-pkg source check <id> [--channel stable|dev] [--offline] [--media DIR]
       [--json] [--depth N] [--timeout SECS]
+      [--asset-origin https://HOST[:PORT]] [--asset-redirects N]
   scourge-pkg source switch <id> --ref tag:NAME|branch:NAME|commit:SHA|asset:RELEASE
       [--channel stable|dev] [--expected-pin PIN|none] [--approve] [--allow-unsigned]
-      [--offline] [--media DIR]
+      [--offline] [--media DIR] [--asset-origin https://HOST[:PORT]] [--asset-redirects N]
   scourge-pkg source reset <id> [--channel stable|dev] [--approve] [--allow-unsigned]
-      [--offline] [--media DIR]
+      [--offline] [--media DIR] [--asset-origin https://HOST[:PORT]] [--asset-redirects N]
   scourge-pkg audit [--json] [--limit N]
   scourge-pkg support bundle [--out FILE]
   scourge-pkg recover [--json]
@@ -92,6 +93,13 @@ signature check, and no trust store is involved.
 --offline uses local paths and cached copies only, and never falls back to the
 network. A local path is read in place and no repository content is executed:
 fetches stage a bare repository under the temporary directory.
+
+A release asset is read from --media or the cache, or fetched over https://
+with curl (never from http, ftp, file or an opaque scheme), verified against
+the index sha256 and only then staged. --asset-origin adds one allowed
+https://host[:port] asset origin; --asset-redirects allows that many manually
+validated redirect hops (default 0, and a hop to any other origin is refused
+before its body is read).
 
 --allow-unsigned is the owner's explicit consent to apply a bundle with no
 verified signature, which then carries the unsigned H1. It is not a signing
@@ -1460,6 +1468,12 @@ fn fetch_options(paths: &Paths, args: &Args) -> Result<FetchOptions> {
             .with_context(|| format!("--timeout `{text}` is not a number"))?,
         None => fetch::DEFAULT_TIMEOUT_SECS,
     };
+    let asset_redirects = match args.flag("asset-redirects") {
+        Some(text) => text
+            .parse::<u32>()
+            .with_context(|| format!("--asset-redirects `{text}` is not a number"))?,
+        None => fetch::DEFAULT_ASSET_REDIRECTS,
+    };
     Ok(FetchOptions {
         offline: args.bool("offline"),
         media: args.flag("media").map(PathBuf::from),
@@ -1470,6 +1484,8 @@ fn fetch_options(paths: &Paths, args: &Args) -> Result<FetchOptions> {
         ),
         depth,
         timeout_secs,
+        asset_origins: args.values("asset-origin"),
+        asset_redirects,
         ..FetchOptions::default()
     })
 }

@@ -21,6 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -837,4 +838,507 @@ fn no_credentials_or_trust_material_are_stored() {
     assert!(ssh.contains("StrictHostKeyChecking=yes"), "{ssh}");
     assert!(!ssh.contains("StrictHostKeyChecking=no"), "{ssh}");
     assert!(!ssh.contains("-i "), "{ssh}");
+}
+
+// ---------------------------------------------------------------------------
+// HTTPS release-asset transport.
+//
+// These cases run against a real TLS server on 127.0.0.1 with a throwaway
+// self-signed certificate, so the system `curl` does a real handshake and the
+// transport's own guards are what is exercised. The server records every path
+// it is asked for, which is how "refused before the body was read" is proven:
+// the foreign origin's log stays empty. When the TLS tooling is absent the
+// case is skipped with a message, never silently passed.
+// ---------------------------------------------------------------------------
+
+const ASSET_SERVER: &str = r#"
+import http.server, ssl, sys
+
+cert, key, port_file, log_file, body_file, redirect_to = sys.argv[1:7]
+big = int(sys.argv[7]) if len(sys.argv) > 7 else 0
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        with open(log_file, 'a') as handle:
+            handle.write(self.path + '\n')
+        if self.path.startswith('/redirect'):
+            self.send_response(302)
+            self.send_header(
+                'Location',
+                redirect_to.replace('{port}', str(self.server.server_port)),
+            )
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        if self.path.startswith('/big'):
+            body = b'x' * big
+        else:
+            with open(body_file, 'rb') as handle:
+                body = handle.read()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(cert, key)
+server.socket = context.wrap_socket(server.socket, server_side=True)
+with open(port_file, 'w') as handle:
+    handle.write(str(server.server_address[1]))
+server.serve_forever()
+"#;
+
+fn tool_available(name: &str, argument: &str) -> bool {
+    Command::new(name)
+        .arg(argument)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// A throwaway TLS asset server, or a documented skip when the tooling is not
+/// installed. The skip is printed, never silent.
+struct AssetServer {
+    child: std::process::Child,
+    root: PathBuf,
+    port: u16,
+    log: PathBuf,
+    cert: PathBuf,
+}
+
+impl AssetServer {
+    fn start(
+        scratch: &Scratch,
+        name: &str,
+        body: &[u8],
+        redirect_to: &str,
+        big: usize,
+    ) -> Option<AssetServer> {
+        if !tool_available("curl", "--version")
+            || !tool_available("openssl", "version")
+            || !tool_available("python3", "--version")
+        {
+            eprintln!(
+                "skip: curl, openssl or python3 is not available, so the HTTPS \
+                 asset transport cannot be exercised on this host"
+            );
+            return None;
+        }
+        let root = scratch.path(&format!("server-{name}"));
+        fs::create_dir_all(&root).unwrap();
+        let cert = root.join("cert.pem");
+        let key = root.join("key.pem");
+        let status = Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                key.to_str().unwrap(),
+                "-out",
+                cert.to_str().unwrap(),
+                "-days",
+                "2",
+                "-subj",
+                "/CN=127.0.0.1",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .ok()?;
+        assert!(status.success(), "openssl could not create a test certificate");
+        let script = root.join("server.py");
+        fs::write(&script, ASSET_SERVER).unwrap();
+        let body_file = root.join("body.bin");
+        fs::write(&body_file, body).unwrap();
+        let log = root.join("requests.log");
+        let port_file = root.join("port");
+        let child = Command::new("python3")
+            .arg(&script)
+            .arg(&cert)
+            .arg(&key)
+            .arg(&port_file)
+            .arg(&log)
+            .arg(&body_file)
+            .arg(redirect_to)
+            .arg(big.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let port = loop {
+            if let Ok(text) = fs::read_to_string(&port_file) {
+                if let Ok(port) = text.trim().parse::<u16>() {
+                    break port;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the test TLS server did not start"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        Some(AssetServer {
+            child,
+            root,
+            port,
+            log,
+            cert,
+        })
+    }
+
+    fn origin(&self) -> String {
+        format!("https://127.0.0.1:{}", self.port)
+    }
+
+    fn authority(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    fn requests(&self) -> Vec<String> {
+        fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.to_string())
+            .collect()
+    }
+}
+
+impl Drop for AssetServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn asset_entry_url(
+    id: &str,
+    repo: &str,
+    release: &str,
+    asset_name: &str,
+    sha256: &str,
+) -> IndexEntry {
+    IndexEntry {
+        id: id.into(),
+        repo: repo.into(),
+        path: ROOT.into(),
+        manifest: DEFAULT_MANIFEST.into(),
+        channel: Channel::Stable,
+        source_ref: SourceRef::new(RefKind::Asset, release),
+        asset: Some(ReleaseAsset {
+            release: String::new(),
+            id: String::new(),
+            name: asset_name.into(),
+            sha256: sha256.into(),
+        }),
+    }
+}
+
+fn asset_options(scratch: &Scratch, server: &AssetServer) -> FetchOptions {
+    FetchOptions {
+        cache: Some(scratch.cache()),
+        timeout_secs: 20,
+        max_asset_bytes: 1024 * 1024,
+        ca_bundle: Some(server.cert.clone()),
+        ..FetchOptions::default()
+    }
+}
+
+fn cached_entries(scratch: &Scratch) -> Vec<String> {
+    match fs::read_dir(scratch.cache()) {
+        Ok(entries) => entries
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+#[test]
+fn an_https_asset_is_fetched_verified_and_staged() {
+    let scratch = Scratch::new("asset-https");
+    let body = b"release bytes for the wifi package\n";
+    let sha = sha256_bytes(body);
+    let Some(server) = AssetServer::start(&scratch, "same", body, "", 0) else {
+        return;
+    };
+    let entry = asset_entry_url(
+        "wifi",
+        &format!("{}/scourge/wifi", server.origin()),
+        "v1.2.1",
+        "wifi-1.2.1.scpkg",
+        &sha,
+    );
+    let opts = asset_options(&scratch, &server);
+    let bytes = fetch::asset_bytes(&entry, &opts, &sha).expect("the same-origin fetch should pass");
+    assert_eq!(bytes, body);
+    assert_eq!(
+        server.requests(),
+        vec!["/scourge/wifi/releases/download/v1.2.1/wifi-1.2.1.scpkg".to_string()],
+        "the derived release URL was requested exactly once"
+    );
+    // The verified bytes are staged in the cache, and a second read is a cache
+    // hit, not another request.
+    let staged = scratch.cache().join("wifi-1.2.1.scpkg");
+    assert!(staged.is_file(), "the verified asset was not staged");
+    assert_eq!(fs::read(&staged).unwrap(), body);
+    assert_eq!(fetch::asset_bytes(&entry, &opts, &sha).unwrap(), body);
+    assert_eq!(server.requests().len(), 1, "the staged copy was reused");
+}
+
+#[test]
+fn a_same_origin_redirect_is_followed_when_the_source_allows_it() {
+    let scratch = Scratch::new("asset-same-origin-redirect");
+    let body = b"redirected but same origin\n";
+    let sha = sha256_bytes(body);
+    let Some(server) = AssetServer::start(
+        &scratch,
+        "self",
+        body,
+        "/scourge/wifi/releases/download/v1.2.1/wifi-1.2.1.scpkg",
+        0,
+    ) else {
+        return;
+    };
+    let entry = asset_entry_url(
+        "wifi",
+        &format!("{}/redirect", server.origin()),
+        "v1.2.1",
+        "wifi-1.2.1.scpkg",
+        &sha,
+    );
+    let opts = FetchOptions {
+        asset_redirects: 1,
+        ..asset_options(&scratch, &server)
+    };
+    let bytes = fetch::asset_bytes(&entry, &opts, &sha).unwrap();
+    assert_eq!(bytes, body);
+    assert_eq!(server.requests().len(), 2, "one hop, then the body");
+}
+
+#[test]
+fn a_redirect_is_refused_by_default() {
+    let scratch = Scratch::new("asset-no-redirect");
+    let sha = sha256_bytes(b"payload");
+    let Some(server) = AssetServer::start(
+        &scratch,
+        "nohop",
+        b"payload",
+        "/scourge/wifi/releases/download/v1.2.1/wifi-1.2.1.scpkg",
+        0,
+    ) else {
+        return;
+    };
+    let entry = asset_entry_url(
+        "wifi",
+        &format!("{}/redirect", server.origin()),
+        "v1.2.1",
+        "wifi-1.2.1.scpkg",
+        &sha,
+    );
+    let opts = asset_options(&scratch, &server);
+    let error = fetch::asset_bytes(&entry, &opts, &sha)
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("asset-redirect:"), "{error}");
+    assert!(error.contains("0 redirect hop(s)"), "{error}");
+    assert_eq!(server.requests().len(), 1, "the hop was never requested");
+    assert!(cached_entries(&scratch).is_empty());
+}
+
+#[test]
+fn a_cross_origin_redirect_is_refused_before_the_body_is_read() {
+    let scratch = Scratch::new("asset-cross-origin");
+    let Some(foreign) = AssetServer::start(&scratch, "foreign", b"foreign bytes\n", "", 0) else {
+        return;
+    };
+    let redirect = format!(
+        "{}/pkg/releases/download/v1.2.1/wifi-1.2.1.scpkg",
+        foreign.origin()
+    );
+    let Some(origin) = AssetServer::start(&scratch, "origin", b"", &redirect, 0) else {
+        return;
+    };
+    let sha = sha256_bytes(b"foreign bytes\n");
+    let entry = asset_entry_url(
+        "wifi",
+        &format!("{}/redirect", origin.origin()),
+        "v1.2.1",
+        "wifi-1.2.1.scpkg",
+        &sha,
+    );
+    let opts = FetchOptions {
+        // Following one hop is allowed here: what is refused is the origin.
+        asset_redirects: 1,
+        ..asset_options(&scratch, &origin)
+    };
+    let error = fetch::asset_bytes(&entry, &opts, &sha)
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("asset-redirect:"), "{error}");
+    assert!(error.contains("is not allowlisted"), "{error}");
+    assert!(
+        foreign.requests().is_empty(),
+        "the foreign origin was contacted: {:?}",
+        foreign.requests()
+    );
+    assert!(cached_entries(&scratch).is_empty());
+}
+
+#[test]
+fn an_over_cap_asset_is_refused_and_leaves_nothing_behind() {
+    let scratch = Scratch::new("asset-cap");
+    let Some(server) = AssetServer::start(&scratch, "cap", b"", "", 64 * 1024) else {
+        return;
+    };
+    let entry = asset_entry_url(
+        "wifi",
+        &format!("{}/big", server.origin()),
+        "v1.2.1",
+        "wifi-1.2.1.scpkg",
+        &sha256_bytes(b"x"),
+    );
+    let opts = FetchOptions {
+        max_asset_bytes: 64,
+        ..asset_options(&scratch, &server)
+    };
+    let error = fetch::asset_bytes(&entry, &opts, &sha256_bytes(b"x"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("asset-size:"), "{error}");
+    assert!(cached_entries(&scratch).is_empty(), "{:?}", cached_entries(&scratch));
+}
+
+#[test]
+fn a_digest_mismatch_leaves_no_staged_file() {
+    let scratch = Scratch::new("asset-digest");
+    let body = b"the wrong bytes\n";
+    let Some(server) = AssetServer::start(&scratch, "digest", body, "", 0) else {
+        return;
+    };
+    let entry = asset_entry_url(
+        "wifi",
+        &format!("{}/scourge/wifi", server.origin()),
+        "v1.2.1",
+        "wifi-1.2.1.scpkg",
+        &"b".repeat(64),
+    );
+    let opts = asset_options(&scratch, &server);
+    let error = fetch::asset_bytes(&entry, &opts, &"b".repeat(64))
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("asset-digest:"), "{error}");
+    assert!(
+        cached_entries(&scratch).is_empty(),
+        "a mismatched asset was staged: {:?}",
+        cached_entries(&scratch)
+    );
+}
+
+#[test]
+fn http_is_refused_with_the_scheme_named_and_no_connection() {
+    let scratch = Scratch::new("asset-http");
+    let sha = sha256_bytes(b"payload");
+    let entry = asset_entry_url(
+        "wifi",
+        "http://127.0.0.1:1/scourge/wifi",
+        "v1.2.1",
+        "wifi-1.2.1.scpkg",
+        &sha,
+    );
+    let opts = FetchOptions {
+        cache: Some(scratch.cache()),
+        timeout_secs: 5,
+        ..FetchOptions::default()
+    };
+    let error = fetch::asset_bytes(&entry, &opts, &sha)
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("asset-scheme:"), "{error}");
+    assert!(error.contains("`http`"), "the scheme is named: {error}");
+    assert!(!error.contains("connect"), "nothing was connected to: {error}");
+
+    // The same refusal happens before any git call, so a whole source check
+    // cannot fall through to the network either.
+    let error = fetch::stage(&entry, &opts).unwrap_err().to_string();
+    assert!(error.starts_with("asset-scheme:"), "{error}");
+}
+
+#[test]
+fn a_credentialed_url_is_refused_and_never_echoed() {
+    let scratch = Scratch::new("asset-credentials");
+    let sha = sha256_bytes(b"payload");
+    let Some(server) = AssetServer::start(&scratch, "credentials", b"payload", "", 0) else {
+        return;
+    };
+    let entry = asset_entry_url(
+        "wifi",
+        &format!("https://owner:s3cr3t@{}/scourge/wifi", server.authority()),
+        "v1.2.1",
+        "wifi-1.2.1.scpkg",
+        &sha,
+    );
+    let opts = asset_options(&scratch, &server);
+    let error = fetch::asset_bytes(&entry, &opts, &sha)
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("asset-credentials:"), "{error}");
+    assert!(!error.contains("s3cr3t"), "the password was logged: {error}");
+    assert!(!error.contains("owner:"), "the user was logged: {error}");
+    assert!(
+        server.requests().is_empty(),
+        "a credentialed URL was still requested: {:?}",
+        server.requests()
+    );
+    assert!(cached_entries(&scratch).is_empty());
+}
+
+#[test]
+fn offline_never_touches_the_network_for_an_asset() {
+    let scratch = Scratch::new("asset-offline");
+    let body = b"payload that is not on this host\n";
+    let sha = sha256_bytes(body);
+    let Some(server) = AssetServer::start(&scratch, "offline", body, "", 0) else {
+        return;
+    };
+    let entry = asset_entry_url(
+        "wifi",
+        &format!("{}/scourge/wifi", server.origin()),
+        "v1.2.1",
+        "wifi-1.2.1.scpkg",
+        &sha,
+    );
+    let opts = FetchOptions {
+        offline: true,
+        ..asset_options(&scratch, &server)
+    };
+    let error = fetch::asset_bytes(&entry, &opts, &sha)
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("offline:"), "{error}");
+    assert!(error.contains("never uses the network"), "{error}");
+    assert!(
+        server.requests().is_empty(),
+        "offline reached the network: {:?}",
+        server.requests()
+    );
+    assert!(cached_entries(&scratch).is_empty());
 }

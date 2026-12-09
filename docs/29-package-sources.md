@@ -2,8 +2,9 @@
 
 **Status: offline-validated, not car-validated.** Everything on this page runs
 on the builder/host against temporary local repositories and a real
-`scourge-pkg` binary. No part of it has been exercised on the car, and no
-network fetch has been validated against a real forge — see *Known gaps*.
+`scourge-pkg` binary. No part of it has been exercised on the car. The HTTPS
+release-asset transport is validated against a local TLS server with a
+throwaway certificate, not against a real forge — see *Known gaps*.
 
 SCOURGE keeps three things apart on purpose:
 
@@ -41,6 +42,9 @@ scourge-pkg source reset <id>
   is nothing to do.
 * `switch`/`reset` write the pin only after the fetch resolves and every
   digest verifies. `reset` pins the index default for that channel.
+* `check`, `switch` and `reset` accept `--asset-origin https://HOST[:PORT]`
+  (repeatable) and `--asset-redirects N` for a release asset; they default to
+  the repository's own origin and zero redirects.
 
 ## What counts as an update
 
@@ -53,11 +57,12 @@ The resolved commit is authoritative, in this order:
    commit (`tag-moved`) or a branch whose pinned commit is no longer an
    ancestor (`branch-rewritten`) is reported on its own and needs a fresh
    `--approve`. It is never folded into a normal update.
-3. **Artifact.** For a release asset, the downloaded bytes are verified
-   against the index digest and then compared with the pin's digest. A
-   re-upload at the same tag and commit is `asset-reuploaded`. A digest
-   mismatch is `asset-digest:` and a stop; a missing digest is refused before
-   anything is fetched.
+3. **Artifact.** For a release asset, the bytes are read from `--media`, from
+   the cache, or downloaded over HTTPS (see *Fetching*), verified against the
+   index digest, and only then compared with the pin's digest. A re-upload at
+   the same tag and commit is `asset-reuploaded`. A digest mismatch is
+   `asset-digest:` and a stop; a missing digest is refused before anything is
+   fetched.
 
 Ancestry is exact for a local path. A shallow network stage cannot prove it,
 and unknown ancestry is reported as `branch-rewritten` (approval needed)
@@ -113,9 +118,27 @@ it did not come from.
   repository under the system temporary directory. There is no working tree, so
   no repository content is checked out, executed or sourced. Annotated tags are
   peeled to commits.
+* **Release asset over HTTPS.** When neither `--media` nor the cache holds the
+  asset, it is fetched from the repository's own release URL —
+  `<origin><repo path>/releases/download/<tag>/<name>` — with the system
+  `curl`, verified against the index sha256, and only then staged in the cache.
+  Only `https://` is fetched: `http`, `ftp`, `file` and an opaque scheme are
+  refused with the scheme named, before any connection is made. The origin
+  (`scheme+host+port`, with port 443 normalized) must be the repository's own,
+  or one named with `--asset-origin`; a redirect is refused unless
+  `--asset-redirects N` allows it, and every hop is origin-checked before it is
+  requested, so a redirect to another origin fails before that body is read.
+  Redirects are followed by hand (`-w '%{redirect_url}'`), never with
+  `--location`, and the hop budget defaults to **0**. `curl` is invoked as
+  `curl -q --proto =https --tlsv1.2 --max-filesize … --max-time …` with no
+  config file, no inherited `CURL_*`/`SSL_CERT_*`/proxy variable, and no
+  credential of any kind: a URL with embedded userinfo is refused, and no error
+  or log line contains it. A host without `curl` refuses the fetch — there is
+  no fallback transport.
 * **Offline.** `--offline` uses a local path or a cached copy and **never**
   falls back to the network. A network source with no cache is
-  `offline: … refusing to use the network`.
+  `offline: … refusing to use the network`; an asset that is not on `--media`
+  or in the cache is `offline: no local copy of …`, with no download attempt.
 
 Hardening, on every call: `StrictHostKeyChecking=yes`, `BatchMode=yes`,
 `NumberOfPasswordPrompts=0`, no `-i`, no credential helper, no prompt
@@ -124,14 +147,24 @@ off, `protocol.ext.allow=never`, and the protocol allowlist `ssh:https`. No
 credential is read, written or stored; nothing sensitive is logged. A
 repository URL with embedded credentials is refused at validation time.
 
-Caps: a wall-clock timeout per `git` call (`--timeout`, default 120 s), a
-download cap per asset, a manifest cap, and a cap on the cached stage.
+Caps: a wall-clock timeout per `git` call and per `curl` call (`--timeout`,
+default 120 s), a download cap per asset (64 MiB, enforced by `--max-filesize`
+and again on the received bytes), a manifest cap, and a cap on the cached
+stage.
 
 ## Known gaps
 
-1. **No forge transport for release assets.** Assets are read from `--media`
-   or the cache and verified; fetching one over HTTP is not implemented, and a
-   network asset fetch fails with `asset-missing:` rather than guessing.
+1. **Release-asset transport: HTTPS, one origin, no mirror discovery.** An
+   asset is fetched over HTTPS as described in *Fetching*, verified before it
+   is staged, and never falls back to an unverified copy. Limits: no proxy
+   support, no retries or resumable downloads, no mirror discovery or
+   per-package origin list, no per-entry redirect budget (the count is a
+   `check`/`switch`/`reset` flag), and the certificate store is the system one
+   (an additional PEM bundle can be supplied through the library
+   `FetchOptions.ca_bundle`; the CLI has no flag for it yet). A local-path
+   repository has no release origin at all: its assets must come from
+   `--media`. Nothing here has been exercised against a real forge, only
+   against a local TLS server.
 2. **No receipt coupling.** `switch` writes `sources.lock`; it does not yet
    commit a `SourcePin` transaction operation together with a receipt (WS4
    task 6). The CAS and the provenance line are in place; the transaction join
