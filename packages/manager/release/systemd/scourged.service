@@ -6,6 +6,10 @@ After=local-fs.target
 Before=multi-user.target
 ConditionPathExists=/app/share/scourge/bin/scourged
 
+# docs/28: loopback-only control plane. The daemon refuses any --bind that
+# is not a loopback address; the scourge_net nft table and the bind audit are
+# the runtime layer. netpolicy.conf.example adds IPAddressDeny= on
+# systemd >= 235 only (verify with scripts/netpolicy_probe.sh).
 [Service]
 Type=simple
 Environment=SCOURGE_GATES=/app/share/scourge/update_gates.json

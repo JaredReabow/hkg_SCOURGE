@@ -13,6 +13,9 @@ Description=SCOURGE AirPlay mirroring receiver (experimental)
 After=multi-user.target Dbuslaunch.service
 ConditionPathExists=/app/share/scourge/packages/airplay/bin/airplay-receiver
 
+# docs/28: 127.0.0.1:8096 (status/policy API) is loopback-only. The only LAN
+# exception is the media listener tcp/7100 on wlan0, granted to this unit and
+# executable by name in the manager's inventory.
 [Service]
 Type=simple
 Environment=PATH=/app/bin:/usr/bin:/bin:/usr/sbin:/sbin

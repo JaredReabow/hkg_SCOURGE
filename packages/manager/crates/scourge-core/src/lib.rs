@@ -4,12 +4,15 @@
 
 pub mod adopt;
 pub mod builtin;
+pub mod fetch;
 pub mod gates;
+pub mod guard;
 pub mod http;
 pub mod index;
 pub mod layout;
 pub mod manifest;
 pub mod micom;
+pub mod netpolicy;
 pub mod registry;
 pub mod source;
 pub mod state;

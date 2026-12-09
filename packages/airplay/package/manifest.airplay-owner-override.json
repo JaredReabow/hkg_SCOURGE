@@ -56,7 +56,22 @@
     {
       "unit": "airplay-owner-override.service",
       "enable": false,
-      "runtime_control": false
+      "runtime_control": false,
+      "listen": [
+        {
+          "protocol": "tcp",
+          "address": "127.0.0.1",
+          "port": 8096,
+          "scope": "loopback"
+        },
+        {
+          "protocol": "tcp",
+          "address": "0.0.0.0",
+          "port": 7100,
+          "scope": "lan",
+          "interface": "wlan0"
+        }
+      ]
     }
   ],
   "data": [

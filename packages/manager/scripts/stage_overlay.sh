@@ -38,6 +38,13 @@ toctou-v0.7)
         chmod 0755 "$OUT/app/share/scourge/bin/$bin"
     done
     cp -f "$HERE/out/share/update_gates.json" "$OUT/app/share/scourge/update_gates.json"
+    # docs/28: the on-unit paths the policy doc names. The drop-in stays an
+    # example because the vendor systemd 225 cannot load IPAddressAllow=.
+    mkdir -p "$OUT/app/share/scourge/scripts" "$OUT/app/share/scourge/netpolicy"
+    cp -f "$HERE/scripts/netpolicy_probe.sh" "$OUT/app/share/scourge/scripts/netpolicy_probe.sh"
+    chmod 0755 "$OUT/app/share/scourge/scripts/netpolicy_probe.sh"
+    cp -f "$HERE/release/systemd/netpolicy.conf.example" \
+        "$OUT/app/share/scourge/netpolicy/netpolicy.conf.example"
     stage_units scourged.service scourge-term.service
     UI="${SCOURGE_UI_OVERLAY:-}"
     STOCK_TAR="${SCOURGE_STOCK_TAR:-$ROOT/work/stock-plain.tar.gz}"

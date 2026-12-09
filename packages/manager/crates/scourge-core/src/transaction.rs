@@ -14,7 +14,7 @@ use crate::state::{
     OperationRecord, Paths, Receipt,
 };
 use crate::util::{
-    self, atomic_write, copy_file_with_metadata, exclusive_lock, free_space, read_bytes,
+    self, atomic_write, copy_file_with_metadata, free_space, read_bytes,
     reject_symlink_destination, remount_root_rw, sha256_bytes, sha256_file,
 };
 use crate::warnings::{
@@ -241,12 +241,23 @@ impl Plan {
             .services
             .iter()
             .map(|s| {
-                serde_json::json!({
+                let mut value = serde_json::json!({
                     "unit": s.unit,
                     "enable": s.enable,
                     "start": s.start,
                     "runtime_control": s.runtime_control,
-                })
+                });
+                // A declared listener only enters consent when there is one, so
+                // existing manifests keep their canonical bytes (docs/28).
+                if !s.listen.is_empty() {
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert(
+                            "listen".to_string(),
+                            serde_json::to_value(&s.listen).unwrap_or(serde_json::Value::Null),
+                        );
+                    }
+                }
+                value
             })
             .collect();
         let mutations: Vec<serde_json::Value> = self
@@ -2113,6 +2124,10 @@ pub fn build_plan_with(
         }
     }
     check_schema2_scope_and_ownership(m)?;
+    // Loopback-only daemon policy (docs/28). A LAN declaration is a request
+    // that must equal the pinned AirPlay/CarPlay media grant exactly; anything
+    // else fails the plan with the offending unit and address.
+    crate::netpolicy::authorize(m)?;
 
     let mut known = Installed::all(paths)?;
     if let Some(receipt) = installed {
@@ -2505,6 +2520,10 @@ pub struct Engine<'a> {
     pub no_systemd: bool,
     /// `systemctl` binary; tests point this at a fake. Production uses PATH.
     pub systemctl: PathBuf,
+    /// The one mutation guard this engine works under. Present when a caller
+    /// higher up already holds it (the CLI, the HTTP surface or a job); absent
+    /// when this engine takes it itself for the whole operation.
+    guard: Option<&'a crate::guard::MutationGuard<'a>>,
 }
 
 impl<'a> Engine<'a> {
@@ -2515,6 +2534,7 @@ impl<'a> Engine<'a> {
             systemctl: std::env::var_os("SCOURGE_SYSTEMCTL")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("systemctl")),
+            guard: None,
         }
     }
 
@@ -2524,7 +2544,19 @@ impl<'a> Engine<'a> {
             paths,
             no_systemd: true,
             systemctl: PathBuf::from("systemctl"),
+            guard: None,
         }
+    }
+
+    /// Work under a guard the caller already holds. This is the only way a
+    /// caller can run a mutation without the engine taking the lock again.
+    pub fn with_guard(
+        paths: &'a Paths,
+        guard: &'a crate::guard::MutationGuard<'a>,
+    ) -> Self {
+        let mut engine = Engine::new(paths);
+        engine.guard = Some(guard);
+        engine
     }
 
     fn systemctl(&self, args: &[&str]) -> Result<()> {
@@ -2768,14 +2800,14 @@ impl<'a> Engine<'a> {
     /// HTTP, jobs) must use [`Engine::apply_consented`]; this entry point is
     /// kept for internal removal/built-in paths and tests.
     pub fn apply(&self, plan: &Plan) -> Result<Receipt> {
-        self.apply_inner(plan, None, &[])
+        self.apply_inner(plan, None, &[], self.guard)
     }
 
     /// Apply a plan with per-warning consent. Consent, plan content and the
     /// target live state are revalidated while the mutation lock is held; a
     /// changed state is a stale plan and never auto-replayed.
     pub fn apply_consented(&self, plan: &Plan, consent: &Consent) -> Result<Receipt> {
-        self.apply_inner(plan, Some(consent), &consent.accepted_warning_ids)
+        self.apply_inner(plan, Some(consent), &consent.accepted_warning_ids, self.guard)
     }
 
     fn apply_inner(
@@ -2783,14 +2815,25 @@ impl<'a> Engine<'a> {
         plan: &Plan,
         consent: Option<&Consent>,
         accepted_warning_ids: &[String],
+        guard: Option<&crate::guard::MutationGuard<'_>>,
     ) -> Result<Receipt> {
         let removing = plan.provenance == "remove";
         self.paths.ensure_dirs()?;
         self.check_space(plan)?;
-        let _lock = exclusive_lock(&self.paths.lock())?;
-        if let Some(pending) = pending_transaction(self.paths)? {
-            bail!("a pending transaction {pending} must be recovered before another mutation");
-        }
+        // One guard for the whole mutation: the caller's if it has one, else
+        // taken here. It refuses a pending transaction or an unfinished
+        // recovery before anything is touched.
+        let owned_guard;
+        let _guard: &crate::guard::MutationGuard<'_> = match guard.or(self.guard) {
+            Some(guard) => guard,
+            None => {
+                owned_guard = crate::guard::MutationGuard::acquire(
+                    self.paths,
+                    if removing { "remove" } else { "apply" },
+                )?;
+                &owned_guard
+            }
+        };
         // The Park gate is server-side and read under the mutation lock, not
         // from a UI acknowledgement or a plan-time snapshot.
         crate::vehicle::check_park(self.paths).map_err(anyhow::Error::new)?;
@@ -2838,7 +2881,9 @@ impl<'a> Engine<'a> {
             None,
         )?;
         snapshot_state(self.paths, &txn_dir.join("state-before"))?;
-        atomic_write(&txn_dir.join("pending"), b"pending\n", 0o644, 0, 0, None)?;
+        // Ownership record first, then the marker: both are durable before the
+        // first effect, and the boot id names the transaction's origin.
+        crate::guard::mark_pending(self.paths, &txn_dir, &txn, &plan.plan_sha256)?;
         let mut journal = OpenOptions::new()
             .create_new(true)
             .append(true)
@@ -3198,7 +3243,7 @@ impl<'a> Engine<'a> {
                 0,
                 None,
             )?;
-            let _ = fs::remove_file(txn_dir.join("pending"));
+            crate::guard::clear_pending(&txn_dir);
             return Err(error);
         }
 
@@ -3307,7 +3352,7 @@ impl<'a> Engine<'a> {
             if receipt_files.is_empty() && Installed::load(self.paths, &plan.id)?.is_some() {
                 receipt.save(self.paths)?;
                 atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
-                let _ = fs::remove_file(txn_dir.join("pending"));
+                crate::guard::clear_pending(&txn_dir);
                 return Ok(receipt);
             }
             let installed = Installed {
@@ -3382,7 +3427,7 @@ impl<'a> Engine<'a> {
         }
         receipt.save(self.paths)?;
         atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
-        let _ = fs::remove_file(txn_dir.join("pending"));
+        crate::guard::clear_pending(&txn_dir);
         if !retain {
             let _ = fs::remove_dir_all(self.paths.backups().join(&plan.id).join(&txn));
         } else {
@@ -3463,7 +3508,44 @@ impl<'a> Engine<'a> {
     /// completion marker is rolled back before a new transaction is allowed.
     pub fn recover(&self) -> Result<Vec<String>> {
         self.paths.ensure_dirs()?;
-        let _lock = exclusive_lock(&self.paths.lock())?;
+        // Recovery is the repair path, so it takes the guard in recovery mode:
+        // the marker or a pending transaction must not lock the repair out.
+        let guard = crate::guard::MutationGuard::acquire_recovery(self.paths)?;
+        let pending = pending_transaction(self.paths)?;
+        // Name the transaction, not its absolute path: the marker is read by an
+        // owner looking at one device.
+        let pending_name = pending.as_ref().map(|path| {
+            Path::new(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.clone())
+        });
+        let mut marker = crate::guard::RecoveryMarker::begin(self.paths, pending_name)?;
+        let outcome = self.recover_inner();
+        match outcome {
+            Ok(out) => {
+                // Verified success: nothing may still be pending, and the
+                // marker is removed only now.
+                if let Some(still) = pending_transaction(self.paths)? {
+                    let reason = format!("recovery left {still} pending; not verified");
+                    marker.fail(self.paths, &reason)?;
+                    bail!("{reason}");
+                }
+                crate::guard::RecoveryMarker::clear(self.paths)?;
+                drop(guard);
+                Ok(out)
+            }
+            Err(error) => {
+                let reason = format!("{error:#}");
+                // Keep the marker: the next mutation is refused until a
+                // recovery verifies, and the reason is visible to the owner.
+                marker.fail(self.paths, reason)?;
+                Err(error)
+            }
+        }
+    }
+
+    fn recover_inner(&self) -> Result<Vec<String>> {
         let mut out = Vec::new();
         for entry in fs::read_dir(self.paths.transactions())? {
             let entry = entry?;
@@ -3473,7 +3555,7 @@ impl<'a> Engine<'a> {
             }
             let txn = entry.file_name().to_string_lossy().to_string();
             if dir.join("complete").exists() {
-                let _ = fs::remove_file(dir.join("pending"));
+                crate::guard::clear_pending(&dir);
                 continue;
             }
             if dir.join("adoption.json").exists() {
@@ -3489,7 +3571,7 @@ impl<'a> Engine<'a> {
                 // derived. A crash between them must not leave them stale.
                 republish_registry(self.paths)?;
                 atomic_write(&dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
-                let _ = fs::remove_file(dir.join("pending"));
+                crate::guard::clear_pending(&dir);
                 out.push(format!("{txn}: committed, registry republished"));
                 continue;
             }
@@ -3574,7 +3656,7 @@ impl<'a> Engine<'a> {
                     .with_context(|| format!("malformed {}", services_path.display()))?;
                 self.restore_services(&states)?;
             }
-            let _ = fs::remove_file(dir.join("pending"));
+            crate::guard::clear_pending(&dir);
             atomic_write(&dir.join("rolled-back"), b"rolled-back\n", 0o644, 0, 0, None)?;
             out.push(format!("{txn}: rolled back"));
         }
@@ -3582,6 +3664,17 @@ impl<'a> Engine<'a> {
     }
 
     pub fn remove(&self, id: &str) -> Result<Receipt> {
+        // The guard comes first: a pending transaction or an unfinished
+        // recovery refuses the removal before any state is read, and the one
+        // guard is passed down to the apply it performs.
+        let owned_guard;
+        let guard: &crate::guard::MutationGuard<'_> = match self.guard {
+            Some(guard) => guard,
+            None => {
+                owned_guard = crate::guard::MutationGuard::acquire(self.paths, "remove")?;
+                &owned_guard
+            }
+        };
         let installed = Installed::load(self.paths, id)?
             .ok_or_else(|| anyhow::anyhow!("package {id} is not installed"))?;
         if installed.protected || !installed.removable {
@@ -3725,6 +3818,7 @@ impl<'a> Engine<'a> {
                     enable: true,
                     start: None,
                     runtime_control: false,
+                    listen: Vec::new(),
                 })
                 .collect(),
             operations: Vec::new(),
@@ -3759,7 +3853,7 @@ impl<'a> Engine<'a> {
             consent_fp: String::new(),
         };
         let _ = seal_plan(&mut plan, self.paths);
-        let receipt = self.apply(&plan)?;
+        let receipt = self.apply_inner(&plan, None, &[], Some(guard))?;
         if id == "wifi" {
             let marker = self.paths.host(WIFI_MARKER)?;
             if marker.exists() {
@@ -5594,6 +5688,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script.clone(),
+            guard: None,
         };
         engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
         let new = Installed::load(&paths, "new").unwrap().unwrap();
@@ -5660,6 +5755,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script.clone(),
+            guard: None,
         };
         let bundle_dir = make_schema2_bundle(&root, "new", &[], |m| {
             m["relations"] = json!({"replaces": [{"id": "old", "range": ">=1.0.0"}]});
@@ -5779,6 +5875,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script.clone(),
+            guard: None,
         };
         let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
         engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
@@ -5844,6 +5941,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script.clone(),
+            guard: None,
         };
         let err = engine
             .apply_consented(&plan, &accept_all_hard(&plan))
@@ -5877,6 +5975,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script,
+            guard: None,
         };
         let err = engine
             .apply_consented(&plan, &accept_all_hard(&plan))
@@ -5901,6 +6000,7 @@ mod tests {
             paths: &paths,
             no_systemd: false,
             systemctl: script,
+            guard: None,
         };
         let receipt = engine
             .apply_consented(&plan, &accept_all_hard(&plan))
@@ -6320,7 +6420,7 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        let engine = Engine { paths: &paths, no_systemd: false, systemctl: script };
+        let engine = Engine { paths: &paths, no_systemd: false, systemctl: script, guard: None };
         let err = engine
             .apply_consented(&plan, &accept_all_hard(&plan))
             .unwrap_err();

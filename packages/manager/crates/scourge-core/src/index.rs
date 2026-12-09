@@ -14,10 +14,12 @@
 //! * multi-package repository: `"path": "packages/foo"`.
 
 use crate::manifest::valid_id;
+use crate::util::atomic_write;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Schema string carried by an index document.
@@ -407,6 +409,77 @@ impl Index {
 
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec_pretty(self)?)
+    }
+
+    /// Read the local index. A missing file is an empty index: the owner has
+    /// not added a source yet.
+    pub fn load(path: &Path) -> Result<Index> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Index::default())
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()))
+            }
+        };
+        Index::from_json(&text).with_context(|| format!("invalid {}", path.display()))
+    }
+
+    /// Replace the index atomically in its own directory.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        self.validate()?;
+        atomic_write(path, &self.to_bytes()?, 0o644, 0, 0, None)
+            .with_context(|| format!("cannot write {}", path.display()))
+    }
+
+    /// Merge entries from another document (`source add`).
+    ///
+    /// Re-adding an identical entry is a no-op. A conflicting entry — same
+    /// `(id, channel)`, different repository or ref — is refused rather than
+    /// silently replaced, so add is always commutative and never a shadowing
+    /// bug.
+    pub fn merge(&mut self, other: &Index) -> Result<Vec<IndexEntry>> {
+        self.merge_with(other, false)
+    }
+
+    /// [`Index::merge`] with an explicit replace. Replacing an entry is how an
+    /// owner records a new release-asset digest under the same `(id, channel)`;
+    /// it is never the default.
+    pub fn merge_with(&mut self, other: &Index, replace: bool) -> Result<Vec<IndexEntry>> {
+        other.validate()?;
+        let mut added = Vec::new();
+        for entry in &other.packages {
+            match self.get(&entry.id, entry.channel) {
+                Some(existing) if existing == entry => {}
+                Some(_) if replace => {
+                    if let Some(slot) = self
+                        .packages
+                        .iter_mut()
+                        .find(|slot| slot.id == entry.id && slot.channel == entry.channel)
+                    {
+                        *slot = entry.clone();
+                    }
+                    added.push(entry.clone());
+                }
+                Some(existing) => bail!(
+                    "index-conflict: {} in channel {} is already indexed from `{}` with ref {}; \
+                     remove the index file to replace it",
+                    entry.id,
+                    entry.channel,
+                    existing.repo,
+                    existing.source_ref
+                ),
+                None => {
+                    self.packages.push(entry.clone());
+                    added.push(entry.clone());
+                }
+            }
+        }
+        self.packages
+            .sort_by(|left, right| (&left.id, left.channel).cmp(&(&right.id, right.channel)));
+        self.validate()?;
+        Ok(added)
     }
 
     /// Look up one source. The key is `(id, channel)`; a package with only a

@@ -5,7 +5,7 @@
 
 use crate::state::{FileRecord, Installed, Paths};
 use crate::util::{
-    atomic_write, copy_file_with_metadata, exclusive_lock, now_epoch, reject_symlink_destination,
+    atomic_write, copy_file_with_metadata, now_epoch, reject_symlink_destination,
     sha256_file, validate_destination,
 };
 use anyhow::{bail, Context, Result};
@@ -220,16 +220,14 @@ fn snapshot_owner(source: &Path, snapshot: &Path, rel: &str) -> Result<()> {
 /// Verify and (with `approve`) adopt a catalogued legacy package.
 pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResult> {
     paths.ensure_dirs()?;
-    let _lock = if approve {
-        Some(exclusive_lock(&paths.lock())?)
+    // Adoption is a mutation: one guard for the whole operation, which also
+    // refuses a pending transaction or an unfinished recovery. The dry run
+    // touches nothing and takes no lock.
+    let _guard = if approve {
+        Some(crate::guard::MutationGuard::acquire(paths, "adopt")?)
     } else {
         None
     };
-    if approve {
-        if let Some(pending) = crate::transaction::pending_transaction(paths)? {
-            bail!("a pending transaction {pending} must be recovered before adoption");
-        }
-    }
     let catalog = load_catalog(paths)?;
     let entry = catalog
         .packages
@@ -400,7 +398,10 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         0,
         None,
     )?;
-    atomic_write(&txn_dir.join("pending"), b"pending\n", 0o644, 0, 0, None)?;
+    // Adoption has no plan document, so the record carries no plan hash; the
+    // txn id and the boot id are what identify it. The ownership record is
+    // written before the pending marker, as in every other transaction.
+    crate::guard::mark_pending(paths, &txn_dir, &txn, "")?;
     let stopped = active;
     if active {
         stop_service(&entry.service)?;
@@ -472,7 +473,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         crate::util::fsync_dir(&backups)?;
         receipt.save(paths)?;
         let _ = atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None);
-        let _ = fs::remove_file(txn_dir.join("pending"));
+        crate::guard::clear_pending(&txn_dir);
         Ok(receipt)
     })();
     match result {
@@ -501,7 +502,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
                     ));
                 }
             }
-            let _ = fs::remove_file(txn_dir.join("pending"));
+            crate::guard::clear_pending(&txn_dir);
             let _ = fs::remove_dir_all(&txn_dir);
             Err(error)
         }
@@ -544,7 +545,7 @@ pub fn recover_pending(paths: &Paths, dir: &Path) -> Result<String> {
             );
         }
         atomic_write(&dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
-        let _ = fs::remove_file(dir.join("pending"));
+        crate::guard::clear_pending(dir);
         return Ok(format!("{txn}: adoption committed"));
     }
     if snapshot.is_dir() {
@@ -555,7 +556,7 @@ pub fn recover_pending(paths: &Paths, dir: &Path) -> Result<String> {
         restore_service(&record.service)?;
     }
     atomic_write(&dir.join("rolled-back"), b"rolled-back\n", 0o644, 0, 0, None)?;
-    let _ = fs::remove_file(dir.join("pending"));
+    crate::guard::clear_pending(dir);
     Ok(format!("{txn}: adoption rolled back"))
 }
 
@@ -881,10 +882,10 @@ mod tests {
         assert!(!paths.backups().join("legacy-app").exists());
 
         park(&paths);
-        let lock = exclusive_lock(&paths.lock()).unwrap();
+        let held = crate::guard::MutationGuard::acquire(&paths, "test-holder").unwrap();
         let err = adopt(&paths, "legacy", true).unwrap_err();
         assert!(format!("{err:#}").contains("another SCOURGE"), "{err:#}");
-        drop(lock);
+        drop(held);
     }
 
     #[test]

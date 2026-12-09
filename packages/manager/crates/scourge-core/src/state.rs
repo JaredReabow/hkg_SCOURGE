@@ -98,6 +98,62 @@ impl Paths {
     pub fn ui_seen_path(&self) -> PathBuf {
         self.state().join("ui_seen.json")
     }
+    /// Durable recovery marker. Present means a recovery attempt has not
+    /// verified; only a verified recovery removes it.
+    pub fn recovery_marker(&self) -> PathBuf {
+        self.state().join(crate::guard::RECOVERY_MARKER)
+    }
+    /// Ownership token for durable locks. A PID is reused after a reboot, so
+    /// the boot id decides whether a lock record describes *this* boot.
+    /// Tests point `fs_root` at a fixture root, which takes precedence.
+    pub fn boot_id(&self) -> String {
+        let mut candidates = vec![self.fs_root.join("proc/sys/kernel/random/boot_id")];
+        if self.fs_root != Path::new("/") {
+            candidates.push(PathBuf::from("/proc/sys/kernel/random/boot_id"));
+        }
+        for candidate in candidates {
+            if let Ok(text) = fs::read_to_string(&candidate) {
+                let text = text.trim();
+                if !text.is_empty() {
+                    return text.to_string();
+                }
+            }
+        }
+        if let Some(value) = std::env::var_os("SCOURGE_BOOT_ID") {
+            let value = value.to_string_lossy().trim().to_string();
+            if !value.is_empty() {
+                return value;
+            }
+        }
+        "unknown".to_string()
+    }
+
+    /// Local package index: the discovery document `source add` writes and
+    /// `source check`/`switch` read.
+    pub fn index_path(&self) -> PathBuf {
+        self.state().join("index.json")
+    }
+
+    /// Candidate pins: what each source resolves to. Never installed state.
+    pub fn sources_lock_path(&self) -> PathBuf {
+        self.state().join("sources.lock")
+    }
+
+    /// Serialises source-pin writes. Deliberately separate from
+    /// [`Paths::lock`] so a source switch never collides with a transaction.
+    pub fn sources_guard_path(&self) -> PathBuf {
+        self.state().join("sources.lock.flock")
+    }
+
+    /// Append-only provenance trail for pin changes (who, what, why, consent).
+    pub fn source_provenance_path(&self) -> PathBuf {
+        self.audit().join("sources.jsonl")
+    }
+
+    /// Cached copies of network sources, for `--offline` after a fetch.
+    pub fn source_cache(&self) -> PathBuf {
+        self.state().join("sources").join("cache")
+    }
 
     /// Layout/registry generation token. Phase 1B-1 has no layout allocator
     /// yet; this counter still bumps on every successful mutation so plan

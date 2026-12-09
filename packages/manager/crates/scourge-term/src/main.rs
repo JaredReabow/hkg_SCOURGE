@@ -225,6 +225,11 @@ fn close_session(session: &Session) {
     }
 }
 
+fn validated_bind(raw: &str) -> Result<String> {
+    scourge_core::netpolicy::validate_bind(raw)?;
+    Ok(raw.to_string())
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("ERROR: {e:#}");
@@ -260,6 +265,9 @@ fn run() -> Result<()> {
             other => bail!("unknown argument {other}"),
         }
     }
+    // docs/28: a root shell never listens off-box. The unit pins
+    // 127.0.0.1:8095 and this refuses any wider --bind at startup.
+    let bind = validated_bind(&bind)?;
     let paths = Paths {
         root: state_root,
         fs_root: PathBuf::from("/"),
@@ -452,6 +460,16 @@ fn handle_inner(req: Request, state: &Arc<Mutex<State>>) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn netpolicy_term_refuses_a_non_loopback_bind() {
+        assert!(validated_bind("127.0.0.1:8095").is_ok());
+        assert!(validated_bind("[::1]:8095").is_ok());
+        for bind in ["0.0.0.0:8095", "198.51.100.9:8095", "localhost:8095"] {
+            let error = validated_bind(bind).unwrap_err().to_string();
+            assert!(error.contains("loopback"), "{bind}: {error}");
+        }
+    }
 
     #[test]
     fn vehicle_park_requires_fresh_known_p() {

@@ -16,4 +16,7 @@ cd "$HERE"
 "$CARGO" test --workspace --locked "$@"
 if [ "$#" -eq 0 ]; then
     sh tests/test_gates_parity.sh
+    # The source client is a CLI surface, so it gets a real-binary test too.
+    "$CARGO" build -p scourged --bins --locked >/dev/null
+    sh tests/test_sources.sh "$CARGO_TARGET_DIR/debug/scourge-pkg"
 fi
