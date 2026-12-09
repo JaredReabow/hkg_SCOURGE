@@ -15,6 +15,11 @@
 - **Weston is watchdog-protected.** A Wayland crash triggers a MICOM
   watchdog reset of the whole head unit (docs/ui, Mode G). Any UI
   experiment follows the phased, parked-car procedures in the UI docs.
+- **AirPlay video is parked-only by default.** The experimental AirPlay
+  receiver (`docs/27`) fails closed unless the Battery park status is fresh.
+  `video_policy=always` is an explicit owner override that bypasses the stock
+  driving lockout; it is the owner's responsibility to check local law and
+  never to use it as a driver distraction.
 - **The failsafe is a root channel.** Any stick with a changed
   `run_stuff.sh` executes as root on the unit. Treat your USB sticks like
   root keys; do not plug in sticks you do not control. Change the default

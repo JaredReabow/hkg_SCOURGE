@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "scourge-airplay"
+version = "0.1.0"
+edition = "2021"
+description = "SCOURGE AirPlay mirroring receiver for the Gen5W head unit (WIP)"
+license = "AGPL-3.0-only"
+
+[[bin]]
+name = "airplay-receiver"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+env_logger = "0.11"
+getrandom = "0.2"
+if-addrs = "0.13"
+log = "0.4"
+rust-airplay = { git = "https://github.com/rust-airplay/rust-airplay", rev = "e14c9ddac9266d8d995eab57e88975e8790be6f3" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "signal", "fs"] }

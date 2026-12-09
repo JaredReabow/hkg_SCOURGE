@@ -96,7 +96,7 @@ exit 3
     ledger = root / "ledger"
 
     # Construct minimal fixture payloads with production manifest verification.
-    for name in ("battery", "wifi", "tweaks", "wifi1b"):
+    for name in ("battery", "wifi", "tweaks", "wifi1b", "migrate", "airplay"):
         out = packages / name / "out/usb"
         (out / "payload").mkdir(parents=True)
         (out / "backup").mkdir()
@@ -177,7 +177,16 @@ exit 0
     tree_bt.mkdir()
     subprocess.run(["sh", str(packages / "compose.sh"), str(tree_bt), "battery,tweaks"], env=env, check=True, capture_output=True)
     assert 'STOPS_WIFI="0"' in (tree_bt / "run_stuff.sh").read_text()
-
+    # AirPlay patches the Advanced QML, so it must be staged after the apps that
+    # rebuild or validate that shared file.
+    tree_ap = root / "tree-ap"
+    tree_ap.mkdir()
+    subprocess.run(["sh", str(packages / "compose.sh"), str(tree_ap), "airplay,wifi1b"], env=env, check=True, capture_output=True)
+    assert 'STAGE_ORDER="wifi1b airplay"' in (tree_ap / "run_stuff.sh").read_text()
+    tree_am = root / "tree-am"
+    tree_am.mkdir()
+    subprocess.run(["sh", str(packages / "compose.sh"), str(tree_am), "airplay,migrate"], env=env, check=True, capture_output=True)
+    assert 'STAGE_ORDER="migrate airplay"' in (tree_am / "run_stuff.sh").read_text()
     (tree / "wifi.txt").write_text("ssid=Fixture\npsk=fixture-key\n")
     stick = root / "stick"
     stick.mkdir()

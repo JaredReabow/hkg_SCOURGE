@@ -36,6 +36,7 @@ packages under active development, not finished products.**
 | Wifi1b | Wireless CarPlay research (C1–C3): bounded wire codec, bootstrap state machine, SPP RX hook and native/OEM auth probes | WIP — unit-tested source only; not activated by the installer, live ABI pending |
 | All | Install/restore/diag through the failsafe, base detection, coexistence | Proven pattern (combo v4 flow: install order battery → wifi → tweaks, reverse restore; Wifi1b standalone is battery → tweaks → wifi1b) |
 | Java | **Headless Temurin 25 runtime** for JAR apps/daemons; `/rw_data/java`, app JARs in `/rw_data/java-apps`, no GUI, no `javac` default | WIP — VM-validated (vendor + compat kernel); car-pending — `packages/java/` |
+| AirPlay | **Experimental AirPlay mirroring receiver**: static-musl Rust daemon, vendor `mfxdecode`/`mfxsink`, AAC-ELD audio, `libdns_sd` mDNS and ivi foreground helper; default park-only, no PIN | WIP — offline/host validated, video mirror car-observed, audio car-observed silent (FAIL, isolation pending). Local `airplay/wip-m1-m3` branch, not merged to `main`; see `docs/27-airplay.md` |
 
 Per-package detail: `packages/<pkg>/README.md` + `SPEC.md` + `docs/`.
 

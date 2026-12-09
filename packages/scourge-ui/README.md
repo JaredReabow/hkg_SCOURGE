@@ -25,3 +25,26 @@ not used. The terminal page requires the local `scourge-term` root-shell
 backend; it is hold-to-open, parked-confirmation gated, and closes on
 foreground loss. The UI is offline/patcher-tested only; the Qt/VM gate is
 still required.
+
+## Networking prototype (WIP)
+
+This branch carries a prototype **Networking** tab host for the package
+platform. It is not installed by the legacy HomeScreen patcher and it is not
+car-validated.
+
+- `HomeScreen/scourge-packages/networking/Page.qml` — curated tab host.
+- `component/scourge-packages/networking/Tile.qml` — adapter tile.
+- `docs/NETWORKING-APP.md` — contract, allowlist and `docs/26-ui-contributions.md` (TS0 landed; host wiring TS1+) with the fixed-map fallback.
+- `tests/networking/` — Qt 6 offscreen test and manager stub.
+
+The host queries `GET http://127.0.0.1:8094/packages`, intersects the returned
+ids with a static catalog (AirPlay, WiFi Client, CarPlay, SSH), and loads only
+the reviewed `../<catalog-page>/Page.qml` path. A manager response can never
+supply a QML source, URL or path.
+
+```sh
+sh tests/networking/test_networking_qml.sh
+```
+
+The test is offline Qt 6 only; vendor Qt 5, the adapter host, the schema-2
+manager and the car remain pending.

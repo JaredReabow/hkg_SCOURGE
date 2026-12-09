@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Legacy USB-installer unit (not shipped in a .scpkg). The package-platform
+# unit is airplay-receiver.service at artifacts/systemd/. This copy keeps the
+# legacy /rw_data layout and the enable-at-boot behaviour the USB installer
+# expects; the package manager never uses it.
+[Unit]
+Description=SCOURGE AirPlay mirroring receiver (legacy USB install, experimental)
+After=multi-user.target Dbuslaunch.service
+ConditionPathExists=/rw_data/airplay/bin/airplay-receiver
+
+[Service]
+Type=simple
+Environment=PATH=/app/bin:/usr/bin:/bin:/usr/sbin:/sbin
+Environment=LD_LIBRARY_PATH=/app/lib
+Environment=XDG_RUNTIME_DIR=/var/run/user/root
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=RUST_LOG=info
+Environment=GST_REGISTRY=/rw_data/airplay/gst-registry.bin
+ExecStart=/bin/sh -c 'exec /rw_data/airplay/bin/airplay-receiver --config /rw_data/airplay/config.json >> /rw_data/airplay/receiver.log 2>&1'
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

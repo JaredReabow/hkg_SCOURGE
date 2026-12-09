@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# UNSAFE OWNER OVERRIDE - AirPlay-owner-override package
+#
+# This package seeds /rw_data/airplay/config.json with:
+#
+#     "video_policy": "always"
+#
+# That makes the receiver keep decoding and showing AirPlay video while the
+# vehicle is moving. It deliberately bypasses the stock driving lockout and
+# the default park-only gate. It exists only for an owner who has explicitly
+# accepted the safety and legal responsibility, on their own vehicle.
+#
+# Do not install this variant on a vehicle you do not own. Do not enable it
+# while driving. Check local law before use. The normal "airplay" package is
+# the park-only variant and should be preferred.

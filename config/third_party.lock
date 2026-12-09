@@ -77,3 +77,11 @@ license   = GPL-2.0-only WITH Classpath-exception-2.0
 version   = 25.0.5.1+2
 sha256    = 760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0
 used_for  = packages/java jlink headless runtime (fetched at package build; never committed)
+
+[rust-airplay]
+url       = https://github.com/rust-airplay/rust-airplay
+license   = GPL-3.0-or-later
+commit    = e14c9ddac9266d8d995eab57e88975e8790be6f3
+version   = 0.3.2 (git, ahead of the crates.io release)
+used_for  = packages/airplay AirPlay protocol, pairing, FairPlay, mirror/HLS framing
+files.Cargo.toml.sha256 = 2858365d574c5cbac6324018535b8b9ef17e2e82e00667e698010b50aeb895d0

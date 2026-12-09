@@ -43,6 +43,20 @@ available firmware as the official Navigation Updater, no login).
 `.ver` checksums). Releases are SSH-signed; verify per the upstream
 instructions.
 
+## AirPlay references (experimental `docs/27`)
+
+| Resource | What |
+|---|---|
+| [rust-airplay/rust-airplay](https://github.com/rust-airplay/rust-airplay) | Pure-Rust AirPlay 1/2 receiver library used by `packages/airplay`; pinned at `e14c9dd...`, GPL-3.0-or-later. Its notices record the UxPlay/PlayFair provenance. |
+| [FDH2/UxPlay](https://github.com/FDH2/UxPlay) | Mature C++ AirPlay mirroring receiver; protocol reference and fallback comparison. |
+| [f-io/LIVI](https://github.com/f-io/LIVI) | Full Rust/Slint head unit with an AirPlay module; useful reference/fallback, not a drop-in receiver. GPL-3.0-or-later with its attribution term. |
+| [mitsuhiko/tvpipe](https://github.com/mitsuhiko/tvpipe) | Apache-2.0 AirPlay/Cast sender; optional test-only peer for repeatable mirror tests. Never installed on the unit. |
+| [EstebanKubata/playfair](https://github.com/EstebanKubata/playfair) | The PlayFair FairPlay-helper lineage recorded by `rust-airplay`; no code is committed here. |
+
+The OEM `libAirPlay.so`/`AppProjection` path is the CarPlay wireless transport,
+not a documented generic AirPlay mirroring API. The experiment does not drive
+or replace it.
+
 ## Ecosystem
 
 | Resource | What |

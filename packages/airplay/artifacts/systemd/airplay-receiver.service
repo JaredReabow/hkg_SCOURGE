@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Package-platform unit for the SCOURGE AirPlay receiver (WIP; car validation
+# pending). The manifest declares the unit disabled and inactive
+# (enable:false, start omitted). runtime_control is false until the manager
+# service-control API exists, and the page never calls systemctl. There is
+# intentionally no [Install]
+# section and no Wants= dependency on the stock CarPlay mDNS service: the
+# helper registers through the vendor libdns_sd when it is available.
+[Unit]
+Description=SCOURGE AirPlay mirroring receiver (experimental)
+After=multi-user.target Dbuslaunch.service
+ConditionPathExists=/app/share/scourge/packages/airplay/bin/airplay-receiver
+
+[Service]
+Type=simple
+Environment=PATH=/app/bin:/usr/bin:/bin:/usr/sbin:/sbin
+Environment=LD_LIBRARY_PATH=/app/lib
+Environment=XDG_RUNTIME_DIR=/var/run/user/root
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=RUST_LOG=info
+Environment=GST_REGISTRY=/rw_data/airplay/gst-registry.bin
+ExecStart=/bin/sh -c 'exec /app/share/scourge/packages/airplay/bin/airplay-receiver --config /rw_data/airplay/config.json >> /rw_data/airplay/receiver.log 2>&1'
+# A receiver crash should leave the unit failed for the manager and the page;
+# it must not restart forever behind the owner's back.
+Restart=on-failure
+RestartSec=3

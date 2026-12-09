@@ -6,7 +6,8 @@
 # Proven pattern (combo v3): each package ships its own installer as
 # combo/<pkg>/stage.sh (+ restore.sh); the master run_stuff.sh runs the
 # selected installers in a fixed dependency order — battery -> wifi -> tweaks
-# -> wifi1b -> migrate — because each installer detects the current QML base
+# -> wifi1b -> migrate -> airplay — because each installer detects the current
+# QML base. AirPlay is last so it patches the canonical QML after Wifi1b/migrate.
 # and picks a matching variant.  A Wifi1b selection without wifi/migrate is
 # the standalone layout and is marked combo/standalone.
 # Restore runs in reverse. The failsafe's md5 gate re-runs the master script
@@ -28,7 +29,7 @@ trap '[ -z "${BATTERY_BUILD:-}" ] || rm -rf "$BATTERY_BUILD"' EXIT
 [ "$TARGET" != "/" ] || { echo "refusing to deploy to /" >&2; exit 1; }
 
 # --- package selection -----------------------------------------------------------
-AVAILABLE="sigfree battery wifi tweaks wifi1b migrate java button-gate applauncher dmclient-gate"
+AVAILABLE="sigfree battery wifi tweaks wifi1b migrate airplay java button-gate applauncher dmclient-gate"
 DEFAULT_ORDER="battery wifi tweaks"
 WIP_STAGES="button-gate applauncher dmclient-gate"
 
@@ -38,6 +39,7 @@ if [ -z "$SELECTION" ]; then
     echo "  battery — Battery tile + preconditioning/charge-door daemon"
     echo "  wifi    — WiFi client / CarPlay AP / SSH (dropbear)"
     echo "  tweaks  — night-mode fixes, auto-DST, OTA block, disclaimer, Reboot app"
+    echo "  airplay — AirPlay mirroring receiver (WIP, local branch, car-pending)"
     echo "  wifi1b  — separate CarPlay AP/client app beside WiFi (or standalone)"
     echo "  migrate — one-way: remove WiFi, keep Battery/Tweaks and rebase Wifi1b"
     echo "  java    — headless Temurin 25 runtime for JAR apps/daemons (WIP, VM-validated, car-pending)"
@@ -114,7 +116,7 @@ if [ "${SCOURGE_SKIP_BUILD:-0}" != "1" ]; then
                 echo "manager build failed" >&2; exit 1; }
             sh "$HERE/sigfree/scripts/build_payload.sh" >/dev/null 2>&1 || {
                 echo "sigfree bundle build failed" >&2; exit 1; } ;;
-        battery|wifi|tweaks|wifi1b|migrate|java)
+        battery|wifi|tweaks|airplay|wifi1b|migrate|java)
             echo "== building package: $pkg"
             if [ "$pkg" = battery ]; then
                 mkdir -p "$HERE/battery/out"
@@ -239,7 +241,7 @@ fi
 
 for pkg in $SELECTED; do
     case "$pkg" in
-    battery|wifi|tweaks|wifi1b|migrate|java) stage_pkg "$pkg" ;;
+    battery|wifi|tweaks|airplay|wifi1b|migrate|java) stage_pkg "$pkg" ;;
     *) stage_wip "$pkg" ;;
     esac
 done

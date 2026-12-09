@@ -96,6 +96,7 @@ repo.
 | To build or review a managed package / HomeScreen adapter / UI contributions | docs/25 → docs/26 |
 | To build a Rust app/daemon | docs/19 → `tools/rust/scripts/package_app.sh` |
 | To run a Java app/daemon | docs/21 → `packages/java` |
+| AirPlay receiver work (experimental) | docs/27 → `packages/airplay`; local-only branch, car-pending |
 | A custom firmware update on a rooted car | docs/08 (confirmed; docs/17 is the one-pager) |
 | To port to another firmware/region/car | docs/09 gates first; docs/10 only if hashes differ |
 | To build/fix a package's UI | `docs/ui/styleguide.md` → `deployment-modes.md` → `ux-patterns.md` → the overlay checklist, before writing any QML |
@@ -162,7 +163,7 @@ repo.
     material never gets our header.
 - Package installers follow the docs/06 house rules (manifest, stock-hash
   guards, backups, idempotency, explicit status lines).
-- Docs are numbered `docs/01–26`; UI research lives in `docs/ui/`.
+- Docs are numbered `docs/01–27`; UI research lives in `docs/ui/`.
 - `tools/car-assets/` is a first-party capture/extraction lane. Its outputs
   (`captures/`, `car-assets/`) are local-only and gitignored; tests live under
   `tools/vm/tests/` so the VM gate covers them.

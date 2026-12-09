@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Package-platform unit for the separate UNSAFE AirPlay owner-override package.
+# The manifest declares enable:false and runtime_control:false until the
+# package manager service-control API exists; there is no [Install] section and
+# no dependency on the stock CarPlay mDNS service.
+[Unit]
+Description=SCOURGE AirPlay owner override (experimental, UNSAFE)
+After=multi-user.target Dbuslaunch.service
+ConditionPathExists=/app/share/scourge/packages/airplay-owner-override/bin/airplay-receiver
+
+[Service]
+Type=simple
+Environment=PATH=/app/bin:/usr/bin:/bin:/usr/sbin:/sbin
+Environment=LD_LIBRARY_PATH=/app/lib
+Environment=XDG_RUNTIME_DIR=/var/run/user/root
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=RUST_LOG=info
+Environment=GST_REGISTRY=/rw_data/airplay-owner-override/gst-registry.bin
+ExecStart=/bin/sh -c 'exec /app/share/scourge/packages/airplay-owner-override/bin/airplay-receiver --config /rw_data/airplay-owner-override/config.json >> /rw_data/airplay-owner-override/receiver.log 2>&1'
+Restart=on-failure
+RestartSec=3

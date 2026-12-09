@@ -1,0 +1,146 @@
+# SPEC — AirPlay mirroring receiver (WIP)
+
+TARGET: Ioniq 5 Gen5W_L (x86-64 Linux), firmware 260128 (EU).
+
+**Status: WIP. Offline/host validated only; car validation pending. This branch
+is local-only and must not be merged into `main` before the car round and the
+required reviews.**
+
+## 1. Goal
+
+Receive an iPhone/iPad AirPlay mirroring session on the Gen5W head unit and play
+the H.264 mirror and AAC-ELD audio on the 1920×720 front display and the
+vehicle's media audio path.
+
+## 2. Non-goals
+
+- No firmware flash, updater, bootloader, partition or OEM binary patching.
+- No replacement of the OEM CarPlay/AirPlay stack.
+- No second mDNS responder unless the vendor registration path fails and the
+  owner explicitly enables the fallback.
+- No DRM/FairPlay Streaming video content.
+- No ALAC/audio-only AirPlay. The receiver advertises `cn=3` (AAC-ELD) only.
+- No claim of car validation from host or VM evidence.
+
+## 3. Components
+
+| Component | Language | Linkage | Role |
+|---|---|---|---|
+| `airplay-receiver` | Rust 2021 | static musl | protocol, pairing, FairPlay, policy, status, child supervision |
+| `airplay-helper` | C11 | vendor glibc 2.25 + libdns_sd + libivi | mDNS registration and ivi foreground |
+| `airplay-audio` | C11 | vendor glibc 2.25 + vendor GStreamer | raw AAC-ELD appsrc helper |
+| `gst-launch-1.0` | vendor | vendor | video decode/sink and AAC-LC fallback |
+
+The Rust daemon never links vendor libraries. The helper is the only dynamic
+first-party binary; it contains no OEM code.
+
+## 4. Data flow
+
+```
+phone --mDNS/_airplay._tcp--> vendor mdnsd --> libdns_sd helper
+phone --RTSP/FairPlay-----> Rust receiver
+phone --mirror TCP--------> rust-airplay --> Annex-B frames --> gst-launch
+                                                               fdsrc
+                                                               ! h264parse config-drain=1
+                                                               ! mfxdecode live-mode=true
+                                                               ! mfxsink display=2
+                                                                 ivi-surface-id=4020 ...
+```
+
+AAC-ELD is delivered as one raw access unit per `appsrc` buffer to the vendor
+GStreamer helper (`airplay-audio`), with `codec_data=f8e85000`; the LOAS path
+is not used. AAC-LC HLS remains ADTS/`aacparse` and is disabled by default.
+ALAC is explicitly unsupported.
+
+## 5. Policy
+
+- Default `park_only`: video is allowed only when
+  `/rw_data/battery/status.json` is fresh (`policy_stale_ms`, default 5000 ms)
+  and has `park=true, park_known=true`. Missing/stale/unknown blocks video.
+- The normal `airplay` package is fixed to `park_only`; `allow_policy_override`
+  is false and `/set?policy=always` is refused.
+- The separate `airplay-owner-override` package is the explicit owner override
+  for video while driving. It carries the unsafe marker, sets
+  `allow_policy_override=true`, and reports the choice in `/status`. The stock
+  system's own driving lockout is bypassed by this choice; the owner accepts
+  the safety/legal responsibility. The two packages conflict/replace each
+  other.
+- `open_video` returns `Unavailable(reason)` when blocked; an active stream
+  checks the gate on each frame and stops the pipeline/ivi video if it closes.
+
+## 6. Identity and pairing
+
+- 32-byte seed and a generated locally-administered device id are stored in
+  `/rw_data/airplay/identity.json` (0600).
+- Paired client keys are persisted in the same file through the `on_client`
+  callback.
+- Default PIN: none (`PinMode::Disabled`, legacy pairing only). A fixed
+  four-digit PIN is available by setting `pin`.
+- The helper's `pk`/`pi`/features TXT records are generated from the same seed
+  and defaults as `rust-airplay`'s `/info`, so discovery and `/info` agree.
+
+## 7. Install layout
+
+The primary lane is the schema-2 `.scpkg` draft (`docs/PACKAGE.md`), with
+package-owned binaries under `/app/share/scourge/packages/airplay/bin/`, the
+adapter QML under `.../scourge-packages/airplay/`, and `/rw_data/airplay` for
+owner config/identity/logs. The unit is disabled/inactive and started by the
+package manager's runtime control; default state is Off.
+
+The legacy USB lane still installs:
+`/rw_data/airplay/bin/{airplay-receiver,airplay-helper}`,
+`/rw_data/airplay/config.json`, identity/status/logs, and
+`/etc/systemd/system/airplay-receiver.service` (legacy unit). It is not used by
+the package bundle.
+
+The installer and restore both verify `manifest.md5`; restore does so before
+sourcing payload code or removing the working receiver. The installer checks
+vendor paths and free space,
+backs up existing files, installs with verified copies, sets/read-backs the
+SMACK `_` exec label, starts the unit, and verifies the running process label.
+Restore removes the binary/helper/unit and preserves data unless
+`AIRPLAY_PURGE=1`.
+
+## 7a. M3 status tile/overlay
+
+The package lane uses the adapter-owned `Tile.qml`/`Page.qml` under
+`.../scourge-packages/airplay/`; it never patches the shared HomeScreen. The
+page starts/stops the package-owned unit through the manager and shows
+Off/Starting/On/Streaming/Stopping/Error. The legacy lane still uses
+`AirPlayTile.qml`/`AirPlayPage.qml` and the install-time patcher for old
+builds; that path is not in the `.scpkg`.
+
+The installer stores the pre-patch Advanced QML under
+`/rw_data/airplay/backup/<stamp>/HomeScreen/`; restore puts it back and removes
+the AirPlay QML/assets. `AIRPLAY_UI=0` skips the UI. The overlay/tile is WIP and
+must not be presented as car-validated.
+
+## 8. Failure behavior
+
+| Failure | Behavior |
+|---|---|
+| `mfxdecode`/`mfxsink` missing | the child exits after `Pipeline::start`; the stream reports failure asynchronously (the element is not pre-probed) |
+| AAC-ELD decode missing | the audio child exits after `Pipeline::start`; the stream reports failure asynchronously; video continues |
+| vendor mdnsd fails | the helper readiness handshake fails; fallback to `mdns-sd` only if `mdns_fallback=true`, else no discovery |
+| network address changes | receiver restarts, status updates |
+| weston/ivi helper fails | video may be behind the home surface; log/status |
+| park signal unknown | video blocked under `park_only` |
+| phone disconnects | streams close; surface returns home (best effort) |
+
+## 9. Validation
+
+- Rust unit tests: config, identity persistence, park gate, LOAS/ADTS framing,
+  HTTP policy, pipeline writer.
+- Static-musl gate: no `PT_INTERP`/`DT_NEEDED`.
+- Helper gate: dynamic, no symbols newer than GLIBC 2.25.
+- Vendor decode: AAC-LC ADTS through the rootfs `aacparse ! avdec_aac`.
+- VM: installer/restore, service, status, mDNS helper where available.
+- Car: see `CAR-VALIDATION.md`; all items currently unchecked.
+
+## 10. Security
+
+- The HTTP endpoint binds 127.0.0.1; it changes only the video policy.
+- No PIN/keys are logged; `status.json` carries no secrets.
+- The helper takes a config path from the daemon and validates the fields.
+- The receiver opens no shell; GStreamer arguments are fixed (no config-supplied
+  arbitrary commands).

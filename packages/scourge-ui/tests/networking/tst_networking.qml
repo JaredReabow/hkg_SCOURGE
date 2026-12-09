@@ -1,0 +1,174 @@
+// SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// Offline Qt 6 test for the curated Networking tab host. It proves the
+// allowlist, installed-package filtering, Loader lifetime and empty/error
+// states. It does not prove vendor-Qt fidelity or a car install.
+import QtQuick 6.0
+import QtTest 1.0
+import "HomeScreen/scourge-packages/networking"
+import "component/scourge-packages/networking"
+
+Item {
+    id: testRoot
+    width: 1280
+    height: 720
+
+    // Replaced by test_networking_qml.sh before the test runs.
+    property string baseUrl: "@PACKAGES_BASE@"
+    property string outDir: "@OUT_DIR@"
+
+    Component { id: pageComponent; NetworkingPage {} }
+    Component { id: tileComponent; NetworkingTile {} }
+
+    TestCase {
+        name: "NetworkingTabHost"
+        when: windowShown
+
+        function makePage() {
+            var page = pageComponent.createObject(testRoot, {
+                "x": 0, "y": 0, "width": 1280, "height": 630
+            })
+            verify(page !== null)
+            return page
+        }
+
+        function capture(item, path) {
+            var done = false
+            item.grabToImage(function(result) {
+                done = result.saveToFile(path)
+            })
+            tryVerify(function() { return done }, 3000)
+        }
+
+        function test_two_installed_tabs_and_loader() {
+            var page = makePage()
+            page.packagesUrl = baseUrl + "?case=two"
+            page.open()
+            tryVerify(function() { return page.managerState === "ok" }, 5000)
+            compare(page.visibleTabs.length, 2)
+            compare(page.visibleTabs[0].id, "airplay")
+            compare(page.visibleTabs[1].id, "wifi")
+            compare(page.currentTabId, "airplay")
+            // Installed but uncurated packages must not create tab buttons.
+            verify(findChild(page, "networkingTab-battery") === null)
+
+            var loader = findChild(page, "networkingPageLoader")
+            verify(loader !== null)
+            tryVerify(function() { return loader.item !== null }, 3000)
+            compare(loader.item.label, "airplay")
+            verify(loader.item.opened)
+            capture(page, outDir + "/networking-tabs.png")
+
+            page.selectTab("wifi")
+            tryVerify(function() {
+                return loader.item !== null && loader.item.label === "wifi"
+            }, 3000)
+            verify(loader.item.opened)
+            compare(page.currentTabId, "wifi")
+
+            page.close()
+            verify(!loader.item.opened)
+            page.destroy()
+        }
+
+        function test_all_known_tabs_are_exposed() {
+            var page = makePage()
+            page.packagesUrl = baseUrl + "?case=all"
+            page.open()
+            tryVerify(function() { return page.managerState === "ok" }, 5000)
+            compare(page.visibleTabs.length, 4)
+            compare(page.visibleTabs[0].title, "AirPlay")
+            compare(page.visibleTabs[1].title, "WiFi Client")
+            compare(page.visibleTabs[2].title, "CarPlay")
+            compare(page.visibleTabs[3].title, "SSH")
+            verify(findChild(page, "networkingTab-carplay") !== null)
+            verify(findChild(page, "networkingTab-ssh") !== null)
+            capture(page, outDir + "/networking-all-tabs.png")
+            page.destroy()
+        }
+
+        function test_no_networking_packages() {
+            var page = makePage()
+            page.packagesUrl = baseUrl + "?case=empty"
+            page.open()
+            tryVerify(function() { return page.managerState === "ok" }, 5000)
+            compare(page.visibleTabs.length, 0)
+            var card = findChild(page, "noPackagesCard")
+            verify(card !== null)
+            verify(card.visible)
+            var loader = findChild(page, "networkingPageLoader")
+            verify(String(loader.source) === "")
+            capture(page, outDir + "/networking-empty.png")
+            page.destroy()
+        }
+
+        function test_manager_unavailable() {
+            var page = makePage()
+            // Port 1 is closed on the test host; the request must fail closed.
+            page.packagesUrl = "http://127.0.0.1:1/packages"
+            page.open()
+            tryVerify(function() {
+                return page.managerState === "unavailable"
+            }, 8000)
+            compare(page.visibleTabs.length, 0)
+            var card = findChild(page, "managerUnavailableCard")
+            verify(card !== null)
+            verify(card.visible)
+            verify(page.managerError.length > 0)
+            capture(page, outDir + "/networking-unavailable.png")
+            page.destroy()
+        }
+
+        function test_malformed_manager_reply_fails_closed() {
+            var page = makePage()
+            page.packagesUrl = baseUrl + "?case=invalid"
+            page.open()
+            tryVerify(function() {
+                return page.managerState === "unavailable"
+            }, 5000)
+            compare(page.visibleTabs.length, 0)
+            verify(findChild(page, "managerUnavailableCard").visible)
+            page.destroy()
+        }
+
+        function test_hostile_ids_cannot_escape_allowlist() {
+            var page = makePage()
+            page.packagesUrl = baseUrl + "?case=hostile"
+            page.open()
+            tryVerify(function() { return page.managerState === "ok" }, 5000)
+            compare(page.visibleTabs.length, 1)
+            compare(page.visibleTabs[0].id, "airplay")
+            var loader = findChild(page, "networkingPageLoader")
+            var source = String(loader.source)
+            compare(source, "../airplay/Page.qml")
+            verify(source.indexOf("evil") < 0)
+            page.destroy()
+        }
+
+        function test_removing_selected_tab_reconciles() {
+            var page = makePage()
+            page.packagesUrl = baseUrl + "?case=two"
+            page.open()
+            tryVerify(function() { return page.managerState === "ok" }, 5000)
+            compare(page.currentTabId, "airplay")
+            page.applyPackagesResponse('[{"id":"wifi"}]')
+            compare(page.visibleTabs.length, 1)
+            compare(page.currentTabId, "wifi")
+            var loader = findChild(page, "networkingPageLoader")
+            tryVerify(function() {
+                return loader.item !== null && loader.item.label === "wifi"
+            }, 3000)
+            page.destroy()
+        }
+
+        function test_tile_renders() {
+            var tile = tileComponent.createObject(testRoot, {"x": 0, "y": 0})
+            verify(tile !== null)
+            compare(tile.width, 306)
+            compare(tile.height, 249)
+            wait(50)
+            capture(tile, outDir + "/networking-tile.png")
+            tile.destroy()
+        }
+    }
+}
