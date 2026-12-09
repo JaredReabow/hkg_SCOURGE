@@ -36,7 +36,7 @@ does not self-certify that warning.
   the manager's `POST /service`, but that API is not in the Phase 1B planner
   checkpoint; until it exists the page reports "control unavailable" and does
   not claim Start/Stop works. It never calls `systemctl`.
-- Start is labelled **On, May Interrupt**; Stop tears down the receiver,
+- Start is labelled **On, may interrupt CarPlay**; Stop tears down the receiver,
   mDNS advertisement, helpers, pipelines and the ivi surface, then returns Home.
 - Every reboot returns to Off because runtime Start does not enable the unit.
 - The normal package cannot select `always`: `allow_policy_override` is false

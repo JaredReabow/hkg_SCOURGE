@@ -757,8 +757,8 @@ Item {
 
                 QText {
                     anchors.centerIn: parent
-                    text: "On, May Interrupt"
-                    font.pixelSize: 24
+                    text: "On, may interrupt CarPlay"
+                    font.pixelSize: 21
                     color: "#ffffff"
                 }
 
@@ -957,7 +957,7 @@ Item {
             QText {
                 anchors.centerIn: parent
                 text: root.confirmMode === "start"
-                      ? "On, May Interrupt" : "Off"
+                      ? "On, may interrupt CarPlay" : "Off"
                 font.pixelSize: 24
                 color: "#ffffff"
             }
