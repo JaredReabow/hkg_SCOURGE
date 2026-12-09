@@ -604,6 +604,41 @@ fn is_package_data_path(id: &str, path: &str) -> bool {
         || under_prefix(path, &format!("/rw_data/scourge/packages/{id}/"))
 }
 
+/// The effect boundary re-checks manager territory. A plan normally comes from
+/// a validated manifest, but a receipt written by an older manager, an
+/// adopted legacy catalog or a retained transaction can still name a path the
+/// reservations now cover. Apply, removal and the rollback they journal all
+/// stop here instead of writing the daemon's own files.
+fn reject_reserved_manager_plan(plan: &Plan) -> Result<()> {
+    for mutation in &plan.mutations {
+        if util::is_reserved_manager_path(&mutation.destination) {
+            bail!(
+                "{} is manager territory; refusing to write it",
+                mutation.destination
+            );
+        }
+    }
+    for dir in &plan.directories {
+        if util::is_reserved_manager_path(&dir.path) {
+            bail!("{} is manager territory; refusing to create it", dir.path);
+        }
+    }
+    for service in &plan.services {
+        if util::is_reserved_unit(&service.unit) {
+            bail!(
+                "{} is a reserved manager unit; refusing to manage it",
+                service.unit
+            );
+        }
+    }
+    for unit in &plan.retire_services {
+        if util::is_reserved_unit(unit) {
+            bail!("{unit} is a reserved manager unit; refusing to retire it");
+        }
+    }
+    Ok(())
+}
+
 /// HomeScreen host files are owned by the adapter. No managed system change
 /// may name them, including a path under the adapter root that is not inside a
 /// package-specific `scourge-packages/<id>/` directory.
@@ -2836,6 +2871,14 @@ impl<'a> Engine<'a> {
         if self.no_systemd || states.is_empty() {
             return Ok(());
         }
+        for state in states {
+            if util::is_reserved_unit(&state.unit) {
+                bail!(
+                    "{} is a reserved manager unit; refusing to restore its state",
+                    state.unit
+                );
+            }
+        }
         let _ = self.systemctl(&["daemon-reload"]);
         for state in states {
             if state.active == Some(false) {
@@ -2861,6 +2904,14 @@ impl<'a> Engine<'a> {
     fn retire_services(&self, states: &[ServicePriorState]) -> Result<()> {
         if self.no_systemd || states.is_empty() {
             return Ok(());
+        }
+        for state in states {
+            if util::is_reserved_unit(&state.unit) {
+                bail!(
+                    "{} is a reserved manager unit; refusing to retire it",
+                    state.unit
+                );
+            }
         }
         let _ = self.systemctl(&["daemon-reload"]);
         for state in states {
@@ -3041,6 +3092,9 @@ impl<'a> Engine<'a> {
         guard: Option<&crate::guard::MutationGuard<'_>>,
     ) -> Result<Receipt> {
         let removing = plan.provenance == "remove";
+        // Reserved manager paths are refused before the first effect, whatever
+        // produced the plan: an install, a replacement or a removal.
+        reject_reserved_manager_plan(plan)?;
         self.paths.ensure_dirs()?;
         self.check_space(plan)?;
         // One guard for the whole mutation: the caller's if it has one, else
@@ -3936,6 +3990,15 @@ impl<'a> Engine<'a> {
             for step in steps.iter().rev() {
                 if step.status != "applied" && step.status != "intent" {
                     continue;
+                }
+                // A journal written before a reservation existed is not a
+                // reason to write manager territory: recovery stops and keeps
+                // its marker so the owner sees why.
+                if util::is_reserved_manager_path(&step.destination) {
+                    bail!(
+                        "recovery refuses reserved manager path {}; repair the transaction by hand",
+                        step.destination
+                    );
                 }
                 let host = self.paths.host(&step.destination)?;
                 reject_symlink_destination(&host)?;

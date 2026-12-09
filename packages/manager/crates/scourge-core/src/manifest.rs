@@ -971,6 +971,12 @@ impl Manifest {
                     s.unit
                 );
             }
+            // Enable/restart is a manager action on a unit the package
+            // installs. It must never reach a manager unit, even one a
+            // manifest claims to install: the file gate rejects that too.
+            if util::is_reserved_unit(&s.unit) {
+                bail!("service {} is a reserved manager unit", s.unit);
+            }
         }
         Ok(())
     }
@@ -1274,6 +1280,11 @@ impl Manifest {
                             source,
                             unit
                         );
+                    }
+                    // Unit-replace installs to /etc/systemd/system/<unit>, so
+                    // the unit name decides the destination it reaches.
+                    if util::is_reserved_manager_path(&format!("/etc/systemd/system/{unit}")) {
+                        bail!("unit-replace may not replace reserved manager unit {unit}");
                     }
                 }
                 SystemChange::VendorCopy {
@@ -2083,6 +2094,9 @@ fn validate_data_path(path: &str) -> Result<()> {
     validate_destination(path)?;
     if !path.starts_with("/rw_data/") && !path.starts_with("/home/") {
         bail!("package data must live under /rw_data or /home: {path}");
+    }
+    if util::is_reserved_manager_path(path) {
+        bail!("{path} is manager-owned and cannot be package data");
     }
     Ok(())
 }

@@ -28,7 +28,8 @@ const ALLOWED_DESTINATION_PREFIXES: &[&str] = &[
 ];
 
 /// Only the built-in `sigfree` operations may write these. A payload file
-/// spec that names one of them is rejected at manifest validation time.
+/// spec that names one of them - or anything below one of them - is rejected
+/// at manifest validation time.
 pub const PROTECTED_SYSTEM_PATHS: &[&str] = &[
     "/app/bin/AppUpgrade",
     "/app/bin/AppScomoDM",
@@ -37,6 +38,49 @@ pub const PROTECTED_SYSTEM_PATHS: &[&str] = &[
     "/etc/smack_setup.sh",
     "/etc/smack_permissive",
 ];
+
+/// Manager territory. No manifest, adoption catalog or plan may name one of
+/// these or a descendant: the manager installs and repairs that tree itself,
+/// and a package that could write it would own the daemon that authorises it.
+/// Deliberately absent: the `packages/` namespaces under `/app/share/scourge`
+/// and `/rw_data/scourge`, which are what packages do write.
+pub const RESERVED_MANAGER_PATHS: &[&str] = &[
+    // Platform binaries, the pinned gate table and the network-policy drop-in.
+    "/app/share/scourge/bin",
+    "/app/share/scourge/scripts",
+    "/app/share/scourge/netpolicy",
+    "/app/share/scourge/update_gates.json",
+    // Durable state, receipts, backups and the versions a rollback replays.
+    "/rw_data/scourge/state",
+    "/rw_data/scourge/versions",
+    "/rw_data/scourge/backups",
+    "/rw_data/scourge/audit",
+    "/rw_data/scourge/trust",
+    "/rw_data/scourge/jobs",
+    "/rw_data/scourge/logs",
+    "/rw_data/scourge/data",
+    "/rw_data/scourge/ui",
+    "/rw_data/scourge/run",
+    "/rw_data/scourge/config.json",
+    "/rw_data/scourge/micom.json",
+    "/rw_data/scourge/vehicle.json",
+    "/rw_data/scourge/legacy_catalog.json",
+];
+
+/// The units that run the manager and its helpers. Replacing one of these (or
+/// dropping a fragment into its `.d/`) would replace the authorisation path.
+pub const RESERVED_MANAGER_UNITS: &[&str] = &[
+    "scourged.service",
+    "scourge-term.service",
+    "scourge-micomd.service",
+    "scourge-logd.service",
+];
+
+/// Reserved unit families by file-name prefix: the manager's own helper units
+/// and the recovery path.
+pub const RESERVED_UNIT_PREFIXES: &[&str] = &["scourge-manager-", "scourge-recover"];
+
+const SYSTEMD_SYSTEM_DIR: &str = "/etc/systemd/system/";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -115,8 +159,66 @@ pub fn validate_destination(dest: &str) -> Result<()> {
     Ok(())
 }
 
+/// Collapse repeated leading slashes so `/app//bin/x` and `/app/bin/x` compare
+/// equal. Consumers reject `.`/`..` components and URL escapes before this, so
+/// only separators can alias a reserved path.
+fn canonicalize_separators(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 1);
+    for component in path.split('/') {
+        if component.is_empty() {
+            continue;
+        }
+        out.push('/');
+        out.push_str(component);
+    }
+    if out.is_empty() {
+        out.push('/');
+    }
+    out
+}
+
+fn at_or_below(path: &str, root: &str) -> bool {
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// A reserved unit file, or the drop-in directory for one (`<unit>.d`). The
+/// name is the component, so a caller can walk a `/etc/systemd/system/...`
+/// path and catch drop-ins and enablement symlinks alike.
+pub fn is_reserved_unit(name: &str) -> bool {
+    let unit = name.strip_suffix(".d").unwrap_or(name);
+    RESERVED_MANAGER_UNITS.contains(&unit)
+        || RESERVED_UNIT_PREFIXES
+            .iter()
+            .any(|prefix| unit.starts_with(prefix))
+}
+
+/// Manager-owned roots and manager units, but not the vendor platform files
+/// the built-in `sigfree` operation is allowed to replace. The plan/apply
+/// boundary uses this so a built-in remains able to do its job while no
+/// package plan can reach manager territory.
+pub fn is_reserved_manager_path(dest: &str) -> bool {
+    let dest = canonicalize_separators(dest);
+    if RESERVED_MANAGER_PATHS
+        .iter()
+        .any(|root| at_or_below(&dest, root))
+    {
+        return true;
+    }
+    let Some(rest) = dest.strip_prefix(SYSTEMD_SYSTEM_DIR) else {
+        return false;
+    };
+    rest.split('/').any(is_reserved_unit)
+}
+
 pub fn is_protected_system_path(dest: &str) -> bool {
-    PROTECTED_SYSTEM_PATHS.iter().any(|p| *p == dest)
+    let dest = canonicalize_separators(dest);
+    PROTECTED_SYSTEM_PATHS
+        .iter()
+        .any(|root| at_or_below(&dest, root))
+        || is_reserved_manager_path(&dest)
 }
 
 /// Reject a destination that is a symlink. This keeps a package from being

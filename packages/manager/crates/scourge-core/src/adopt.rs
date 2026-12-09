@@ -5,8 +5,8 @@
 
 use crate::state::{FileRecord, Installed, Paths};
 use crate::util::{
-    atomic_write, copy_file_with_metadata, now_epoch, reject_symlink_destination,
-    sha256_file, validate_destination,
+    atomic_write, copy_file_with_metadata, is_reserved_manager_path, now_epoch,
+    reject_symlink_destination, sha256_file, validate_destination,
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -238,6 +238,12 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         bail!("package {} already has a receipt", entry.package);
     }
     validate_destination(&entry.inventory_path)?;
+    if is_reserved_manager_path(&entry.inventory_path) {
+        bail!(
+            "legacy inventory {} is manager territory; refusing adoption",
+            entry.inventory_path
+        );
+    }
     let inventory = checked_host(paths, &entry.inventory_path)?;
     let inventory_meta = fs::symlink_metadata(&inventory)
         .with_context(|| format!("legacy inventory {} is missing", entry.inventory_path))?;
@@ -252,6 +258,14 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         // Managed files may live outside the data inventory (the Wifi1b unit
         // and QML components are product-owned but not under /rw_data).
         // The catalog is owner-installed and every path is hash-gated below.
+        // Manager territory is never adoptable: a receipt that owns the
+        // daemon's binary or unit could later "restore" it on removal.
+        if is_reserved_manager_path(&file.path) {
+            bail!(
+                "managed file {} is manager territory; refusing adoption",
+                file.path
+            );
+        }
         if file.any_of.is_empty() {
             bail!("managed file {} has no known hash", file.path);
         }
@@ -273,6 +287,9 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         validate_destination(path)?;
         if !under(path, &entry.inventory_path) {
             bail!("owner data {path} is outside the inventory");
+        }
+        if is_reserved_manager_path(path) {
+            bail!("owner data {path} is manager territory; refusing adoption");
         }
     }
     for account in &entry.accounts {
