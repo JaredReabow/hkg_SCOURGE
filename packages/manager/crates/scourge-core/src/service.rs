@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Receipt-scoped runtime service control for `POST /service`.
 //!
-//! The installed receipt is the only authority. A unit is controllable only
-//! when the receipt records it in `service_specs`, lists it in `services` and
-//! owns the unit file in its file list; the caller never supplies a path. A
-//! Start additionally needs `runtime_control: true` on that exact unit, a
-//! fresh parked/verified decision and an undrifted receipt. Stop is not
-//! Park-gated but still needs the receipt, the mutation guard and systemd.
+//! The installed receipt is the only authority; the caller never supplies a
+//! path. Start needs the unit in `services`, an exact installed unit file, a
+//! matching `service_specs` entry with `runtime_control: true`, a manifest-
+//! installed receipt, a fresh Park and an undrifted receipt. Stop needs an
+//! exact installed unit file too, so a manifest update that drops the spec
+//! cannot revoke it, while an adopted (manifest-less) receipt gets no
+//! `/service` surface at all. A bare `services` name is never Stop authority:
+//! `validate_services` still suffix-matches, so a declared name without an
+//! exact owned record could name a unit the package never installed. Stop is
+//! not Park-gated but still needs the receipt, the mutation guard and systemd.
 //!
 //! Every call runs under one absolute deadline. `systemctl --no-block` queues
 //! the action, `is-active` is polled, and a deadline that arrives first is
@@ -468,10 +472,10 @@ fn control_inner(
     Ok(outcome)
 }
 
-/// The receipt's declared units that are also exactly owned. A caller-supplied
-/// string never widens this set; it can only select an exact member of it.
-/// Stop uses this set alone: a manifest update that drops `service_specs`
-/// cannot revoke Stop.
+/// The receipt's declared units that are also exactly owned: Start's candidate
+/// pool. A caller-supplied string never widens this set; it can only select an
+/// exact member of it. Stop uses the exact-owned set below, so a manifest
+/// update that drops `service_specs` cannot revoke Stop.
 fn declared_units(installed: &Installed) -> Vec<String> {
     let mut units: Vec<String> = installed
         .services
@@ -496,24 +500,62 @@ fn installed_record(file: &crate::state::FileRecord) -> bool {
     matches!(file.operation.as_str(), "" | "write" | "adopt") && !file.sha256.is_empty()
 }
 
-fn unit_file_owned(installed: &Installed, unit: &str) -> bool {
-    UNIT_BASES.iter().any(|base| {
-        let exact = format!("{base}/{unit}");
-        installed
-            .files
-            .iter()
-            .any(|file| file.destination == exact && installed_record(file))
+/// The safe unit name a record installs, when its destination is exactly one
+/// of the two systemd bases. No prefix/suffix match and no nested path.
+fn unit_from_record(file: &crate::state::FileRecord) -> Option<String> {
+    if !installed_record(file) {
+        return None;
+    }
+    UNIT_BASES.iter().find_map(|base| {
+        file.destination
+            .strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .filter(|unit| unit_name_is_safe(unit))
+            .map(str::to_string)
     })
 }
 
-fn resolve_unit(installed: &Installed, req: &Request) -> std::result::Result<String, Refusal> {
-    let candidates: Vec<String> = declared_units(installed)
-        .into_iter()
-        .filter(|unit| {
-            req.action == Action::Stop
-                || installed.runtime_control_granted(&installed.id, unit)
-        })
+fn unit_file_owned(installed: &Installed, unit: &str) -> bool {
+    installed
+        .files
+        .iter()
+        .any(|file| unit_from_record(file).as_deref() == Some(unit))
+}
+
+/// Exact unit files the receipt installed, independent of `services` and
+/// `service_specs`.
+fn owned_units(installed: &Installed) -> Vec<String> {
+    let mut units: Vec<String> = installed
+        .files
+        .iter()
+        .filter_map(unit_from_record)
         .collect();
+    units.sort();
+    units.dedup();
+    units
+}
+
+/// Stop's authority: only exact owned unit files. An adopted/legacy-adopted
+/// receipt (`manifest_sha256` empty) has no `/service` surface at all. A bare
+/// `services` name is deliberately not accepted because `validate_services`
+/// still suffix-matches, so a declared name without an exact owned record
+/// could name a system unit this package never installed. A manifest update
+/// that drops `service_specs` still cannot revoke Stop.
+fn stop_units(installed: &Installed) -> Vec<String> {
+    if installed.manifest_sha256.is_empty() {
+        return Vec::new();
+    }
+    owned_units(installed)
+}
+
+fn resolve_unit(installed: &Installed, req: &Request) -> std::result::Result<String, Refusal> {
+    let candidates: Vec<String> = match req.action {
+        Action::Start => declared_units(installed)
+            .into_iter()
+            .filter(|unit| installed.runtime_control_granted(&installed.id, unit))
+            .collect(),
+        Action::Stop => stop_units(installed),
+    };
     if candidates.is_empty() {
         return Err(match req.action {
             Action::Start => Refusal::RuntimeControlDenied(installed.id.clone()),
@@ -1048,7 +1090,7 @@ exit 0
     }
 
     #[test]
-    fn a_spec_outside_services_denies_both_actions() {
+    fn a_spec_outside_services_denies_start_but_the_owned_unit_still_stops() {
         let root = unique("not-in-services");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();
@@ -1061,10 +1103,153 @@ exit 0
 
         let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
         assert_eq!(refusal_of(&error).map(Refusal::code), Some("runtime_control_denied"));
-        let error = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap_err();
-        assert_eq!(refusal_of(&error).map(Refusal::code), Some("unit_mismatch"));
+        // Stop authority is the union: the exact unit file is enough even
+        // though `services` omits the unit.
+        let outcome = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap();
+        assert_eq!(outcome.unit, "airplay-receiver.service");
+        assert_eq!(outcome.active, Some(false));
         assert_eq!(audit_lines(&paths).len(), 2);
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn file_only_unit_can_stop_but_not_start() {
+        for base in UNIT_BASES {
+            let root = unique(&format!("file-only-{}", base.trim_matches('/').replace('/', "-")));
+            let paths = Paths::for_test(&root);
+            paths.ensure_dirs().unwrap();
+            park(&paths);
+            let unit = "airplay-receiver.service";
+            receipt_with_files(
+                &paths,
+                "airplay",
+                unit,
+                true,
+                false,
+                false,
+                &[(
+                    format!("{base}/{unit}"),
+                    "[Unit]\nDescription=airplay\n".into(),
+                    "write",
+                    true,
+                )],
+            )
+            .save(&paths)
+            .unwrap();
+            fs::write(root.join("unit-state"), "active").unwrap();
+            let script = fake_systemctl(&root, "normal");
+            let engine = engine(&paths, &script);
+
+            let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+            assert_eq!(
+                refusal_of(&error).map(Refusal::code),
+                Some("runtime_control_denied"),
+                "{base}: a file-only unit must not Start"
+            );
+            let outcome = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap();
+            assert_eq!(outcome.unit, unit);
+            assert!(outcome.changed);
+            assert_eq!(outcome.active, Some(false));
+            let calls = fs::read_to_string(root.join("calls.log")).unwrap();
+            assert!(
+                calls.contains(&format!("--no-block stop -- {unit}")),
+                "{base}: {calls}"
+            );
+            assert!(!calls.contains("--no-block start"), "{base}: {calls}");
+            assert_eq!(audit_lines(&paths).len(), 2);
+            fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    #[test]
+    fn adopted_receipts_have_no_service_surface() {
+        let root = unique("adopted");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        // A forged adopted receipt: declared, granted and exactly owned, but
+        // no manifest hash. Adoption must still get no /service surface.
+        let mut installed = receipt(&paths, "wifi1b", "wifi1b-daemon.service", true, true, true);
+        installed.manifest_sha256.clear();
+        installed.save(&paths).unwrap();
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+
+        let error = control_with(&paths, &engine, &start("wifi1b"), &limits()).unwrap_err();
+        assert_eq!(
+            refusal_of(&error).map(Refusal::code),
+            Some("runtime_control_denied"),
+            "an adopted receipt must not Start"
+        );
+        let error = control_with(&paths, &engine, &stop("wifi1b"), &limits()).unwrap_err();
+        assert_eq!(
+            refusal_of(&error).map(Refusal::code),
+            Some("unit_mismatch"),
+            "an adopted receipt must not Stop"
+        );
+        let calls = root.join("calls.log");
+        assert!(
+            !calls.exists() || fs::read_to_string(&calls).unwrap().is_empty(),
+            "systemctl ran for an adopted receipt"
+        );
+        assert_eq!(audit_lines(&paths).len(), 2, "the receipt hop is audited");
+        assert!(!state_path(&paths, "wifi1b").exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn exact_base_remove_and_empty_hash_never_authorize_a_file_only_unit() {
+        let unit = "airplay-receiver.service";
+        for base in UNIT_BASES {
+            for (label, operation, hash) in [
+                ("remove-with-sha", "remove", Some("a".repeat(64))),
+                ("write-without-sha", "write", None),
+            ] {
+                let root = unique(&format!("bad-record-{label}"));
+                let paths = Paths::for_test(&root);
+                paths.ensure_dirs().unwrap();
+                park(&paths);
+                let mut installed = receipt_with_files(
+                    &paths,
+                    "airplay",
+                    unit,
+                    true,
+                    false,
+                    false,
+                    &[(
+                        format!("{base}/{unit}"),
+                        "[Unit]\nDescription=airplay\n".into(),
+                        operation,
+                        operation == "write",
+                    )],
+                );
+                installed.files[0].sha256 = hash.unwrap_or_default();
+                installed.save(&paths).unwrap();
+                let script = fake_systemctl(&root, "normal");
+                let engine = engine(&paths, &script);
+
+                let error =
+                    control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+                assert_eq!(
+                    refusal_of(&error).map(Refusal::code),
+                    Some("runtime_control_denied"),
+                    "{base} {label}: a non-installed record must not Start"
+                );
+                let error =
+                    control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap_err();
+                assert_eq!(
+                    refusal_of(&error).map(Refusal::code),
+                    Some("unit_mismatch"),
+                    "{base} {label}: a non-installed record must not Stop"
+                );
+                let calls = root.join("calls.log");
+                assert!(
+                    !calls.exists() || fs::read_to_string(&calls).unwrap().is_empty(),
+                    "{base} {label}: systemctl ran for a non-installed record"
+                );
+                fs::remove_dir_all(&root).ok();
+            }
+        }
     }
 
     #[test]
@@ -1334,13 +1519,40 @@ exit 0
             assert_eq!(
                 refusal_of(&error).map(Refusal::code),
                 Some("runtime_control_denied"),
-                "{label}: a decoy must not authorize Start"
+                "{label}: a declared decoy must not authorize Start"
             );
             let error = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap_err();
             assert_eq!(
                 refusal_of(&error).map(Refusal::code),
                 Some("unit_mismatch"),
-                "{label}: a decoy must not authorize Stop"
+                "{label}: a declared decoy must not authorize Stop"
+            );
+
+            // Without a `services` declaration the record is the only claim,
+            // so a decoy must not authorize Stop either.
+            receipt_with_files(
+                &paths,
+                "airplay",
+                "airplay-receiver.service",
+                true,
+                false,
+                false,
+                &[(destination.to_string(), "[Unit]\n".into(), operation, write)],
+            )
+            .save(&paths)
+            .unwrap();
+            let error =
+                control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+            assert_eq!(
+                refusal_of(&error).map(Refusal::code),
+                Some("runtime_control_denied"),
+                "{label}: a file-only decoy must not authorize Start"
+            );
+            let error = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap_err();
+            assert_eq!(
+                refusal_of(&error).map(Refusal::code),
+                Some("unit_mismatch"),
+                "{label}: a file-only decoy must not authorize Stop"
             );
             let calls = root.join("calls.log");
             assert!(
@@ -1349,6 +1561,47 @@ exit 0
             );
             fs::remove_dir_all(&root).ok();
         }
+    }
+
+    #[test]
+    fn declared_app_decoy_cannot_stop() {
+        let root = unique("declared-app-stop");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        // The S2 review's manifest-shaped case: the unit is declared and the
+        // spec exists (runtime_control:false), but the only file is an `/app`
+        // suffix decoy. Stop must not resolve it to the system unit.
+        receipt_with_files(
+            &paths,
+            "airplay",
+            "airplay-receiver.service",
+            false,
+            true,
+            true,
+            &[(
+                "/app/share/airplay-receiver.service".into(),
+                "[Unit]\nDescription=airplay\n".into(),
+                "write",
+                true,
+            )],
+        )
+        .save(&paths)
+        .unwrap();
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+
+        let error = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap_err();
+        let refusal = refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 403);
+        assert_eq!(refusal.code(), "unit_mismatch");
+        let calls = root.join("calls.log");
+        assert!(
+            !calls.exists() || fs::read_to_string(&calls).unwrap().is_empty(),
+            "systemctl ran for a declared /app decoy"
+        );
+        assert_eq!(audit_lines(&paths).len(), 1, "the receipt hop is audited");
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]
@@ -1388,13 +1641,14 @@ exit 0
     }
 
     #[test]
-    fn retired_removed_and_restored_records_are_not_start_drift() {
+    fn retired_records_do_not_drift_but_writes_and_legacy_records_do() {
         let root = unique("retire-drift");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();
         park(&paths);
         let unit = "/etc/systemd/system/airplay-receiver.service";
         let unit_body = "[Unit]\nDescription=airplay\n";
+        let legacy = "/app/share/scourge/packages/airplay/legacy.bin";
         let retired = "/app/share/scourge/packages/airplay/retired.bin";
         let removed = "/app/share/scourge/packages/airplay/removed.bin";
         let restored = "/app/share/scourge/packages/airplay/restored.bin";
@@ -1407,6 +1661,9 @@ exit 0
             true,
             &[
                 (unit.into(), unit_body.into(), "write", true),
+                // A schema-1 record: no operation key means `""`, still an
+                // installed, drift-checkable file.
+                (legacy.into(), "legacy".into(), "", true),
                 (retired.into(), "retired".into(), "write", true),
                 (removed.into(), "removed".into(), "write", true),
                 (restored.into(), "restored".into(), "write", true),
@@ -1429,6 +1686,7 @@ exit 0
             true,
             &[
                 (unit.into(), unit_body.into(), "write", true),
+                (legacy.into(), "legacy".into(), "", true),
                 (retired.into(), String::new(), "retire", false),
                 (removed.into(), String::new(), "remove", false),
                 (restored.into(), String::new(), "restore-replaced", false),
@@ -1441,6 +1699,33 @@ exit 0
         let engine = engine(&paths, &script);
         let outcome = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap();
         assert_eq!(outcome.active, Some(true), "retired records must not drift");
+
+        // A modified `write` record is drift.
+        fs::write(paths.host(unit).unwrap(), "[Unit]\nDescription=drifted\n").unwrap();
+        let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+        let refusal = refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.code(), "integrity_failed");
+        assert!(
+            refusal.message().contains(&format!("modified: {unit}")),
+            "{refusal}"
+        );
+
+        // A legacy `""` record is still verified.
+        fs::write(paths.host(unit).unwrap(), unit_body).unwrap();
+        fs::write(paths.host(legacy).unwrap(), "tampered").unwrap();
+        let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+        let refusal = refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.code(), "integrity_failed");
+        assert!(
+            refusal.message().contains(&format!("modified: {legacy}")),
+            "{refusal}"
+        );
+
+        // Restoring both makes Start a no-op success again.
+        fs::write(paths.host(legacy).unwrap(), "legacy").unwrap();
+        let outcome = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap();
+        assert!(!outcome.changed);
+        assert_eq!(outcome.active, Some(true));
         fs::remove_dir_all(&root).ok();
     }
 
