@@ -10,7 +10,12 @@ RUNNER=$(command -v qmltestrunner || true)
 [ -n "$RUNNER" ] || RUNNER=/usr/lib/qt6/bin/qmltestrunner
 [ -x "$RUNNER" ] || { echo "qmltestrunner (Qt 6) is required" >&2; exit 1; }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/scourge-app-qt.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+STUB_PID=""
+cleanup() {
+    if [ -n "$STUB_PID" ]; then kill "$STUB_PID" 2>/dev/null || true; fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
 mkdir -p "$WORK/component"
 cp -R "$HERE/tests/qt/common" "$WORK/component/common"
 cp -R "$HERE/tests/qt/common" "$WORK/common"
@@ -53,6 +58,16 @@ sed -i "s|file:///app/share/AppHomeScreen/scourge/scourge_icon_n.png|file://$ICO
 export QT_QPA_PLATFORM=offscreen
 export QT_QUICK_BACKEND=software
 export QSG_RHI_BACKEND=software
+python3 "$HERE/tests/qt/stub_manager.py" 18094 >"$WORK/stub.log" 2>&1 &
+STUB_PID=$!
+i=0
+while [ "$i" -lt 50 ]; do
+    if python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:18094/health", timeout=0.2)' 2>/dev/null; then
+        break
+    fi
+    i=$((i + 1))
+    sleep 0.1
+done
 ( cd "$WORK" && "$RUNNER" -input "$WORK" -o -,txt ) | tee "$WORK/runner.txt"
 grep -q 'Totals:.*0 failed' "$WORK/runner.txt"
 
@@ -77,6 +92,11 @@ names = [
     "plan-wifi-1280", "warnings-1280", "adoption-1280", "migration-1280",
     "diagnostics-1280", "terminal-gate-1280", "terminal-1280", "job-1280",
     "layout-1280", "settings-1280", "error-1280", "tile",
+    "live-packages-1920", "live-detail-1920", "live-plan-1920",
+    "live-warnings-1920", "live-job-1920", "live-adoption-1920",
+    "live-layout-1920", "live-settings-1920", "live-packages-1280", "live-detail-1280",
+    "live-warnings-1280", "live-job-1280", "live-h1-1280",
+    "live-adoption-1280", "live-unavailable-1920", "live-unavailable-1280",
 ]
 for name in names:
     src = work / (name + ".png")

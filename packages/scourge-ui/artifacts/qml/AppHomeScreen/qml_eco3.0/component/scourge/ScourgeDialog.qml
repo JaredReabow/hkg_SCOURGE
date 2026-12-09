@@ -21,6 +21,7 @@ Item {
     property bool danger: false
     signal accepted()
     signal dismissed()
+    signal inputEdited(string text)
 
     opacity: visible ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: 100; easing.type: Easing.InOutQuad } }
@@ -108,7 +109,10 @@ Item {
                 font.pixelSize: theme.fontSecondary
                 font.family: "monospace"
                 inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-                onTextChanged: if (text !== root.inputText) root.inputText = text
+                onTextChanged: {
+                    if (text !== root.inputText) root.inputText = text
+                    root.inputEdited(text)
+                }
             }
         }
 

@@ -4,8 +4,9 @@
 //
 // SCOURGE full-screen overlay for the AppHomeScreen adapter. The adapter owns
 // y=90, height=630, z=2000 and the input shield; this page owns its content,
-// states and HTTP boundaries. Manager API shapes follow docs/25; data is a
-// clearly marked preview until the schema-2 manager endpoints exist.
+// states and HTTP boundaries. The manager API follows docs/25. A reachable
+// manager is used live; preview data is a marked fallback only when the
+// manager cannot be reached.
 import QtQuick 2.0
 import "../component/common"
 import "../component/scourge"
@@ -33,13 +34,14 @@ Item {
 
     function open() {
         requested = true
-        if (demoMode && !demoLoaded) loadDemo()
-        refreshAll()
+        probeManager()
     }
     function close() {
         requested = false
         explainOpen = false
         reauthOpen = false
+        bundleDialogOpen = false
+        adoptDialogOpen = false
         closeTerminal("close")
     }
     function setHomeSeq(seq) { homeSeq = seq }
@@ -72,9 +74,26 @@ Item {
     // ---- transport / manager boundaries -------------------------------
     property string baseUrl: "http://127.0.0.1:8094"
     property string termUrl: "http://127.0.0.1:8095"
-    property bool demoMode: true
+    property bool demoMode: false
     property bool demoLoaded: false
-    property string apiState: "preview"
+    property bool forcePreviewMode: false
+    property string connectionState: "probing" // probing | connected | preview
+    property bool probeInFlight: false
+    property string apiState: "probing"
+    property string managerVersion: ""
+    property bool managerOk: true
+    property string managerRecovery: ""
+    property string managerPending: ""
+    property string statusMessage: "Connecting to manager…"
+    property string bundlePath: ""
+    property bool bundleDialogOpen: false
+    property string bundleInput: ""
+    property string bundleReason: ""
+    property string adoptionLegacyId: ""
+    property bool adoptDialogOpen: false
+    property string adoptInput: ""
+    property var contributions: ({tweaks: ({}), network: ({})})
+    property var lastReceipt: ({})
 
     function apiGet(url, cb) {
         var x = new XMLHttpRequest()
@@ -94,8 +113,42 @@ Item {
         x.send(JSON.stringify(body))
     }
     function errorText(status, text) {
-        try { var v = JSON.parse(text); return v.error || v.code || text }
+        try { var v = JSON.parse(text); return v.message || v.error || v.code || text }
         catch (e) { return "HTTP " + status + ": " + text }
+    }
+
+    // Probe the real manager. Only an unreachable manager falls back to the
+    // clearly marked preview dataset; a reachable manager never shows it.
+    function probeManager() {
+        if (forcePreviewMode) { enterPreview("preview mode requested by the host"); return }
+        if (probeInFlight) return
+        probeInFlight = true
+        connectionState = "probing"
+        apiState = "probing"
+        apiGet(baseUrl + "/health", function(code, text) {
+            root.probeInFlight = false
+            if (code !== 200) { root.enterPreview("manager unreachable at " + root.baseUrl); return }
+            try {
+                var v = JSON.parse(text)
+                root.managerVersion = v.version || ""
+                root.managerOk = v.ok === true
+                root.managerRecovery = v.recovery || ""
+                root.managerPending = v.pending_transaction || ""
+                root.rootMode = v.package_mode === "root"
+            } catch (e) {}
+            root.connectionState = "connected"
+            root.demoMode = false
+            root.apiState = "online"
+            root.refreshAll()
+        })
+    }
+    function enterPreview(reason) {
+        demoMode = true
+        connectionState = "preview"
+        apiState = "unavailable"
+        if (!demoLoaded) loadDemo()
+        statusMessage = "Manager unavailable — preview data"
+        showNotice(reason || "Manager unreachable — showing preview data")
     }
 
     // ---- shell geometry / tokens --------------------------------------
@@ -159,6 +212,7 @@ Item {
     // ---- packages -------------------------------------------------------
     property var packageRows: []
     property var countsData: ({all: 0, installed: 0, legacy: 0, deprecated: 0})
+    property var layoutDoc: ({})
     property string packagesFilter: "all"
     property string packageSearch: ""
     property string packageSort: "name"
@@ -201,10 +255,12 @@ Item {
         selectedPackageId = pkg.id
         destination = 1
         screen = "detail"
+        fetchStatus(pkg.id)
     }
     function installPackage() {
         if (vehicleLocked) { showNotice("Vehicle state is not a trusted Park — install locked"); return }
-        openPlanForKey("install", "packages")
+        if (demoMode) { openPlanForKey("install", "packages"); return }
+        openBundleDialog("packages", "Choose the signed bundle to install. The manager plan is fetched before any consent is shown.")
     }
 
     // ---- plan / warnings / job -----------------------------------------
@@ -214,6 +270,7 @@ Item {
     property bool planStaleOverride: false
     property bool h1Confirmed: false
     property string planBundle: ""
+    property string bundlePendingBack: "packages"
     property string pendingH1WarningId: ""
     property int warningPage: 0
     property var job: ({})
@@ -266,31 +323,46 @@ Item {
             screen = "plan"
             return
         }
-        if (key.length === 0 || key.charAt(0) !== "/") {
-            showError("bundle_invalid")
+        if (key.length > 0 && key.charAt(0) === "/") {
+            requestPlan(key, backTo)
             return
         }
-        planBundle = key
-        apiPost(baseUrl + "/plan", {bundle: key, package_id: key, allow_unsigned: false},
-                function(code, text) {
-            if (code !== 200) {
-                root.showError(code === 409 ? "interrupted_job" : "bundle_invalid")
-                return
-            }
-            try { root.plan = JSON.parse(text) } catch (e) { root.showError("bundle_invalid"); return }
-            root.resetConsent()
-            root.planBackScreen = backTo || "detail"
-            root.screen = "plan"
-        })
+        openBundleDialog(backTo || "packages", "Choose the signed bundle to plan. The manager returns the plan ID, fingerprint and warnings.")
     }
     function openPlanFromDetail() {
+        if (!demoMode) {
+            openBundleDialog("detail", "Choose the signed bundle for " + (selectedPackage.name || selectedPackageId) + ".")
+            return
+        }
         var key = selectedPackageId === "wifi" ? "wifi"
                 : selectedPackageId === "sigfree" ? "sigfree" : "install"
         openPlanForKey(key, "detail")
     }
-    function openPlanFromOverview() { openPlanForKey("wifi", "overview") }
-    function openPlanFromMigration() { openPlanForKey("wifi", "migration") }
-    function openInstallPlan() { openPlanForKey("install", "packages") }
+    function openPlanFromOverview() {
+        if (!demoMode) { openBundleDialog("overview", "Choose the signed bundle to plan."); return }
+        openPlanForKey("wifi", "overview")
+    }
+    function openPlanFromMigration() {
+        if (!demoMode) { openBundleDialog("migration", "Choose the WiFi migration bundle."); return }
+        openPlanForKey("wifi", "migration")
+    }
+    function openInstallPlan() {
+        if (!demoMode) { openBundleDialog("packages", "Choose the signed bundle to install."); return }
+        openPlanForKey("install", "packages")
+    }
+    function openBundleDialog(origin, reason) {
+        bundlePendingBack = origin || "packages"
+        bundleReason = reason || "Choose a bundle path."
+        bundleInput = bundlePath
+        bundleDialogOpen = true
+    }
+    function confirmBundle() {
+        var value = bundleInput
+        if (!value || value.length === 0) return
+        bundlePath = value
+        bundleDialogOpen = false
+        requestPlan(value, bundlePendingBack)
+    }
     function openRemovalPlan() {
         var p = selectedPackage
         plan = {
@@ -363,14 +435,25 @@ Item {
         previewJob(state)
     }
     function showJob() {
-        if (jobUnseen) {
+        if (demoMode) {
+            if (jobUnseen) {
+                jobUnseen = false
+                lastSeenSeq = completionSeq
+            }
+            destination = 1
+            previewJob(jobState)
             jobUnseen = false
-            lastSeenSeq = completionSeq
-            if (!demoMode) apiPost(baseUrl + "/ui/seen", {last_seen_seq: lastSeenSeq}, function() {})
+            return
         }
+        if (jobUnseen) markJobSeen()
         destination = 1
-        previewJob(jobState)
+        screen = "job"
+    }
+    function markJobSeen() {
+        lastSeenSeq = Math.max(completionSeq, job.completionSeq || 0)
         jobUnseen = false
+        if (!demoMode)
+            apiPost(baseUrl + "/ui/seen", {last_seen_seq: lastSeenSeq}, function() {})
     }
     function makeJob(state) {
         var j = demo.job()
@@ -450,23 +533,27 @@ Item {
             bundle: planBundle,
             plan_id: plan.planId,
             plan_sha256: plan.planSha256,
-            consent_fp: plan.consentFp || plan.planSha256,
+            consent_fp: plan.consentFp,
             accepted_warning_ids: acceptedWarningIds,
             confirm_h1: h1Confirmed
         }, function(code, text) {
             if (code !== 202) {
-                root.showError(code === 409 ? "interrupted_job" : "daemon_unavailable")
+                if (code === 409) {
+                    root.planStaleOverride = true
+                    root.acceptedWarningIds = []
+                    root.showNotice("Plan is stale — review the plan again")
+                    return
+                }
+                root.showError("daemon_unavailable")
                 return
             }
             try {
                 var v = JSON.parse(text)
-                root.job = v
-                root.jobState = "running"
+                root.applyJobResponse(v.job || v)
                 root.jobActive = true
                 root.jobUnseen = false
                 root.screen = "job"
                 root.destination = 1
-                root.jobPoll.restart()
             } catch (e) { root.showError("interrupted_job") }
         })
     }
@@ -487,7 +574,7 @@ Item {
     }
     Timer {
         id: jobPoll
-        interval: 1000
+        interval: 800
         repeat: true
         running: false
         onTriggered: {
@@ -496,20 +583,8 @@ Item {
                 if (code !== 200) return
                 try {
                     var v = JSON.parse(text)
-                    root.job = v
-                    root.completionSeq = v.completion_seq || root.completionSeq
-                    root.rebootRequired = v.reboot_required === true
-                    if (v.state === "ok") {
-                        root.jobState = (v.soft_warnings || []).length > 0 ? "success_soft" : "success"
-                        root.jobActive = false
-                        root.jobUnseen = true
-                        root.jobPoll.stop()
-                    } else if (v.state === "failed") {
-                        root.jobState = v.rollback_incomplete ? "failed_rollback_incomplete" : "failed_rolled_back"
-                        root.jobActive = false
-                        root.jobUnseen = true
-                        root.jobPoll.stop()
-                    }
+                    root.applyJobResponse(v.job || v)
+                    if (!root.jobActive) root.refreshPackages()
                 } catch (e) {}
             })
         }
@@ -529,15 +604,134 @@ Item {
     property string logLevel: "all"
     property bool redactionPreview: true
     property bool rootMode: false
+    property bool rootShell: true
+    property int logMaxBytes: 0
+    property bool auditShellCommands: true
     property string vehicleState: "parked"
     property bool mutationLocked: vehicleState !== "parked"
     property bool vehicleLocked: mutationLocked
 
-    function openAdoption() { adoptionData = demo.adoption(); screen = "adoption"; destination = 0 }
-    function openMigration() { migrationData = demo.migration(); screen = "migration"; destination = 1 }
+    function openAdoption() {
+        if (demoMode) {
+            adoptionData = demo.adoption()
+            screen = "adoption"
+            destination = 0
+            return
+        }
+        if (adoptionLegacyId.length === 0) {
+            adoptInput = ""
+            adoptDialogOpen = true
+            return
+        }
+        fetchAdoption(adoptionLegacyId)
+    }
+    function fetchAdoption(legacyId) {
+        adoptionLegacyId = legacyId
+        screen = "adoption"
+        destination = 0
+        apiGet(baseUrl + "/adopt?legacy_id=" + encodeURIComponent(legacyId), function(code, text) {
+            if (code !== 200) {
+                root.adoptionData = {
+                    packageName: legacyId, legacyId: legacyId,
+                    managedCount: 0, matchCount: 0, modifiedCount: 0, ownerDataCount: 0,
+                    blocked: true, stopReason: root.errorText(code, text),
+                    currentStep: 1, steps: ["Detect", "Verify", "Snapshot", "Adopt"],
+                    summary: "ADOPT BLOCKED", ownerSummary: "no writes were made",
+                    inventory: [], notice: "No writes were made. Resolve the stop and verify again."
+                }
+                return
+            }
+            try {
+                var v = JSON.parse(text)
+                var managed = v.managed || []
+                var owner = v.owner_data || []
+                var rowData = []
+                for (var i = 0; i < managed.length; i++)
+                    rowData.push({component: managed[i], expected: "catalogued", found: "present",
+                                  verdict: "match", origin: "managed"})
+                for (var o = 0; o < owner.length; o++)
+                    rowData.push({component: owner[o], expected: "owner data", found: "present",
+                                  verdict: "owner", origin: "owner"})
+                root.adoptionData = {
+                    packageName: (root.findPackage(v.package).name || v.package || legacyId),
+                    legacyId: legacyId,
+                    managedCount: managed.length, matchCount: managed.length, modifiedCount: 0,
+                    ownerDataCount: owner.length, blocked: false, stopReason: "",
+                    currentStep: 2, steps: ["Detect", "Verify", "Snapshot", "Adopt"],
+                    summary: "MANAGED " + managed.length + " · " + managed.length + " match · 0 modified",
+                    ownerSummary: "OWNER DATA " + owner.length + " · listed only, never hash-gated",
+                    inventory: rowData,
+                    notice: "Adopt writes a receipt only — it does not install, start services or request MICOM grants."
+                }
+            } catch (e) {
+                root.adoptionData = {
+                    packageName: legacyId, legacyId: legacyId, managedCount: 0, matchCount: 0,
+                    modifiedCount: 0, ownerDataCount: 0, blocked: true,
+                    stopReason: "invalid /adopt response", currentStep: 1,
+                    steps: ["Detect", "Verify", "Snapshot", "Adopt"],
+                    summary: "ADOPT BLOCKED", ownerSummary: "no writes were made",
+                    inventory: [], notice: "No writes were made."
+                }
+            }
+        })
+    }
+    function confirmAdoptId() {
+        if (adoptInput.length === 0) return
+        adoptDialogOpen = false
+        adoptionLegacyId = adoptInput
+        fetchAdoption(adoptInput)
+    }
+    function confirmAdoption() {
+        if (demoMode) { showNotice("Adoption preview stops on the modified file"); return }
+        if (!adoptionData || adoptionData.blocked) return
+        apiPost(baseUrl + "/adopt", {legacy_id: adoptionLegacyId, approve: true}, function(code, text) {
+            if (code !== 200) {
+                root.showNotice(root.errorText(code, text))
+                return
+            }
+            try {
+                var v = JSON.parse(text)
+                root.adoptionData = {
+                    packageName: v.package || root.adoptionLegacyId,
+                    legacyId: root.adoptionLegacyId,
+                    managedCount: (v.managed || []).length,
+                    matchCount: (v.managed || []).length, modifiedCount: 0,
+                    ownerDataCount: (v.owner_data || []).length,
+                    blocked: false, stopReason: "", currentStep: 3,
+                    steps: ["Detect", "Verify", "Snapshot", "Adopt"],
+                    summary: "ADOPTED · " + (v.status || "ok"),
+                    ownerSummary: "receipt provenance legacy-adopted",
+                    inventory: root.adoptionData.inventory || [],
+                    notice: "Receipt written. No service was started by adoption."
+                }
+                root.showNotice("Adoption receipt written for " + (v.package || root.adoptionLegacyId))
+                root.refreshPackages()
+            } catch (e) { root.showNotice("Adoption response was not valid JSON") }
+        })
+    }
+    function openMigration() {
+        if (!demoMode) {
+            showNotice("WiFi migration is not exposed by this manager build; use the package plan.")
+            return
+        }
+        migrationData = demo.migration()
+        screen = "migration"
+        destination = 1
+    }
     function requestRebuild() {
         if (vehicleLocked) { showNotice("Vehicle state is not a trusted Park — rebuild locked"); return }
-        showNotice("Rebuild preview requested; no drag or overflow page exists")
+        if (demoMode) { showNotice("Rebuild preview requested; no drag or overflow page exists"); return }
+        apiPost(baseUrl + "/layout/rebuild", {}, function(code, text) {
+            if (code !== 200) { root.showNotice(root.errorText(code, text)); return }
+            try {
+                var v = JSON.parse(text)
+                root.layoutDoc = v
+                root.layoutData = root.normalizeLayout(v)
+                root.mergeLayoutTiles(v)
+                root.showNotice("Layout rebuilt · registry rev " + (v.revision || "?"))
+                root.refreshSettings()
+            } catch (e) { root.showNotice("Layout rebuild returned invalid JSON") }
+        })
     }
     function dumpLogs() {
         if (demoMode) { showNotice("Redacted log bundle prepared (preview)"); return }
@@ -549,7 +743,13 @@ Item {
         if (id === "package-mode" || id === "root-shell") requestRootMode()
         else if (id === "trust-keys") openReauth("trust", "Replacing or adding an owner trust key requires explicit owner confirmation.")
         else if (id === "registry" || id === "recovery") selectDestination(2)
+        else if (id === "adopt") openAdoption()
         else if (id === "log-level" || id === "retention") selectDestination(3)
+        else if (id === "ui-contributions") {
+            var t = contributions.tweaks || ({})
+            var n = contributions.network || ({})
+            showNotice("ui.contributions@1 · tweaks " + (t.count || 0) + " · network " + (n.count || 0))
+        }
         else showNotice("Setting: " + id)
     }
 
@@ -808,10 +1008,9 @@ Item {
         demoLoaded = true
         apiState = "preview"
     }
-    Component.onCompleted: if (demoMode) loadDemo()
+    Component.onCompleted: probeManager()
     onDemoModeChanged: {
-        if (demoMode) { if (!demoLoaded) loadDemo() }
-        else refreshAll()
+        if (demoMode && !demoLoaded) loadDemo()
     }
 
     function computeCounts(rows) {
@@ -823,28 +1022,225 @@ Item {
         }
         return c
     }
+
+    // ---- manager response normalization --------------------------------
     function normalizePackage(v) {
-        var state = v.state || (v.provenance === "legacy" ? "legacy" : "installed")
-        var trust = v.trust || (v.provenance === "image-baked" ? "image-baked"
-                                : v.provenance === "legacy-adopted" ? "owner-key" : "signed")
+        var provenance = v.provenance || "manager"
+        var state = v.state || "installed"
+        var trust = provenance === "image-baked" ? "image-baked"
+                    : provenance === "legacy-adopted" ? "owner-key" : "signed"
         return {
             id: v.id, name: v.display_name || v.id, version: v.version || "", state: state,
             trust: trust, kind: v["class"] || "app", scope: v.scope || "package",
             size: v.size || "", lineage: v.lineage || "", protected: v.protected === true,
-            adopted: v.provenance === "legacy-adopted", legacy: state === "legacy",
-            deprecated: state === "deprecated", source: v.source || "manager receipt",
-            validation: v.validation || [], tiles: (v.ui && v.ui.tiles) || [],
-            services: v.services || [], capabilities: v.capabilities || [],
-            relations: v.relations || [],
-            rollback: v.rollback || "Restores the previous files, service state and receipt.",
-            danger: v.danger || "Remove opens a plan; nothing is removed directly."
+            removable: v.removable === true,
+            adopted: provenance === "legacy-adopted", legacy: state === "legacy",
+            deprecated: state === "deprecated", source: provenance,
+            status: v.status || "ok", installedAt: "",
+            validation: [], tiles: [], services: [], capabilities: [], relations: [],
+            rollback: "The manager restores the previous files, service state and receipt.",
+            danger: v.protected === true ? "Protected platform package — no uninstall."
+                                         : "Remove opens a plan; nothing is removed directly."
         }
     }
-    function refreshAll() {
-        if (demoMode) { if (!demoLoaded) loadDemo(); return }
-        apiState = "connecting"
+    function normalizeStatus(v, base) {
+        var p = base || ({})
+        var inst = v.installed
+        p.id = v.id || p.id
+        p.name = (inst && inst.display_name) || p.name || p.id
+        p.version = (inst && inst.version) || p.version || ""
+        p.state = "installed"
+        p.protected = inst ? inst.protected === true : p.protected === true
+        p.removable = inst ? inst.removable === true : p.removable === true
+        p.adopted = inst ? inst.provenance === "legacy-adopted" : p.adopted === true
+        p.legacyId = inst ? (inst.legacy_id || "") : ""
+        p.lineage = inst ? (inst.lineage || "") : (p.lineage || "")
+        p.kind = inst ? (inst["class"] || "app") : (p.kind || "app")
+        p.scope = inst ? (inst.scope || "package") : (p.scope || "package")
+        p.trust = inst
+            ? (inst.provenance === "image-baked" ? "image-baked"
+               : inst.provenance === "legacy-adopted" ? "owner-key" : "signed")
+            : (p.trust || "signed")
+        p.source = inst ? (inst.provenance || "manager receipt") : "manager status"
+        p.size = inst ? ((inst.files || []).length + " files") : ""
+        p.installedAt = inst && inst.installed_at ? String(inst.installed_at) : ""
+        p.tiles = inst ? (inst.ui_tiles || []).map(function(t) {
+            return {id: t.tile_id, page: "—", slot: "—", state: "declared"}
+        }) : []
+        p.services = inst ? (inst.services || []).map(function(s) {
+            return {unit: s, state: "declared", policy: "package-owned"}
+        }) : []
+        p.capabilities = []
+        if (inst) {
+            for (var i = 0; i < (inst.provides || []).length; i++) {
+                var c = inst.provides[i]
+                p.capabilities.push({name: c.name || c.capability || "capability",
+                                     version: c.version || 1, direction: "provides"})
+            }
+        }
+        p.relations = []
+        if (inst) {
+            for (var r = 0; r < (inst.replaces || []).length; r++) {
+                var rep = inst.replaces[r]
+                p.relations.push({kind: "replaces", target: rep.id || rep.package || "package"})
+            }
+            for (var cf = 0; cf < (inst.conflicts || []).length; cf++) {
+                var con = inst.conflicts[cf]
+                p.relations.push({kind: "conflicts", target: con.name || con.capability || "capability",
+                                  severity: con.severity || ""})
+            }
+        }
+        var facets = []
+        var verify = v.verify || []
+        for (var q = 0; q < verify.length; q++) {
+            var item = verify[q]
+            var st = item.status === "ok" || item.status === "ok-anchors"
+                     || item.status === "image-baked" ? "pass"
+                     : item.status === "unprovisioned" ? "warn" : "fail"
+            facets.push({label: item.name, status: st, detail: item.detail || item.status})
+        }
+        p.validation = facets
+        p.rollback = "The manager restores the previous files, service state and receipt."
+        p.danger = p.protected ? "Protected platform package — no uninstall."
+                               : "Remove opens a plan; nothing is removed directly."
+        p.statusLoaded = true
+        return p
+    }
+    function fetchStatus(id) {
+        if (demoMode || !id) return
+        apiGet(baseUrl + "/status?id=" + encodeURIComponent(id), function(code, text) {
+            if (code !== 200) return
+            try {
+                var v = JSON.parse(text)
+                var updated = root.normalizeStatus(v, root.findPackage(v.id))
+                var next = []
+                for (var i = 0; i < root.packageRows.length; i++)
+                    next.push(root.packageRows[i].id === updated.id ? updated : root.packageRows[i])
+                root.packageRows = next
+                if (root.selectedPackageId === updated.id) root.selectedPackage = updated
+                root.mergeLayoutTiles(root.layoutDoc)
+            } catch (e) {}
+        })
+    }
+
+    function normalizePlan(v, bundle) {
+        var hard = []
+        var soft = []
+        var multi = false
+        var warnings = v.warnings || []
+        for (var i = 0; i < warnings.length; i++) {
+            var w = warnings[i]
+            if (w.family === "multi-step") multi = true
+            var entry = {id: w.id, h1: w.h1 === true, title: w.title || "",
+                         body: w.body || "", rollback: w.rollback || "",
+                         family: w.family || "", severity: w.severity || "hard"}
+            if (w.accept_required === true || w.severity === "hard") hard.push(entry)
+            else soft.push(entry)
+        }
+        var changes = []
+        var files = v.files || []
+        for (var f = 0; f < files.length; f++) {
+            changes.push({kind: files[f].action || "write",
+                          path: files[f].destination || "",
+                          detail: files[f].description || files[f].expected || ""})
+        }
+        var steps = v.system_steps || []
+        for (var s = 0; s < steps.length; s++) {
+            changes.push({kind: "system", path: steps[s], detail: "manager system change"})
+        }
+        var notes = v.notes || []
+        var summary = notes.join(" ")
+        if (summary.length === 0) summary = "Plan for " + (v.display_name || v.id || "package") + "."
+        return {
+            id: v.id, displayName: v.display_name || v.id, version: v.version || "",
+            summary: summary, summaryLabel: (v.display_name || v.id) + " " + (v.version || ""),
+            planId: v.plan_id || "", planSha256: v.plan_sha256 || "",
+            consentFp: v.consent_fp || "", registryRev: v.registry_rev || 0,
+            age: "just now", stale: false,
+            trust: v.trust || "manager", signed: v.trust !== "unsigned",
+            unsigned: v.trust === "unsigned",
+            preflight: {freeBytes: "manager preflight", freeInodes: "enforced",
+                        reserve: "—", fit: true,
+                        detail: "Capacity and inode limits are enforced by the manager; no override."},
+            changes: changes, hardWarnings: hard, softWarnings: soft,
+            multiStep: multi, steps: steps,
+            requiresReboot: v.requires_reboot === true,
+            files: files, bundle: bundle
+        }
+    }
+    function requestPlan(bundle, origin) {
+        planBundle = bundle
+        apiPost(baseUrl + "/plan", {bundle: bundle, allow_unsigned: false}, function(code, text) {
+            if (code !== 200) {
+                root.showError(code === 409 ? "bundle_invalid" : "bundle_invalid")
+                return
+            }
+            try {
+                root.plan = root.normalizePlan(JSON.parse(text), bundle)
+            } catch (e) { root.showError("bundle_invalid"); return }
+            root.resetConsent()
+            root.planBackScreen = origin || "packages"
+            root.destination = root.planBackScreen === "overview" ? 0 : 1
+            root.screen = "plan"
+        })
+    }
+
+    function normalizeJob(j) {
+        var phases = []
+        var src = j.phases || []
+        for (var i = 0; i < src.length; i++) {
+            var st = src[i].status
+            phases.push({label: src[i].name || "phase",
+                         state: st === "ok" ? "done" : st === "failed" ? "failed"
+                              : st === "running" ? "active" : st === "skipped" ? "done" : "pending",
+                         detail: src[i].detail || ""})
+        }
+        var soft = []
+        var sw = j.soft_warnings || []
+        for (var s = 0; s < sw.length; s++)
+            soft.push({title: typeof sw[s] === "string" ? sw[s] : (sw[s].title || "soft warning"),
+                       body: typeof sw[s] === "string" ? "" : (sw[s].body || "")})
+        var status = j.status || j.state || "pending"
+        var state = status === "running" || status === "pending" ? "running"
+                    : status === "failed" ? ((j.error || "").toLowerCase().indexOf("rollback") >= 0
+                                             ? "failed_rollback_incomplete" : "failed_rolled_back")
+                    : (soft.length > 0 ? "success_soft" : "success")
+        return {
+            id: j.id || "", packageName: (j.receipt && j.receipt.package)
+                        || (root.plan && root.plan.displayName) || "package",
+            version: (j.receipt && j.receipt.version) || (root.plan && root.plan.version) || "",
+            planId: j.plan_id || "", receiptId: j.receipt_id || "",
+            completionSeq: j.completion_seq || 0,
+            phases: phases, changed: j.changed || [], unchanged: j.unchanged || [],
+            rolledBack: j.rolled_back || [], softWarnings: soft,
+            error: j.error || "", rebootRequired: j.reboot_required === true,
+            status: status
+        }
+    }
+    function applyJobResponse(j) {
+        var normalized = normalizeJob(j)
+        job = normalized
+        jobState = normalized.status === "running" || normalized.status === "pending"
+                   ? "running" : normalized.status === "failed"
+                     ? (normalized.error.toLowerCase().indexOf("rollback") >= 0
+                        ? "failed_rollback_incomplete" : "failed_rolled_back")
+                     : (normalized.softWarnings.length > 0 ? "success_soft" : "success")
+        var running = normalized.status === "running" || normalized.status === "pending"
+        jobActive = running
+        jobUnseen = !running && normalized.completionSeq > lastSeenSeq
+        completionSeq = Math.max(completionSeq, normalized.completionSeq)
+        rebootRequired = normalized.rebootRequired
+        if (running) jobPoll.restart()
+        else jobPoll.stop()
+    }
+
+    function refreshPackages() {
         apiGet(baseUrl + "/packages", function(code, text) {
-            if (code !== 200) { root.apiState = "unavailable"; root.showError("daemon_unavailable"); return }
+            if (code !== 200) {
+                root.apiState = "unavailable"
+                root.showError("daemon_unavailable")
+                return
+            }
             try {
                 var rows = JSON.parse(text)
                 var out = []
@@ -852,47 +1248,193 @@ Item {
                 root.packageRows = out
                 root.countsData = root.computeCounts(out)
                 root.apiState = "online"
+                if (!root.selectedPackage || !root.selectedPackage.id) {
+                    var first = root.findPackage("wifi")
+                    root.selectedPackage = first.id ? first : (out.length > 0 ? out[0] : ({}))
+                    root.selectedPackageId = root.selectedPackage.id || ""
+                } else {
+                    root.fetchStatus(root.selectedPackageId)
+                }
+                root.refreshOverview()
             } catch (e) { root.showError("daemon_unavailable") }
         })
+    }
+    function refreshVehicle() {
         apiGet(baseUrl + "/vehicle", function(code, text) {
             if (code !== 200) { root.vehicleState = "unknown"; return }
             try {
                 var v = JSON.parse(text)
-                if (v.known === true) root.vehicleState = v.gear === "P" ? "parked" : "moving"
+                if (v.parked === true) root.vehicleState = "parked"
+                else if (v.known === true) root.vehicleState = "moving"
                 else root.vehicleState = "unknown"
             } catch (e) { root.vehicleState = "unknown" }
         })
+    }
+    function refreshConfig() {
         apiGet(baseUrl + "/config", function(code, text) {
             if (code !== 200) return
-            try { root.rootMode = JSON.parse(text).package_mode === "root" } catch (e) {}
+            try {
+                var v = JSON.parse(text)
+                root.rootMode = v.package_mode === "root"
+                root.rootShell = v.root_shell !== false
+                root.logMaxBytes = v.log_max_bytes || 0
+                root.auditShellCommands = v.audit_shell_commands !== false
+                root.refreshSettings()
+            } catch (e) {}
         })
+    }
+    function refreshReceipt() {
+        apiGet(baseUrl + "/receipts/last", function(code, text) {
+            if (code !== 200) return
+            try { root.lastReceipt = JSON.parse(text).receipt || ({}) } catch (e) {}
+            root.refreshOverview()
+        })
+    }
+    function refreshJobs() {
         apiGet(baseUrl + "/jobs", function(code, text) {
             if (code !== 200) return
             try {
-                var jobs = JSON.parse(text)
+                var v = JSON.parse(text)
+                var jobs = v.jobs || v
+                if (!jobs || !jobs.length) {
+                    root.jobActive = false
+                    root.jobUnseen = false
+                    root.job = ({})
+                    root.jobState = ""
+                    root.completionSeq = v.completion_seq || root.completionSeq
+                    root.refreshOverview()
+                    return
+                }
                 var selected = null
-                for (var i = 0; i < jobs.length; i++) {
-                    if (jobs[i].state === "running" || jobs[i].state === "pending") selected = jobs[i]
-                }
-                if (selected === null && jobs.length > 0) selected = jobs[jobs.length - 1]
-                if (selected !== null) {
-                    root.job = selected
-                    root.completionSeq = selected.completion_seq || 0
-                    root.jobActive = selected.state === "running" || selected.state === "pending"
-                    root.jobUnseen = !root.jobActive && root.completionSeq > root.lastSeenSeq
-                    root.jobState = root.jobActive ? "running"
-                                    : selected.state === "failed"
-                                      ? (selected.rollback_incomplete ? "failed_rollback_incomplete" : "failed_rolled_back")
-                                      : ((selected.soft_warnings || []).length > 0 ? "success_soft" : "success")
-                    root.rebootRequired = selected.reboot_required === true
-                }
+                for (var i = 0; i < jobs.length; i++)
+                    if (jobs[i].status === "running" || jobs[i].status === "pending") selected = jobs[i]
+                if (selected === null) selected = jobs[jobs.length - 1]
+                root.applyJobResponse(selected)
+                root.refreshOverview()
             } catch (e) {}
         })
-        refreshLogs()
+    }
+    function normalizeLayout(v) {
+        var pages = []
+        for (var p = 1; p <= (v.pages || 0); p++)
+            pages.push({page: p, free: [], total: v.cells_per_page || 0, freeKnown: false})
+        var registry = []
+        var tiles = v.tiles || []
+        for (var t = 0; t < tiles.length; t++) {
+            registry.push({page: tiles[t].page, cell: tiles[t].cell,
+                           packageName: (tiles[t].package || "package") + " · " + (tiles[t].tile_id || "tile"),
+                           state: "placed", reason: "manager first-free-cell"})
+        }
+        var allApps = v.all_apps || []
+        var fallback = []
+        for (var a = 0; a < allApps.length; a++) {
+            var entry = allApps[a]
+            fallback.push((entry.package || "package") + " · " + (entry.tile_id || "tile")
+                          + " (no free cell)")
+            registry.push({page: 0, cell: 0,
+                           packageName: (entry.package || "package") + " · " + (entry.tile_id || "tile"),
+                           state: "fallback", reason: "no free cell · All Apps"})
+        }
+        return {
+            pages: pages, registry: registry, fallback: fallback,
+            allMenusHost: v.fallback_available === true,
+            basicHomeSupported: false, oemFixed: true,
+            revision: v.revision || 0, rebuilt: "manager", rebuildEnabled: true
+        }
+    }
+    function mergeLayoutTiles(v) {
+        if (!v || !v.tiles || v.tiles.length === 0) return
+        var placed = {}
+        for (var i = 0; i < v.tiles.length; i++) placed[v.tiles[i].tile_id] = v.tiles[i]
+        var next = []
+        for (var p = 0; p < packageRows.length; p++) {
+            var pkg = packageRows[p]
+            if (pkg.statusLoaded !== true) { next.push(pkg); continue }
+            var copy = {}
+            for (var key in pkg) copy[key] = pkg[key]
+            copy.tiles = (pkg.tiles || []).map(function(t) {
+                var slot = placed[t.id]
+                return {id: t.id, page: slot ? slot.page : "—",
+                        slot: slot ? slot.cell : "—", state: slot ? "placed" : "declared"}
+            })
+            next.push(copy)
+        }
+        packageRows = next
+        if (selectedPackageId.length > 0) selectedPackage = findPackage(selectedPackageId)
+    }
+    function refreshLayout() {
+        apiGet(baseUrl + "/layout/tiles", function(code, text) {
+            if (code !== 200) return
+            try {
+                var v = JSON.parse(text)
+                root.layoutDoc = v
+                root.layoutData = root.normalizeLayout(v)
+                root.mergeLayoutTiles(v)
+            } catch (e) { return }
+            root.refreshSettings()
+            root.refreshOverview()
+        })
+    }
+    function refreshContributions() {
+        var hosts = ["tweaks", "network"]
+        for (var i = 0; i < hosts.length; i++) {
+            (function(host) {
+                root.apiGet(root.baseUrl + "/ui/contributions?host=" + host, function(code, text) {
+                    var value = {count: 0, stateRevision: "", available: false}
+                    if (code === 200) {
+                        try {
+                            var v = JSON.parse(text)
+                            value.count = (v.descriptors || []).length
+                            value.stateRevision = v.state_revision || ""
+                            value.available = true
+                        } catch (e) {}
+                    }
+                    var next = {}
+                    next.tweaks = root.contributions.tweaks || ({})
+                    next.network = root.contributions.network || ({})
+                    next[host] = value
+                    root.contributions = next
+                    root.refreshSettings()
+                })
+            })(hosts[i])
+        }
+    }
+    function refreshHealth() {
+        apiGet(baseUrl + "/health", function(code, text) {
+            if (code !== 200) return
+            try {
+                var v = JSON.parse(text)
+                root.managerVersion = v.version || root.managerVersion
+                root.managerOk = v.ok === true
+                root.managerRecovery = v.recovery || ""
+                root.managerPending = v.pending_transaction || ""
+                var t = root.contributions.tweaks || ({})
+                var n = root.contributions.network || ({})
+                root.diagnosticsData = {
+                    health: [
+                        {name: "Manager daemon", status: root.managerOk ? "ok" : "warn",
+                         detail: root.managerVersion || "connected", checked: "now"},
+                        {name: "Recovery", status: root.managerRecovery.length > 0
+                         || root.managerPending.length > 0 ? "warn" : "ok",
+                         detail: root.managerRecovery || root.managerPending || "clean", checked: "now"},
+                        {name: "Registry", status: "ok",
+                         detail: "rev " + (root.layoutData.revision || "—"), checked: "now"},
+                        {name: "Contributions", status: "ok",
+                         detail: "tweaks " + (t.count || 0) + " · network " + (n.count || 0),
+                         checked: "now"}
+                    ],
+                    sources: ["scourged", "scourge-term", "scourge-micomd", "scourge-logd"],
+                    levels: ["all", "info", "warn", "error"],
+                    logs: root.diagnosticsData.logs || []
+                }
+                root.refreshSettings()
+                root.refreshOverview()
+            } catch (e) {}
+        })
     }
     function refreshLogs() {
         if (demoMode) return
-        apiGet(baseUrl + "/logs?source=" + encodeURIComponent(logSource === "all" ? "" : logSource)
+        apiGet(baseUrl + "/logs?source=" + encodeURIComponent(logSource === "all" ? "scourged" : logSource)
                + "&level=" + encodeURIComponent(logLevel) + "&lines=200", function(code, text) {
             if (code !== 200) return
             try {
@@ -913,6 +1455,111 @@ Item {
                 }
             } catch (e) {}
         })
+    }
+    function refreshSettings() {
+        if (demoMode) return
+        var tweaks = contributions.tweaks || ({})
+        var network = contributions.network || ({})
+        var uiValue = (tweaks.available ? "tweaks " + tweaks.count : "tweaks —")
+                    + " · " + (network.available ? "network " + network.count : "network —")
+        var recovery = managerRecovery.length > 0 ? "recovery failed"
+                     : managerPending.length > 0 ? "recovery pending" : "clean"
+        settingsGroups = [
+            {name: "Package mode", rows: [
+                {id: "package-mode", title: "Execution mode",
+                 value: rootMode ? "Root" : "Permissioned",
+                 detail: rootMode ? "MICOM grant enforcement is lifted; persists across reboot."
+                                  : "MICOM grants enforced"},
+                {id: "root-shell", title: "Root shell",
+                 value: rootShell ? "Available" : "Disabled",
+                 detail: "Owner tool under Diagnostics"}
+            ]},
+            {name: "Trust & sources", rows: [
+                {id: "trust-keys", title: "Bundle trust",
+                 value: "Manager", detail: "Signed Ed25519 bundles; unsigned needs explicit hard warning"},
+                {id: "unsigned", title: "Unsigned bundles",
+                 value: "Off", detail: "The UI requests signed plans only"},
+                {id: "bundle-source", title: "Bundle path",
+                 value: bundlePath.length > 0 ? "Selected" : "Not selected",
+                 detail: bundlePath.length > 0 ? bundlePath : "Choose a USB bundle from Packages → Install"}
+            ]},
+            {name: "Interface", rows: [
+                {id: "theme", title: "Theme", value: "Follow stock", detail: "eco3.0 day/night roles"},
+                {id: "type", title: "Text size", value: "Stock", detail: "body 39 · secondary 33"},
+                {id: "ui-contributions", title: "UI contributions", value: uiValue,
+                 detail: "ui.contributions@1 from the manager registry"}
+            ]},
+            {name: "Registry & recovery", rows: [
+                {id: "registry", title: "Registry revision",
+                 value: String(layoutData.revision || "—"),
+                 detail: "Manager-owned layout generation"},
+                {id: "recovery", title: "Recovery state", value: recovery,
+                 detail: managerPending.length > 0 ? managerPending : "No pending transaction"},
+                {id: "adopt", title: "Legacy adoption", value: "Verify…",
+                 detail: "Exact inventory, snapshot, legacy-adopted receipt — not install"}
+            ]},
+            {name: "Logging", rows: [
+                {id: "log-level", title: "Log level", value: logLevel,
+                 detail: "Bounded logs from the manager"},
+                {id: "retention", title: "Per-file cap",
+                 value: logMaxBytes > 0 ? (Math.round(logMaxBytes / 1024) + " KB") : "manager default",
+                 detail: auditShellCommands ? "shell command audit on" : "shell command audit off"}
+            ]},
+            {name: "About", rows: [
+                {id: "about", title: "SCOURGE UI", value: "0.8.0/dev",
+                 detail: "offline-validated · car pending"},
+                {id: "license", title: "Manager", value: managerVersion || "connected",
+                 detail: "AGPL-3.0-only · no car claim"}
+            ]}
+        ]
+    }
+    function refreshOverview() {
+        if (demoMode) return
+        var inbox = []
+        if (!managerOk || managerRecovery.length > 0 || managerPending.length > 0) {
+            inbox.push({title: "Manager recovery required",
+                        body: managerRecovery || managerPending || "health reports not ok",
+                        tone: "danger", badge: "Open", action: "diagnostics"})
+        }
+        if (jobUnseen && job.id) {
+            inbox.push({title: "Job finished — " + job.packageName,
+                        body: "Receipt " + (job.receiptId || "pending")
+                              + (rebootRequired ? " · reboot required" : ""),
+                        tone: "warning", badge: "Open", action: "job"})
+        }
+        if (layoutData.allMenusHost === false) {
+            inbox.push({title: "All Apps fallback unavailable",
+                        body: "Overflow tiles cannot be placed; fix the AllMenus host patch.",
+                        tone: "danger", badge: "Layout", action: "layout"})
+        }
+        if (inbox.length === 0) {
+            inbox.push({title: "No decisions waiting",
+                        body: "Manager connected · packages, layout and jobs are current",
+                        tone: "success", badge: "Browse", action: "packages"})
+        }
+        inboxData = inbox.slice(0, 3)
+        var receiptText = lastReceipt.package ? (lastReceipt.package + " " + (lastReceipt.version || "")) : "none"
+        var tweaks = contributions.tweaks || ({})
+        var network = contributions.network || ({})
+        systemData = [
+            {label: "Manager", value: managerOk ? (managerVersion || "connected") : "recovery"},
+            {label: "Receipt", value: receiptText},
+            {label: "Registry", value: "rev " + (layoutData.revision || "—")},
+            {label: "Sources", value: "ui " + (tweaks.count || 0) + "/" + (network.count || 0)}
+        ]
+    }
+    function refreshAll() {
+        if (demoMode) { if (!demoLoaded) loadDemo(); return }
+        apiState = "connecting"
+        refreshPackages()
+        refreshVehicle()
+        refreshConfig()
+        refreshJobs()
+        refreshLayout()
+        refreshContributions()
+        refreshHealth()
+        refreshReceipt()
+        refreshLogs()
     }
 
     // ---- frame ----------------------------------------------------------
@@ -976,6 +1623,7 @@ Item {
                 current: root.destination
                 rootMode: root.rootMode
                 preview: root.demoMode
+                connectionState: root.connectionState
                 footerState: root.wideLayout ? "OFFLINE-VALIDATED · WIP" : "WIP · offline-validated"
                 onSelected: root.selectDestination(index)
             }
@@ -996,9 +1644,13 @@ Item {
                     system: root.systemData
                     quick: ["Refresh", "Packages", "Layout"]
                     onInboxActivated: {
-                        if (index === 0) root.openPlanFromOverview()
-                        else if (index === 1) root.openAdoption()
-                        else root.openJob("finished_away")
+                        var act = root.inboxData[index] ? root.inboxData[index].action : ""
+                        if (act === "plan") root.openPlanFromOverview()
+                        else if (act === "adoption") root.openAdoption()
+                        else if (act === "job") root.showJob()
+                        else if (act === "layout") root.selectDestination(2)
+                        else if (act === "diagnostics") root.selectDestination(3)
+                        else root.selectDestination(1)
                     }
                     onQuickActivated: {
                         if (index === 0) root.refreshAll()
@@ -1100,7 +1752,7 @@ Item {
                     adoption: root.adoptionData
                     locked: root.vehicleLocked
                     onBackClicked: root.goBack()
-                    onAdoptClicked: root.showNotice("Adopt writes a receipt only — this preview stops on the modified file")
+                    onAdoptClicked: root.confirmAdoption()
                 }
 
                 ScourgeScreenMigration {
@@ -1121,6 +1773,7 @@ Item {
                     wide: root.wideLayout
                     layout: root.layoutData
                     locked: root.vehicleLocked
+                    preview: root.demoMode
                     onRebuildClicked: root.requestRebuild()
                 }
 
@@ -1244,5 +1897,41 @@ Item {
         danger: root.reauthTarget === "h1" || root.reauthTarget === "root"
         onAccepted: root.confirmReauth()
         onDismissed: { root.reauthOpen = false; root.reauthInput = "" }
+    }
+
+    ScourgeDialog {
+        id: bundleDialog
+        objectName: "bundleDialog"
+        visible: root.bundleDialogOpen
+        title: "Choose a bundle"
+        body: root.bundleReason + "\n\nEnter the bundle directory on the unit (for example /media/usb/scourge-wifi). The manager re-opens and verifies it before planning; the UI never trusts a cached plan."
+        cardWidth: 678
+        cardHeight: 470
+        inputVisible: true
+        inputPlaceholder: "Bundle path"
+        inputText: root.bundleInput
+        primaryLabel: "Plan"
+        secondaryLabel: "Cancel"
+        onInputEdited: root.bundleInput = text
+        onAccepted: root.confirmBundle()
+        onDismissed: root.bundleDialogOpen = false
+    }
+
+    ScourgeDialog {
+        id: adoptDialog
+        objectName: "adoptDialog"
+        visible: root.adoptDialogOpen
+        title: "Legacy adoption"
+        body: "Enter the catalogued legacy id. The manager verifies the exact managed inventory and owner data before writing a legacy-adopted receipt. Adoption is not install."
+        cardWidth: 678
+        cardHeight: 470
+        inputVisible: true
+        inputPlaceholder: "Legacy id, for example battery"
+        inputText: root.adoptInput
+        primaryLabel: "Verify"
+        secondaryLabel: "Cancel"
+        onInputEdited: root.adoptInput = text
+        onAccepted: root.confirmAdoptId()
+        onDismissed: root.adoptDialogOpen = false
     }
 }

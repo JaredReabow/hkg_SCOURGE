@@ -16,7 +16,9 @@ Item {
         when: windowShown
 
         function test_five_rail_shell_and_screens() {
-            var page = pageComponent.createObject(testRoot, {"x": 0, "y": 90})
+            var page = pageComponent.createObject(testRoot,
+                {"x": 0, "y": 90, "baseUrl": "http://127.0.0.1:18095",
+                 "forcePreviewMode": true})
             verify(page !== null)
             page.width = 1920
             page.height = 630
@@ -313,6 +315,189 @@ Item {
 
             assertNoDrawingAbove(page, 0)
             page.destroy()
+        }
+
+        function test_live_manager_path_1920_1280() {
+            var page = pageComponent.createObject(testRoot,
+                {"x": 0, "y": 90, "baseUrl": "http://127.0.0.1:18094"})
+            verify(page !== null)
+            page.width = 1920
+            page.height = 630
+            page.open()
+            tryVerify(function() {
+                return page.connectionState === "connected" && page.packageRowCount >= 3
+            }, 5000)
+            verify(page.demoMode === false)
+            verify(findChild(page, "railConnection").text === "Manager API · connected")
+            verify(findChild(page, "railConnection").text.indexOf("preview") < 0)
+
+            page.selectDestination(1)
+            wait(120)
+            verify(page.packageRowCount >= 3)
+            compare(page.countsData.installed, 3)
+            capture(page, "live-packages-1920")
+
+            page.openPackage("wifi")
+            tryVerify(function() {
+                return page.selectedPackage.lineage === "scourge.wifi"
+            }, 3000)
+            verify(page.selectedPackage.validation.length >= 1)
+            console.log("live detail scope:", page.selectedPackage.scope,
+                        "services:", page.selectedPackage.services.length,
+                        "tiles:", page.selectedPackage.tiles.length)
+            capture(page, "live-detail-1920")
+
+            page.requestPlan("/fixtures/wifi", "detail")
+            tryVerify(function() {
+                return page.screen === "plan" && page.plan.planId.indexOf("plan-wifi-") === 0
+            }, 3000)
+            verify(page.plan.planSha256.length === 64)
+            verify(page.plan.consentFp.length === 64)
+            console.log("live plan id:", page.plan.planId, "consent:", page.plan.consentFp)
+            compare(page.hardWarningCount, 4)
+            compare(page.planNeedsWarningsScreen, true)
+            capture(page, "live-plan-1920")
+            page.reviewWarnings()
+            wait(120)
+            capture(page, "live-warnings-1920")
+            var wifiWarnings = page.plan.hardWarnings
+            for (var i = 0; i < wifiWarnings.length; i++) page.acceptWarning(wifiWarnings[i].id)
+            wait(120)
+            verify(page.warningApplyEnabled === true)
+            page.applyPlan()
+            tryVerify(function() { return page.screen === "job" }, 3000)
+            tryVerify(function() { return page.jobState === "success" }, 6000)
+            verify(page.job.changed.length >= 1)
+            compare(page.job.receiptId, "receipt-1")
+            capture(page, "live-job-1920")
+
+            var last = null
+            page.apiGet(page.baseUrl + "/test/last", function(code, text) {
+                if (code === 200) last = JSON.parse(text)
+            })
+            tryVerify(function() { return last !== null }, 2000)
+            verify(last.job.bundle === "/fixtures/wifi")
+            verify(last.job.plan_id === page.plan.planId)
+            verify(last.job.consent_fp === page.plan.consentFp)
+            compare(last.job.accepted_warning_ids.length, 4)
+            verify(last.job.confirm_h1 === false)
+
+            page.apiGet(page.baseUrl + "/test/reset", function(code, text) {})
+            wait(120)
+            page.requestPlan("/fixtures/h1", "detail")
+            tryVerify(function() {
+                return page.screen === "plan" && page.plan.planId.indexOf("plan-h1-") === 0
+            }, 3000)
+            verify(page.planHasH1 === true)
+            console.log("live H1 plan id:", page.plan.planId)
+            page.acceptWarning("warn-h1-pairing")
+            wait(120)
+            verify(page.reauthOpen === true)
+            page.reauthInput = "owner"
+            page.confirmReauth()
+            wait(120)
+            verify(page.h1Confirmed === true)
+            page.reviewWarnings()
+            wait(120)
+            page.applyPlan()
+            tryVerify(function() { return page.screen === "job" }, 3000)
+            tryVerify(function() { return page.jobState === "success" }, 6000)
+            last = null
+            page.apiGet(page.baseUrl + "/test/last", function(code, text) {
+                if (code === 200) last = JSON.parse(text)
+            })
+            tryVerify(function() { return last !== null }, 2000)
+            verify(last.job.confirm_h1 === true)
+            verify(last.job.accepted_warning_ids.indexOf("warn-h1-pairing") >= 0)
+
+            page.adoptionLegacyId = "battery"
+            page.openAdoption()
+            tryVerify(function() {
+                return page.screen === "adoption" && page.adoptionData.managedCount === 2
+            }, 3000)
+            verify(page.adoptionData.blocked === false)
+            page.notice = ""
+            wait(60)
+            capture(page, "live-adoption-1920")
+            page.confirmAdoption()
+            tryVerify(function() {
+                return page.adoptionData.summary.indexOf("ADOPTED") >= 0
+            }, 3000)
+
+            page.selectDestination(2)
+            wait(120)
+            compare(page.layoutData.revision, 7)
+            verify(page.layoutData.registry.length >= 2)
+            tryVerify(function() { return page.contributions.tweaks.count === 2 }, 3000)
+            compare(page.contributions.network.count, 1)
+            page.notice = ""
+            wait(60)
+            capture(page, "live-layout-1920")
+            page.selectDestination(4)
+            wait(120)
+            capture(page, "live-settings-1920")
+
+            page.width = 1280
+            wait(140)
+            page.selectDestination(1)
+            wait(100)
+            capture(page, "live-packages-1280")
+            page.openPackage("wifi")
+            wait(100)
+            capture(page, "live-detail-1280")
+            page.requestPlan("/fixtures/wifi", "detail")
+            tryVerify(function() { return page.screen === "plan" }, 3000)
+            page.reviewWarnings()
+            wait(120)
+            capture(page, "live-warnings-1280")
+            var liveWifi = page.plan.hardWarnings
+            for (var lw = 0; lw < liveWifi.length; lw++) page.acceptWarning(liveWifi[lw].id)
+            wait(120)
+            page.applyPlan()
+            tryVerify(function() { return page.screen === "job" }, 3000)
+            tryVerify(function() { return page.jobState === "success" }, 6000)
+            capture(page, "live-job-1280")
+
+            page.apiGet(page.baseUrl + "/test/reset", function(code, text) {})
+            wait(120)
+            page.requestPlan("/fixtures/h1", "detail")
+            tryVerify(function() { return page.screen === "plan" }, 3000)
+            page.acceptWarning("warn-h1-pairing")
+            wait(120)
+            page.reauthInput = "owner"
+            page.confirmReauth()
+            wait(120)
+            page.reviewWarnings()
+            wait(120)
+            page.applyPlan()
+            tryVerify(function() { return page.screen === "job" }, 3000)
+            tryVerify(function() { return page.jobState === "success" }, 6000)
+            capture(page, "live-h1-1280")
+
+            page.adoptionLegacyId = "battery"
+            page.openAdoption()
+            tryVerify(function() { return page.adoptionData.managedCount === 2 }, 3000)
+            page.notice = ""
+            wait(60)
+            capture(page, "live-adoption-1280")
+            page.destroy()
+
+            var unavailable = pageComponent.createObject(testRoot,
+                {"x": 0, "y": 90, "baseUrl": "http://127.0.0.1:18095"})
+            unavailable.width = 1920
+            unavailable.height = 630
+            unavailable.open()
+            tryVerify(function() { return unavailable.connectionState === "preview" }, 5000)
+            verify(unavailable.demoMode === true)
+            verify(findChild(unavailable, "railConnection").text.indexOf("unavailable") >= 0)
+            verify(unavailable.packageRowCount > 0)
+            unavailable.notice = ""
+            wait(60)
+            capture(unavailable, "live-unavailable-1920")
+            unavailable.width = 1280
+            wait(140)
+            capture(unavailable, "live-unavailable-1280")
+            unavailable.destroy()
         }
 
         function test_tile_still_renders() {

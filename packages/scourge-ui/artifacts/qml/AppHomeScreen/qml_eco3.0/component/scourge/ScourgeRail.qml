@@ -8,6 +8,7 @@ Rectangle {
     property int current: 0
     property string mode: "permissioned"
     property bool preview: true
+    property string connectionState: "probing"
     property bool rootMode: false
     property var labels: ["Overview", "Packages", "Layout", "Diagnostics", "Settings"]
     property string footerState: "WIP · offline-validated"
@@ -91,10 +92,14 @@ Rectangle {
         color: theme.border
     }
     QText {
+        objectName: "railConnection"
         x: 28
         y: 476
-        text: root.preview ? "Manager API: preview data" : "Manager API: connected"
-        color: root.preview ? theme.warning : theme.success
+        text: root.connectionState === "connected" ? "Manager API · connected"
+              : root.connectionState === "preview" ? "Manager unavailable · preview"
+              : "Manager API · connecting…"
+        color: root.connectionState === "connected" ? theme.success
+               : root.connectionState === "preview" ? theme.warning : theme.muted
         font.pixelSize: theme.fontMicro
     }
     QText {
@@ -103,8 +108,9 @@ Rectangle {
         width: parent.width - 56
         text: root.rootMode
               ? "Root mode ON · persists"
-              : root.preview ? root.footerState
-                              : "Permissioned · 1 owner key"
+              : root.connectionState === "connected" ? "Permissioned · 1 owner key"
+              : root.connectionState === "preview" ? root.footerState
+                              : "Waiting for manager…"
         color: root.rootMode ? theme.danger : theme.muted
         font.pixelSize: theme.fontMicro
         elide: Text.ElideRight

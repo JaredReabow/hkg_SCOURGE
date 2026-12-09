@@ -69,7 +69,7 @@ Item {
             elide: Text.ElideRight
         }
         ScourgePill {
-            visible: root.plan.multiStep
+            visible: root.plan.multiStep === true
             anchors.right: parent.right
             anchors.rightMargin: 20
             anchors.verticalCenter: parent.verticalCenter

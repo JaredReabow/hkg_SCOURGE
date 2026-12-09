@@ -11,6 +11,7 @@ Item {
     property var layout: ({})
     property bool wide: true
     property bool locked: false
+    property bool preview: true
     signal rebuildClicked()
 
     height: theme.bodyHeight
@@ -37,7 +38,7 @@ Item {
         QText {
             x: 24
             y: 44
-            text: "OEM tiles fixed · free cells only · revision " + (root.layout.revision || "?")
+            text: "OEM tiles fixed · placement managed by the registry · revision " + (root.layout.revision || "?")
             color: theme.secondary
             font.pixelSize: theme.fontMicro
         }
@@ -49,7 +50,7 @@ Item {
             width: 290
             height: theme.touchHeight
             compact: true
-            label: "Rebuild preview…"
+            label: root.preview ? "Rebuild preview…" : "Rebuild layout…"
             variant: "primary"
             enabled: !root.locked
             onClicked: root.rebuildClicked()
@@ -87,7 +88,9 @@ Item {
                         QText {
                             x: 12
                             y: 6
-                            text: "Page " + modelData.page + "  ·  " + modelData.free.length + " free"
+                            text: "Page " + modelData.page + "  ·  "
+                                  + (modelData.freeKnown === false ? "manager placement"
+                                     : modelData.free.length + " free")
                             color: theme.text
                             font.pixelSize: theme.fontMicro
                             font.bold: true
@@ -115,12 +118,14 @@ Item {
                                     width: parent.cellW
                                     height: parent.cellH
                                     radius: 4
-                                    color: pageInfo.free.indexOf(index) >= 0 ? "transparent" : theme.accentSoft
+                                    color: pageInfo.freeKnown === false ? theme.surfaceAlt
+                                           : pageInfo.free.indexOf(index) >= 0 ? "transparent" : theme.accentSoft
                                     border.width: 1
-                                    border.color: pageInfo.free.indexOf(index) >= 0 ? theme.border : theme.accent
+                                    border.color: pageInfo.freeKnown === false ? theme.border
+                                                  : pageInfo.free.indexOf(index) >= 0 ? theme.border : theme.accent
                                     QText {
                                         anchors.centerIn: parent
-                                        visible: pageInfo.free.indexOf(index) >= 0
+                                        visible: pageInfo.freeKnown !== false && pageInfo.free.indexOf(index) >= 0
                                         text: index + 1
                                         color: theme.muted
                                         font.pixelSize: 15
@@ -247,7 +252,9 @@ Item {
                         QText {
                             x: 10
                             y: 6
-                            text: "Page " + modelData.page + " · " + modelData.free.length + " free"
+                            text: "Page " + modelData.page + " · "
+                                  + (modelData.freeKnown === false ? "manager"
+                                     : modelData.free.length + " free")
                             color: theme.text
                             font.pixelSize: theme.fontMicro
                             font.bold: true
@@ -267,9 +274,11 @@ Item {
                                     width: parent.cellW
                                     height: parent.cellH
                                     radius: 2
-                                    color: pageInfo.free.indexOf(index) >= 0 ? "transparent" : theme.accentSoft
+                                    color: pageInfo.freeKnown === false ? theme.surfaceAlt
+                                           : pageInfo.free.indexOf(index) >= 0 ? "transparent" : theme.accentSoft
                                     border.width: 1
-                                    border.color: pageInfo.free.indexOf(index) >= 0 ? theme.border : theme.accent
+                                    border.color: pageInfo.freeKnown === false ? theme.border
+                                                  : pageInfo.free.indexOf(index) >= 0 ? theme.border : theme.accent
                                 }
                             }
                         }
