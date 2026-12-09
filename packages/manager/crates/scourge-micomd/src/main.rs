@@ -75,15 +75,23 @@ pub struct Broker {
     pub root_mode: bool,
     pub dry_run: bool,
     pub audit: PathBuf,
+    pub state_root: PathBuf,
 }
 
 impl Broker {
-    pub fn new(policy: PolicyFile, root_mode: bool, dry_run: bool, audit: PathBuf) -> Broker {
+    pub fn new(
+        policy: PolicyFile,
+        root_mode: bool,
+        dry_run: bool,
+        audit: PathBuf,
+        state_root: PathBuf,
+    ) -> Broker {
         Broker {
             policy,
             root_mode,
             dry_run,
             audit,
+            state_root,
         }
     }
 
@@ -107,6 +115,15 @@ impl Broker {
             );
         }
         for requirement in &op.requires {
+            if requirement == "park" {
+                let paths = scourge_core::state::Paths {
+                    root: self.state_root.clone(),
+                    fs_root: PathBuf::from("/"),
+                };
+                scourge_core::vehicle::check_park(&paths)
+                    .map_err(|e| anyhow::anyhow!("operation {} requires a fresh Park: {e}", req.operation))?;
+                continue;
+            }
             if !req.state.get(requirement).copied().unwrap_or(false) {
                 bail!("operation {} requires state {}=true", req.operation, requirement);
             }
@@ -247,7 +264,7 @@ fn run() -> Result<()> {
     };
     scourge_core::micom::validate_catalog(&policy)?;
     let paths = Paths {
-        root: state_root,
+        root: state_root.clone(),
         fs_root: PathBuf::from("/"),
     };
     let cfg = Config::load(&paths).unwrap_or_default();
@@ -256,6 +273,7 @@ fn run() -> Result<()> {
         cfg.package_mode == "root",
         dry_run,
         paths.audit().join("micom.jsonl"),
+        state_root.clone(),
     );
     if let Some(parent) = socket.parent() {
         fs::create_dir_all(parent)?;
@@ -337,6 +355,24 @@ mod tests {
         PolicyFile { operations, grants }
     }
 
+    fn broker(root_mode: bool, dry_run: bool) -> Broker {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "scourge-micomd-park-{}-{}-{}",
+            std::process::id(),
+            scourge_core::util::now_epoch(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("vehicle.json"),
+            r#"{"gear":"P","known":true,"age_ms":0}"#,
+        )
+        .unwrap();
+        Broker::new(policy(), root_mode, dry_run, PathBuf::from("/tmp/audit"), root)
+    }
+
     fn req() -> CallRequest {
         CallRequest {
             package: "battery".into(),
@@ -349,7 +385,7 @@ mod tests {
 
     #[test]
     fn grant_is_enforced() {
-        let b = Broker::new(policy(), false, true, PathBuf::from("/tmp/audit"));
+        let b = broker(false, true);
         assert!(b.authorize(&req()).is_ok());
         let mut bad = req();
         bad.token = "wrong".into();
@@ -364,17 +400,27 @@ mod tests {
 
     #[test]
     fn state_requirement_is_enforced() {
-        let mut r = req();
-        r.state.insert("park".into(), false);
-        let b = Broker::new(policy(), false, true, PathBuf::from("/tmp/audit"));
+        let r = req();
+        let b = broker(false, true);
+        assert!(b.authorize(&r).is_ok());
+        std::fs::write(
+            b.state_root.join("vehicle.json"),
+            r#"{"gear":"D","known":true,"age_ms":0}"#,
+        )
+        .unwrap();
         assert!(b.authorize(&r).is_err());
-        let b = Broker::new(policy(), true, true, PathBuf::from("/tmp/audit"));
+        let b = broker(true, true);
+        std::fs::write(
+            b.state_root.join("vehicle.json"),
+            r#"{"gear":"D","known":true,"age_ms":0}"#,
+        )
+        .unwrap();
         assert!(b.authorize(&r).is_err());
     }
 
     #[test]
     fn root_mode_lifts_grants_but_not_schema() {
-        let b = Broker::new(policy(), true, true, PathBuf::from("/tmp/audit"));
+        let b = broker(true, true);
         let mut r = req();
         r.token = String::new();
         r.package = "anything".into();

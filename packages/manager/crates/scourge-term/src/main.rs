@@ -54,7 +54,7 @@ struct VehicleState {
     age_ms: u64,
 }
 
-fn vehicle_park_ok(text: &str) -> std::result::Result<(), &'static str> {
+fn vehicle_park_ok(text: &str, path: &std::path::Path) -> std::result::Result<(), &'static str> {
     let state: VehicleState =
         serde_json::from_str(text).map_err(|_| "malformed vehicle state")?;
     if !state.known {
@@ -63,7 +63,13 @@ fn vehicle_park_ok(text: &str) -> std::result::Result<(), &'static str> {
     if state.gear != "P" {
         return Err("vehicle gear is not P");
     }
-    if state.age_ms > PARK_MAX_AGE_MS {
+    let mut age_ms = state.age_ms;
+    if let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) {
+        if let Ok(elapsed) = std::time::SystemTime::now().duration_since(modified) {
+            age_ms = age_ms.saturating_add(elapsed.as_millis().min(u64::MAX as u128) as u64);
+        }
+    }
+    if age_ms > PARK_MAX_AGE_MS {
         return Err("vehicle state is stale");
     }
     Ok(())
@@ -143,7 +149,7 @@ fn park_gate(state: &State, confirmed: bool) -> std::result::Result<(), String> 
             state.park_file.display()
         )
     })?;
-    vehicle_park_ok(&text).map_err(|reason| reason.to_string())
+    vehicle_park_ok(&text, &state.park_file).map_err(|reason| reason.to_string())
 }
 
 fn spawn_shell(shell: &str) -> Result<(RawFd, i32)> {
@@ -449,9 +455,10 @@ mod tests {
 
     #[test]
     fn vehicle_park_requires_fresh_known_p() {
-        assert!(vehicle_park_ok(r#"{"gear":"P","known":true,"age_ms":0}"#).is_ok());
+        assert!(vehicle_park_ok(r#"{"gear":"P","known":true,"age_ms":0}"#, std::path::Path::new("/nonexistent")).is_ok());
         assert!(vehicle_park_ok(
-            r#"{"gear":"P","known":true,"age_ms":30000}"#
+            r#"{"gear":"P","known":true,"age_ms":30000}"#,
+            std::path::Path::new("/nonexistent"),
         )
         .is_ok());
         for bad in [
@@ -464,7 +471,7 @@ mod tests {
             r#"{"gear":"P","known":true,"age_ms":"0"}"#,
             "not json",
         ] {
-            assert!(vehicle_park_ok(bad).is_err(), "accepted {bad}");
+            assert!(vehicle_park_ok(bad, std::path::Path::new("/nonexistent")).is_err(), "accepted {bad}");
         }
     }
 
