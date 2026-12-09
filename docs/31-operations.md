@@ -36,9 +36,13 @@ never interpreted (`audit.rs:66`). `actor` is the constant `scourge-pkg`
 `pending`) is written before the first effect and is **blocking**: the mutation
 must not happen if it cannot be recorded (`audit.rs:195`). Today that is exactly
 `apply` and `remove` (`transaction.rs:3168`) and `transfer`
-(`transaction.rs:4498`). Config, job, layout, adoption and source mutations take
-the mutation guard but write no audit intent, so an empty or clean trail is not
-evidence that they did not run. For the two that do record one, an `outcome` is
+(`transaction.rs:4498`). Config, job, layout and adoption mutations take the
+mutation guard but write no audit intent. Source mutations are outside the guard
+altogether: `source add` saves the index with no lock, and
+`source switch`/`reset` serialise on their own `state/sources.lock.flock`
+(`scourge-core/src/source.rs:971`), never on `state/install.lock`. None of them
+writes an intent or an outcome, so an empty or clean trail is not evidence that
+they did not run. For the two that do record one, an `outcome` is
 written after the commit record and is best-effort (`audit.rs:218`). Results are
 `applied`, `removed`, `rolled-back`, `failed` (`audit.rs:56`). An intent with no
 outcome reads as `interrupted` (`audit.rs:64`) — that is the signal of a crash,

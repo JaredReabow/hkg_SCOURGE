@@ -14,11 +14,14 @@ state root defaults to `/rw_data/scourge` (`scourge-core/src/state.rs:24`).
 
 ## 1. One mutation guard
 
-Every mutating surface — apply, remove, adoption, config, layout rebuild,
-service control, job accept/execute, and the source/transfer lanes — takes the
-guard exactly once and passes it down. The guard owns `state/install.lock`
-(`scourge-core/src/state.rs:88`); no inner caller may take it again, because
-`flock` on a second descriptor in the same process fails rather than nesting
+Every mutating surface that touches installed state — apply, remove, adoption,
+config, layout rebuild, service control, job accept/execute and transfer — takes
+the guard exactly once and passes it down. The source lanes are deliberately
+outside it: a pin is discovery state, not installed state, and it is guarded by
+its own `state/sources.lock.flock` (§1 note). The guard owns
+`state/install.lock` (`scourge-core/src/state.rs:88`); no inner caller may take
+it again, because `flock` on a second descriptor in the same process fails
+rather than nesting
 (`scourge-core/src/guard.rs:6`). Structural tests enforce that: only `guard.rs`
 writes the marker or calls `paths.lock()`, with `scourged/src/lib.rs` included
 in the scan (`guard.rs:757`).
@@ -27,7 +30,7 @@ Three acquisition modes, deliberately different:
 
 | Mode | Entry point | Skips the mutatability check | Used by |
 |---|---|---|---|
-| normal | `MutationGuard::acquire` (`guard.rs:359`) | no | every package/source/job/layout mutator |
+| normal | `MutationGuard::acquire` (`guard.rs:359`) | no | every package/job/layout mutator, plus `self install` and `self apply` |
 | recovery | `MutationGuard::acquire_recovery` (`guard.rs:367`) | yes | `recover` |
 | selector | `MutationGuard::acquire_selector` (`guard.rs:376`) | yes | `self rollback`, `self healthcheck`, journal replay |
 
@@ -35,6 +38,11 @@ Three acquisition modes, deliberately different:
 `MutationGuard::acquire(paths, "self-apply")` (`scourged/src/lib.rs:1097`),
 because a switch must be refused while a fence or a marker is held. `self
 status` takes no lock at all (`scourged/src/lib.rs:925`).
+
+The source lanes are a third case: `source add` writes the index with no lock,
+and `source switch`/`reset` serialise on `state/sources.lock.flock`
+(`scourge-core/src/source.rs:971`), never on `state/install.lock`. A source pin
+therefore neither blocks a package mutation nor is blocked by one.
 
 `acquire` takes the flock, then checks (recovery marker → fence → pending
 transaction, in that order) before the caller touches anything
@@ -103,8 +111,9 @@ scourge-pkg recover [--json]
 
 Repair order is fixed: the pending transaction first, then the manager handoff
 (`scourged/src/lib.rs:769`). The replay runs under the selector guard, so it
-never races a mutator, and it is the only path that clears a fence
-(`scourged/src/lib.rs:775`).
+never races a mutator. It is the only path *inside `recover`* that clears a
+fence (`scourged/src/lib.rs:775`); `self healthcheck` also clears one, by
+committing the handoff (§4.1).
 
 ### 3.1 Marker lifecycle
 
