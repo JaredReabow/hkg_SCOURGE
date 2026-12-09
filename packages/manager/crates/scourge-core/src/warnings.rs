@@ -106,6 +106,12 @@ impl WarningFacts {
     /// Collect the facts that do not need a filesystem. `installed` is the
     /// current receipt set, used only to decide whether a `replaces` target is
     /// actually installed (the hard warning family).
+    ///
+    /// Schema 1 is a subset: it cannot declare relations, `ui`,
+    /// `system_changes`, `adopt` or `validation`, so those families stay
+    /// empty. Every effect schema 1 *can* express (unsigned bundle, root mode,
+    /// system scope from the class, service start/outage, operations) is
+    /// classified here and warned on exactly like schema 2.
     pub fn from_manifest(manifest: &Manifest, installed: &[Installed]) -> WarningFacts {
         let installed_ids: Vec<&str> = installed.iter().map(|i| i.id.as_str()).collect();
         let mut facts = WarningFacts {
@@ -228,6 +234,25 @@ impl WarningFacts {
     pub fn is_multi_step(&self) -> bool {
         !self.system_changes.is_empty() || !self.operations.is_empty()
     }
+
+    /// Add the two facts the platform decides rather than the manifest: the
+    /// verified trust decision and the configured package mode.
+    ///
+    /// `unsigned_bundle` is `!trust.starts_with("signed:")`, so a bundle with
+    /// no verified signature yields the unsigned H1 under every non-`signed:`
+    /// label (`unsigned`, `repo-trust`, `unsigned:repo-trust`). A trust string
+    /// can never downgrade that warning; only a verified signature can.
+    pub fn from_context(
+        manifest: &Manifest,
+        installed: &[Installed],
+        trust: &str,
+        package_mode: &str,
+    ) -> WarningFacts {
+        let mut facts = WarningFacts::from_manifest(manifest, installed);
+        facts.unsigned_bundle = !trust.starts_with("signed:");
+        facts.root_mode = package_mode == "root";
+        facts
+    }
 }
 
 fn system_change_kind(change: &SystemChange) -> &'static str {
@@ -324,7 +349,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             WarningSeverity::Hard,
             true,
             "Unsigned bundle",
-            "This bundle has no trusted Ed25519 signature. The manager can apply it only under the local unsigned escape hatch; the receipt records this trust decision.".into(),
+            "This bundle has no verified signature, so its contents are trusted only through repo trust and the recorded hashes. The manager applies it only under the owner's explicit unsigned consent; the plan and receipt record that trust decision. Signing is deferred (issue #9).".into(),
             vec!["trust: unsigned".into()],
             "No rollback is implied; trust is a property of the approved bundle, not the transaction.",
             vec![],
@@ -563,7 +588,7 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
             WarningSeverity::Hard,
             false,
             "Installs package UI code",
-            "Tile, page and settings-control code runs with AppHomeScreen privilege. Only approve signed bundles you trust; the manager still enforces consent and Park on its own API.".into(),
+            "Tile, page and settings-control code runs with AppHomeScreen privilege. Only approve bundles from a source you trust (repo trust plus hash pinning is the phase-1 mode); the manager still enforces consent and Park on its own API.".into(),
             items.clone(),
             "Rollback removes the tile, page, assets and control descriptors and restores the previous layout generation.",
             items,
@@ -682,6 +707,13 @@ pub fn hard_warning_ids(warnings: &[PlanWarning]) -> Vec<String> {
 /// The concatenation is newline-delimited with an explicit format marker and
 /// every variable field is on its own line, so no field can be confused with
 /// another. The hard warning IDs are sorted.
+///
+/// The manifest schema needs no field of its own: `schema` is part of the
+/// canonical plan, so it is already hashed through `plan_sha256` and changing
+/// it changes `consent_fp`. Trust is an explicit input because a trust change
+/// must expire consent even when the plan bytes are identical. Keeping this
+/// list unchanged is what preserves existing (signed) fingerprints; adding an
+/// input is a `CONSENT_FORMAT` version bump, not a silent re-acceptance.
 pub fn consent_fingerprint(
     plan_sha256: &str,
     bundle_sha256: &str,
@@ -909,6 +941,118 @@ mod tests {
             consent_fingerprint("p", "b", "unsigned", 0, &["w1".into()], "live2"),
         ] {
             assert_ne!(base, changed);
+        }
+    }
+
+    #[test]
+    fn consent_fingerprint_format_is_pinned_for_signed_bundles() {
+        // Pinned regression for the `scourge-consent-v1` format: a signed
+        // schema-2 plan consents with this exact digest for these inputs. A
+        // change here is a consent-format version bump and must expire consent
+        // loudly (`consent-expired`), never silently re-accept old approvals.
+        let pinned = consent_fingerprint(
+            &"a".repeat(64),
+            &"b".repeat(64),
+            "signed:owner-key",
+            7,
+            &[
+                "warn-0000000000000000".into(),
+                "warn-1111111111111111".into(),
+            ],
+            &"c".repeat(64),
+        );
+        assert_eq!(
+            pinned,
+            "dc33a2f3622ddec573620776e318e08d585e18aab4dd8487647500a87dcf374c"
+        );
+        // Field order and delimiters are part of the pin: swapping two values
+        // must not reproduce it.
+        assert_ne!(
+            pinned,
+            consent_fingerprint(
+                &"b".repeat(64),
+                &"a".repeat(64),
+                "signed:owner-key",
+                7,
+                &[
+                    "warn-0000000000000000".into(),
+                    "warn-1111111111111111".into()
+                ],
+                &"c".repeat(64),
+            )
+        );
+    }
+
+    fn legacy_wifi_style_manifest() -> Manifest {
+        let hash = "c".repeat(64);
+        manifest(json!({
+            "schema": 1,
+            "id": "legacy",
+            "version": "1.0.0",
+            "class": "mod",
+            "firmware": ["FW"],
+            "arch": ["x86_64"],
+            "payload": [{"path": "unit", "sha256": hash, "size": 1}],
+            "files": [{
+                "payload": "unit",
+                "destination": "/etc/systemd/system/legacy.service",
+                "sha256": hash,
+                "size": 1,
+                "prior": {"kind": "absent"}
+            }],
+            "services": [{"unit": "legacy.service", "enabled": true, "active": true}],
+            "operations": [{"name": "update-gates", "version": 1}]
+        }))
+    }
+
+    #[test]
+    fn no_unsigned_trust_label_can_suppress_the_h1() {
+        let manifest = legacy_wifi_style_manifest();
+        for trust in ["unsigned", "repo-trust", "unsigned:repo-trust", "", "builtin"] {
+            let facts = WarningFacts::from_context(&manifest, &[], trust, "permissioned");
+            let warnings = build(&facts);
+            let warning = warnings
+                .iter()
+                .find(|w| w.family == "unsigned-bundle")
+                .unwrap_or_else(|| panic!("no unsigned warning for trust {trust:?}"));
+            assert!(warning.h1, "trust {trust:?} lost the H1");
+            assert!(warning.accept_required);
+        }
+        let signed = WarningFacts::from_context(&manifest, &[], "signed:owner-key", "permissioned");
+        assert!(!build(&signed)
+            .iter()
+            .any(|w| w.family == "unsigned-bundle"));
+    }
+
+    #[test]
+    fn schema_one_effects_are_classified_not_exempt() {
+        let manifest = legacy_wifi_style_manifest();
+        let warnings = build(&WarningFacts::from_context(
+            &manifest,
+            &[],
+            "repo-trust",
+            "root",
+        ));
+        let family = |name: &str| {
+            warnings
+                .iter()
+                .find(|w| w.family == name)
+                .unwrap_or_else(|| panic!("schema 1 lost the {name} family"))
+        };
+        assert!(family("unsigned-bundle").h1);
+        assert!(family("root-mode").h1);
+        // `class: mod` infers system scope under schema 1.
+        assert_eq!(family("scope-system").severity, WarningSeverity::Hard);
+        assert_eq!(family("service-outage").severity, WarningSeverity::Hard);
+        assert_eq!(family("multi-step").severity, WarningSeverity::Hard);
+        // Schema 1 cannot declare validation, so the evidence disclosure stays.
+        assert_eq!(family("validation-not-car").severity, WarningSeverity::Soft);
+        // Schema-2-only facts stay empty rather than invented.
+        for absent in ["package-ui", "replaces-installed", "vendor-copy"] {
+            assert!(
+                !warnings.iter().any(|w| w.family == absent),
+                "schema 1 invented {absent}"
+            );
         }
     }
 

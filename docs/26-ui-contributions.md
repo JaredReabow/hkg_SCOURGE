@@ -51,7 +51,7 @@ loads.
 
 There is one source of truth: the package source descriptor
 `ui/contributions.json` in the package tree. At build time it is **embedded
-into the signed `manifest.json`** (or referenced by its SHA-256); the signed
+into the `manifest.json`** (or referenced by its SHA-256); the hash-pinned
 manifest is authoritative at runtime. `docs/25` is the package-platform spec
 and the target schema-2 manifest; the embedded/referenced copy is not a
 second runtime source.
@@ -361,8 +361,10 @@ Every package repo carries:
   implements schema 1 while `docs/25` specifies schema 2), `ui/contributions.json` where
   applicable, build/test scripts, policy checks, and fetch-not-vendor scripts
   for any third-party/OEM input;
-- no OEM/vendor binaries, firmware images, keys or personal data. The build
-  produces a signed `.scpkg` + `manifest.sig`; the core manager consumes it;
+- no OEM/vendor binaries, firmware images, keys or personal data. Phase 1 is
+  repo trust plus hash pinning: the build produces a `.scpkg` whose hashes are
+  pinned, and the core manager consumes it unsigned with explicit owner consent
+  (`--allow-unsigned`). Signing (`manifest.sig`) is deferred, issue #9;
 - a pinned `ui.contributions@1` version and a pinned `docs/25`/`docs/26`
   contract revision. Do not fork the validator.
 
@@ -370,7 +372,7 @@ Porting order (prepared, not started): keep the core manager/adapter/contract
 in SCOURGE; port `tweaks-core`, the Tweaks host suite and each tweak module;
 port `reboot`; then port the Network host and each provider repo per the
 networking program. Each port gets its own review, license/provenance gate,
-signed bundle and integration test before the next one starts.
+hash-pinned bundle and integration test before the next one starts.
 
 ## 11. Legacy split constraints (TS6 acceptance)
 
@@ -438,8 +440,9 @@ audit applies to either visibility.
 
 **Core SCOURGE repo owns:** `docs/25`, `docs/26`, the manager, the HomeScreen
 adapter, the shared `ui.contributions@1` validator/schema, and integration
-tests. It consumes signed `.scpkg` bundles; it does not vendor package source
-from the dedicated repos.
+tests. It consumes hash-pinned `.scpkg` bundles (repo trust plus hash pinning;
+unsigned with explicit owner consent, signing deferred per issue #9); it does
+not vendor package source from the dedicated repos.
 
 **Dedicated repo per shippable package**, or a host suite repo with a
 `packages/` directory if the owner chooses. Proposed mapping:
@@ -462,14 +465,15 @@ Every dedicated repo carries:
   its schema-2 support lands) and the `ui/contributions.json` descriptor;
 - build/test scripts, policy checks, and fetch-not-vendor scripts for any
   third-party/OEM input;
-- a signed `.scpkg` (`manifest.sig`) produced by the build; the core manager
-  consumes the signed bundle;
+- a hash-pinned `.scpkg` produced by the build; the core manager consumes it
+  through repo trust and hash pinning (unsigned needs explicit owner consent;
+  signing/`manifest.sig` is deferred, issue #9);
 - a pinned `ui.contributions@1` version and docs/25–26 contract revision;
 - no OEM/vendor binaries, firmware, keys, personal data or validator fork.
 
 Porting sequence (per package): inventory and ownership; extract the package
 tree without changing its behavior; add repo metadata and pin the contract;
-reproduce the build and signed bundle; add host/integration tests; confirm the
+reproduce the build and hash-pinned bundle; add host/integration tests; confirm the
 package content is ready and the personal-account/visibility policy; then
 create/push. Until then, the package stays in this worktree and is not
 represented as a published repo.

@@ -2069,8 +2069,9 @@ pub fn build_plan(
     build_plan_with(bundle, gates, paths, installed, "unsigned")
 }
 
-/// Schema-2-aware planner. `trust` is the verified signature decision
-/// (`unsigned` or `signed:<key-id>`); it is part of `consent_fp`.
+/// Planner shared by schema 1 and schema 2. `trust` is the verified signature
+/// decision (`unsigned` or `signed:<key-id>`); it is part of `consent_fp` and
+/// the sole input to the unsigned H1, so `repo-trust`/`unsigned` both warn.
 pub fn build_plan_with(
     bundle: &Bundle,
     gates: &Gates,
@@ -2427,14 +2428,13 @@ pub fn build_plan_with(
     };
     check_schema2_conflicts(&input, &tiles)?;
 
-    let warnings = if m.schema == SCHEMA_2 {
-        let mut facts = warnings::WarningFacts::from_manifest(m, &known);
-        facts.unsigned_bundle = trust == "unsigned";
-        facts.root_mode = Config::load(paths)?.package_mode == "root";
-        warnings::build(&facts)
-    } else {
-        Vec::new()
-    };
+    // Both schemas go through the same classifier: schema 1 is a subset, not a
+    // warning exemption. `from_context` derives the unsigned H1 from the trust
+    // decision itself (`!trust.starts_with("signed:")`), so no trust label can
+    // suppress it, and root mode comes from the live config, not the manifest.
+    let mode = Config::load(paths)?.package_mode;
+    let facts = warnings::WarningFacts::from_context(m, &known, trust, &mode);
+    let warnings = warnings::build(&facts);
 
     let mut plan = Plan {
         id: m.id.clone(),
@@ -3165,6 +3165,7 @@ impl<'a> Engine<'a> {
                 requires_reboot: plan.requires_reboot,
                 plan_id: plan.plan_id.clone(),
                 consent_fp: plan.consent_fp.clone(),
+                trust: plan.trust_decision.clone(),
                 accepted_warning_ids: accepted_warning_ids.to_vec(),
                 soft_warnings,
                 note,
@@ -3285,6 +3286,7 @@ impl<'a> Engine<'a> {
             requires_reboot: plan.requires_reboot,
             plan_id: plan.plan_id.clone(),
             consent_fp: plan.consent_fp.clone(),
+            trust: plan.trust_decision.clone(),
             accepted_warning_ids: accepted_warning_ids.to_vec(),
             soft_warnings,
             note: if plan.requires_reboot {
@@ -5217,6 +5219,194 @@ mod tests {
             .expect("root mode warning");
         assert!(warning.h1);
         assert!(warning.accept_required);
+    }
+
+    #[test]
+    fn schema1_unsigned_bundle_is_h1_and_requires_confirmation() {
+        let root = unique("schema1-unsigned");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let destination = "/etc/legacy.conf";
+        let bundle_dir = make_bundle(
+            &root,
+            "legacy",
+            false,
+            true,
+            &[(destination, b"v1", None)],
+            &[],
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let warning = plan
+            .warnings
+            .iter()
+            .find(|w| w.family == "unsigned-bundle")
+            .expect("schema 1 lost the unsigned H1");
+        assert!(warning.h1);
+        assert!(warning.accept_required);
+
+        // The ID alone is not consent: the H1 needs `confirm_h1` too.
+        let mut no_typed = accept_all_hard(&plan);
+        no_typed.confirm_h1 = false;
+        let err = Engine::for_test(&paths)
+            .apply_consented(&plan, &no_typed)
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("requires typed confirmation"),
+            "{err:#}"
+        );
+        assert!(!root.join(destination.trim_start_matches('/')).exists());
+
+        let receipt = Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert_eq!(receipt.status, "ok");
+        assert_eq!(receipt.trust, "unsigned");
+        assert_eq!(
+            fs::read_to_string(root.join(destination.trim_start_matches('/'))).unwrap(),
+            "v1"
+        );
+    }
+
+    #[test]
+    fn schema1_root_mode_is_a_h1_warning() {
+        let root = unique("schema1-root");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        crate::state::Config {
+            package_mode: "root".into(),
+            ..crate::state::Config::default()
+        }
+        .save(&paths)
+        .unwrap();
+        let bundle_dir = make_bundle(
+            &root,
+            "legacy-root",
+            false,
+            true,
+            &[("/etc/legacy-root.conf", b"x", None)],
+            &[],
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let warning = plan
+            .warnings
+            .iter()
+            .find(|w| w.family == "root-mode")
+            .expect("schema 1 lost the root-mode H1");
+        assert!(warning.h1);
+        assert!(warning.accept_required);
+    }
+
+    #[test]
+    fn repo_trust_is_still_unsigned_for_the_h1() {
+        let root = unique("repo-trust");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let bundle_dir = make_bundle(
+            &root,
+            "repo-trust-demo",
+            false,
+            true,
+            &[("/etc/repo-trust.conf", b"x", None)],
+            &[],
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        for trust in ["unsigned", "repo-trust", "unsigned:repo-trust"] {
+            let plan = build_plan_with(&bundle, &tiny_gates(), &paths, None, trust).unwrap();
+            let warning = plan
+                .warnings
+                .iter()
+                .find(|w| w.family == "unsigned-bundle")
+                .unwrap_or_else(|| panic!("trust {trust:?} suppressed the unsigned H1"));
+            assert!(warning.h1, "trust {trust:?} lost the H1");
+            assert!(plan.hard_warning_ids().contains(&warning.id));
+            let mut consent = accept_all_hard(&plan);
+            consent.accepted_warning_ids.clear();
+            let err = Engine::for_test(&paths)
+                .apply_consented(&plan, &consent)
+                .unwrap_err();
+            assert!(
+                format!("{err:#}").contains("must be accepted"),
+                "trust {trust:?}: {err:#}"
+            );
+        }
+        let signed = build_plan_with(&bundle, &tiny_gates(), &paths, None, "signed:owner").unwrap();
+        assert!(!signed
+            .warnings
+            .iter()
+            .any(|w| w.family == "unsigned-bundle"));
+    }
+
+    #[test]
+    fn consent_fingerprint_covers_the_schema() {
+        let root = unique("consent-schema");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "conspkg",
+            &[("/app/share/scourge/packages/conspkg/f", b"x")],
+            |_| {},
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan =
+            build_plan_with(&bundle, &tiny_gates(), &paths, None, "signed:owner-key").unwrap();
+        let signed_fp = plan.consent_fp.clone();
+        assert!(!plan
+            .warnings
+            .iter()
+            .any(|w| w.family == "unsigned-bundle"));
+        // `schema` is hashed through the canonical plan, so a schema change
+        // expires consent without a consent-format bump.
+        let mut altered = plan.clone();
+        altered.schema = 1;
+        altered.reseal(&paths).unwrap();
+        assert_ne!(altered.consent_fp, signed_fp);
+        assert_ne!(altered.plan_sha256, plan.plan_sha256);
+    }
+
+    #[test]
+    fn schema1_rejects_relations_and_contributions() {
+        let root = unique("schema1-reject");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        for (key, value, expected) in [
+            (
+                "relations",
+                json!({"provides": [], "conflicts": [], "replaces": []}),
+                "schema 1 manifest may not declare the schema-2 field `relations`",
+            ),
+            (
+                "ui",
+                json!({"contributions": [{
+                    "contract": "ui.contributions@1",
+                    "schema": 1,
+                    "host": "tweaks",
+                    "host_abi": "ui.host.tweaks@1",
+                    "package": "legacy",
+                    "type": "control",
+                    "controls": []
+                }]}),
+                "schema 1 manifest may not declare the schema-2 field `ui`",
+            ),
+        ] {
+            let bundle_dir = make_bundle(
+                &root,
+                "legacy",
+                false,
+                true,
+                &[("/etc/legacy-reject.conf", b"x", None)],
+                &[],
+            );
+            let manifest_path = bundle_dir.join("manifest.json");
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+            manifest[key] = value;
+            fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+            let err = Bundle::open(&bundle_dir).unwrap_err();
+            assert!(format!("{err:#}").contains(expected), "{key}: {err:#}");
+        }
     }
 
     #[test]

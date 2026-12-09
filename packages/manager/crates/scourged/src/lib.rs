@@ -47,6 +47,10 @@ usage:
 apply requires every Hard warning ID separately (--accept-warning) and the
 current plan consent fingerprint. There is no wildcard or accept-all.
 
+--allow-unsigned is the owner's explicit consent to apply a bundle with no
+verified signature, which then carries the unsigned H1. It is not a signing
+requirement and needs no trust store: a missing trust directory is normal.
+
 environment:
   SCOURGE_ROOT       state root (default /rw_data/scourge)
   SCOURGE_FS_ROOT    host root used for destinations (default /)
@@ -955,8 +959,10 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                 && plan.hard_warning_ids().is_empty()
                 && body.accepted_warning_ids.is_empty()
             {
-                // Legacy schema-1 path: no hard warnings, so the plan's own
-                // fingerprint is the current consent basis.
+                // Nothing to accept: a plan without hard warnings has no
+                // consent basis to compare, so its own fingerprint is current.
+                // Schema 1 is never in this branch — it always carries the
+                // unsigned (or signed) trust decision as an H1.
                 Consent {
                     plan_id: plan.plan_id.clone(),
                     consent_fp: plan.consent_fp.clone(),

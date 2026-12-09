@@ -471,6 +471,11 @@ pub struct Receipt {
     pub plan_id: String,
     #[serde(default)]
     pub consent_fp: String,
+    /// Trust decision the plan was consented under (`unsigned`, `signed:<key>`
+    /// or a platform label such as `builtin`). Recorded so the receipt shows
+    /// whether an install was unsigned/repo-trusted; it is not a signature.
+    #[serde(default)]
+    pub trust: String,
     #[serde(default)]
     pub accepted_warning_ids: Vec<String>,
     #[serde(default)]
