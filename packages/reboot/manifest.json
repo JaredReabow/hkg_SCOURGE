@@ -31,8 +31,8 @@
     },
     {
       "path": "bin/reboot_daemon",
-      "sha256": "1a76667ffb7685c188e5d80431cf85d9fe73827603cb77bf46fb9278b2086ffa",
-      "size": 961944
+      "sha256": "4fa05e98f0ab0e6f34619ee468749a413d05ed21dbdebe013c7734ae5894fc8b",
+      "size": 962000
     },
     {
       "path": "qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/reboot/Page.qml",
@@ -78,8 +78,8 @@
     {
       "payload": "bin/reboot_daemon",
       "destination": "/app/share/scourge/packages/reboot/bin/reboot_daemon",
-      "sha256": "1a76667ffb7685c188e5d80431cf85d9fe73827603cb77bf46fb9278b2086ffa",
-      "size": 961944,
+      "sha256": "4fa05e98f0ab0e6f34619ee468749a413d05ed21dbdebe013c7734ae5894fc8b",
+      "size": 962000,
       "mode": 493,
       "uid": 0,
       "gid": 0,

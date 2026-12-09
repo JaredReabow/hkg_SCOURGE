@@ -110,7 +110,7 @@ and the legacy lane checks the descriptor path and package id.
   "schema": 1,
   "host": "tweaks",
   "host_abi": "ui.host.tweaks@1",
-  "package": "tweaks.night-mode",
+  "package": "tweaks-night-mode",
   "type": "control",
   "controls": [
     {
@@ -121,7 +121,7 @@ and the legacy lane checks the descriptor path and package id.
       "group": "Night mode",
       "order": 10,
       "default": true,
-      "allow_driving": false,
+      "allow_driving": true,
       "apply": {
         "kind": "http",
         "service": "tweaks-core"

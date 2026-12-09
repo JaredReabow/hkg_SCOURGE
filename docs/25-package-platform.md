@@ -101,8 +101,9 @@ ID, trust decision and unsigned policy.
 
 Schema 2 is the target. The current WIP manager implements schema 2 and still
 accepts schema-1 fixtures for compatibility. New packages and features use
-schema 2. Schema-2-only fields are ignored or rejected on schema-1 packages,
-never silently interpreted. Unknown safety-relevant fields are rejected.
+schema 2. Schema-2-only fields are rejected on a schema-1 package, never
+silently ignored or reinterpreted. Unknown safety-relevant fields are
+rejected.
 Registry publication, layout derivation, exact legacy adoption, atomic
 `replaces` restoration and the WiFi namespace composite are implemented and
 offline-tested; car validation remains pending.
@@ -373,7 +374,8 @@ A mutating apply is a daemon-owned job:
 
 Loopback-only, JSON, `state_revision` on every response. The table below is
 the shipped `scourged` surface in
-`packages/manager/crates/scourged/src/lib.rs`; planned routes are listed
+`packages/manager/crates/scourged/src/lib.rs`; `refused` rows are deliberate
+refusals answered with a fixed status, and planned routes are listed
 separately and are **not** served. `packages/common/test_manager_api_docs.py`
 fails when this table and the router disagree.
 
@@ -403,6 +405,7 @@ fails when this table and the router disagree.
 | `POST` | `/adopt` | shipped | explicit adoption |
 | `POST` | `/remove` | shipped | explicit removal |
 | `GET` | `/probe-smack` | shipped | read-only SMACK probe |
+| `DELETE` | `/jobs/{id}` | refused | `405`; job cancellation is not supported |
 | `POST` | `/ui/contributions/{id}` | planned | control write; not served |
 | `GET` | `/trust` | planned | key listing; not served |
 | `POST` | `/logs/dump` | planned | log export; not served |

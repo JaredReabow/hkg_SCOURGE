@@ -15,6 +15,13 @@ tile and contribution shape) and
 (package-owned destinations, own unit, tiles). A mutation fixture at the end
 proves the checks are not no-ops.
 
+Unknown top-level manifest keys are rejected here because the manager derives
+``Manifest`` with ``deny_unknown_fields``; ``services[].start`` is optional,
+matching the manager's "install without starting" default. One check is
+deliberately stricter than the manager and is a TS6 policy gate, not a mirror:
+``arch`` must be exactly ``["x86_64"]`` (the manager only rejects an empty
+list; the car is x86_64-only).
+
 Run directly:
 
     python3 packages/common/test_manifest_conformance.py
@@ -80,6 +87,14 @@ PAGE_KEYS = {
 DESCRIPTOR_KEYS = {
     "contract", "schema", "host", "host_abi", "package", "type",
     "description", "controls", "contributions",
+}
+# `Manifest` in scourge-core/src/manifest.rs, which denies unknown fields.
+MANIFEST_KEYS = {
+    "schema", "id", "version", "class", "display_name", "description",
+    "firmware", "arch", "manager_min", "protected", "removable",
+    "requires_reboot", "default_install", "payload", "files", "operations",
+    "services", "permissions", "data", "lineage", "scope", "ui", "relations",
+    "system_changes", "adopt", "validation",
 }
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
@@ -192,6 +207,10 @@ def validate_manifest(package: str, document: object,
     if not isinstance(document, dict):
         return [f"{package}: manifest is not a JSON object"]
 
+    unknown = set(document) - MANIFEST_KEYS
+    if unknown:
+        problems.append(f"{package}: unknown manifest keys {sorted(unknown)}")
+
     issues(problems, document.get("schema") == 2,
            f"{package}: schema must be 2")
     issues(problems, document.get("id") == package,
@@ -236,7 +255,7 @@ def validate_manifest(package: str, document: object,
            f"{package}: firmware must be a non-empty string list")
     arch = document.get("arch")
     issues(problems, isinstance(arch, list) and arch == ["x86_64"],
-           f"{package}: arch must be exactly ['x86_64']")
+           f"{package}: arch must be exactly ['x86_64'] (TS6 policy gate)")
 
     payload = document.get("payload")
     issues(problems, isinstance(payload, list),
@@ -351,7 +370,7 @@ def validate_manifest(package: str, document: object,
             unit_path = f"/etc/systemd/system/{unit}"
             issues(problems, unit_path in file_by_destination,
                    f"{package}: service {unit} is not installed by files[]")
-            issues(problems, service.get("start") in ("try", "require"),
+            issues(problems, service.get("start") in (None, "try", "require"),
                    f"{package}: service {unit} has invalid start")
 
     relations = document.get("relations")
@@ -862,38 +881,64 @@ def cross_package_checks(manifests: dict[str, dict]) -> list[str]:
 
 def negative_controls(manifests: dict[str, dict],
                       manager_generation: int) -> list[str]:
-    """Prove the validator rejects representative mutations."""
+    """Prove the validator rejects representative mutations.
+
+    Each case names the exact rejection it must produce, so a mutation cannot
+    pass by tripping an unrelated check.
+    """
     failures: list[str] = []
-    cases: list[tuple[str, str, dict]] = []
+    cases: list[tuple[str, str, dict, str]] = []
 
     tweaks_core = copy.deepcopy(manifests["tweaks-core"])
     tweaks_core["scope"] = "system"
-    cases.append(("tweaks-core", "runtime/system", tweaks_core))
+    cases.append(("tweaks-core", "runtime/system", tweaks_core,
+                  "tweaks-core: class runtime cannot use scope system"))
 
     protected = copy.deepcopy(manifests["reboot"])
     protected["protected"] = True
     protected["removable"] = True
-    cases.append(("reboot", "protected+removable", protected))
+    cases.append(("reboot", "protected+removable", protected,
+                  "reboot: a protected package cannot be removable"))
 
+    unknown = copy.deepcopy(manifests["reboot"])
+    unknown["unexpected_field"] = True
+    cases.append(("reboot", "unknown manifest key", unknown,
+                  "reboot: unknown manifest keys ['unexpected_field']"))
+
+    # The shared HomeScreen file is not package-owned. Pick a destination no
+    # tile references, so the only rejection is the ownership one.
     escape = copy.deepcopy(manifests["reboot"])
-    escape["files"][3]["destination"] = "/app/share/AppHomeScreen/qml_eco3.0/component/QHMI_HomeScreenMain_Advanced.qml"
-    cases.append(("reboot", "shared HomeScreen destination", escape))
+    shared = "/app/share/AppHomeScreen/qml_eco3.0/component/QHMI_HomeScreenMain_Advanced.qml"
+    escape["files"][2]["destination"] = shared
+    cases.append(("reboot", "shared HomeScreen destination", escape,
+                  f"reboot: files[2]: destination is not package-owned: {shared}"))
 
     abi = copy.deepcopy(manifests["tweaks-night-mode"])
     abi["ui"]["contributions"][0]["host_abi"] = "ui.host.tweaks@2"
-    cases.append(("tweaks-night-mode", "wrong host ABI", abi))
+    cases.append(("tweaks-night-mode", "wrong host ABI", abi,
+                  "tweaks-night-mode: ui.contributions: unsupported "
+                  "host/abi/type"))
 
     tile = copy.deepcopy(manifests["tweaks"])
     tile["ui"]["tiles"][0]["tile_qml"] = "scourge-packages/other/Tile.qml"
-    cases.append(("tweaks", "foreign tile path", tile))
+    cases.append(("tweaks", "foreign tile path", tile,
+                  "tweaks: ui.tiles[0]: tile_qml must be under "
+                  "scourge-packages/tweaks/"))
 
     slider = copy.deepcopy(manifests["tweaks-disclaimer"])
     slider["ui"]["contributions"][0]["controls"][1]["step"] = 0
-    cases.append(("tweaks-disclaimer", "zero slider step", slider))
+    cases.append(("tweaks-disclaimer", "zero slider step", slider,
+                  "tweaks-disclaimer: control disclaimer.timeout: "
+                  "step must be positive"))
 
-    for package, label, document in cases:
-        if not validate_manifest(package, document, manager_generation):
+    for package, label, document, expected in cases:
+        problems = validate_manifest(package, document, manager_generation)
+        if not problems:
             failures.append(f"negative control accepted: {label}")
+        elif not any(expected in problem for problem in problems):
+            failures.append(
+                f"negative control {label} rejected for the wrong reason: "
+                f"{problems}")
 
     # A QML generation mutation must fail even when the manifest is untouched.
     tile_text = (

@@ -122,6 +122,16 @@ static int run_wdt_command(void)
     // land in /rw_data/reboot/wdt_call.out, truncated per call.
     snprintf(outpath, sizeof(outpath), "%s/wdt_call.out", g_rw);
     fd = open(outpath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0 && fchmod(fd, 0600) != 0) {
+        // `mode` on open() only applies to a created file; an existing
+        // wdt_call.out keeps its old bits. The diagnostics must not stay
+        // group/world-readable, so refuse that redirect instead of writing
+        // through it. The watchdog itself still runs.
+        fprintf(stderr, "warning: cannot restrict %s to 0600: %s\n",
+                outpath, strerror(errno));
+        close(fd);
+        fd = -1;
+    }
     pid = fork();
     if (pid < 0) {
         if (fd >= 0) close(fd);

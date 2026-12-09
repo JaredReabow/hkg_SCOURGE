@@ -110,6 +110,13 @@ def main() -> int:
         wdt_cmd = script("wdt", wdt_log, stdout="wdt-stdout",
                          stderr="wdt-stderr")
 
+        # A pre-existing wdt_call.out keeps its mode across open(O_CREAT):
+        # the daemon must tighten it to 0600 and truncate the old content.
+        (TMP / "rw").mkdir(parents=True, exist_ok=True)
+        stale = wdt_output()
+        stale.write_text("stale-diagnostic\n")
+        stale.chmod(0o644)
+
         # --- clean path + WDT fallback -------------------------------------
         port = free_port()
         start(port, reboot_cmd, wdt_cmd, 1200)
@@ -133,6 +140,9 @@ def main() -> int:
         assert wdt_log.exists() and wdt_log.read_text().count("\n") == 1
         output = wdt_output().read_text()
         assert "wdt-stdout" in output and "wdt-stderr" in output, output
+        mode = stale.stat().st_mode & 0o777
+        assert mode == 0o600, f"wdt_call.out mode is {mode:04o}, expected 0600"
+        assert "stale-diagnostic" not in output, "wdt_call.out was not truncated"
 
         procs[0].kill()
         procs[0].wait()

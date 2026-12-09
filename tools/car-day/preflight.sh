@@ -20,6 +20,7 @@
 #   SCOURGE_TARGET_ROOT=/app/share/scourge
 #   SCOURGE_HOMESCREEN=/app/share/AppHomeScreen/qml_eco3.0
 #   SCOURGE_EXPECTED_FIRMWARE=NE_E.EUR.S5W_L.001.001.260128
+#     Setting it empty is a FAIL: an unknown firmware string is a stop.
 #   SCOURGE_MIN_FREE_MB=512
 #   SCOURGE_MIN_FREE_INODES=2000
 #
@@ -73,19 +74,25 @@ free_inodes() {
 
 proc_running() {
     _name=$1
-    if command -v pidof >/dev/null 2>&1; then
-        pidof "$_name" >/dev/null 2>&1 && return 0
+    for _comm in /proc/[0-9]*/comm; do
+        [ -r "$_comm" ] || continue
+        if [ "$(cat "$_comm" 2>/dev/null)" = "$_name" ]; then
+            return 0
+        fi
+    done
+    if command -v ps >/dev/null 2>&1; then
+        ps -eo comm= 2>/dev/null |
+            awk -v n="$_name" '$1 == n { found = 1 } END { exit(found ? 0 : 1) }'
+        return $?
     fi
-    ps 2>/dev/null | awk -v n="$_name" '
-        { for (i = 1; i <= NF; i++) if (index($i, n) > 0) found = 1 }
-        END { exit(found ? 0 : 1) }'
+    return 1
 }
 
 hash_file() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" 2>/dev/null | awk '{ print $1 }'
-    elif command -v md5sum >/dev/null 2>&1; then
-        md5sum "$1" 2>/dev/null | awk '{ print $1 }'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" 2>/dev/null | awk '{ print $1 }'
     else
         printf 'unavailable'
     fi
@@ -117,7 +124,7 @@ for candidate in /etc/version /etc/version.txt; do
     fi
 done
 if [ -z "$EXPECTED_FIRMWARE" ]; then
-    warn "firmware check skipped (SCOURGE_EXPECTED_FIRMWARE is empty)"
+    fail "SCOURGE_EXPECTED_FIRMWARE is empty; an unknown firmware string is a stop (docs/28 §10)"
 elif [ -z "$fw" ]; then
     fail "no readable /etc/version or /etc/version.txt"
 else
@@ -256,7 +263,7 @@ if [ -d "$registry" ]; then
     for file in "$registry"/*.json; do
         [ -f "$file" ] || continue
         found=$((found + 1))
-        pass "registry $(basename "$file"): $(hash_file "$file")"
+        pass "registry $(basename "$file"): sha256/$(hash_file "$file")"
     done
 fi
 if [ "$found" -eq 0 ]; then
