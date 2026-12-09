@@ -3979,39 +3979,43 @@ impl<'a> Engine<'a> {
             // example preserve-and-replace drop-ins) and therefore no new
             // file records. Keep the existing package receipt and its
             // file/backup inventory instead of replacing it with files: [].
-            let existing = if receipt_files.is_empty() {
-                Installed::load(self.paths, &plan.id)?
-            } else {
-                None
-            };
-            if let Some(mut existing) = existing {
-                // `trust` is the one installed field that comes from the
-                // consent rather than the manifest (byte-identical here), so a
-                // no-op reapply must refresh it; otherwise `status` keeps
-                // reporting the stale decision ("unknown" for a record written
-                // before the field existed) next to a receipt that knows it.
-                if existing.trust != receipt.trust {
-                    existing.trust = receipt.trust.clone();
+            if receipt_files.is_empty() {
+                if let Some(mut existing) = Installed::load(self.paths, &plan.id)? {
+                    // `trust` is the one installed field that comes from the
+                    // consent rather than the manifest (byte-identical here), so
+                    // a no-op reapply must refresh it; otherwise `status` keeps
+                    // reporting the stale decision ("unknown" for a record
+                    // written before the field existed) next to a receipt that
+                    // knows it.
+                    if existing.trust != receipt.trust {
+                        existing.trust = receipt.trust.clone();
+                    }
+                    // A flag-only reapply still refreshes the runtime service
+                    // grant from the plan, so a revoked grant cannot survive
+                    // just because no file changed.
+                    existing.services =
+                        plan.services.iter().map(|s| s.unit.clone()).collect();
+                    existing.service_specs = plan.services.clone();
                     existing.save(self.paths)?;
+                    // Same durable commit point as the main path; a reapply with
+                    // no new file records must fail injectably there too.
+                    crate::failpoint::crash_at("pre-receipt");
+                    receipt.save(self.paths)?;
+                    crate::failpoint::crash_at("post-receipt");
+                    atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
+                    crate::guard::clear_pending(&txn_dir);
+                    self.record_commit_outcome(
+                        &mut receipt,
+                        &txn,
+                        if removing { "remove" } else { "apply" },
+                        if removing {
+                            crate::audit::REMOVED
+                        } else {
+                            crate::audit::APPLIED
+                        },
+                    );
+                    return Ok(receipt);
                 }
-                // Same durable commit point as the main path; a reapply with no
-                // new file records must fail injectably there too.
-                crate::failpoint::crash_at("pre-receipt");
-                receipt.save(self.paths)?;
-                crate::failpoint::crash_at("post-receipt");
-                atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
-                crate::guard::clear_pending(&txn_dir);
-                self.record_commit_outcome(
-                    &mut receipt,
-                    &txn,
-                    if removing { "remove" } else { "apply" },
-                    if removing {
-                        crate::audit::REMOVED
-                    } else {
-                        crate::audit::APPLIED
-                    },
-                );
-                return Ok(receipt);
             }
             // A plan that carries no migration of its own still describes a
             // package whose install replaced a legacy one: an upgrade writes a
@@ -4050,6 +4054,7 @@ impl<'a> Engine<'a> {
                     })
                     .collect(),
                 services: plan.services.iter().map(|s| s.unit.clone()).collect(),
+                service_specs: plan.services.clone(),
                 data: Vec::new(),
                 micom: crate::micom::operations_for(self.paths, &plan.id).unwrap_or_default(),
                 lineage: plan.lineage.clone(),
@@ -6586,6 +6591,7 @@ mod tests {
                 .collect(),
             operations: Vec::new(),
             services: Vec::new(),
+            service_specs: Vec::new(),
             data: Vec::new(),
             micom: Vec::new(),
             lineage: lineage.into(),
@@ -7727,6 +7733,151 @@ mod tests {
     }
 
     #[test]
+    fn runtime_service_grant_roundtrips_install_and_flag_only_reapply() {
+        let root = unique("runtime-grant");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "/etc/systemd/system/demo.service";
+        let binary = "/app/share/scourge/packages/demo/bin/demo";
+
+        let v1 = make_schema2_bundle(&root, "demo", &[(unit, b"unit"), (binary, b"v1")], |m| {
+            m["services"] = json!([{
+                "unit": "demo.service", "enable": false, "runtime_control": true
+            }]);
+        });
+        let bundle = Bundle::open(&v1).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let engine = Engine::for_test(&paths);
+        engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
+
+        let installed = Installed::load(&paths, "demo").unwrap().unwrap();
+        assert_eq!(installed.services, vec!["demo.service".to_string()]);
+        assert_eq!(installed.service_specs.len(), 1);
+        assert!(installed.service_specs[0].runtime_control);
+        assert!(installed.runtime_control_granted("demo", "demo.service"));
+        let raw: serde_json::Value = serde_json::from_slice(
+            &fs::read(paths.installed_path("demo").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw["service_specs"][0]["runtime_control"], true);
+
+        // Removable reapply: `retain` merges the previous file inventory, so
+        // `receipt_files` is non-empty and this takes the normal install path
+        // (the version bump to 1.1.0 proves it). The grant is still refreshed
+        // from the plan.
+        let v2 = make_schema2_bundle(&root, "demo", &[(unit, b"unit"), (binary, b"v1")], |m| {
+            m["version"] = json!("1.1.0");
+            m["services"] = json!([{
+                "unit": "demo.service", "enable": false
+            }]);
+        });
+        let bundle = Bundle::open(&v2).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert!(plan.mutations.is_empty(), "{:?}", plan.mutations);
+        let receipt = engine
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert!(receipt.changed.is_empty(), "{:?}", receipt.changed);
+
+        let installed = Installed::load(&paths, "demo").unwrap().unwrap();
+        assert_eq!(installed.version, "1.1.0");
+        assert_eq!(installed.service_specs.len(), 1);
+        assert!(!installed.service_specs[0].runtime_control);
+        assert!(!installed.runtime_control_granted("demo", "demo.service"));
+        let raw: serde_json::Value = serde_json::from_slice(
+            &fs::read(paths.installed_path("demo").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            raw["service_specs"][0].get("runtime_control").is_none(),
+            "the revoked grant serializes as the serde default"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn runtime_service_grant_refreshes_on_the_non_removable_early_return() {
+        let root = unique("runtime-grant-protected");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "/etc/systemd/system/demo-protected.service";
+        let binary = "/app/share/scourge/packages/demo-protected/bin/demo";
+
+        let v1 = make_schema2_bundle(
+            &root,
+            "demo-protected",
+            &[(unit, b"unit"), (binary, b"v1")],
+            |m| {
+                m["removable"] = json!(false);
+                m["services"] = json!([{
+                    "unit": "demo-protected.service",
+                    "enable": false,
+                    "runtime_control": true
+                }]);
+            },
+        );
+        let bundle = Bundle::open(&v1).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert!(!plan.removable);
+        let engine = Engine::for_test(&paths);
+        engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
+
+        let installed = Installed::load(&paths, "demo-protected").unwrap().unwrap();
+        assert_eq!(installed.version, "1.0.0");
+        assert_eq!(installed.files.len(), 2);
+        assert_eq!(installed.services, vec!["demo-protected.service".to_string()]);
+        assert!(installed.runtime_control_granted("demo-protected", "demo-protected.service"));
+        let first_manifest = installed.manifest_sha256.clone();
+
+        // Non-removable reapply: `retain` is false, so the previous inventory
+        // is not merged and `receipt_files` stays empty when the bytes are
+        // already present. This is the early-return branch.
+        let v2 = make_schema2_bundle(
+            &root,
+            "demo-protected",
+            &[(unit, b"unit"), (binary, b"v1")],
+            |m| {
+                m["removable"] = json!(false);
+                m["version"] = json!("1.1.0");
+                m["services"] = json!([{
+                    "unit": "demo-protected.service",
+                    "enable": false
+                }]);
+            },
+        );
+        let bundle = Bundle::open(&v2).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert!(!plan.removable);
+        assert!(plan.mutations.is_empty(), "{:?}", plan.mutations);
+        let receipt = engine
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert!(receipt.changed.is_empty(), "{:?}", receipt.changed);
+
+        let installed = Installed::load(&paths, "demo-protected").unwrap().unwrap();
+        // The early return refreshes the grant but not the identity fields, so
+        // the installed version/manifest hash stay at their v1 values.
+        assert_eq!(installed.version, "1.0.0");
+        assert_eq!(installed.manifest_sha256, first_manifest);
+        assert_eq!(installed.files.len(), 2);
+        assert_eq!(installed.services, vec!["demo-protected.service".to_string()]);
+        assert_eq!(installed.service_specs.len(), 1);
+        assert!(!installed.service_specs[0].runtime_control);
+        assert!(!installed.runtime_control_granted("demo-protected", "demo-protected.service"));
+        let raw: serde_json::Value = serde_json::from_slice(
+            &fs::read(paths.installed_path("demo-protected").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            raw["service_specs"][0].get("runtime_control").is_none(),
+            "the revoked grant serializes as the serde default"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn upgrade_keeps_original_backups_and_unchanged_inventory() {
         let root = unique("retain");
         let paths = Paths::for_test(&root);
@@ -8530,6 +8681,7 @@ mod tests {
             files: managed,
             operations: Vec::new(),
             services: Vec::new(),
+            service_specs: Vec::new(),
             data: vec!["/rw_data/wifi1b".into()],
             micom: Vec::new(),
             lineage: "scourge.wifi1b".into(),

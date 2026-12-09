@@ -562,6 +562,7 @@ mod tests {
             files: Vec::new(),
             operations: Vec::new(),
             services: Vec::new(),
+            service_specs: Vec::new(),
             data: Vec::new(),
             micom: Vec::new(),
             lineage: format!("scourge.{id}"),

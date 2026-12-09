@@ -3531,6 +3531,27 @@ mod tests {
     }
 
     #[test]
+    fn service_route_is_not_registered_yet() {
+        let root = test_root("service-route-absent");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let response = handle_http(
+            &request(
+                "POST",
+                "/service",
+                Some(json!({"id": "airplay", "action": "start", "approve": true})),
+            ),
+            &paths,
+            &gates,
+        );
+        assert_eq!(response.status, 404);
+        let value: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["error"], "no such endpoint");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn health_reports_pending_recovery_as_degraded() {
         let root = test_root("health-pending");
         let paths = test_paths(&root);
@@ -4445,6 +4466,7 @@ mod tests {
             files: Vec::new(),
             operations: Vec::new(),
             services: Vec::new(),
+            service_specs: Vec::new(),
             data: Vec::new(),
             micom: Vec::new(),
             lineage: format!("scourge.{package}"),
