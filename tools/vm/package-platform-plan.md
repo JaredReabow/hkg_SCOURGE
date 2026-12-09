@@ -140,3 +140,32 @@ failed to create an EGL context with the stock rootfs Mesa; the lab's
 
 `out/usb.img` was not built: the builder has no passwordless sudo/loop. The
 TE2 rootfs, wrapper and both normal-USB packages were built and preflighted.
+
+## 2026-12-09 host-fixture execution (Phase 6, WIP)
+
+`tools/vm/tests/test_package_manager.py` now drives the real manager CLI and
+loopback API against disposable `/tmp` fixtures and synthetic schema-2
+bundles. The fixture builder in `tools/vm/harness/package_manager.py` contains
+no OEM material; the manager binaries are built separately and the tests skip
+with the build instruction when they are absent.
+
+| Case | Host-fixture status |
+|---|---|
+| signed and unsigned install, receipt/hash, remove restores bytes/mode | implemented |
+| repeat plan is a no-op | implemented |
+| repeat apply followed by remove | implemented: manager `a41ac62` preserves the installed receipt across a no-op apply, so remove restores the prior bytes/mode |
+| Park gate for driving/unknown/malformed/stale/missing on apply, detached jobs and `POST /jobs` | implemented (`not parked` / HTTP 403 `not_parked`) |
+| stale plan (`409 stale_plan`) and missing warning token, no writes | implemented for `POST /jobs`, `POST /apply` and CLI apply |
+| service `start: try` failure keeps files and records a Soft warning | implemented with a stateful fake `systemctl` |
+| service `start: require` failure rolls back files and prior enabled/active state | implemented with a stateful fake `systemctl` |
+| duplicate tile id across installed packages | implemented (planner refuses before writes) |
+| forward/reverse install order receipt projection | implemented for receipt metadata and sorted list; placement is not asserted |
+| HomeScreen placement sort and remove-middle compaction | **skipped**: no manager-derived layout allocator or registry document exists in this build |
+| corrupt layout-registry recovery | **skipped**: `registry.rev` is a consent counter, not a layout registry |
+| 1280x720 advanced/all-apps adapter contract | implemented by running the existing `packages/ui-adapter-spike/tests/test_adapter.sh` gate when Qt 6 `qmltestrunner` is available; not a manager registry test |
+| All Apps no-space fallback | implemented in the adapter gate (overflow blocked, routed when the host exists); the manager has no layout writer yet |
+
+These are host fixtures, not VM boots and not car/OEM validation. A guest
+scenario JSON is intentionally not added until the manager and layout probe
+can run in a guest without OEM fixtures; adding one now would advertise a
+scenario the harness could not execute.
