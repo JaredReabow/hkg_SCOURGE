@@ -23,4 +23,7 @@ if [ "$#" -eq 0 ]; then
     # real-binary test too (WS1a).
     sh tests/test_self_versions.sh "$CARGO_TARGET_DIR/debug/scourge-pkg" \
         "$CARGO_TARGET_DIR/debug/scourge-launch"
+    # The fence, the journal and boot accounting are CLI surfaces too.
+    sh tests/test_manager_upgrade.sh "$CARGO_TARGET_DIR/debug/scourge-pkg" \
+        "$CARGO_TARGET_DIR/debug/scourge-launch"
 fi

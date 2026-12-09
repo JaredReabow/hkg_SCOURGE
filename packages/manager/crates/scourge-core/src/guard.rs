@@ -15,6 +15,9 @@
 //!   finished; recovery must complete first.
 //! - `recovery-required` (exit 18, HTTP 409): a recovery attempt ran and did
 //!   not verify; the `recovery.marker` records why.
+//! - `upgrade-fenced` (exit 18, HTTP 409): a manager handoff is not healthy
+//!   yet, so `state/upgrade.fence` is held; only a healthy generation or
+//!   `recover` releases it.
 //!
 //! There is no override. `recovery.marker` is written when recovery starts and
 //! is removed only after recovery verifies success — never at startup, never
@@ -34,6 +37,8 @@ pub const REPAIR_COMMAND: &str = "scourge-pkg recover";
 pub const EXIT_TRANSACTION_PENDING: i32 = 17;
 /// Stable `scourge-pkg` exit code for `recovery-required`.
 pub const EXIT_RECOVERY_REQUIRED: i32 = 18;
+/// Stable `scourge-pkg` exit code for `upgrade-fenced`.
+pub const EXIT_UPGRADE_FENCED: i32 = 18;
 
 /// Durable in-flight marker inside a transaction directory.
 pub const PENDING_MARKER: &str = "pending";
@@ -47,6 +52,9 @@ pub const RECOVERY_MARKER: &str = "recovery.marker";
 pub enum Refusal {
     TransactionPending,
     RecoveryRequired,
+    /// A manager handoff is not healthy yet: `state/upgrade.fence` is held, so
+    /// the manager itself is mid-switch (WS1a §5/§7).
+    UpgradeFenced,
 }
 
 impl Refusal {
@@ -54,6 +62,7 @@ impl Refusal {
         match self {
             Refusal::TransactionPending => "transaction-pending",
             Refusal::RecoveryRequired => "recovery-required",
+            Refusal::UpgradeFenced => "upgrade-fenced",
         }
     }
 
@@ -61,6 +70,7 @@ impl Refusal {
         match self {
             Refusal::TransactionPending => EXIT_TRANSACTION_PENDING,
             Refusal::RecoveryRequired => EXIT_RECOVERY_REQUIRED,
+            Refusal::UpgradeFenced => EXIT_UPGRADE_FENCED,
         }
     }
 
@@ -437,6 +447,34 @@ impl<'a> MutationGuard<'a> {
             )
             .into());
         }
+        // A held upgrade fence outranks a pending transaction: the manager is
+        // mid-handoff, so the packages a transaction would touch are not the
+        // problem the owner has to clear first.
+        if crate::upgrade::fence_held(self.paths) {
+            let journal = crate::upgrade::load_journal(self.paths)?;
+            let detail = match &journal {
+                Some(journal) => format!(
+                    "an upgrade to generation {} is fenced at step {} (handoff {}, boot {}); only \
+                     a healthy generation releases it",
+                    journal.generation,
+                    journal.step.name(),
+                    if journal.handoff_id.is_empty() {
+                        "unknown"
+                    } else {
+                        &journal.handoff_id
+                    },
+                    if journal.boot_id.is_empty() {
+                        "unknown"
+                    } else {
+                        &journal.boot_id
+                    }
+                ),
+                None => "an upgrade fence is held with no journal; only a healthy generation \
+                         releases it"
+                    .to_string(),
+            };
+            return Err(GuardError::new(Refusal::UpgradeFenced, detail).into());
+        }
         if let Some(txn) = crate::transaction::pending_transaction(self.paths)? {
             let detail = match pending_record(Path::new(&txn)) {
                 Some(record) => format!(
@@ -727,6 +765,7 @@ mod tests {
             include_str!("layout.rs"),
             include_str!("registry.rs"),
             include_str!("builtin.rs"),
+            include_str!("upgrade.rs"),
             include_str!("../../scourged/src/lib.rs"),
         ];
         for (index, source) in sources.iter().enumerate() {

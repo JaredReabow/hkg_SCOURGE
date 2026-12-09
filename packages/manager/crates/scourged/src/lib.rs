@@ -16,6 +16,7 @@ use scourge_core::state::{new_job_id, Config, Installed, Job, Paths, Receipt, Ui
 use scourge_core::transaction::{
     build_plan_with, is_stale_plan, sigfree_plan, stale_plan, Engine,
 };
+use scourge_core::upgrade;
 use scourge_core::util;
 use scourge_core::vehicle;
 use scourge_core::warnings::{validate_accepted, Consent};
@@ -60,7 +61,10 @@ usage:
   scourge-pkg recover [--json]
   scourge-pkg self status [--json]
   scourge-pkg self install <generation-dir> --approve [--json]
+  scourge-pkg self apply <generation-dir> --approve [--json]
   scourge-pkg self rollback --approve [--json]
+  scourge-pkg self healthcheck [--json]
+  scourge-launch --ready [--resolve <role>]
   scourge-pkg config [--json] [--set-package-mode permissioned|root --approve [--confirm-root]]
   scourge-pkg probe-smack [--json]
   scourge-pkg sign <bundle-dir> --key-id ID --seed-hex HEX
@@ -96,17 +100,32 @@ hash-pinned candidate tree (bin/, systemd/, share/, manager.json) and publishes
 it as state/versions/<version>+<build>, then points the one `current` symlink
 at it. `rollback` returns that symlink to the previous verified generation.
 Release 1 keeps the unit set image-fixed: a candidate that adds, drops or
-renames a unit is refused, and no switch rewrites a unit file or restarts a
-service (nothing here calls systemctl). Signatures are recorded as none;
-pins are integrity evidence, never an authenticity claim.
+renames a unit is refused, and no switch rewrites a unit file. Signatures are
+recorded as none; pins are integrity evidence, never an authenticity claim.
+
+`self apply` is the restarting switch: under the mutation lock it writes
+state/upgrade.fence and state/manager/journal.json (fence, drained,
+rename-intent, renamed), drains the job queue, renames `current`, and releases
+the lock before any service is restarted. The fence stays held until
+`self healthcheck` counts a ready 200 for the handoff; while it is held every
+package, source, job and layout mutator exits 18 and `recover`, `self status`,
+`self rollback` and `self healthcheck` still work. Three boots that never
+report healthy revert that generation to the factory tree and leave
+state/manager/degraded.json naming the reason; other generations' counters are
+untouched. `recover` replays the journal: a fence before the rename keeps the
+previous generation, a rename without health counts the candidate, and a
+rename with a matching healthy record commits.
 
 Every mutating command is refused while a transaction is pending or a
 recovery has not verified. There is no override flag:
 
+  exit 2   degraded             a handoff is not healthy yet (self healthcheck)
+  exit 3   blocked              a queued job must be drained before a switch
   exit 17  transaction-pending  a transaction did not finish; run `scourge-pkg recover`
   exit 18  refused              a recovery attempt did not verify (read
-                                 state/recovery.marker), or a `self` request was
-                                 refused; the message names which
+                                 state/recovery.marker), a manager handoff is
+                                 fenced, or a `self` request was refused; the
+                                 message names which
   exit 64  usage                malformed `self` command line
 
 environment:
@@ -693,13 +712,25 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
         }
         "recover" => {
             let recovered = engine.recover()?;
+            // Repair order (WS0 §4): the pending transaction first, then the
+            // manager handoff. The replay takes the selector guard, so it never
+            // races a mutator, and it is the only path that clears a fence.
+            let replay = {
+                let guard = MutationGuard::acquire_selector(&paths, "self-replay")?;
+                let outcome = upgrade::replay(&paths)?;
+                drop(guard);
+                outcome
+            };
             if args.bool("json") {
-                print_json(&recovered)?;
-            } else if recovered.is_empty() {
+                print_json(&json!({"recovered": recovered, "replay": replay}))?;
+            } else if recovered.is_empty() && replay.state == "idle" {
                 println!("nothing to recover");
             } else {
                 for line in recovered {
                     println!("{line}");
+                }
+                if replay.state != "idle" {
+                    println!("{}", replay.line());
                 }
             }
             Ok(0)
@@ -839,6 +870,25 @@ fn self_command(paths: &Paths, args: &Args) -> Result<i32> {
                 if let Some(reason) = &status.fallback_reason {
                     println!("fallback_reason={reason}");
                 }
+                println!("fence={}", status.fence);
+                if let Some(journal) = &status.journal {
+                    println!(
+                        "journal_step={} journal_generation={} journal_previous={}",
+                        journal.step.name(),
+                        journal.generation,
+                        if journal.prev_generation.is_empty() {
+                            "factory"
+                        } else {
+                            journal.prev_generation.as_str()
+                        }
+                    );
+                }
+                if let Some(degraded) = &status.degraded {
+                    println!(
+                        "degraded={} degraded_reason={}",
+                        degraded.generation, degraded.reason
+                    );
+                }
                 println!("restart=pending");
             }
             Ok(0)
@@ -918,8 +968,72 @@ fn self_command(paths: &Paths, args: &Args) -> Result<i32> {
             }
             Ok(0)
         }
+        "apply" => {
+            let dir = args
+                .positional
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| manager::usage("self apply needs a generation directory"))?;
+            if !args.bool("approve") {
+                let status = manager::status(paths);
+                println!(
+                    "selection={} current={}",
+                    status.selection,
+                    status
+                        .current
+                        .as_ref()
+                        .map(|view| view.id.clone())
+                        .unwrap_or_else(|| "none".to_string())
+                );
+                return Err(manager::refused(
+                    "approval-required",
+                    "refusing to switch the manager generation without --approve",
+                ));
+            }
+            // The lock is held for the whole switch and dropped before the
+            // restart: a systemd call must never wait on a dying holder.
+            let guard = MutationGuard::acquire(paths, "self-apply")?;
+            let outcome = upgrade::apply(&guard, Path::new(dir))?;
+            drop(guard);
+            let restart = upgrade::restart(paths)?;
+            if args.bool("json") {
+                let mut value = json!(outcome);
+                value["restart"] = json!(restart);
+                print_json(&value)?;
+            } else {
+                println!(
+                    "status=applied generation={} previous={} dir={} handoff={} fence={} \
+                     restart={} attempt_limit={}",
+                    outcome.generation,
+                    if outcome.previous.is_empty() {
+                        "factory".to_string()
+                    } else {
+                        outcome.previous.clone()
+                    },
+                    outcome.dir,
+                    outcome.handoff_id,
+                    outcome.fence,
+                    restart,
+                    outcome.attempt_limit
+                );
+            }
+            Ok(0)
+        }
+        "healthcheck" => {
+            // Reachable while the fence is held: it is the only writer of a
+            // healthy record, and the only caller that releases the fence.
+            let guard = MutationGuard::acquire_selector(paths, "self-healthcheck")?;
+            let outcome = upgrade::healthcheck(&guard)?;
+            drop(guard);
+            if args.bool("json") {
+                print_json(&outcome)?;
+            } else {
+                println!("{}", outcome.line());
+            }
+            Ok(outcome.exit_code())
+        }
         other => Err(manager::usage(format!(
-            "unknown self subcommand {other}; try status, install or rollback"
+            "unknown self subcommand {other}; try status, install, apply, rollback or healthcheck"
         ))),
     }
 }
@@ -932,6 +1046,15 @@ fn self_command(paths: &Paths, args: &Args) -> Result<i32> {
 /// how a test proves the fallback without replacing its own process.
 fn launch_result(argv: Vec<String>) -> Result<i32> {
     let mut args = argv;
+    if args.first().map(String::as_str) == Some("--ready") {
+        // The readiness probe: what this boot's selector names and where the
+        // handoff journal stands. 0 ready, 2 degraded — the healthcheck counts
+        // the 200 only when the generation matches the selector's target.
+        let paths = paths_from_env();
+        let probe = upgrade::probe(&paths)?;
+        println!("{}", serde_json::to_string(&probe)?);
+        return Ok(if probe.ready { 0 } else { 2 });
+    }
     if args.first().map(String::as_str) == Some("--resolve") {
         let role = args
             .get(1)
@@ -960,6 +1083,24 @@ fn launch_result(argv: Vec<String>) -> Result<i32> {
     let paths = paths_from_env();
     let resolution = manager::resolve(&paths)?;
     let target = manager::exec_target(&resolution, &role)?;
+    // One generation per boot: the selector is read once, the attempt is
+    // recorded for that generation, and every role of the handoff inherits the
+    // same id, so a rename mid-boot cannot mix generations (WS1a §3).
+    if let manager::Selection::Generation { id, .. } = &resolution.selection {
+        match upgrade::record_attempt(&paths, id) {
+            Ok(attempt) if attempt.counted => eprintln!(
+                "scourge-launch: boot attempt {}/{} for {id}",
+                attempt.attempts, attempt.limit
+            ),
+            Ok(_) => {}
+            Err(error) => {
+                // A full disk must not stop the unit from starting: warn and
+                // boot, rather than leave the car without a manager.
+                eprintln!("warning: {id} started without a recorded attempt: {error:#}");
+            }
+        }
+        std::env::set_var("SCOURGE_GENERATION", id);
+    }
     let rest: Vec<String> = args.drain(1..).collect();
     manager::exec_replace(&target, &rest)
 }

@@ -113,6 +113,9 @@ const HISTORY_LIMIT: usize = 32;
 
 /// Exit code for a refused self-management request (spec: 18 = refused).
 pub const EXIT_REFUSED: i32 = 18;
+/// Exit code for a blocked self-management request (spec: 3 = blocked): the
+/// request is well-formed but something the owner must clear is in the way.
+pub const EXIT_BLOCKED: i32 = 3;
 /// Exit code for a malformed `self` command line (spec: 64 = usage).
 pub const EXIT_USAGE: i32 = 64;
 
@@ -138,6 +141,16 @@ pub fn refused(code: &'static str, detail: impl Into<String>) -> anyhow::Error {
     SelectorError {
         code,
         exit: EXIT_REFUSED,
+        detail: detail.into(),
+    }
+    .into()
+}
+
+/// Report a blocked self-management request (exit 3).
+pub fn blocked(code: &'static str, detail: impl Into<String>) -> anyhow::Error {
+    SelectorError {
+        code,
+        exit: EXIT_BLOCKED,
         detail: detail.into(),
     }
     .into()
@@ -298,7 +311,7 @@ fn validate_id_part(field: &'static str, value: &str) -> Result<()> {
 
 /// A generation id is `<version>+<build>`: one path component, no separators
 /// beyond the `+` that joins the halves.
-fn validate_generation_id(id: &str) -> Result<()> {
+pub(crate) fn validate_generation_id(id: &str) -> Result<()> {
     if id.is_empty() || id.len() > 140 {
         return Err(refused(
             "generation-invalid",
@@ -659,7 +672,7 @@ pub fn exec_replace(target: &Path, args: &[String]) -> Result<i32> {
 }
 
 /// Switch the selector to `id` with one `rename(2)` of the symlink.
-fn set_current(paths: &Paths, id: &str) -> Result<()> {
+pub(crate) fn switch_current(paths: &Paths, id: &str) -> Result<()> {
     let versions = paths.manager_versions();
     ensure_parent(&paths.manager_current())?;
     let temp = versions.join(format!(
@@ -678,6 +691,22 @@ fn set_current(paths: &Paths, id: &str) -> Result<()> {
     }
     fsync_dir(&versions)?;
     Ok(())
+}
+
+/// Remove the selector, so the image-baked factory tree runs again. The
+/// unlink is followed by a directory fsync: a reverting boot must not see the
+/// old target after a crash.
+pub(crate) fn drop_current(paths: &Paths) -> Result<()> {
+    let link = paths.manager_current();
+    match fs::remove_file(&link) {
+        Ok(()) => {
+            fsync_dir(&paths.manager_versions())?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error)
+            .with_context(|| format!("cannot remove {}", link.display())),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -822,10 +851,10 @@ pub struct InstallOutcome {
     pub units: Vec<String>,
 }
 
-/// Install a hash-pinned candidate as a new generation and point the selector
-/// at it. No service is restarted and no unit file is touched: the running
-/// manager keeps its own bytes until the owner restarts it.
-pub fn install(paths: &Paths, candidate: &Path) -> Result<InstallOutcome> {
+/// Copy a hash-pinned candidate into `state/versions/<id>` and stop there: the
+/// selector is not moved, so a fenced `self apply` can journal the rename
+/// before it happens. Nothing is restarted and no unit file is touched.
+pub(crate) fn publish(paths: &Paths, candidate: &Path) -> Result<InstallOutcome> {
     let meta = fs::symlink_metadata(candidate).map_err(|error| {
         refused(
             "candidate-missing",
@@ -869,12 +898,12 @@ pub fn install(paths: &Paths, candidate: &Path) -> Result<InstallOutcome> {
         ));
     }
     let target = paths.manager_generation(&id);
-    if target.exists() {
-        return Err(refused(
-            "generation-exists",
-            format!("{} already exists; bump the build id", target.display()),
-        ));
-    }
+    // An unselected tree with this id is either a rollback target or the
+    // leftover of a publish that crashed before the rename. Re-publishing the
+    // same build id replaces it (the new copy is verified and fsynced before
+    // the old tree is dropped), so an interrupted handoff stays retryable; the
+    // *selected* generation is refused above and never touched.
+    let leftover = target.exists();
 
     let versions = paths.manager_versions();
     fs::create_dir_all(&versions)
@@ -900,8 +929,13 @@ pub fn install(paths: &Paths, candidate: &Path) -> Result<InstallOutcome> {
         // Re-verify what was actually written: the copy, not the source, is
         // what the selector will exec.
         verify_generation(&stage)?;
-        // Every byte of the copy is on disk before the selector can name it.
+        // Every byte of the copy is on disk before the selector can name it,
+        // and before an older tree under the same id is dropped.
         fsync_tree(&stage)?;
+        if leftover {
+            fs::remove_dir_all(&target)
+                .with_context(|| format!("cannot replace {}", target.display()))?;
+        }
         fs::rename(&stage, &target)
             .with_context(|| format!("cannot publish {}", target.display()))?;
         fsync_dir(&versions)?;
@@ -911,8 +945,6 @@ pub fn install(paths: &Paths, candidate: &Path) -> Result<InstallOutcome> {
         let _ = fs::remove_dir_all(&stage);
         return Err(error);
     }
-    set_current(paths, &id)?;
-    record_switch(paths, &id);
     Ok(InstallOutcome {
         generation: id,
         previous,
@@ -920,6 +952,25 @@ pub fn install(paths: &Paths, candidate: &Path) -> Result<InstallOutcome> {
         bins: record.bins.len(),
         units: record.units,
     })
+}
+
+/// Install a hash-pinned candidate as a new generation and point the selector
+/// at it. No service is restarted and no unit file is touched: the running
+/// manager keeps its own bytes until the owner restarts it.
+pub fn install(paths: &Paths, candidate: &Path) -> Result<InstallOutcome> {
+    let outcome = publish(paths, candidate)?;
+    switch_current(paths, &outcome.generation)?;
+    record_switch(paths, &outcome.generation);
+    // The selection moved to a freshly verified tree: an older revert's reason
+    // is history, not a block (DS1017). The selector already moved, so a
+    // cleanup failure is reported, never turned into a failed install.
+    if let Err(error) = crate::upgrade::clear_degraded_if_other(paths, Some(&outcome.generation)) {
+        eprintln!(
+            "warning: {} is selected but an older revert reason was not cleared: {error:#}",
+            outcome.generation
+        );
+    }
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone)]
@@ -954,8 +1005,14 @@ pub fn rollback(paths: &Paths) -> Result<RollbackOutcome> {
         let dir = paths.manager_generation(&id);
         match verify_generation(&dir) {
             Ok(_) => {
-                set_current(paths, &id)?;
+                switch_current(paths, &id)?;
                 record_switch(paths, &id);
+                if let Err(error) = crate::upgrade::clear_degraded_if_other(paths, Some(&id)) {
+                    eprintln!(
+                        "warning: {id} is selected but an older revert reason was not cleared: \
+                         {error:#}"
+                    );
+                }
                 return Ok(RollbackOutcome {
                     from: current,
                     to: id,
@@ -1011,6 +1068,13 @@ pub struct Status {
     pub generations: Vec<String>,
     pub history: Vec<String>,
     pub fixed_units: Vec<String>,
+    /// Why a reverted handoff left the manager on the factory tree, if it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub degraded: Option<crate::upgrade::Degraded>,
+    /// The handoff in flight, if one is fenced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal: Option<crate::upgrade::Journal>,
+    pub fence: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_reason: Option<String>,
 }
@@ -1102,6 +1166,9 @@ pub fn status(paths: &Paths) -> Status {
         generations,
         history,
         fixed_units: baseline_units_or_fixed(paths),
+        degraded: crate::upgrade::load_degraded(paths),
+        journal: crate::upgrade::load_journal(paths).ok().flatten(),
+        fence: crate::upgrade::fence_held(paths),
         fallback_reason: if current_verified { None } else { fallback_reason },
     }
 }
