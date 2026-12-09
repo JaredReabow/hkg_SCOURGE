@@ -4,12 +4,24 @@
 //! write a `legacy-adopted` receipt without changing managed bytes.
 
 use crate::state::{FileRecord, Installed, Paths};
-use crate::util::{copy_file_with_metadata, exclusive_lock, now_epoch, sha256_file, validate_destination};
+use crate::util::{
+    atomic_write, copy_file_with_metadata, exclusive_lock, now_epoch, reject_symlink_destination,
+    sha256_file, validate_destination,
+};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AdoptionPending {
+    package: String,
+    legacy_id: String,
+    snapshot: String,
+    service: String,
+    active: bool,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,6 +184,12 @@ fn under(path: &str, prefix: &str) -> bool {
     path == prefix || path.starts_with(&format!("{prefix}/"))
 }
 
+fn checked_host(paths: &Paths, path: &str) -> Result<PathBuf> {
+    let host = paths.host(path)?;
+    reject_symlink_destination(&host)?;
+    Ok(host)
+}
+
 fn snapshot_file(source: &Path, snapshot: &Path, rel: &str) -> Result<PathBuf> {
     let destination = snapshot.join("managed").join(rel.trim_start_matches('/'));
     copy_file_with_metadata(source, &destination)?;
@@ -222,7 +240,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         bail!("package {} already has a receipt", entry.package);
     }
     validate_destination(&entry.inventory_path)?;
-    let inventory = paths.host(&entry.inventory_path)?;
+    let inventory = checked_host(paths, &entry.inventory_path)?;
     let inventory_meta = fs::symlink_metadata(&inventory)
         .with_context(|| format!("legacy inventory {} is missing", entry.inventory_path))?;
     if inventory_meta.file_type().is_symlink() || !inventory_meta.is_dir() {
@@ -239,7 +257,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         if file.any_of.is_empty() {
             bail!("managed file {} has no known hash", file.path);
         }
-        let host = paths.host(&file.path)?;
+        let host = checked_host(paths, &file.path)?;
         let meta = fs::symlink_metadata(&host)
             .with_context(|| format!("managed file {} is missing", file.path))?;
         if !meta.file_type().is_file() {
@@ -261,7 +279,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
     }
     for account in &entry.accounts {
         validate_destination(&account.path)?;
-        let host = paths.host(&account.path)?;
+        let host = checked_host(paths, &account.path)?;
         if !host.exists() {
             if account.optional {
                 continue;
@@ -310,20 +328,24 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
 
     crate::vehicle::check_park(paths)?;
     let mut snapshot_bytes = 0u64;
+    let mut snapshot_inodes = 8u64;
     for file in &entry.managed {
-        let host = paths.host(&file.path)?;
+        let host = checked_host(paths, &file.path)?;
         snapshot_bytes = snapshot_bytes.saturating_add(fs::metadata(&host)?.len());
+        snapshot_inodes = snapshot_inodes.saturating_add(1);
     }
     for path in &entry.owner_data {
-        let host = paths.host(path)?;
+        let host = checked_host(paths, path)?;
         if host.is_dir() {
             let mut tree = Vec::new();
             list_tree(&host, &mut tree)?;
             for file in tree {
-                snapshot_bytes = snapshot_bytes.saturating_add(fs::metadata(file)?.len());
+                snapshot_bytes = snapshot_bytes.saturating_add(fs::metadata(&file)?.len());
+                snapshot_inodes = snapshot_inodes.saturating_add(1);
             }
         } else if host.is_file() {
             snapshot_bytes = snapshot_bytes.saturating_add(fs::metadata(&host)?.len());
+            snapshot_inodes = snapshot_inodes.saturating_add(1);
         }
     }
     let limits = crate::gates::Gates::embedded()
@@ -341,7 +363,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         );
     }
     let backup_parent = paths.backups();
-    let (free, _) = crate::util::free_space(&backup_parent)?;
+    let (free, free_inodes) = crate::util::free_space(&backup_parent)?;
     if free < snapshot_bytes.saturating_add(limits.free_space_margin_bytes) {
         bail!(
             "not enough free space for the adoption snapshot: need {}, {} available",
@@ -349,21 +371,45 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
             free
         );
     }
-    let stopped = active;
-    if active {
-        stop_service(&entry.service)?;
+    if free_inodes < snapshot_inodes {
+        bail!(
+            "not enough free inodes for the adoption snapshot: need {}, {} available",
+            snapshot_inodes,
+            free_inodes
+        );
     }
     let txn = format!(
         "adopt-{}-{}",
         legacy_id,
         now_epoch()
     );
+    let txn_dir = paths.transactions().join(&txn);
     let snapshot = paths.backups().join(&entry.package).join(&txn);
+    fs::create_dir_all(&txn_dir)?;
+    atomic_write(
+        &txn_dir.join("adoption.json"),
+        &serde_json::to_vec_pretty(&AdoptionPending {
+            package: entry.package.clone(),
+            legacy_id: entry.legacy_id.clone(),
+            snapshot: snapshot.to_string_lossy().to_string(),
+            service: entry.service.clone(),
+            active,
+        })?,
+        0o600,
+        0,
+        0,
+        None,
+    )?;
+    atomic_write(&txn_dir.join("pending"), b"pending\n", 0o644, 0, 0, None)?;
+    let stopped = active;
+    if active {
+        stop_service(&entry.service)?;
+    }
     let result = (|| -> Result<Installed> {
         fs::create_dir_all(&snapshot)?;
         let mut files = Vec::new();
         for file in &entry.managed {
-            let host = paths.host(&file.path)?;
+            let host = checked_host(paths, &file.path)?;
             let got = sha256_file(&host)?;
             let backup = snapshot_file(&host, &snapshot, &file.path)?;
             files.push(FileRecord {
@@ -375,7 +421,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
             });
         }
         for path in &entry.owner_data {
-            let host = paths.host(path)?;
+            let host = checked_host(paths, path)?;
             if host.exists() {
                 snapshot_owner(&host, &snapshot, path)?;
             }
@@ -410,6 +456,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
             legacy_id: entry.legacy_id.clone(),
             adoption_backup: Some(snapshot.to_string_lossy().to_string()),
             replaced_receipts: Vec::new(),
+            replaced_service_states: Vec::new(),
             legacy_service: if entry.service.is_empty() {
                 None
             } else {
@@ -417,7 +464,15 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
             },
             legacy_service_active: active,
         };
+        crate::util::fsync_tree(&snapshot)?;
+        // The snapshot's own directory entries are new; without their parents
+        // a power loss can leave the tree unreachable behind the receipt.
+        crate::util::fsync_dir(snapshot.parent().unwrap_or(&snapshot))?;
+        let backups = paths.backups();
+        crate::util::fsync_dir(&backups)?;
         receipt.save(paths)?;
+        let _ = atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None);
+        let _ = fs::remove_file(txn_dir.join("pending"));
         Ok(receipt)
     })();
     match result {
@@ -436,11 +491,72 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
         Err(error) => {
             let _ = fs::remove_dir_all(&snapshot);
             if stopped {
-                start_service(&entry.service);
+                // A restart that does not bring the unit back leaves the owner
+                // without the service they had. Keep the pending record so
+                // `Engine::recover` retries it, and report both failures.
+                if let Err(restart) = restore_service(&entry.service) {
+                    return Err(anyhow::anyhow!(
+                        "{error:#}; legacy service {} was not restored: {restart:#}",
+                        entry.service
+                    ));
+                }
             }
+            let _ = fs::remove_file(txn_dir.join("pending"));
+            let _ = fs::remove_dir_all(&txn_dir);
             Err(error)
         }
     }
+}
+
+/// Finish an adoption interrupted after its pending marker was written.
+/// A saved receipt means adoption committed and its snapshot stays; anything
+/// else restores the legacy service and removes the partial snapshot.
+pub fn recover_pending(paths: &Paths, dir: &Path) -> Result<String> {
+    let record_path = dir.join("adoption.json");
+    let text = fs::read_to_string(&record_path)
+        .with_context(|| format!("cannot read {}", record_path.display()))?;
+    let record: AdoptionPending = serde_json::from_str(&text)
+        .with_context(|| format!("malformed {}", record_path.display()))?;
+    let txn = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "adoption".into());
+    // The recorded snapshot is deleted on rollback. Accept only the exact
+    // path this transaction created, so a corrupt record can never point the
+    // delete at the backups root or another package's restore point.
+    let snapshot = PathBuf::from(&record.snapshot);
+    if !Paths::id_is_safe(&record.package)
+        || snapshot != paths.backups().join(&record.package).join(&txn)
+    {
+        bail!(
+            "pending adoption {txn}: {} is not this transaction's snapshot",
+            snapshot.display()
+        );
+    }
+    if let Some(receipt) = Installed::load(paths, &record.package)? {
+        let matches = receipt.legacy_id == record.legacy_id
+            && receipt.adoption_backup.as_deref() == Some(record.snapshot.as_str());
+        if !matches {
+            bail!(
+                "pending adoption {} conflicts with an existing receipt for {}",
+                txn,
+                record.package
+            );
+        }
+        atomic_write(&dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
+        let _ = fs::remove_file(dir.join("pending"));
+        return Ok(format!("{txn}: adoption committed"));
+    }
+    if snapshot.is_dir() {
+        fs::remove_dir_all(&snapshot)
+            .with_context(|| format!("cannot remove {}", snapshot.display()))?;
+    }
+    if record.active && !record.service.is_empty() {
+        restore_service(&record.service)?;
+    }
+    atomic_write(&dir.join("rolled-back"), b"rolled-back\n", 0o644, 0, 0, None)?;
+    let _ = fs::remove_file(dir.join("pending"));
+    Ok(format!("{txn}: adoption rolled back"))
 }
 
 #[cfg(test)]
@@ -448,7 +564,9 @@ mod tests {
     use super::*;
     use crate::util::sha256_bytes;
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        crate::test_env::lock()
+    }
 
     fn unique(prefix: &str) -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -497,8 +615,72 @@ mod tests {
     }
 
     #[test]
+    fn failed_legacy_service_restart_keeps_the_pending_record() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = env_lock();
+        let root = unique("restart-fail");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let hash = sha256_bytes(b"legacy");
+        write_catalog(&paths, &root, &hash);
+        // Give the catalog a legacy service so adoption stops and must
+        // restore it.
+        let mut catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(paths.legacy_catalog_path()).unwrap()).unwrap();
+        catalog["packages"][0]["service"] = serde_json::json!("legacy-daemon.service");
+        fs::write(
+            paths.legacy_catalog_path(),
+            serde_json::to_vec_pretty(&catalog).unwrap(),
+        )
+        .unwrap();
+
+        let active = root.join("legacy-active");
+        let no_start = root.join("no-start");
+        let script = root.join("restart-failing-systemctl");
+        fs::write(&active, b"active\n").unwrap();
+        fs::write(&no_start, b"fail\n").unwrap();
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  is-active) [ -f \"{}\" ] && exit 0 || exit 1 ;;\n  stop) rm -f \"{}\"; exit 0 ;;\n  start) [ -f \"{}\" ] && exit 1; touch \"{}\"; exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+                active.display(),
+                active.display(),
+                no_start.display(),
+                active.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("SCOURGE_SYSTEMCTL", &script);
+
+        // Block the snapshot directory so adoption fails after the service was
+        // stopped, which is the failure that must keep the record.
+        fs::write(paths.backups().join("legacy-app"), b"not a directory").unwrap();
+        park(&paths);
+        let err = adopt(&paths, "legacy", true).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("was not restored"), "{text}");
+        assert!(text.contains("did not become active"), "{text}");
+        let txn = crate::transaction::pending_transaction(&paths)
+            .unwrap()
+            .expect("a failed restart must keep the pending record");
+        assert!(Path::new(&txn).join("adoption.json").exists());
+        assert!(Path::new(&txn).join("pending").exists());
+
+        // Recovery retries the restart and only then clears the marker.
+        fs::remove_file(&no_start).unwrap();
+        let out = crate::transaction::Engine::for_test(&paths)
+            .recover()
+            .unwrap();
+        assert!(out.iter().any(|line| line.contains("rolled back")), "{out:?}");
+        assert!(active.is_file(), "recovery did not restart the legacy service");
+        assert!(crate::transaction::pending_transaction(&paths).unwrap().is_none());
+        std::env::remove_var("SCOURGE_SYSTEMCTL");
+    }
+
+    #[test]
     fn verifies_snapshots_and_writes_adopted_receipt() {
-        let _env = ENV_LOCK.lock().unwrap();
+        let _env = env_lock();
         let root = unique("ok");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();
@@ -556,7 +738,7 @@ mod tests {
 
     #[test]
     fn rejects_a_symlinked_inventory_root() {
-        let _env = ENV_LOCK.lock().unwrap();
+        let _env = env_lock();
         let root = unique("inventory-symlink");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();
@@ -584,7 +766,7 @@ mod tests {
 
     #[test]
     fn adopts_external_managed_files_and_skips_owner_symlinks() {
-        let _env = ENV_LOCK.lock().unwrap();
+        let _env = env_lock();
         let root = unique("external");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();
@@ -621,7 +803,7 @@ mod tests {
 
     #[test]
     fn missing_or_modified_adoption_snapshot_fails_closed() {
-        let _env = ENV_LOCK.lock().unwrap();
+        let _env = env_lock();
         let root = unique("snapshot");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();
@@ -687,7 +869,7 @@ mod tests {
 
     #[test]
     fn adoption_approval_requires_a_fresh_parked_state() {
-        let _env = ENV_LOCK.lock().unwrap();
+        let _env = env_lock();
         let root = unique("park");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();
@@ -707,7 +889,7 @@ mod tests {
 
     #[test]
     fn active_service_is_stopped_and_verified() {
-        let _env = ENV_LOCK.lock().unwrap();
+        let _env = env_lock();
         let root = unique("service");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();
@@ -768,8 +950,140 @@ mod tests {
     }
 
     #[test]
+    fn pending_adoption_without_receipt_rolls_back_and_cleans_the_snapshot() {
+        let _env = env_lock();
+        let root = unique("pending-rollback");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let snapshot = paths.backups().join("legacy-app/adopt-legacy-1");
+        fs::create_dir_all(&snapshot).unwrap();
+        fs::write(snapshot.join("partial"), b"partial").unwrap();
+        let txn = paths.transactions().join("adopt-legacy-1");
+        fs::create_dir_all(&txn).unwrap();
+        let record = AdoptionPending {
+            package: "legacy-app".into(),
+            legacy_id: "legacy".into(),
+            snapshot: snapshot.to_string_lossy().to_string(),
+            service: String::new(),
+            active: false,
+        };
+        fs::write(
+            txn.join("adoption.json"),
+            serde_json::to_vec_pretty(&record).unwrap(),
+        )
+        .unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+
+        let out = crate::transaction::Engine::for_test(&paths).recover().unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].contains("rolled back"), "{out:?}");
+        assert!(!snapshot.exists());
+        assert!(!txn.join("pending").exists());
+        assert!(txn.join("rolled-back").exists());
+        assert!(Installed::load(&paths, "legacy-app").unwrap().is_none());
+    }
+
+    #[test]
+    fn pending_adoption_with_receipt_is_completed_and_keeps_the_snapshot() {
+        let _env = env_lock();
+        let root = unique("pending-commit");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let hash = sha256_bytes(b"legacy");
+        write_catalog(&paths, &root, &hash);
+        park(&paths);
+        let adopted = adopt(&paths, "legacy", true).unwrap();
+        let snapshot = PathBuf::from(adopted.snapshot.unwrap());
+        let txn_name = snapshot.file_name().unwrap().to_string_lossy().to_string();
+        let txn = paths.transactions().join(&txn_name);
+        fs::create_dir_all(&txn).unwrap();
+        let _ = fs::remove_file(txn.join("complete"));
+        let receipt = Installed::load(&paths, "legacy-app").unwrap().unwrap();
+        let record = AdoptionPending {
+            package: receipt.id.clone(),
+            legacy_id: receipt.legacy_id.clone(),
+            snapshot: snapshot.to_string_lossy().to_string(),
+            service: String::new(),
+            active: false,
+        };
+        fs::write(
+            txn.join("adoption.json"),
+            serde_json::to_vec_pretty(&record).unwrap(),
+        )
+        .unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+
+        let out = crate::transaction::Engine::for_test(&paths).recover().unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].contains("committed"), "{out:?}");
+        assert!(snapshot.is_dir());
+        assert!(!txn.join("pending").exists());
+        assert!(txn.join("complete").exists());
+    }
+
+    fn pending_adoption(paths: &Paths, txn: &str, record: &AdoptionPending) -> PathBuf {
+        let dir = paths.transactions().join(txn);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("adoption.json"),
+            serde_json::to_vec_pretty(record).unwrap(),
+        )
+        .unwrap();
+        fs::write(dir.join("pending"), b"pending\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn pending_adoption_with_a_foreign_snapshot_is_rejected() {
+        let _env = env_lock();
+        let root = unique("pending-foreign");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let backups = paths.backups();
+        fs::write(backups.join("keep"), b"keep").unwrap();
+        let txn = pending_adoption(
+            &paths,
+            "adopt-legacy-9",
+            &AdoptionPending {
+                package: "legacy-app".into(),
+                legacy_id: "legacy".into(),
+                snapshot: backups.to_string_lossy().to_string(),
+                service: String::new(),
+                active: false,
+            },
+        );
+        let err = crate::transaction::Engine::for_test(&paths)
+            .recover()
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("snapshot"), "{err:#}");
+        assert!(
+            backups.join("keep").exists(),
+            "a foreign snapshot path must never delete the backups root"
+        );
+        assert!(txn.join("pending").exists());
+    }
+
+    #[test]
+    fn pending_adoption_with_a_malformed_record_is_rejected() {
+        let _env = env_lock();
+        let root = unique("pending-malformed");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let txn = paths.transactions().join("adopt-legacy-8");
+        fs::create_dir_all(&txn).unwrap();
+        fs::write(txn.join("adoption.json"), b"{ broken").unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+        let err = crate::transaction::Engine::for_test(&paths)
+            .recover()
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("malformed"), "{err:#}");
+        assert!(txn.join("pending").exists());
+        assert!(!txn.join("rolled-back").exists());
+    }
+
+    #[test]
     fn unknown_variant_and_unknown_file_stop_without_writes() {
-        let _env = ENV_LOCK.lock().unwrap();
+        let _env = env_lock();
         let root = unique("stop");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();

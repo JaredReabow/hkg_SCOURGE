@@ -173,7 +173,11 @@ pub fn reload_broker() {
     if std::env::var_os("SCOURGE_NO_SYSTEMD").is_some() {
         return;
     }
-    let _ = Command::new("systemctl")
+    // Same seam as the transaction engine, so a test can observe the reload.
+    let systemctl = std::env::var_os("SCOURGE_SYSTEMCTL")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("systemctl"));
+    let _ = Command::new(systemctl)
         .args(["try-restart", "scourge-micomd.service"])
         .status();
 }

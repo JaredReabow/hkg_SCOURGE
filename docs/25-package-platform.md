@@ -92,10 +92,17 @@ manager performs the enumerated operations and records a receipt. MICOM
 requests carry forward from schema 1; grants are broker-side authorization
 records, not a sandbox.
 
-Bundles may be signed with a trusted Ed25519 key or explicitly accepted as
-unsigned for local testing. Production packages are signed; `--allow-unsigned`
-is a local escape hatch, not the release default. The receipt records the key
-ID, trust decision and unsigned policy.
+Bundles may be signed with a trusted Ed25519 key or accepted as unsigned. The
+phase-1 mode is **repo trust plus hash pinning, not signing**: packages come
+from the owner's own repo/build, the manifest and payload hashes are pinned,
+and the manager accepts an unsigned bundle only when the owner passes
+`--allow-unsigned`. That flag is an explicit consent gate, not a signing
+requirement: it needs no key, keyring or trust store, and a missing
+`/rw_data/scourge/trust` directory is a normal state. An unsigned bundle always
+carries the unsigned H1, whatever the trust label (`unsigned` or
+`repo-trust`); only a verified signature (`signed:<key-id>`) removes it. The
+receipt records the trust decision and the accepted warning IDs. Package
+signing is deferred (issue #9).
 
 ### 2.1 Schema 2 manifest
 
@@ -439,9 +446,9 @@ rejected.
   output is not logged by default. The view is fixed-pitch/whitespace-preserving
   and does not claim full-screen TUI support.
 - Package UI is trusted code running with AppHomeScreen's privilege. Only
-  signed/owner-approved bundles may contribute UI. The manager's mutating API
-  remains server-authorized; a package page cannot bypass the Park/consent
-  gates.
+  owner-approved bundles (repo trust plus hash pinning; signing deferred, issue
+  #9) may contribute UI. The manager's mutating API remains server-authorized;
+  a package page cannot bypass the Park/consent gates.
 
 ---
 
@@ -633,10 +640,10 @@ The catch-all Tweaks monolith is retired. The target split:
 
 The shared UI contract is defined in `docs/26-ui-contributions.md` and is
 implemented by the five module manifests. The package source descriptor is
-`ui/contributions.json`; at build time it is embedded into the signed manifest
-(and must equal it), and the signed manifest is authoritative at runtime. The
-manager derives the registry; the legacy bridge writes the same descriptor
-shape. The host reads
+`ui/contributions.json`; at build time it is embedded into the manifest (or
+referenced by its SHA-256), and the hash-pinned manifest is authoritative at
+runtime. The manager derives the registry; the legacy bridge writes the same
+descriptor shape. The host reads
 the registry, never a package-supplied URL or a package file directly.
 
 Contract requirements:

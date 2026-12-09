@@ -53,7 +53,7 @@ loads.
 
 There is one source of truth: the package source descriptor
 `ui/contributions.json` in the package tree. At build time it is **embedded
-into the signed `manifest.json`** (or referenced by its SHA-256); the signed
+into the `manifest.json`** (or referenced by its SHA-256); the hash-pinned
 manifest is authoritative at runtime. `docs/25` is the package-platform spec
 and the schema-2 manifest definition; the embedded/referenced copy is not a
 second runtime source.
@@ -365,15 +365,19 @@ Every first-party package in this repo carries:
 - a schema-2 `manifest.json` (implemented; `docs/25`), `ui/contributions.json`
   where applicable, build/test scripts, policy checks, and fetch-not-vendor
   scripts for any third-party/OEM input;
-- no OEM/vendor binaries, firmware images, keys or personal data. The build
-  produces a signed `.scpkg` + `manifest.sig`; the core manager consumes it;
+- no OEM/vendor binaries, firmware images, keys or personal data. Phase 1 is
+  repo trust plus hash pinning: the build produces a `.scpkg` whose hashes are
+  pinned, and the core manager consumes it unsigned with explicit owner consent
+  (`--allow-unsigned`). Signing (`manifest.sig`) is external to this
+  workstream; Package Management owns the signed release set;
 - a pinned `ui.contributions@1` version and a pinned `docs/25`/`docs/26`
   contract revision. Do not fork the validator.
 
 The package lane stays in the main repo: `tweaks-core`, the Tweaks host suite,
 each tweak module, `reboot`, then the Network host and each provider. Each
-package still needs its own review, license/provenance gate, signed bundle and
-integration test before it is treated as release-ready.
+package still needs its own review, license/provenance gate, signed bundle
+(when Package Management supplies it) and integration test before it is
+treated as release-ready.
 
 ## 11. Legacy split constraints (TS6 acceptance)
 
@@ -436,8 +440,9 @@ Consequences:
 - Package boundaries stay enforceable in-tree: one package directory, one
   schema-2 `manifest.json`, one source `ui/contributions.json`, one test entry
   point.
-- Release bundles can still leave the repo as signed `.scpkg` artifacts; the
-  manager consumes them. Publication is a separate owner decision.
+- Release bundles can still leave the repo as hash-pinned `.scpkg` artifacts;
+  signed bundles are supplied externally by Package Management. Publication is
+  a separate owner decision.
 - A future split, if any, must start from a fresh owner decision and cannot
   cite this section as authorization.
 
@@ -447,3 +452,6 @@ TS0 introduced only the contract, schema and validator. The Tweaks/Reboot
 split, schema-2 manifests, manager registry publication and adapter host have
 since landed separately and are tracked in docs/25 §7–§8. The Network page
 loader remains out of scope here and is still WIP.
+
+Signing is external to this workstream: the manager consumes hash-pinned
+bundles, and the signed release set is supplied by Package Management.

@@ -871,7 +871,7 @@ fn snapshot_state(paths: &Paths, snapshot: &Path) -> Result<()> {
     if tokens.is_dir() {
         copy_dir(&tokens, &snapshot.join("micom/tokens"))?;
     }
-    Ok(())
+    util::fsync_tree(snapshot)
 }
 
 fn restore_state(paths: &Paths, snapshot: &Path) -> Result<()> {
@@ -917,6 +917,39 @@ pub fn pending_transaction(paths: &Paths) -> Result<Option<String>> {
         }
     }
     Ok(None)
+}
+
+fn prune_package_backups(paths: &Paths, id: &str, txn: &str, files: &[FileRecord]) {
+    let root = paths.backups().join(id);
+    let Ok(entries) = fs::read_dir(&root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let referenced = files.iter().any(|record| {
+            record
+                .backup
+                .as_deref()
+                .is_some_and(|backup| Path::new(backup).starts_with(&path))
+        });
+        if entry.file_name() == txn || referenced {
+            continue;
+        }
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+fn republish_registry(paths: &Paths) -> Result<()> {
+    let revision = paths.registry_rev()?.max(1);
+    crate::registry::publish(paths, revision)?;
+    // Layout needs a captured OEM occupancy; a missing capture is an
+    // activation-pending condition, not a recovery failure.
+    let _ = crate::layout::publish(paths, revision);
+    Ok(())
 }
 
 fn publish_registry(paths: &Paths) -> Result<()> {
@@ -2036,8 +2069,9 @@ pub fn build_plan(
     build_plan_with(bundle, gates, paths, installed, "unsigned")
 }
 
-/// Schema-2-aware planner. `trust` is the verified signature decision
-/// (`unsigned` or `signed:<key-id>`); it is part of `consent_fp`.
+/// Planner shared by schema 1 and schema 2. `trust` is the verified signature
+/// decision (`unsigned` or `signed:<key-id>`); it is part of `consent_fp` and
+/// the sole input to the unsigned H1, so `repo-trust`/`unsigned` both warn.
 pub fn build_plan_with(
     bundle: &Bundle,
     gates: &Gates,
@@ -2394,14 +2428,13 @@ pub fn build_plan_with(
     };
     check_schema2_conflicts(&input, &tiles)?;
 
-    let warnings = if m.schema == SCHEMA_2 {
-        let mut facts = warnings::WarningFacts::from_manifest(m, &known);
-        facts.unsigned_bundle = trust == "unsigned";
-        facts.root_mode = Config::load(paths)?.package_mode == "root";
-        warnings::build(&facts)
-    } else {
-        Vec::new()
-    };
+    // Both schemas go through the same classifier: schema 1 is a subset, not a
+    // warning exemption. `from_context` derives the unsigned H1 from the trust
+    // decision itself (`!trust.starts_with("signed:")`), so no trust label can
+    // suppress it, and root mode comes from the live config, not the manifest.
+    let mode = Config::load(paths)?.package_mode;
+    let facts = warnings::WarningFacts::from_context(m, &known, trust, &mode);
+    let warnings = warnings::build(&facts);
 
     let mut plan = Plan {
         id: m.id.clone(),
@@ -2516,21 +2549,27 @@ impl<'a> Engine<'a> {
     }
 
     fn capture_services(&self, plan: &Plan) -> Result<Vec<ServicePriorState>> {
-        if self.no_systemd {
-            return Ok(Vec::new());
-        }
         let mut units: Vec<String> = plan.services.iter().map(|s| s.unit.clone()).collect();
         for unit in &plan.retire_services {
             if !units.contains(unit) {
                 units.push(unit.clone());
             }
         }
+        self.capture_units(&units)
+    }
+
+    /// Probe the current state of `units`, so a rollback or a recovery can put
+    /// them back exactly.
+    fn capture_units(&self, units: &[String]) -> Result<Vec<ServicePriorState>> {
+        if self.no_systemd {
+            return Ok(Vec::new());
+        }
         let mut out = Vec::new();
         for unit in units {
-            let enabled = self.systemctl_bool(&["is-enabled", "--quiet", &unit])?;
-            let active = self.systemctl_bool(&["is-active", "--quiet", &unit])?;
+            let enabled = self.systemctl_bool(&["is-enabled", "--quiet", unit])?;
+            let active = self.systemctl_bool(&["is-active", "--quiet", unit])?;
             out.push(ServicePriorState {
-                unit,
+                unit: unit.clone(),
                 enabled: Some(enabled),
                 active: Some(active),
             });
@@ -2557,6 +2596,21 @@ impl<'a> Engine<'a> {
             if state.active == Some(true) {
                 self.systemctl(&["start", &state.unit])?;
             }
+        }
+        Ok(())
+    }
+
+    /// Re-retire services a rolled-back removal had just restored. The state
+    /// they are returned to is the one a replacement left them in: stopped and
+    /// disabled by `prepare_services`.
+    fn retire_services(&self, states: &[ServicePriorState]) -> Result<()> {
+        if self.no_systemd || states.is_empty() {
+            return Ok(());
+        }
+        let _ = self.systemctl(&["daemon-reload"]);
+        for state in states {
+            self.systemctl(&["stop", &state.unit])?;
+            self.systemctl(&["disable", &state.unit])?;
         }
         Ok(())
     }
@@ -2756,7 +2810,25 @@ impl<'a> Engine<'a> {
         fs::create_dir_all(&txn_dir)?;
         let plan_json = serde_json::to_vec_pretty(&plan.view())?;
         atomic_write(&txn_dir.join("plan.json"), &plan_json, 0o644, 0, 0, None)?;
-        let service_prior = self.capture_services(plan)?;
+        let mut service_prior = self.capture_services(plan)?;
+        if removing {
+            // A removal restores the services a replacement retired. Their
+            // current (retired) state belongs in the snapshot too, so a
+            // rollback or a crash during the restore returns them to retired
+            // instead of leaving an old unit enabled or active.
+            if let Some(installed) = Installed::load(self.paths, &plan.id)? {
+                let units: Vec<String> = installed
+                    .replaced_service_states
+                    .iter()
+                    .map(|state| state.unit.clone())
+                    .collect();
+                for state in self.capture_units(&units)? {
+                    if !service_prior.iter().any(|prior| prior.unit == state.unit) {
+                        service_prior.push(state);
+                    }
+                }
+            }
+        }
         atomic_write(
             &txn_dir.join("services.json"),
             &serde_json::to_vec_pretty(&service_prior)?,
@@ -2778,6 +2850,9 @@ impl<'a> Engine<'a> {
         let mut runtime_soft_warnings: Vec<String> = Vec::new();
         let mut seq = 0u64;
         let mut grant_changed = false;
+        // Services a removal re-activated for replaced packages; a later
+        // failure in the same transaction must retire them again.
+        let mut replaced_restored: Vec<ServicePriorState> = Vec::new();
         let mut dirs = plan.directories.clone();
         dirs.sort_by_key(|dir| dir.path.matches('/').count());
         let mut created_dirs: Vec<String> = Vec::new();
@@ -2999,6 +3074,46 @@ impl<'a> Engine<'a> {
                     crate::micom::reload_broker();
                 }
             }
+            // Receipt ownership changes are part of the transaction: a crash
+            // before the receipt commit is rolled back from state-before.
+            if removing {
+                let installed_now = Installed::load(self.paths, &plan.id)?
+                    .ok_or_else(|| anyhow::anyhow!("{} is not installed", plan.id))?;
+                if crate::micom::revoke(self.paths, &plan.id)? {
+                    crate::micom::reload_broker();
+                }
+                for replaced in &installed_now.replaced_receipts {
+                    replaced.save(self.paths)?;
+                }
+                if !installed_now.replaced_receipts.is_empty() {
+                    // Grants and tokens first: a restored service must never
+                    // start before the grant it runs under exists.
+                    for replaced in &installed_now.replaced_receipts {
+                        let requests = [MicomRequest {
+                            binary: String::new(),
+                            operations: replaced.micom.clone(),
+                            reason: "restore replaced package".into(),
+                        }];
+                        if crate::micom::issue(self.paths, &replaced.id, &requests)?.changed {
+                            crate::micom::reload_broker();
+                        }
+                    }
+                    self.restore_services(&installed_now.replaced_service_states)?;
+                    replaced_restored = installed_now.replaced_service_states.clone();
+                }
+                if installed_now.legacy_service_active {
+                    if let Some(unit) = &installed_now.legacy_service {
+                        crate::adopt::restore_service(unit)?;
+                    }
+                }
+            } else {
+                for replaced in &plan.replaces {
+                    if crate::micom::revoke(self.paths, replaced)? {
+                        crate::micom::reload_broker();
+                    }
+                    Installed::remove_file(self.paths, replaced)?;
+                }
+            }
             Ok(())
         })();
 
@@ -3011,19 +3126,28 @@ impl<'a> Engine<'a> {
         soft_warnings.extend(runtime_soft_warnings.iter().cloned());
 
         if let Err(error) = result {
-            if grant_changed {
-                let _ = crate::micom::revoke(self.paths, &plan.id);
-            }
-            let _ = self.deactivate_services(plan);
+            let grant_result = if grant_changed {
+                crate::micom::revoke(self.paths, &plan.id).map(|_| ())
+            } else {
+                Ok(())
+            };
+            let deactivate_result = self.deactivate_services(plan);
+            let retire_result = self.retire_services(&replaced_restored);
             let rollback_result = self.rollback(&txn_dir, &mut journal, &applied);
             let restore_result = self.restore_services(&service_prior);
-            let _ = mount.restore();
+            let mount_result = mount.restore();
             let mut note = format!("rolled back: {error}");
-            if let Err(e) = &rollback_result {
-                note.push_str(&format!("; rollback incomplete: {e:#}"));
-            }
-            if let Err(e) = &restore_result {
-                note.push_str(&format!("; service restore incomplete: {e:#}"));
+            for (label, failed) in [
+                ("rollback incomplete", rollback_result.as_ref().err()),
+                ("service restore incomplete", restore_result.as_ref().err()),
+                ("service deactivate incomplete", deactivate_result.as_ref().err()),
+                ("replaced service retire incomplete", retire_result.as_ref().err()),
+                ("grant revoke incomplete", grant_result.as_ref().err()),
+                ("root remount restore incomplete", mount_result.as_ref().err()),
+            ] {
+                if let Some(e) = failed {
+                    note.push_str(&format!("; {label}: {e:#}"));
+                }
             }
             let receipt = Receipt {
                 status: "failed".into(),
@@ -3041,17 +3165,40 @@ impl<'a> Engine<'a> {
                 requires_reboot: plan.requires_reboot,
                 plan_id: plan.plan_id.clone(),
                 consent_fp: plan.consent_fp.clone(),
+                trust: plan.trust_decision.clone(),
                 accepted_warning_ids: accepted_warning_ids.to_vec(),
                 soft_warnings,
                 note,
                 finished_at: util::now_epoch(),
             };
             let _ = receipt.save(self.paths);
-            if rollback_result.is_err() || restore_result.is_err() {
+            let complete = rollback_result.is_ok()
+                && restore_result.is_ok()
+                && deactivate_result.is_ok()
+                && retire_result.is_ok()
+                && grant_result.is_ok()
+                && mount_result.is_ok();
+            if grant_changed || !replaced_restored.is_empty() {
+                // `rollback` restored the policy from state-before; the broker
+                // must reload the grants it actually enforces now.
+                crate::micom::reload_broker();
+            }
+            if !complete {
+                // Keep the pending marker: startup recovery retries the
+                // rollback and the service restore before any mutation.
                 return Err(anyhow::anyhow!(
                     "{error:#}; rollback incomplete, do not claim success"
                 ));
             }
+            atomic_write(
+                &txn_dir.join("rolled-back"),
+                b"rolled-back\n",
+                0o644,
+                0,
+                0,
+                None,
+            )?;
+            let _ = fs::remove_file(txn_dir.join("pending"));
             return Err(error);
         }
 
@@ -3061,20 +3208,60 @@ impl<'a> Engine<'a> {
         }
         mount.restore()?;
         let retain = plan.removable && !removing;
+        let mut retired_state: Vec<ServicePriorState> = service_prior
+            .iter()
+            .filter(|state| plan.retire_services.contains(&state.unit))
+            .cloned()
+            .collect();
+        if !removing && replaced_receipts.is_empty() {
+            // A repeated idempotent apply no longer sees the replaced
+            // packages installed, but the receipt must keep the ownership
+            // needed to restore them when this package is removed.
+            if let Some(previous) = Installed::load(self.paths, &plan.id)? {
+                if !previous.replaced_receipts.is_empty() {
+                    replaced_receipts = previous.replaced_receipts.clone();
+                    retired_state = previous.replaced_service_states.clone();
+                }
+            }
+        }
+        // `changed` reports this transaction's own writes; the merged
+        // inventory below also carries files an earlier version installed.
+        let changed_this_txn: Vec<String> = records
+            .iter()
+            .map(|record| record.destination.clone())
+            .collect();
         let mut receipt_files = records;
         if retain {
-            let current = self.paths.backups().join(&plan.id).join("current");
-            fs::create_dir_all(&current)?;
-            for rec in &mut receipt_files {
-                if let Some(path) = &rec.backup {
-                    let src = PathBuf::from(path);
-                    if src.exists() {
-                        let dst = current.join(
-                            src.file_name()
-                                .unwrap_or_else(|| std::ffi::OsStr::new("backup")),
-                        );
-                        copy_file_with_metadata(&src, &dst)?;
-                        rec.backup = Some(dst.to_string_lossy().to_string());
+            // An upgrade must keep the original restore point for every file
+            // the package already owned, and unchanged (already-present) files
+            // must stay in the receipt inventory.
+            if let Some(previous) = Installed::load(self.paths, &plan.id)? {
+                for previous_file in &previous.files {
+                    if receipt_files
+                        .iter()
+                        .any(|record| record.destination == previous_file.destination)
+                    {
+                        continue;
+                    }
+                    receipt_files.push(previous_file.clone());
+                }
+                for record in &mut receipt_files {
+                    if let Some(previous_file) = previous
+                        .files
+                        .iter()
+                        .find(|file| file.destination == record.destination)
+                    {
+                        record.backup = previous_file.backup.clone();
+                    }
+                }
+            }
+            // The receipt points at a transaction backup directory; a later
+            // apply uses a fresh transaction id, so it can never overwrite a
+            // backup that the current receipt still needs.
+            for record in &receipt_files {
+                if let Some(path) = &record.backup {
+                    if !Path::new(path).is_file() {
+                        bail!("retained backup for {} is missing: {path}", record.destination);
                     }
                 }
             }
@@ -3085,19 +3272,21 @@ impl<'a> Engine<'a> {
                 rec.backup = None;
             }
         }
+        let retained_files = receipt_files.clone();
         let mut receipt = Receipt {
             status: "ok".into(),
             package: plan.id.clone(),
             version: plan.version.clone(),
             transaction: txn.clone(),
             action: if removing { "remove".into() } else { "apply".into() },
-            changed: receipt_files.iter().map(|f| f.destination.clone()).collect(),
+            changed: changed_this_txn,
             unchanged: unchanged.clone(),
             rolled_back: Vec::new(),
             operations: plan.operations.clone(),
             requires_reboot: plan.requires_reboot,
             plan_id: plan.plan_id.clone(),
             consent_fp: plan.consent_fp.clone(),
+            trust: plan.trust_decision.clone(),
             accepted_warning_ids: accepted_warning_ids.to_vec(),
             soft_warnings,
             note: if plan.requires_reboot {
@@ -3170,6 +3359,7 @@ impl<'a> Engine<'a> {
                 legacy_id: String::new(),
                 adoption_backup: None,
                 replaced_receipts: replaced_receipts.clone(),
+                replaced_service_states: retired_state,
                 legacy_service: None,
                 legacy_service_active: false,
             };
@@ -3195,6 +3385,8 @@ impl<'a> Engine<'a> {
         let _ = fs::remove_file(txn_dir.join("pending"));
         if !retain {
             let _ = fs::remove_dir_all(self.paths.backups().join(&plan.id).join(&txn));
+        } else {
+            prune_package_backups(self.paths, &plan.id, &txn, &retained_files);
         }
         Ok(receipt)
     }
@@ -3207,12 +3399,21 @@ impl<'a> Engine<'a> {
     ) -> Result<()> {
         for (seq, (m, backup)) in applied.iter().enumerate().rev() {
             let host = self.paths.host(&m.destination)?;
+            reject_symlink_destination(&host)?;
             if let Some(backup) = backup {
-                if !backup.exists() {
+                if !backup.is_file() {
                     bail!(
                         "rollback backup for {} is missing; refusing to report a complete rollback",
                         m.destination
                     );
+                }
+                if let Expected::Sha256 { value } = &m.expected {
+                    if &sha256_file(backup)? != value {
+                        bail!(
+                            "rollback backup for {} does not match the planned prior hash",
+                            m.destination
+                        );
+                    }
                 }
                 let data = read_bytes(backup)?;
                 let meta = fs::metadata(backup)?;
@@ -3250,9 +3451,11 @@ impl<'a> Engine<'a> {
             }
         }
         restore_state(self.paths, &txn_dir.join("state-before"))?;
+        // The state snapshot carries the MICOM policy; the broker must reload
+        // the grants it actually enforces, whether or not this transaction
+        // changed one itself.
+        crate::micom::reload_broker();
         publish_registry(self.paths)?;
-        let _ = fs::remove_file(txn_dir.join("pending"));
-        atomic_write(&txn_dir.join("rolled-back"), b"rolled-back\n", 0o644, 0, 0, None)?;
         Ok(())
     }
 
@@ -3273,24 +3476,42 @@ impl<'a> Engine<'a> {
                 let _ = fs::remove_file(dir.join("pending"));
                 continue;
             }
+            if dir.join("adoption.json").exists() {
+                out.push(crate::adopt::recover_pending(self.paths, &dir)?);
+                continue;
+            }
             let committed = fs::read(self.paths.receipts().join(format!("{txn}.json")))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok())
                 .is_some_and(|receipt| receipt.status == "ok");
             if committed {
+                // The receipt is the commit point; registry and layout are
+                // derived. A crash between them must not leave them stale.
+                republish_registry(self.paths)?;
                 atomic_write(&dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
                 let _ = fs::remove_file(dir.join("pending"));
+                out.push(format!("{txn}: committed, registry republished"));
                 continue;
             }
+            // A crash between the pending marker and the journal create leaves
+            // no journal at all; that is an empty journal, not a stuck state.
             let mut journal = OpenOptions::new()
+                .create(true)
                 .append(true)
                 .open(dir.join("journal.jsonl"))?;
             let mut steps: Vec<JournalStep> = Vec::new();
-            if let Ok(text) = fs::read_to_string(dir.join("journal.jsonl")) {
-                for line in text.lines() {
-                    if let Ok(step) = serde_json::from_str::<JournalStep>(line) {
-                        steps.push(step);
+            let journal_path = dir.join("journal.jsonl");
+            if journal_path.exists() {
+                let text = fs::read_to_string(&journal_path)
+                    .with_context(|| format!("cannot read {}", journal_path.display()))?;
+                for (number, line) in text.lines().enumerate() {
+                    if line.trim().is_empty() {
+                        continue;
                     }
+                    let step = serde_json::from_str::<JournalStep>(line).with_context(|| {
+                        format!("malformed journal line {} in {}", number + 1, journal_path.display())
+                    })?;
+                    steps.push(step);
                 }
             }
             for step in steps.iter().rev() {
@@ -3298,6 +3519,7 @@ impl<'a> Engine<'a> {
                     continue;
                 }
                 let host = self.paths.host(&step.destination)?;
+                reject_symlink_destination(&host)?;
                 if let Some(backup) = &step.backup {
                     let backup = PathBuf::from(backup);
                     if !backup.exists() {
@@ -3327,7 +3549,7 @@ impl<'a> Engine<'a> {
                 } else if host.exists() {
                     fs::remove_file(&host)?;
                 }
-                let _ = Self::write_journal(
+                Self::write_journal(
                     &mut journal,
                     &JournalStep {
                         seq: step.seq,
@@ -3338,14 +3560,19 @@ impl<'a> Engine<'a> {
                         created: false,
                         status: "recovered-rollback".into(),
                     },
-                );
+                )?;
             }
             restore_state(self.paths, &dir.join("state-before"))?;
+            // Restored grants are only real once the broker reloads them.
+            crate::micom::reload_broker();
             publish_registry(self.paths)?;
-            if let Ok(text) = fs::read_to_string(dir.join("services.json")) {
-                if let Ok(states) = serde_json::from_str::<Vec<ServicePriorState>>(&text) {
-                    self.restore_services(&states)?;
-                }
+            let services_path = dir.join("services.json");
+            if services_path.exists() {
+                let text = fs::read_to_string(&services_path)
+                    .with_context(|| format!("cannot read {}", services_path.display()))?;
+                let states = serde_json::from_str::<Vec<ServicePriorState>>(&text)
+                    .with_context(|| format!("malformed {}", services_path.display()))?;
+                self.restore_services(&states)?;
             }
             let _ = fs::remove_file(dir.join("pending"));
             atomic_write(&dir.join("rolled-back"), b"rolled-back\n", 0o644, 0, 0, None)?;
@@ -3532,8 +3759,7 @@ impl<'a> Engine<'a> {
             consent_fp: String::new(),
         };
         let _ = seal_plan(&mut plan, self.paths);
-        let mut receipt = self.apply(&plan)?;
-        let _ = crate::micom::revoke(self.paths, id);
+        let receipt = self.apply(&plan)?;
         if id == "wifi" {
             let marker = self.paths.host(WIFI_MARKER)?;
             if marker.exists() {
@@ -3544,28 +3770,6 @@ impl<'a> Engine<'a> {
                     fs::remove_file(&marker)
                         .with_context(|| format!("cannot remove {}", marker.display()))?;
                     util::fsync_dir(marker.parent().unwrap_or(&marker))?;
-                }
-            }
-        }
-        if !installed.replaced_receipts.is_empty() {
-            for replaced in &installed.replaced_receipts {
-                replaced.save(self.paths)?;
-            }
-            let revision = self.paths.bump_registry_rev()?;
-            if let Err(error) = crate::registry::publish(self.paths, revision)
-                .and_then(|_| crate::layout::publish(self.paths, revision))
-            {
-                receipt
-                    .soft_warnings
-                    .push(format!("removed, activation pending: {error:#}"));
-            }
-        }
-        if installed.legacy_service_active {
-            if let Some(unit) = &installed.legacy_service {
-                if let Err(error) = crate::adopt::restore_service(unit) {
-                    receipt
-                        .soft_warnings
-                        .push(format!("legacy service {unit} was not restored: {error:#}"));
                 }
             }
         }
@@ -4061,6 +4265,107 @@ mod tests {
     }
 
     #[test]
+    fn recovery_rejects_a_malformed_journal_line() {
+        let root = unique("recover-bad-journal");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let txn = paths.transactions().join("demo-1-3");
+        fs::create_dir_all(&txn).unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+        fs::write(txn.join("journal.jsonl"), b"{\"seq\":1,\n").unwrap();
+        let err = Engine::for_test(&paths).recover().unwrap_err();
+        assert!(format!("{err:#}").contains("malformed journal"), "{err:#}");
+        assert!(
+            txn.join("pending").exists(),
+            "a malformed journal must not clear the pending marker"
+        );
+        assert!(!txn.join("rolled-back").exists());
+    }
+
+    #[test]
+    fn recovery_rejects_malformed_services_json() {
+        let root = unique("recover-bad-services");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let txn = paths.transactions().join("demo-1-4");
+        fs::create_dir_all(&txn).unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+        fs::write(txn.join("journal.jsonl"), b"").unwrap();
+        fs::write(txn.join("services.json"), b"{not json").unwrap();
+        let err = Engine::for_test(&paths).recover().unwrap_err();
+        assert!(format!("{err:#}").contains("malformed"), "{err:#}");
+        assert!(
+            txn.join("pending").exists(),
+            "an unreadable service record must not clear the pending marker"
+        );
+    }
+
+    #[test]
+    fn recovery_rolls_back_a_pending_transaction_with_no_journal() {
+        // Crash window: the pending marker is durable before the journal file
+        // is created, so recovery must treat a missing journal as empty.
+        let root = unique("recover-no-journal");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let txn = paths.transactions().join("demo-1-5");
+        fs::create_dir_all(&txn).unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+        let out = Engine::for_test(&paths).recover().unwrap();
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(txn.join("rolled-back").exists());
+        assert!(!txn.join("pending").exists());
+    }
+
+    #[test]
+    fn recovery_republishes_the_registry_for_a_committed_receipt() {
+        let root = unique("recover-committed");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let ui = paths.root.join("ui");
+        fs::create_dir_all(&ui).unwrap();
+        fs::write(
+            ui.join("oem_layout.json"),
+            br#"{"pages":1,"cells_per_page":4,"occupied":[],"all_apps":true}"#,
+        )
+        .unwrap();
+        let destination = "/app/share/scourge/packages/demo/a";
+        let bundle_dir = make_schema2_bundle(&root, "demo", &[(destination, b"v1")], |_| {});
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let receipt = Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        // Simulate a crash between the receipt commit and the derived
+        // registry/layout publish.
+        let txn = paths.transactions().join(&receipt.transaction);
+        fs::remove_file(txn.join("complete")).unwrap();
+        fs::write(txn.join("pending"), b"pending\n").unwrap();
+        let revision = paths.registry_rev().unwrap();
+        assert!(revision > 0);
+        fs::remove_dir_all(paths.registry_dir()).unwrap();
+        fs::remove_file(ui.join("layout.json")).unwrap();
+
+        let out = Engine::for_test(&paths).recover().unwrap();
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].contains("committed"), "{out:?}");
+        assert!(paths.registry_dir().is_dir(), "registry was not republished");
+        assert!(
+            !fs::read_dir(paths.registry_dir()).unwrap().next().is_none(),
+            "registry directory is empty"
+        );
+        assert!(ui.join("layout.json").is_file(), "layout was not republished");
+        assert_eq!(
+            paths.registry_rev().unwrap(),
+            revision,
+            "a republish must not bump the revision"
+        );
+        assert!(!txn.join("pending").exists());
+        assert!(txn.join("complete").exists());
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+    }
+
+    #[test]
     fn plan_blocks_overflow_when_all_apps_is_unavailable() {
         let root = unique("layout-overflow");
         let paths = Paths::for_test(&root);
@@ -4161,7 +4466,8 @@ mod tests {
         )
         .unwrap();
         let out = Engine::for_test(&paths).recover().unwrap();
-        assert_eq!(out.len(), 0);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].contains("committed"), "{out:?}");
         assert!(txn.join("complete").exists());
         assert_eq!(fs::read_to_string(root.join("etc/recover.conf")).unwrap(), "new");
 
@@ -4242,6 +4548,7 @@ mod tests {
             legacy_id: String::new(),
             adoption_backup: None,
             replaced_receipts: Vec::new(),
+            replaced_service_states: Vec::new(),
             legacy_service: None,
             legacy_service_active: false,
         }
@@ -4915,6 +5222,194 @@ mod tests {
     }
 
     #[test]
+    fn schema1_unsigned_bundle_is_h1_and_requires_confirmation() {
+        let root = unique("schema1-unsigned");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let destination = "/etc/legacy.conf";
+        let bundle_dir = make_bundle(
+            &root,
+            "legacy",
+            false,
+            true,
+            &[(destination, b"v1", None)],
+            &[],
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let warning = plan
+            .warnings
+            .iter()
+            .find(|w| w.family == "unsigned-bundle")
+            .expect("schema 1 lost the unsigned H1");
+        assert!(warning.h1);
+        assert!(warning.accept_required);
+
+        // The ID alone is not consent: the H1 needs `confirm_h1` too.
+        let mut no_typed = accept_all_hard(&plan);
+        no_typed.confirm_h1 = false;
+        let err = Engine::for_test(&paths)
+            .apply_consented(&plan, &no_typed)
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("requires typed confirmation"),
+            "{err:#}"
+        );
+        assert!(!root.join(destination.trim_start_matches('/')).exists());
+
+        let receipt = Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert_eq!(receipt.status, "ok");
+        assert_eq!(receipt.trust, "unsigned");
+        assert_eq!(
+            fs::read_to_string(root.join(destination.trim_start_matches('/'))).unwrap(),
+            "v1"
+        );
+    }
+
+    #[test]
+    fn schema1_root_mode_is_a_h1_warning() {
+        let root = unique("schema1-root");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        crate::state::Config {
+            package_mode: "root".into(),
+            ..crate::state::Config::default()
+        }
+        .save(&paths)
+        .unwrap();
+        let bundle_dir = make_bundle(
+            &root,
+            "legacy-root",
+            false,
+            true,
+            &[("/etc/legacy-root.conf", b"x", None)],
+            &[],
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let warning = plan
+            .warnings
+            .iter()
+            .find(|w| w.family == "root-mode")
+            .expect("schema 1 lost the root-mode H1");
+        assert!(warning.h1);
+        assert!(warning.accept_required);
+    }
+
+    #[test]
+    fn repo_trust_is_still_unsigned_for_the_h1() {
+        let root = unique("repo-trust");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let bundle_dir = make_bundle(
+            &root,
+            "repo-trust-demo",
+            false,
+            true,
+            &[("/etc/repo-trust.conf", b"x", None)],
+            &[],
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        for trust in ["unsigned", "repo-trust", "unsigned:repo-trust"] {
+            let plan = build_plan_with(&bundle, &tiny_gates(), &paths, None, trust).unwrap();
+            let warning = plan
+                .warnings
+                .iter()
+                .find(|w| w.family == "unsigned-bundle")
+                .unwrap_or_else(|| panic!("trust {trust:?} suppressed the unsigned H1"));
+            assert!(warning.h1, "trust {trust:?} lost the H1");
+            assert!(plan.hard_warning_ids().contains(&warning.id));
+            let mut consent = accept_all_hard(&plan);
+            consent.accepted_warning_ids.clear();
+            let err = Engine::for_test(&paths)
+                .apply_consented(&plan, &consent)
+                .unwrap_err();
+            assert!(
+                format!("{err:#}").contains("must be accepted"),
+                "trust {trust:?}: {err:#}"
+            );
+        }
+        let signed = build_plan_with(&bundle, &tiny_gates(), &paths, None, "signed:owner").unwrap();
+        assert!(!signed
+            .warnings
+            .iter()
+            .any(|w| w.family == "unsigned-bundle"));
+    }
+
+    #[test]
+    fn consent_fingerprint_covers_the_schema() {
+        let root = unique("consent-schema");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "conspkg",
+            &[("/app/share/scourge/packages/conspkg/f", b"x")],
+            |_| {},
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan =
+            build_plan_with(&bundle, &tiny_gates(), &paths, None, "signed:owner-key").unwrap();
+        let signed_fp = plan.consent_fp.clone();
+        assert!(!plan
+            .warnings
+            .iter()
+            .any(|w| w.family == "unsigned-bundle"));
+        // `schema` is hashed through the canonical plan, so a schema change
+        // expires consent without a consent-format bump.
+        let mut altered = plan.clone();
+        altered.schema = 1;
+        altered.reseal(&paths).unwrap();
+        assert_ne!(altered.consent_fp, signed_fp);
+        assert_ne!(altered.plan_sha256, plan.plan_sha256);
+    }
+
+    #[test]
+    fn schema1_rejects_relations_and_contributions() {
+        let root = unique("schema1-reject");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        for (key, value, expected) in [
+            (
+                "relations",
+                json!({"provides": [], "conflicts": [], "replaces": []}),
+                "schema 1 manifest may not declare the schema-2 field `relations`",
+            ),
+            (
+                "ui",
+                json!({"contributions": [{
+                    "contract": "ui.contributions@1",
+                    "schema": 1,
+                    "host": "tweaks",
+                    "host_abi": "ui.host.tweaks@1",
+                    "package": "legacy",
+                    "type": "control",
+                    "controls": []
+                }]}),
+                "schema 1 manifest may not declare the schema-2 field `ui`",
+            ),
+        ] {
+            let bundle_dir = make_bundle(
+                &root,
+                "legacy",
+                false,
+                true,
+                &[("/etc/legacy-reject.conf", b"x", None)],
+                &[],
+            );
+            let manifest_path = bundle_dir.join("manifest.json");
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+            manifest[key] = value;
+            fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+            let err = Bundle::open(&bundle_dir).unwrap_err();
+            assert!(format!("{err:#}").contains(expected), "{key}: {err:#}");
+        }
+    }
+
+    #[test]
     fn stale_plan_is_rejected_after_state_change() {
         let root = unique("stale");
         let paths = Paths::for_test(&root);
@@ -4966,6 +5461,378 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_keeps_original_backups_and_unchanged_inventory() {
+        let root = unique("retain");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let a = "/app/share/scourge/packages/demo/a";
+        let b = "/app/share/scourge/packages/demo/b";
+        write_rel(&root, a, b"stock-a");
+        write_rel(&root, b, b"stock-b");
+
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "demo",
+            &[(a, b"v1-a"), (b, b"v1-b")],
+            |m| {
+                m["files"][0]["prior"] =
+                    json!({"kind": "sha256", "value": sha256_bytes(b"stock-a")});
+                m["files"][1]["prior"] =
+                    json!({"kind": "sha256", "value": sha256_bytes(b"stock-b")});
+            },
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let engine = Engine::for_test(&paths);
+        engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
+        let first = Installed::load(&paths, "demo").unwrap().unwrap();
+        let first_a = first
+            .files
+            .iter()
+            .find(|file| file.destination == a)
+            .and_then(|file| file.backup.clone())
+            .expect("first backup");
+        let first_dir = Path::new(&first_a).parent().unwrap().to_path_buf();
+        assert_eq!(fs::read(&first_a).unwrap(), b"stock-a");
+
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "demo",
+            &[(a, b"v2-a"), (b, b"v1-b")],
+            |m| {
+                m["files"][0]["prior"] =
+                    json!({"kind": "sha256", "value": sha256_bytes(b"v1-a")});
+                m["files"][1]["prior"] =
+                    json!({"kind": "sha256", "value": sha256_bytes(b"v1-b")});
+            },
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
+        let second = Installed::load(&paths, "demo").unwrap().unwrap();
+        assert_eq!(second.files.len(), 2, "unchanged file dropped: {:?}", second.files);
+        for destination in [a, b] {
+            let record = second
+                .files
+                .iter()
+                .find(|file| file.destination == destination)
+                .unwrap();
+            let backup = record.backup.as_deref().expect("original backup");
+            assert!(
+                Path::new(backup).starts_with(&first_dir),
+                "{destination}: {backup} is not the original restore point"
+            );
+        }
+        assert!(first_dir.is_dir(), "referenced backup directory was pruned");
+
+        engine.remove("demo").unwrap();
+        assert_eq!(fs::read(root.join(a.trim_start_matches('/'))).unwrap(), b"stock-a");
+        assert_eq!(fs::read(root.join(b.trim_start_matches('/'))).unwrap(), b"stock-b");
+    }
+
+    #[test]
+    fn removing_a_replacement_restores_the_old_service_state() {
+        let root = unique("replace-service");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let old_file = "/app/share/scourge/packages/old/bin/old";
+        write_rel(&root, old_file, b"old");
+        let mut old = installed_receipt(
+            "old",
+            "1.0.0",
+            "scourge.old",
+            &[(old_file, b"old")],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        old.services = vec!["old.service".into()];
+        old.micom = vec!["battery.preheat".into()];
+        old.save(&paths).unwrap();
+        let mut policy = crate::micom::PolicyFile::default();
+        policy.operations.insert(
+            "battery.preheat".into(),
+            crate::micom::Operation {
+                argv: vec!["/bin/true".into()],
+                max_args: 0,
+                requires: vec!["park".into()],
+                description: "test".into(),
+            },
+        );
+        crate::micom::save(&paths, &policy).unwrap();
+
+        let bundle_dir = make_schema2_bundle(&root, "new", &[], |m| {
+            m["relations"] = json!({"replaces": [{"id": "old", "range": ">=1.0.0"}]});
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let script = root.join("stateful-systemctl");
+        let active = root.join("old-active");
+        let token = paths.root.join("micom/tokens/old.token");
+        fs::write(&active, b"active\n").unwrap();
+        // A restored service must not start before its grant token exists; the
+        // fake records and rejects that ordering.
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> \"{}\"\ncase \"$1\" in\n  start|restart) if [ \"$2\" = \"old.service\" ] && [ ! -f \"{}\" ]; then echo \"start-without-grant $2\" >> \"{}\"; exit 1; fi; touch \"{}\"; exit 0 ;;\n  stop) rm -f \"{}\"; exit 0 ;;\n  is-active) [ -f \"{}\" ] && exit 0 || exit 1 ;;\n  is-enabled) exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+                root.join("systemctl.log").display(),
+                token.display(),
+                root.join("systemctl.log").display(),
+                active.display(),
+                active.display(),
+                active.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = Engine {
+            paths: &paths,
+            no_systemd: false,
+            systemctl: script.clone(),
+        };
+        engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
+        let new = Installed::load(&paths, "new").unwrap().unwrap();
+        assert_eq!(new.replaced_receipts.len(), 1);
+        assert_eq!(new.replaced_service_states.len(), 1);
+        assert_eq!(new.replaced_service_states[0].unit, "old.service");
+        let after_install = fs::read_to_string(root.join("systemctl.log")).unwrap();
+        assert!(after_install.contains("stop old.service"), "{after_install}");
+        assert!(after_install.contains("disable old.service"), "{after_install}");
+
+        fs::remove_file(root.join("systemctl.log")).unwrap();
+        engine.remove("new").unwrap();
+        assert!(Installed::load(&paths, "old").unwrap().is_some());
+        let after_remove = fs::read_to_string(root.join("systemctl.log")).unwrap();
+        assert!(after_remove.contains("enable old.service"), "{after_remove}");
+        assert!(after_remove.contains("start old.service"), "{after_remove}");
+        let policy = crate::micom::load(&paths).unwrap();
+        let restored = policy.grants.get("old").expect("restored MICOM grant");
+        assert_eq!(restored.operations, vec!["battery.preheat"]);
+        assert!(paths.root.join("micom/tokens/old.token").exists());
+        assert!(policy.grants.get("new").is_none(), "removed package kept a grant");
+    }
+
+    #[test]
+    fn partial_replaced_service_restore_keeps_pending_and_retires_on_recovery() {
+        let root = unique("replace-partial");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let old_file = "/app/share/scourge/packages/old/bin/old";
+        write_rel(&root, old_file, b"old");
+        let mut old = installed_receipt(
+            "old",
+            "1.0.0",
+            "scourge.old",
+            &[(old_file, b"old")],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        old.services = vec!["old.service".into(), "old2.service".into()];
+        old.save(&paths).unwrap();
+        for unit in ["old.service", "old2.service"] {
+            fs::write(root.join(format!("active-{unit}")), b"").unwrap();
+            fs::write(root.join(format!("enabled-{unit}")), b"").unwrap();
+        }
+        let log = root.join("systemctl.log");
+        let script = root.join("two-service-systemctl");
+        let fail_second = root.join("fail-second-restore");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> \"{log}\"\ncase \"$1\" in\n  start|restart) touch \"{root}/active-$2\"; exit 0 ;;\n  stop) rm -f \"{root}/active-$2\"; exit 0 ;;\n  is-active) [ -f \"{root}/active-$3\" ] && exit 0 || exit 1 ;;\n  enable) if [ -f \"{fail}\" ] && [ \"$2\" = \"old2.service\" ]; then exit 1; fi; touch \"{root}/enabled-$2\"; exit 0 ;;\n  disable) rm -f \"{root}/enabled-$2\"; exit 0 ;;\n  is-enabled) [ -f \"{root}/enabled-$3\" ] && exit 0 || exit 1 ;;\n  *) exit 0 ;;\nesac\n",
+                log = log.display(),
+                root = root.display(),
+                fail = fail_second.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = Engine {
+            paths: &paths,
+            no_systemd: false,
+            systemctl: script.clone(),
+        };
+        let bundle_dir = make_schema2_bundle(&root, "new", &[], |m| {
+            m["relations"] = json!({"replaces": [{"id": "old", "range": ">=1.0.0"}]});
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
+        let new = Installed::load(&paths, "new").unwrap().unwrap();
+        assert_eq!(
+            new.replaced_service_states.len(),
+            2,
+            "{:?}",
+            new.replaced_service_states
+        );
+        assert!(!root.join("active-old.service").exists());
+        assert!(!root.join("enabled-old2.service").exists());
+
+        // The owner re-enabled and started one replaced unit before removing
+        // the replacement: a rollback must return it to exactly that state.
+        fs::write(root.join("enabled-old2.service"), b"").unwrap();
+        fs::write(root.join("active-old2.service"), b"").unwrap();
+
+        fs::write(&fail_second, b"fail\n").unwrap();
+        let err = match engine.remove("new") {
+            Ok(receipt) => panic!("remove unexpectedly succeeded: {receipt:?}"),
+            Err(err) => err,
+        };
+        let text = format!("{err:#}");
+        assert!(text.contains("rollback incomplete"), "{text}");
+        let pending = pending_transaction(&paths)
+            .unwrap()
+            .expect("a failed replaced-service restore must keep the marker");
+        assert!(
+            !root.join("active-old.service").exists(),
+            "a half-restored replaced service was left active"
+        );
+        assert!(
+            !root.join("enabled-old.service").exists(),
+            "a half-restored replaced service was left enabled"
+        );
+        assert!(
+            root.join("active-old2.service").exists(),
+            "the failed unit lost the owner's state"
+        );
+
+        // A recovery that cannot finish the restore must keep the marker.
+        assert!(engine.recover().is_err());
+        assert!(pending_transaction(&paths).unwrap().is_some());
+
+        fs::remove_file(&fail_second).unwrap();
+        let out = engine.recover().unwrap();
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(!Path::new(&pending).join("pending").exists());
+        assert!(Installed::load(&paths, "new").unwrap().is_some());
+        assert!(!root.join("active-old.service").exists());
+        assert!(
+            root.join("enabled-old2.service").exists(),
+            "recovery did not return the unit to its pre-removal state"
+        );
+        assert!(root.join("active-old2.service").exists());
+    }
+
+    #[test]
+    fn rollback_reloads_the_broker_after_restoring_grants() {
+        struct EnvGuard(Option<std::ffi::OsString>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                std::env::remove_var("SCOURGE_SYSTEMCTL");
+                if let Some(value) = self.0.take() {
+                    std::env::set_var("SCOURGE_SYSTEMCTL", value);
+                }
+            }
+        }
+        let root = unique("reload-broker");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let log = root.join("systemctl.log");
+        let script = root.join("reload-systemctl");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> \"{}\"\ncase \"$1\" in\n  is-active) exit 1 ;;\n  *) exit 0 ;;\nesac\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        // The MICOM unit tests leave SCOURGE_NO_SYSTEMD set; the broker reload
+        // is only observable with the seam enabled. The shared test lock keeps
+        // this fake out of other modules' service handling.
+        let _env = crate::test_env::lock();
+        let _restore = EnvGuard(std::env::var_os("SCOURGE_SYSTEMCTL"));
+        std::env::remove_var("SCOURGE_NO_SYSTEMD");
+        std::env::set_var("SCOURGE_SYSTEMCTL", &script);
+
+        let mut policy = crate::micom::PolicyFile::default();
+        policy.operations.insert(
+            "battery.preheat".into(),
+            crate::micom::Operation {
+                argv: vec!["/bin/true".into()],
+                max_args: 0,
+                requires: vec!["park".into()],
+                description: "test".into(),
+            },
+        );
+        crate::micom::save(&paths, &policy).unwrap();
+        let destination = "/app/share/scourge/packages/battery/a";
+        let v1 = make_schema2_bundle(&root, "battery", &[(destination, b"v1")], |m| {
+            m["permissions"] = json!({"micom": [{
+                "binary": "/bin/true", "operations": ["battery.preheat"], "reason": "test"
+            }]});
+        });
+        let bundle = Bundle::open(&v1).unwrap();
+        let engine = Engine {
+            paths: &paths,
+            no_systemd: false,
+            systemctl: script.clone(),
+        };
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
+        assert!(crate::micom::load(&paths)
+            .unwrap()
+            .grants
+            .contains_key("battery"));
+
+        // v2 drops the MICOM request and adds a service that never becomes
+        // active: the transaction revokes the grant, fails, and the rollback
+        // must restore the grant and reload the broker.
+        fs::remove_file(&log).unwrap();
+        let v2 = make_schema2_bundle(
+            &root,
+            "battery-v2",
+            &[
+                (destination, b"v2"),
+                ("/etc/systemd/system/battery.service", b"unit"),
+            ],
+            |m| {
+                m["id"] = json!("battery");
+                m["version"] = json!("1.1.0");
+                m["lineage"] = json!("scourge.battery");
+                m["files"][0]["prior"] =
+                    json!({"kind": "sha256", "value": sha256_bytes(b"v1")});
+                m["files"][1]["prior"] = json!({"kind": "absent"});
+                m["services"] =
+                    json!([{"unit": "battery.service", "enable": true, "start": "require"}]);
+            },
+        );
+        let bundle = Bundle::open(&v2).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let err = engine
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("did not become active"),
+            "{err:#}"
+        );
+        let policy = crate::micom::load(&paths).unwrap();
+        assert!(
+            policy.grants.contains_key("battery"),
+            "the rollback did not restore the grant"
+        );
+        assert!(paths.root.join("micom/tokens/battery.token").exists());
+        let text = fs::read_to_string(&log).unwrap();
+        let reloads = text.matches("try-restart scourge-micomd.service").count();
+        assert!(
+            reloads >= 2,
+            "expected a revoke reload and a rollback reload, got {reloads}: {text}"
+        );
+    }
+
+    #[test]
     fn service_require_failure_rolls_back_and_restores_prior_state() {
         let root = unique("svc-require");
         let paths = Paths::for_test(&root);
@@ -4989,6 +5856,37 @@ mod tests {
         assert!(log.contains("enable demo.service"), "{log}");
         let receipt = crate::state::Installed::load(&paths, "demo").unwrap();
         assert!(receipt.is_none());
+    }
+
+    #[test]
+    fn incomplete_service_restore_keeps_the_pending_marker() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = unique("svc-restore-fail");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let script = root.join("fake-systemctl-restore-fail");
+        fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$1\" in\n  is-enabled) exit 0 ;;\n  is-active) exit 0 ;;\n  enable) exit 1 ;;\n  *) exit 0 ;;\nesac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let bundle = service_bundle(&root, "require");
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let engine = Engine {
+            paths: &paths,
+            no_systemd: false,
+            systemctl: script,
+        };
+        let err = engine
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("rollback incomplete"), "{err:#}");
+        assert!(
+            pending_transaction(&paths).unwrap().is_some(),
+            "pending marker must survive an incomplete restore"
+        );
+        assert!(Installed::load(&paths, "demo").unwrap().is_none());
     }
 
     #[test]
@@ -5130,6 +6028,7 @@ mod tests {
             legacy_id: "wifi1b".into(),
             adoption_backup: Some(adoption_backup.to_string_lossy().to_string()),
             replaced_receipts: Vec::new(),
+            replaced_service_states: Vec::new(),
             legacy_service: Some("wifi1b-daemon.service".into()),
             legacy_service_active: false,
         };
@@ -5585,6 +6484,7 @@ mod micom_tests {
 
     #[test]
     fn apply_issues_and_remove_revokes() {
+        let _env = crate::test_env::lock();
         std::env::set_var("SCOURGE_NO_SYSTEMD", "1");
         let root = unique("grant");
         let paths = Paths::for_test(&root);
@@ -5608,6 +6508,7 @@ mod micom_tests {
 
     #[test]
     fn missing_catalog_operation_rolls_back_files_and_grant() {
+        let _env = crate::test_env::lock();
         std::env::set_var("SCOURGE_NO_SYSTEMD", "1");
         let root = unique("missing");
         let paths = Paths::for_test(&root);

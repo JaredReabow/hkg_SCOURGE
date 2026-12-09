@@ -145,6 +145,24 @@ pub fn ensure_parent(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Fsync every file and directory below `root` (including `root` itself).
+pub fn fsync_tree(root: &Path) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.is_dir() {
+            fsync_tree(&path)?;
+        } else if meta.is_file() {
+            File::open(&path)
+                .with_context(|| format!("cannot open {} for fsync", path.display()))?
+                .sync_all()
+                .with_context(|| format!("cannot fsync {}", path.display()))?;
+        }
+    }
+    fsync_dir(root)
+}
+
 pub fn fsync_dir(path: &Path) -> Result<()> {
     match File::open(path) {
         Ok(f) => {
