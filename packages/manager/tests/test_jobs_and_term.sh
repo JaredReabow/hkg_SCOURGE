@@ -42,7 +42,16 @@ g = {"schema": 1, "firmware": "TEST", "generated_by": "job-test",
 open(gates, "w").write(json.dumps(g))
 PY
 export SCOURGE_ROOT="$STATE" SCOURGE_FS_ROOT="$FS" SCOURGE_GATES="$TMP/gates.json" SCOURGE_NO_SYSTEMD=1 SCOURGE_NO_REMOUNT=1
-JOB=$("$BIN/scourge-pkg" apply-detached "$TMP/bundle" --approve --allow-unsigned)
+printf '{"gear":"P","known":true,"age_ms":0}\n' > "$STATE/vehicle.json"
+PLAN=$("$BIN/scourge-pkg" plan "$TMP/bundle" --allow-unsigned --json)
+WARN_ARGS=$(printf '%s' "$PLAN" | python3 -c '
+import json, sys
+doc = json.load(sys.stdin)
+for warning in doc.get("warnings", []):
+    if warning.get("accept_required"):
+        print("--accept-warning", warning["id"])
+')
+JOB=$("$BIN/scourge-pkg" apply-detached "$TMP/bundle" --approve --allow-unsigned --confirm-h1 $WARN_ARGS)
 [ -n "$JOB" ]
 rm -rf "$TMP/bundle"
 "$BIN/scourged" serve --bind 127.0.0.1:18094 >"$TMP/serve.log" 2>&1 &
