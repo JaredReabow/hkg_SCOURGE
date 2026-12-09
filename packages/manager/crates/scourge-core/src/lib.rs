@@ -20,6 +20,7 @@ pub mod registry;
 pub mod source;
 pub mod state;
 pub mod transaction;
+pub mod upgrade;
 pub mod util;
 pub mod vehicle;
 pub mod warnings;

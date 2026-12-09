@@ -134,6 +134,35 @@ impl Paths {
     pub fn manager_history(&self) -> PathBuf {
         self.manager_dir().join("history.json")
     }
+    /// The upgrade journal (WS1a §5): one record, rewritten and fsynced at
+    /// every step of a handoff.
+    pub fn manager_journal(&self) -> PathBuf {
+        self.manager_dir().join(crate::upgrade::JOURNAL)
+    }
+    /// The healthy record a healthcheck writes (WS1a §6).
+    pub fn manager_health(&self) -> PathBuf {
+        self.manager_dir().join(crate::upgrade::HEALTH)
+    }
+    /// The degraded record a reverted handoff leaves behind.
+    pub fn manager_degraded(&self) -> PathBuf {
+        self.manager_dir().join(crate::upgrade::DEGRADED)
+    }
+    /// Per-generation boot attempt counters (WS1a §2).
+    pub fn manager_boot_attempts(&self) -> PathBuf {
+        self.manager_dir().join(crate::upgrade::ATTEMPTS)
+    }
+    /// One boot's attempt marker: the boot id is the token, so the same boot
+    /// can never count twice.
+    pub fn manager_attempt(&self, generation: &str, boot_id: &str) -> PathBuf {
+        self.manager_boot_attempts()
+            .join(generation)
+            .join(crate::upgrade::boot_token(boot_id))
+    }
+    /// The durable upgrade fence: present means a handoff is not healthy yet,
+    /// and every normal mutator refuses with exit 18.
+    pub fn upgrade_fence(&self) -> PathBuf {
+        self.state().join(crate::upgrade::FENCE)
+    }
     /// The image-baked `/app/share/scourge` (factory binaries live under it).
     pub fn app_share(&self) -> PathBuf {
         self.fs_root.join("app").join("share").join("scourge")
