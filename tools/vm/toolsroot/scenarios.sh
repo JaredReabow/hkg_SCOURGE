@@ -62,6 +62,96 @@ manager_bin() {
     return 1
 }
 
+clean_image_release_root() {
+    # The factory tree the release bakes at the literal path its units exec.
+    # The current overlay stages it as /app/share/scourge/factory; the flat
+    # layout is the image-baked share directory of an older release.
+    if [ -f /app/share/scourge/factory/manager.json ]; then
+        echo /app/share/scourge/factory
+    else
+        echo /app/share/scourge
+    fi
+}
+
+clean_image_gate() {
+    # clean_image_gate <scenario>: the release artefacts are declared, never
+    # guessed (no out/, no tools.dev.img, no build-5 tree), and the arm only
+    # runs inside the guest the release image boots. Every absent input is
+    # BLOCKED (77), so a host-only run never reaches a check.
+    scenario=$1
+    if [ -z "${SCOURGE_CLEAN_IMAGE:-}" ]; then
+        echo "HARNESS_BLOCKED $scenario: release usb.img not supplied (set SCOURGE_CLEAN_IMAGE to <release>/usb.img)"
+        return 77
+    fi
+    if [ "$(basename "$SCOURGE_CLEAN_IMAGE")" != usb.img ]; then
+        echo "HARNESS_BLOCKED $scenario: SCOURGE_CLEAN_IMAGE names $(basename "$SCOURGE_CLEAN_IMAGE"), not the release usb.img"
+        return 77
+    fi
+    if [ ! -f "$SCOURGE_CLEAN_IMAGE" ]; then
+        echo "HARNESS_BLOCKED $scenario: release usb.img missing at $SCOURGE_CLEAN_IMAGE"
+        return 77
+    fi
+    if [ -z "${SCOURGE_CLEAN_TOOLS_IMAGE:-}" ]; then
+        echo "HARNESS_BLOCKED $scenario: release tools.img not supplied (set SCOURGE_CLEAN_TOOLS_IMAGE to <release>/tools.img)"
+        return 77
+    fi
+    if [ "$(basename "$SCOURGE_CLEAN_TOOLS_IMAGE")" != tools.img ]; then
+        echo "HARNESS_BLOCKED $scenario: SCOURGE_CLEAN_TOOLS_IMAGE names $(basename "$SCOURGE_CLEAN_TOOLS_IMAGE"), not the release tools.img"
+        return 77
+    fi
+    if [ ! -f "$SCOURGE_CLEAN_TOOLS_IMAGE" ]; then
+        echo "HARNESS_BLOCKED $scenario: release tools.img missing at $SCOURGE_CLEAN_TOOLS_IMAGE"
+        return 77
+    fi
+    if [ ! -d /run/systemd/system ]; then
+        echo "HARNESS_BLOCKED $scenario: systemd is not the running init here (a clean-image boot runs the release init)"
+        return 77
+    fi
+    if [ ! -r "$(clean_image_release_root)/manager.json" ]; then
+        echo "HARNESS_BLOCKED $scenario: not a clean-image guest: $(clean_image_release_root)/manager.json is absent (the VM harness cannot boot a release usb.img yet)"
+        return 77
+    fi
+    return 0
+}
+
+clean_image_pins_ok() {
+    # Every factory binary the image ships must still hash to the pin in the
+    # image-baked manager record. A mismatch is a failed gate, not a fallback.
+    release=$(clean_image_release_root)
+    record="$release/manager.json"
+    pinned=0
+    for bin in scourged scourge-pkg scourge-term scourge-launch; do
+        want=$(sed -n "s/.*\"$bin\": \"\\([0-9a-f]\\{64\\}\\)\".*/\\1/p" "$record" 2>/dev/null | head -1)
+        [ -n "$want" ] || return 1
+        have=$(sha256sum "$release/bin/$bin" 2>/dev/null | cut -d' ' -f1)
+        [ "$want" = "$have" ] || return 1
+        pinned=$((pinned + 1))
+    done
+    [ "$pinned" = 4 ]
+}
+
+clean_image_listener() {
+    # clean_image_listener <port>: a LISTEN socket on 127.0.0.1 from
+    # /proc/net/tcp. The vendor rootfs has no ss/netstat, so the table is the
+    # evidence: state 0A, address 0100007F and the port in network order.
+    port=$1
+    [ -r /proc/net/tcp ] || return 1
+    hex=$(printf '%04X' "$port")
+    while read -r slot local remote state rest; do
+        [ "$state" = 0A ] || continue
+        [ "$local" = "0100007F:$hex" ] && return 0
+    done < /proc/net/tcp
+    return 1
+}
+
+state_manifest() {
+    # A content manifest of a state tree: files by sha256, links by target.
+    {
+        find "$1" -type f -exec sha256sum {} + 2>/dev/null | sort
+        find "$1" -type l -printf 'link %p %l\n' 2>/dev/null | sort
+    } | sha256sum | cut -d' ' -f1
+}
+
 case "$SCENARIO" in
     usb-discovery)
         modprobe texfat 2>/dev/null || true
@@ -1125,6 +1215,355 @@ EOF
         else
             echo 'HARNESS_CHECK manager-healthcheck-start FAIL'
             sed -n '1,5p' "$work/start.out" >&2 || true
+        fi
+        ;;
+    clean-image-boot)
+        # The release pair booted in the VM: the image-baked record and units,
+        # the release init, and the manager's loopback listener. A host-only
+        # run is BLOCKED (77) at the gate and never prints a PASS.
+        clean_image_gate clean-image-boot || exit $?
+        share=/app/share/scourge
+        release=$(clean_image_release_root)
+        LAUNCH="$share/bin/scourge-launch"
+        if [ ! -x "$LAUNCH" ]; then
+            echo "HARNESS_BLOCKED clean-image-boot: the release launcher is not installed at $LAUNCH"
+            exit 77
+        fi
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            echo 'HARNESS_BLOCKED clean-image-boot: sha256sum missing on this firmware'
+            exit 77
+        fi
+        work=/tmp/clean-image-boot
+        rm -rf "$work"
+        mkdir -p "$work"
+
+        # boot-release: the factory record on the image still pins the binaries
+        # on disk and names the release the image was built as.
+        if clean_image_pins_ok \
+            && grep -q '"schema": 1' "$release/manager.json" \
+            && grep -q '"version": "' "$release/manager.json" \
+            && grep -q '"build_id": "' "$release/manager.json"; then
+            echo 'HARNESS_CHECK boot-release PASS'
+        else
+            echo 'HARNESS_CHECK boot-release FAIL'
+            sed -n '1,5p' "$release/manager.json" >&2 2>/dev/null || true
+        fi
+
+        # boot-userspace: the release init owns PID 1 and the manager's own
+        # readiness view agrees.
+        ready_rc=0
+        "$LAUNCH" --ready > "$work/ready.json" 2> "$work/ready.err" || ready_rc=$?
+        if [ "$(cat /proc/1/comm 2>/dev/null)" = systemd ] \
+            && [ "$ready_rc" = 0 ] \
+            && grep -q '"ready":true' "$work/ready.json"; then
+            echo 'HARNESS_CHECK boot-userspace PASS'
+        else
+            echo 'HARNESS_CHECK boot-userspace FAIL'
+            sed -n '1,5p' "$work/ready.err" >&2 || true
+        fi
+
+        # boot-units: the release units are installed at the literal paths the
+        # record names, the boot pair is enabled and the on-demand pair is not.
+        units_missing=
+        for unit in scourged.service scourge-term.service scourge-manager-healthcheck.service scourge-recover.service scourge-manager-rollback.service; do
+            [ -f "/etc/systemd/system/$unit" ] || units_missing="$units_missing $unit"
+        done
+        if [ -z "$units_missing" ] \
+            && grep -q '"units": \[' "$release/manager.json" \
+            && grep -q '"scourged.service"' "$release/manager.json" \
+            && [ -e /etc/systemd/system/multi-user.target.wants/scourged.service ] \
+            && [ -e /etc/systemd/system/multi-user.target.wants/scourge-manager-healthcheck.service ] \
+            && [ ! -e /etc/systemd/system/multi-user.target.wants/scourge-manager-rollback.service ]; then
+            echo 'HARNESS_CHECK boot-units PASS'
+        else
+            echo 'HARNESS_CHECK boot-units FAIL'
+            [ -z "$units_missing" ] || echo "missing units:$units_missing" >&2
+        fi
+
+        # boot-listener: scourged answers on loopback 8094. The wait is bounded;
+        # a timeout is a FAIL, not a block, because the image booted.
+        listen_ok=0
+        for attempt in {1..60}; do
+            if clean_image_listener 8094; then listen_ok=1; break; fi
+            sleep 1
+        done
+        if [ "$listen_ok" = 1 ]; then
+            echo 'HARNESS_CHECK boot-listener PASS'
+        else
+            echo 'HARNESS_CHECK boot-listener FAIL'
+        fi
+        ;;
+    clean-image-lifecycle)
+        # The release manager (never a host build, never an out/ tree) drives a
+        # signed fixture through plan, apply, receipt, remove and rollback in a
+        # disposable state root. Missing inputs are BLOCKED (77), never PASS.
+        clean_image_gate clean-image-lifecycle || exit $?
+        share=/app/share/scourge
+        release=$(clean_image_release_root)
+        PKG="$share/bin/scourge-pkg"
+        if [ ! -x "$PKG" ]; then
+            echo "HARNESS_BLOCKED clean-image-lifecycle: the release manager is not installed at $PKG"
+            exit 77
+        fi
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            echo 'HARNESS_BLOCKED clean-image-lifecycle: sha256sum missing on this firmware'
+            exit 77
+        fi
+        GATES_FILE="$share/update_gates.json"
+        if [ ! -r "$GATES_FILE" ]; then
+            echo "HARNESS_BLOCKED clean-image-lifecycle: gate table $GATES_FILE is not readable"
+            exit 77
+        fi
+        work=/tmp/clean-image-lifecycle
+        rm -rf "$work"
+        mkdir -p "$work/state" "$work/fs/rw_data/clean-image-fixture"
+        export SCOURGE_ROOT="$work/state" SCOURGE_FS_ROOT="$work/fs"
+        export SCOURGE_NO_SYSTEMD=1 SCOURGE_NO_REMOUNT=1
+        printf '{"gear":"P","known":true,"age_ms":0}\n' > "$work/state/vehicle.json"
+        printf 'pre-install bytes\n' > "$work/fs/rw_data/clean-image-fixture/config.conf"
+        cp "$work/fs/rw_data/clean-image-fixture/config.conf" "$work/prior.conf"
+        prior_sha=$(sha256sum "$work/prior.conf" | cut -d' ' -f1)
+        bundle="$work/bundle"
+        mkdir -p "$bundle/payload"
+        printf 'package bytes\n' > "$bundle/payload/config"
+        printf 'fresh bytes\n' > "$bundle/payload/fresh"
+        conf_sha=$(sha256sum "$bundle/payload/config" | cut -d' ' -f1)
+        conf_size=$(wc -c < "$bundle/payload/config" | tr -d ' ')
+        fresh_sha=$(sha256sum "$bundle/payload/fresh" | cut -d' ' -f1)
+        fresh_size=$(wc -c < "$bundle/payload/fresh" | tr -d ' ')
+        fw=$(grep -o '"firmware": *"[^"]*"' "$GATES_FILE" | head -1 \
+            | sed 's/.*"\([^"]*\)"$/\1/')
+        cat > "$bundle/manifest.json" <<EOF
+{
+  "schema": 2,
+  "id": "clean-image-fixture",
+  "version": "1.0.0",
+  "lineage": "scourge.clean-image-fixture",
+  "class": "app",
+  "scope": "package",
+  "display_name": "Clean-image fixture",
+  "removable": true,
+  "firmware": ["$fw"],
+  "arch": ["x86_64"],
+  "manager_min": "0.7.0",
+  "payload": [
+    {"path": "config", "sha256": "$conf_sha", "size": $conf_size},
+    {"path": "fresh", "sha256": "$fresh_sha", "size": $fresh_size}
+  ],
+  "files": [
+    {"payload": "config", "destination": "/rw_data/clean-image-fixture/config.conf", "sha256": "$conf_sha", "size": $conf_size, "prior": {"kind": "sha256", "value": "$prior_sha"}},
+    {"payload": "fresh", "destination": "/rw_data/clean-image-fixture/fresh.conf", "sha256": "$fresh_sha", "size": $fresh_size, "prior": {"kind": "absent"}}
+  ]
+}
+EOF
+        seed=2222222222222222222222222222222222222222222222222222222222222222
+        sign_out=$("$PKG" sign "$bundle" --key-id fixture --seed-hex "$seed" 2> "$work/sign.err") || sign_out=
+        public=$(printf '%s\n' "$sign_out" | sed -n 's/^public_key=//p' | head -1)
+        mkdir -p "$work/state/trust"
+        if [ -n "${public:-}" ]; then
+            printf '%s\n' "$public" > "$work/state/trust/fixture.pub"
+        fi
+
+        # lifecycle-release: the manager being driven is the pinned release
+        # binary (the share copy matches the factory copy the record pins).
+        status_ok=0
+        "$PKG" self status --json > "$work/release-status.json" 2> "$work/release-status.err" && status_ok=1
+        if clean_image_pins_ok \
+            && cmp -s "$PKG" "$release/bin/scourge-pkg" \
+            && [ "$status_ok" = 1 ] \
+            && grep -q '"ok": true' "$work/release-status.json" \
+            && grep -q '"verified": true' "$work/release-status.json"; then
+            echo 'HARNESS_CHECK lifecycle-release PASS'
+        else
+            echo 'HARNESS_CHECK lifecycle-release FAIL'
+            sed -n '1,5p' "$work/release-status.err" >&2 || true
+        fi
+
+        # lifecycle-plan: the plan is signed, carries both writes and needs no
+        # accepted warning.
+        plan_ok=0
+        "$PKG" plan "$bundle" --json --gates "$GATES_FILE" \
+            > "$work/plan.json" 2> "$work/plan.err" && plan_ok=1
+        plan_files=$(grep -c '"destination"' "$work/plan.json" 2>/dev/null || true)
+        if [ "$plan_ok" = 1 ] \
+            && grep -q '"trust": "signed:fixture"' "$work/plan.json" \
+            && ! grep -q '"accept_required": true' "$work/plan.json" \
+            && [ "${plan_files:-0}" = 2 ]; then
+            echo 'HARNESS_CHECK lifecycle-plan PASS'
+        else
+            echo 'HARNESS_CHECK lifecycle-plan FAIL'
+            sed -n '1,5p' "$work/plan.err" >&2 || true
+        fi
+
+        # lifecycle-apply: the approved apply writes both files.
+        apply_ok=0
+        applied=0
+        "$PKG" apply "$bundle" --approve --json --gates "$GATES_FILE" \
+            > "$work/apply.json" 2> "$work/apply.err" && apply_ok=1
+        if [ "$apply_ok" = 1 ] \
+            && grep -q '"status": "ok"' "$work/apply.json" \
+            && grep -q '"action": "apply"' "$work/apply.json" \
+            && [ "$(cat "$work/fs/rw_data/clean-image-fixture/config.conf")" = 'package bytes' ] \
+            && [ "$(cat "$work/fs/rw_data/clean-image-fixture/fresh.conf")" = 'fresh bytes' ]; then
+            applied=1
+            echo 'HARNESS_CHECK lifecycle-apply PASS'
+        else
+            echo 'HARNESS_CHECK lifecycle-apply FAIL'
+            sed -n '1,5p' "$work/apply.err" >&2 || true
+        fi
+
+        # lifecycle-receipt: last.json names the transaction and every changed
+        # destination, and the installed record carries the result digest.
+        last="$work/state/state/receipts/last.json"
+        installed="$work/state/state/installed/clean-image-fixture.json"
+        if [ -f "$last" ] && [ -f "$installed" ] \
+            && grep -q '"status": "ok"' "$last" \
+            && grep -q '"action": "apply"' "$last" \
+            && grep -q '"transaction": "[^"]' "$last" \
+            && grep -q '/rw_data/clean-image-fixture/config.conf' "$last" \
+            && grep -q '/rw_data/clean-image-fixture/fresh.conf' "$last" \
+            && grep -q "$conf_sha" "$installed"; then
+            echo 'HARNESS_CHECK lifecycle-receipt PASS'
+        else
+            echo 'HARNESS_CHECK lifecycle-receipt FAIL'
+        fi
+
+        # lifecycle-remove: the receipt-driven removal drops the created file
+        # and the installed record.
+        remove_ok=0
+        removed=0
+        "$PKG" remove clean-image-fixture --approve \
+            > "$work/remove.json" 2> "$work/remove.err" && remove_ok=1
+        "$PKG" list --json > "$work/list-after.json" 2>/dev/null || true
+        if [ "$remove_ok" = 1 ] \
+            && grep -q '"action": "remove"' "$work/remove.json" \
+            && [ ! -e "$work/fs/rw_data/clean-image-fixture/fresh.conf" ] \
+            && [ ! -e "$installed" ] \
+            && ! grep -q '"id": "clean-image-fixture"' "$work/list-after.json"; then
+            removed=1
+            echo 'HARNESS_CHECK lifecycle-remove PASS'
+        else
+            echo 'HARNESS_CHECK lifecycle-remove FAIL'
+            sed -n '1,5p' "$work/remove.err" >&2 || true
+        fi
+
+        # lifecycle-rollback: removal restores the pre-install bytes from the
+        # receipt backup instead of deleting an owned file.
+        if [ "${applied:-0}" = 1 ] && [ "${removed:-0}" = 1 ] \
+            && [ -f "$work/fs/rw_data/clean-image-fixture/config.conf" ] \
+            && cmp -s "$work/prior.conf" "$work/fs/rw_data/clean-image-fixture/config.conf"; then
+            echo 'HARNESS_CHECK lifecycle-rollback PASS'
+        else
+            echo 'HARNESS_CHECK lifecycle-rollback FAIL'
+        fi
+        ;;
+    clean-image-recovery)
+        # A generation is deleted in a copy of the image's manager state and the
+        # release launcher must fall back to the image-baked factory tree and
+        # report not-ready within a bound. The image's own state is read only.
+        clean_image_gate clean-image-recovery || exit $?
+        share=/app/share/scourge
+        release=$(clean_image_release_root)
+        LAUNCH="$share/bin/scourge-launch"
+        if [ ! -x "$LAUNCH" ]; then
+            echo "HARNESS_BLOCKED clean-image-recovery: the release launcher is not installed at $LAUNCH"
+            exit 77
+        fi
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            echo 'HARNESS_BLOCKED clean-image-recovery: sha256sum missing on this firmware'
+            exit 77
+        fi
+        image_state=/rw_data/scourge
+        current=$(readlink "$image_state/state/versions/current" 2>/dev/null) || current=
+        case "${current:-}" in
+            ''|*/*|.*)
+                echo "HARNESS_BLOCKED clean-image-recovery: no usable selected manager generation in this image ($image_state/state/versions/current); install or self-update first"
+                exit 77
+                ;;
+        esac
+        if [ ! -f "$image_state/state/versions/$current/manager.json" ]; then
+            echo "HARNESS_BLOCKED clean-image-recovery: the selected generation $current has no manager.json in this image"
+            exit 77
+        fi
+        work=/tmp/clean-image-recovery
+        rm -rf "$work"
+        mkdir -p "$work"
+        before=$(state_manifest "$image_state")
+        copy="$work/state"
+        mkdir -p "$copy"
+        cp -a "$image_state/." "$copy/"
+
+        # recovery-image: the release record pins the factory binaries and the
+        # boot pair is the same bytes the image ships.
+        if clean_image_pins_ok \
+            && cmp -s "$LAUNCH" "$release/bin/scourge-launch" \
+            && grep -q '"version": "' "$release/manager.json"; then
+            echo 'HARNESS_CHECK recovery-image PASS'
+        else
+            echo 'HARNESS_CHECK recovery-image FAIL'
+        fi
+
+        # recovery-copy: the disposable copy carries the selected generation
+        # and its selector.
+        if [ -f "$copy/state/versions/$current/manager.json" ] \
+            && [ "$(readlink "$copy/state/versions/current" 2>/dev/null)" = "$current" ]; then
+            echo 'HARNESS_CHECK recovery-copy PASS'
+        else
+            echo 'HARNESS_CHECK recovery-copy FAIL'
+        fi
+
+        # recovery-corrupt-generation: the generation the selector names is
+        # gone, and the selector still names it.
+        rm -rf "$copy/state/versions/$current"
+        if [ ! -e "$copy/state/versions/$current" ] \
+            && [ "$(readlink "$copy/state/versions/current" 2>/dev/null)" = "$current" ]; then
+            echo 'HARNESS_CHECK recovery-corrupt-generation PASS'
+        else
+            echo 'HARNESS_CHECK recovery-corrupt-generation FAIL'
+        fi
+
+        # recovery-factory-fallback: the launcher resolves the role to the
+        # image-baked factory tree, never to the deleted generation.
+        resolved=$(SCOURGE_ROOT="$copy" SCOURGE_FS_ROOT=/ "$LAUNCH" --resolve scourged 2> "$work/resolve.err") || resolved=
+        if [ "$resolved" = "$release/bin/scourged" ]; then
+            echo 'HARNESS_CHECK recovery-factory-fallback PASS'
+        else
+            echo 'HARNESS_CHECK recovery-factory-fallback FAIL'
+            sed -n '1,5p' "$work/resolve.err" >&2 || true
+        fi
+
+        # recovery-ready-degraded: the readiness probe returns 2 (degraded)
+        # with a reason inside a 30 s bound instead of hanging.
+        ready_rc=0
+        SCOURGE_ROOT="$copy" SCOURGE_FS_ROOT=/ "$LAUNCH" --ready \
+            > "$work/ready.json" 2> "$work/ready.err" &
+        ready_pid=$!
+        waited=0
+        while kill -0 "$ready_pid" 2>/dev/null; do
+            if [ "$waited" -ge 30 ]; then
+                kill "$ready_pid" 2>/dev/null || true
+                break
+            fi
+            sleep 1
+            waited=$((waited + 1))
+        done
+        wait "$ready_pid" 2>/dev/null || ready_rc=$?
+        if [ "$ready_rc" = 2 ] \
+            && grep -q '"ready":false' "$work/ready.json" \
+            && grep -q '"reason":"[^"]' "$work/ready.json"; then
+            echo 'HARNESS_CHECK recovery-ready-degraded PASS'
+        else
+            echo 'HARNESS_CHECK recovery-ready-degraded FAIL'
+            sed -n '1,5p' "$work/ready.err" >&2 || true
+        fi
+
+        # recovery-image-untouched: recovery was measured on a copy; the
+        # image's own state is byte-identical afterwards.
+        after=$(state_manifest "$image_state")
+        if [ -n "$before" ] && [ "$before" = "$after" ]; then
+            echo 'HARNESS_CHECK recovery-image-untouched PASS'
+        else
+            echo 'HARNESS_CHECK recovery-image-untouched FAIL'
         fi
         ;;
     *) echo "HARNESS_FAIL unknown scenario $SCENARIO"; exit 1 ;;
