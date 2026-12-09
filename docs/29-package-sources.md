@@ -94,10 +94,15 @@ is `trust.starts_with("signed:")` → signed, everything else → unsigned, so a
 `repo-trust` string can never suppress the H1.
 
 `SourceTrustFact` / `warnings::repo_trust_h1` expose the same warning to the
-install planner. **This slice wires it into the source client, not yet into
-`build_plan_with`**: the bundle format still carries no source provenance, so
-an install today gets the unsigned H1 but not the repo-naming one. That is a
-known gap, not a claim.
+install planner. An unsigned install from a source-managed repository carries
+it too: `plan`/`apply` accept `--source <id>` (with `--channel`), the manager
+reads that id's pin out of `sources.lock` (`source::provenance_for_bundle`),
+refuses a pin whose manifest digest is not this bundle's, and puts the pin —
+repo, ref, commit, channel, manifest and artifact digests, pin id — in the
+plan, so it is part of `plan_sha256` and `consent_fp`, and in the receipt when
+the install lands. The bundle format still carries no provenance of its own:
+manifest parsing rejects unknown fields, so a bundle cannot name a repository
+it did not come from.
 
 ## Fetching
 
@@ -131,7 +136,9 @@ download cap per asset, a manifest cap, and a cap on the cached stage.
    commit a `SourcePin` transaction operation together with a receipt (WS4
    task 6). The CAS and the provenance line are in place; the transaction join
    is not.
-3. **The repo-trust H1 is not in the plan yet** (see above).
+3. **Provenance is opt-in per install.** Only `plan`/`apply --source <id>`
+   record a pin. A plain bundle path is a local/USB install with no source,
+   and the web/download planner does not pass `--source` yet.
 4. **Private-network SSH is untested here.** What is tested is the hardening
    and the absence of stored credentials, not a real private repository.
 5. No catalog UI, no unattended updates, no repository creation — deliberately

@@ -84,8 +84,8 @@ pub struct SystemChangeFact {
     pub affected: String,
 }
 
-/// Where a bundle came from. A first install from a repository the platform has
-/// never pinned is an H1: signing is deferred, so the only thing backing the
+/// Where a bundle came from. An unsigned install from a source-managed
+/// repository is an H1: signing is deferred, so the only thing backing the
 /// package is the owner's recognition of that repository, commit and digest.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SourceTrustFact {
@@ -94,7 +94,9 @@ pub struct SourceTrustFact {
     /// Artifact digest: the release asset's sha256, or the manifest digest for
     /// a checkout.
     pub artifact_sha256: String,
-    /// True when no pin or receipt for this repository preceded the install.
+    /// True when no receipt for this repository preceded the install. It only
+    /// selects the wording: an upgrade from a known repository is still an
+    /// unsigned install and still carries the H1.
     pub first_install: bool,
 }
 
@@ -374,33 +376,57 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
         );
     }
 
-    if let Some(source) = facts.source.as_ref().filter(|s| s.first_install) {
-        push_warning(
-            &mut out,
-            &mut seen,
-            "repo-trust",
-            WarningSeverity::Hard,
-            true,
-            "First install from a new repository",
-            format!(
-                "This is the first install from `{}` at commit {} (sha256 {}). Package signing \
-                 is deferred (issue #9), so nothing authenticates these bytes: the only reason to \
-                 trust them is that you recognise this repository and this commit. Check the \
-                 commit and digest before continuing.",
-                source.repo, source.commit, source.artifact_sha256
-            ),
-            vec![
-                format!("repo: {}", source.repo),
-                format!("commit: {}", source.commit),
-                format!("sha256: {}", source.artifact_sha256),
-            ],
-            "No rollback is implied; trust is a property of the approved bundle, not the \
-             transaction.",
-            vec![
-                format!("{}@{}", source.repo, source.commit),
-                source.artifact_sha256.clone(),
-            ],
-        );
+    if let Some(source) = facts.source.as_ref() {
+        // `unsigned_bundle` is the gate, not `first_install`: a package that
+        // was installed before and is now upgraded from a repository is just
+        // as unauthenticated as a first install, so it carries the same H1.
+        if facts.unsigned_bundle {
+            let (title, body) = if source.first_install {
+                (
+                    "First install from a new repository",
+                    format!(
+                        "This is the first install from `{}` at commit {} (sha256 {}). Package \
+                         signing is deferred (issue #9), so nothing authenticates these bytes: \
+                         the only reason to trust them is that you recognise this repository and \
+                         this commit. Check the commit and digest before continuing.",
+                        source.repo, source.commit, source.artifact_sha256
+                    ),
+                )
+            } else {
+                (
+                    "Unsigned install from a repository",
+                    format!(
+                        "This install comes from `{}` at commit {} (sha256 {}) and the bundle has \
+                         no verified signature. Package signing is deferred (issue #9), so \
+                         neither a previously installed version nor a pin authenticates these \
+                         bytes: the only reason to trust them is that you recognise this \
+                         repository, this commit and this digest. Check all three before \
+                         continuing.",
+                        source.repo, source.commit, source.artifact_sha256
+                    ),
+                )
+            };
+            push_warning(
+                &mut out,
+                &mut seen,
+                "repo-trust",
+                WarningSeverity::Hard,
+                true,
+                title,
+                body,
+                vec![
+                    format!("repo: {}", source.repo),
+                    format!("commit: {}", source.commit),
+                    format!("sha256: {}", source.artifact_sha256),
+                ],
+                "No rollback is implied; trust is a property of the approved bundle, not the \
+                 transaction.",
+                vec![
+                    format!("{}@{}", source.repo, source.commit),
+                    source.artifact_sha256.clone(),
+                ],
+            );
+        }
     }
 
     if facts.root_mode {
@@ -728,12 +754,15 @@ pub fn build(facts: &WarningFacts) -> Vec<PlanWarning> {
     out
 }
 
-/// The `repo-trust` H1 for a first install from a repository the platform has
-/// never pinned. This is the warning [`build`] emits; it is exposed so the
+/// The `repo-trust` H1 for an unsigned install from a source-managed
+/// repository. This is the warning [`build`] emits; it is exposed so the
 /// source client can show the owner the exact H1 before any install exists.
 pub fn repo_trust_h1(fact: &SourceTrustFact) -> Option<PlanWarning> {
     let facts = WarningFacts {
         source: Some(fact.clone()),
+        // The source client has no trust decision of its own: a pin that needs
+        // this warning is by definition unsigned.
+        unsigned_bundle: true,
         ..WarningFacts::default()
     };
     build(&facts)
@@ -1157,7 +1186,7 @@ mod tests {
     }
 
     #[test]
-    fn a_first_install_from_a_new_repo_is_an_h1_naming_repo_commit_and_digest() {
+    fn an_unsigned_install_from_a_repo_is_an_h1_naming_repo_commit_and_digest() {
         let fact = SourceTrustFact {
             repo: "ssh://git@example.invalid/scourge/wifi".into(),
             commit: "0123456789abcdef0123456789abcdef01234567".into(),
@@ -1169,6 +1198,7 @@ mod tests {
         assert!(warning.h1);
         assert_eq!(warning.severity, WarningSeverity::Hard);
         assert!(warning.accept_required);
+        assert_eq!(warning.title, "First install from a new repository");
         for needle in [&fact.repo, &fact.commit, &fact.artifact_sha256] {
             assert!(warning.body.contains(needle), "{}: {}", needle, warning.body);
             assert!(
@@ -1180,12 +1210,27 @@ mod tests {
         // No signature is verified or required: the H1 is the consent surface.
         assert!(!warning.body.contains("signature verified"));
 
-        // A repository already pinned gets no first-install H1.
+        // An upgrade from a repository that was already pinned is still an
+        // unsigned install: it keeps the H1 (and the same ID, because the ID
+        // names the repo, commit and digest), but not the "first install"
+        // wording.
         let known = SourceTrustFact {
             first_install: false,
             ..fact.clone()
         };
-        assert!(repo_trust_h1(&known).is_none());
+        let upgrade = repo_trust_h1(&known).expect("an upgrade from a repo is still an H1");
+        assert_eq!(upgrade.family, "repo-trust");
+        assert!(upgrade.h1 && upgrade.accept_required);
+        assert_eq!(upgrade.id, warning.id);
+        assert_eq!(upgrade.title, "Unsigned install from a repository");
+        assert!(upgrade.body.contains(&fact.commit), "{}", upgrade.body);
+
+        // A signed bundle needs no repo-trust consent.
+        let signed = build(&WarningFacts {
+            source: Some(fact.clone()),
+            ..WarningFacts::default()
+        });
+        assert!(signed.iter().all(|w| w.family != "repo-trust"));
 
         // One H1 cannot cover another commit or another repository.
         let mut other = fact.clone();

@@ -577,6 +577,7 @@ mod tests {
             replaced_service_states: Vec::new(),
             legacy_service: None,
             legacy_service_active: false,
+            source: None,
         };
         receipt.save(&paths).unwrap();
         receipt

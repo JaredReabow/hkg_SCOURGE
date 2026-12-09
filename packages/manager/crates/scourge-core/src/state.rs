@@ -438,6 +438,12 @@ pub struct Installed {
     pub legacy_service: Option<String>,
     #[serde(default)]
     pub legacy_service_active: bool,
+    /// The source pin these bytes were installed from. Written only by apply,
+    /// from the plan; `source switch` never edits a receipt, so provenance
+    /// changes only when a new install lands. `None` for a local/USB bundle,
+    /// and absent (not empty) on receipts written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::source::SourceProvenance>,
 }
 
 impl Installed {
@@ -551,6 +557,11 @@ pub struct Receipt {
     pub soft_warnings: Vec<String>,
     #[serde(default)]
     pub note: String,
+    /// The source pin the applied plan carried, for the same reason the
+    /// installed receipt keeps it: the transaction record must name the origin
+    /// it was consented to. Absent on receipts written before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::source::SourceProvenance>,
     #[serde(default)]
     pub finished_at: u64,
 }

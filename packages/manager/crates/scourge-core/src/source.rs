@@ -24,6 +24,7 @@ use crate::manifest::{validate_package_version, PackageVersion};
 use crate::util::{atomic_write, now_epoch, sha256_bytes};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -1005,6 +1006,184 @@ pub fn commit_pin(
         pin,
         pin_id: computed,
     })
+}
+
+/// Where an installed package came from: the pin the bytes were fetched as.
+///
+/// This is the only place a plan or a receipt learns about a repository. It is
+/// filled in by the manager from `sources.lock` ([`provenance_for_bundle`]),
+/// never from the bundle: manifest parsing rejects unknown fields, so an
+/// unsigned bundle cannot name a repository it did not come from.
+///
+/// Every field is a fact the lock already holds. `subdir` is carried so the pin
+/// id can be recomputed from the record itself, which is what catches a
+/// hand-edited receipt ([`SourceProvenance::validate`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceProvenance {
+    pub repo: String,
+    /// Repository subdirectory holding the package (`.` for the root).
+    pub subdir: String,
+    /// The discovery ref exactly as it was asked for (`tag:v1.2.1`).
+    pub requested_ref: String,
+    /// The same ref's kind, stated separately so neither half can drift.
+    pub kind: RefKind,
+    /// Full 40-hex commit the ref resolved to.
+    pub commit: String,
+    pub channel: Channel,
+    /// Digest of the manifest document.
+    pub manifest_sha256: String,
+    /// Digest of the artifact bytes (the release asset's sha256). Empty for a
+    /// checkout, whose artifact *is* its manifest; use
+    /// [`SourceProvenance::artifact_sha256`] for the effective digest.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bundle_sha256: String,
+    /// The pin this record means, recomputable from the fields above.
+    pub pin_id: String,
+}
+
+impl SourceProvenance {
+    /// Provenance of one lock pin. The pin's own id is verified first, so a
+    /// record copied onto another package still names the bytes it describes.
+    pub fn from_pin(locked: &LockedSource) -> Result<SourceProvenance> {
+        let provenance = SourceProvenance {
+            repo: locked.repo.clone(),
+            subdir: lock_subdir(locked).to_string(),
+            requested_ref: locked.requested_ref.to_string(),
+            kind: locked.requested_ref.kind,
+            commit: locked.resolved_commit.clone(),
+            channel: locked.channel,
+            manifest_sha256: locked.manifest_sha256.clone(),
+            bundle_sha256: locked.bundle_sha256.clone(),
+            pin_id: pin_id(locked)?,
+        };
+        provenance.validate()?;
+        Ok(provenance)
+    }
+
+    /// Digest that names the installed bytes: the artifact digest when the
+    /// source is a release asset, otherwise the manifest digest.
+    pub fn artifact_sha256(&self) -> &str {
+        if self.bundle_sha256.is_empty() {
+            &self.manifest_sha256
+        } else {
+            &self.bundle_sha256
+        }
+    }
+
+    /// The trust fact a warning is built from. `first_install` only selects
+    /// the wording: an unsigned install from a repository carries the
+    /// `repo-trust` H1 whether or not this repository was pinned before.
+    pub fn trust_fact(&self, first_install: bool) -> crate::warnings::SourceTrustFact {
+        crate::warnings::SourceTrustFact {
+            repo: self.repo.clone(),
+            commit: self.commit.clone(),
+            artifact_sha256: self.artifact_sha256().to_string(),
+            first_install,
+        }
+    }
+
+    /// Check the record against itself: the ref halves must agree, the commit
+    /// and digests must be well formed, and `pin_id` must be the digest of
+    /// exactly these fields.
+    pub fn validate(&self) -> Result<()> {
+        validate_repo(&self.repo)?;
+        validate_subdir(if self.subdir.is_empty() {
+            crate::index::ROOT
+        } else {
+            &self.subdir
+        })?;
+        let requested = SourceRef::parse(&self.requested_ref)?;
+        if requested.kind != self.kind {
+            bail!(
+                "provenance: requested ref `{}` is a {} ref, but the record says {}",
+                self.requested_ref,
+                requested.kind,
+                self.kind
+            );
+        }
+        if !is_full_commit(&self.commit) {
+            bail!(
+                "provenance: commit `{}` is not a full 40-hex commit",
+                self.commit
+            );
+        }
+        validate_sha256(&self.manifest_sha256).context("provenance: manifest digest")?;
+        if !self.bundle_sha256.is_empty() {
+            validate_sha256(&self.bundle_sha256).context("provenance: artifact digest")?;
+        }
+        if self.pin_id.is_empty() {
+            bail!("provenance: pin id is empty");
+        }
+        let expected = pin_digest(
+            &self.repo,
+            &self.commit,
+            if self.subdir.is_empty() {
+                crate::index::ROOT
+            } else {
+                &self.subdir
+            },
+            &self.bundle_sha256,
+            self.channel,
+            &self.manifest_sha256,
+        );
+        if expected != self.pin_id {
+            bail!(
+                "provenance: pin id `{}` does not name these fields (they hash to `{expected}`)",
+                self.pin_id
+            );
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for SourceProvenance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {} at {} (pin {})",
+            self.repo,
+            self.requested_ref,
+            short_commit(&self.commit).unwrap_or(&self.commit),
+            &self.pin_id[..12.min(self.pin_id.len())]
+        )
+    }
+}
+
+/// Bind one bundle to the pin for `(id, channel)`: the manager's whole source
+/// side of an install.
+///
+/// The bundle's manifest digest must be the digest the pin recorded, so a
+/// checkout that moved after the pin cannot be installed under the old
+/// provenance. A release asset is different by construction — the asset is
+/// packed from the repository and its manifest is not the commit's manifest
+/// blob — so only its artifact digest (verified when it was fetched) is
+/// binding.
+pub fn provenance_for_bundle(
+    lock_path: &Path,
+    id: &str,
+    channel: Channel,
+    bundle_manifest_sha256: &str,
+) -> Result<SourceProvenance> {
+    let lock = SourceLock::load(lock_path)?;
+    let pin = lock.get(id, channel).ok_or_else(|| {
+        anyhow::anyhow!(
+            "pin-missing: `{id}` has no {channel} pin in {}; run `source switch {id}` \
+             (or `source check {id}`) first",
+            lock_path.display()
+        )
+    })?;
+    let provenance = SourceProvenance::from_pin(pin)?;
+    if provenance.kind != RefKind::Asset && provenance.manifest_sha256 != bundle_manifest_sha256 {
+        bail!(
+            "pin-mismatch: the {channel} pin for `{id}` records manifest {} at commit {}, but this \
+             bundle's manifest is {bundle_manifest_sha256}; re-run `source switch {id}` for the \
+             bytes you are installing",
+            provenance.manifest_sha256,
+            provenance.commit
+        );
+    }
+    Ok(provenance)
 }
 
 /// Schema of one `audit/sources.jsonl` provenance line.

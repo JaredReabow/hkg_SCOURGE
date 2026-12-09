@@ -461,6 +461,9 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
             adoption_backup: Some(snapshot.to_string_lossy().to_string()),
             replaced_receipts: Vec::new(),
             replaced_service_states: Vec::new(),
+            // An adopted legacy inventory has no source pin: it was not
+            // installed from a repository by this manager.
+            source: None,
             legacy_service: if entry.service.is_empty() {
                 None
             } else {

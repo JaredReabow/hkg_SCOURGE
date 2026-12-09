@@ -10,7 +10,7 @@ use scourge_core::guard::{self, MutationGuard, RecoveryMarker};
 use scourge_core::index::{Channel, Index, IndexEntry, SourceRef};
 use scourge_core::http::{self, Request, Response};
 use scourge_core::manifest::{sign_bundle, Bundle};
-use scourge_core::source::{self, PinRequest, SourceLock};
+use scourge_core::source::{self, PinRequest, SourceLock, SourceProvenance};
 use scourge_core::state::{new_job_id, Config, Installed, Job, Paths, Receipt, UiSeen};
 use scourge_core::transaction::{
     build_plan_with, is_stale_plan, sigfree_plan, stale_plan, Engine,
@@ -29,8 +29,10 @@ SCOURGE package manager
 
 usage:
   scourge-pkg plan <bundle-dir> [--json] [--allow-unsigned] [--gates FILE]
+      [--source ID [--channel stable|dev]]
   scourge-pkg apply <bundle-dir> --approve [--accept-warning ID]...
       [--consent-fp FP] [--confirm-h1] [--allow-unsigned]
+      [--source ID [--channel stable|dev]]
   scourge-pkg apply-detached <bundle-dir> --approve [--accept-warning ID]...
       [--consent-fp FP] [--confirm-h1] [--allow-unsigned]
   scourge-pkg job <id> | jobs
@@ -185,6 +187,36 @@ fn trust_decision(bundle: &Bundle, trust_dir: &Path, allow_unsigned: bool) -> Re
     })
 }
 
+/// The source pin a source-managed install is consented under.
+///
+/// `--source <id>` names the package whose pin in `sources.lock` these bytes
+/// came from; the pin must already describe this bundle's manifest, so
+/// provenance is never inferred from the bundle itself. No flag means a plain
+/// local/USB bundle with no source provenance.
+fn install_source(
+    paths: &Paths,
+    args: &Args,
+    bundle: &Bundle,
+) -> Result<Option<SourceProvenance>> {
+    let id = match args.flag("source") {
+        Some(id) => id.to_string(),
+        None => return Ok(None),
+    };
+    if id != bundle.manifest.id {
+        bail!(
+            "--source {id} does not name this bundle: its manifest id is {}",
+            bundle.manifest.id
+        );
+    }
+    let channel = Channel::parse(args.flag("channel").unwrap_or("stable"))?;
+    Ok(Some(source::provenance_for_bundle(
+        &paths.sources_lock_path(),
+        &id,
+        channel,
+        &bundle.manifest_sha256,
+    )?))
+}
+
 fn consent_from_args(args: &Args, plan: &scourge_core::transaction::Plan) -> Consent {
     Consent {
         plan_id: plan.plan_id.clone(),
@@ -228,7 +260,15 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             let trust_dir = args.flag("trust").map(Path::new).unwrap_or(&default_trust);
             let trust = trust_decision(&bundle, trust_dir, args.bool("allow-unsigned"))?;
             let installed = Installed::load(&paths, &bundle.manifest.id)?;
-            let plan = build_plan_with(&bundle, &gates, &paths, installed.as_ref(), &trust)?;
+            let provenance = install_source(&paths, &args, &bundle)?;
+            let plan = build_plan_with(
+                &bundle,
+                &gates,
+                &paths,
+                installed.as_ref(),
+                &trust,
+                provenance.as_ref(),
+            )?;
             if args.bool("json") {
                 print_json(&plan.view())?;
             } else {
@@ -243,7 +283,15 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             let trust_dir = args.flag("trust").map(Path::new).unwrap_or(&default_trust);
             let trust = trust_decision(&bundle, trust_dir, args.bool("allow-unsigned"))?;
             let installed = Installed::load(&paths, &bundle.manifest.id)?;
-            let plan = build_plan_with(&bundle, &gates, &paths, installed.as_ref(), &trust)?;
+            let provenance = install_source(&paths, &args, &bundle)?;
+            let plan = build_plan_with(
+                &bundle,
+                &gates,
+                &paths,
+                installed.as_ref(),
+                &trust,
+                provenance.as_ref(),
+            )?;
             if !args.bool("approve") {
                 print!("{}", plan.summary());
                 bail!("refusing to apply without --approve");
@@ -308,7 +356,7 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             // Validate the plan before accepting the job; a queued job must
             // not be a surprise failure caused by an obviously bad bundle.
             let installed = Installed::load(&paths, &bundle.manifest.id)?;
-            let plan = build_plan_with(&bundle, &gates, &paths, installed.as_ref(), &trust)?;
+            let plan = build_plan_with(&bundle, &gates, &paths, installed.as_ref(), &trust, None)?;
             if plan.mutations.is_empty() && !plan.protected {
                 bail!("nothing to do for {}", plan.id);
             }
@@ -1338,7 +1386,7 @@ pub fn run_job(paths: &Paths, gates: &Gates, job_id: &str) -> Result<Job> {
             return Err(stale_plan("trust decision changed since the job was accepted"));
         }
         let installed = Installed::load(paths, &bundle.manifest.id)?;
-        let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), &trust)?;
+        let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), &trust, None)?;
         job.phase("load", "ok", "");
         job.phase("consent", "running", "");
         if job.plan_id != plan.plan_id
@@ -1585,7 +1633,7 @@ fn plan_for_request(
     let bundle = open_web_bundle(bundle_path)?;
     let trust = trust_decision(&bundle, &paths.trust(), allow_unsigned)?;
     let installed = Installed::load(paths, &bundle.manifest.id)?;
-    let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), &trust)?;
+    let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), &trust, None)?;
     Ok((plan, trust))
 }
 
@@ -2181,7 +2229,7 @@ mod tests {
         let dir = test_bundle(root, id);
         let bundle = Bundle::open(&dir).unwrap();
         let installed = Installed::load(paths, id).unwrap();
-        let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), "unsigned").unwrap();
+        let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), "unsigned", None).unwrap();
         (plan, dir)
     }
 

@@ -9,6 +9,7 @@ use crate::manifest::{
     PriorState, ReplaceSpec, ServiceSpec, ServiceStart, SystemChange,
     SCHEMA_2, version_matches_capability, version_matches_package,
 };
+use crate::source::SourceProvenance;
 use crate::state::{
     backup_path, default_packages, new_transaction_id, Config, FileRecord, Installed, InstalledTile,
     OperationRecord, Paths, Receipt,
@@ -144,6 +145,10 @@ pub struct Plan {
     pub firmware: String,
     pub bundle_sha256: String,
     pub trust_decision: String,
+    /// The source pin these bytes came from, supplied by the manager from
+    /// `sources.lock`. `None` for a local/USB bundle: a bundle cannot carry
+    /// provenance of its own, because manifest parsing rejects unknown fields.
+    pub source: Option<SourceProvenance>,
     pub registry_rev: u64,
     pub live_state: String,
     pub plan_sha256: String,
@@ -171,6 +176,7 @@ pub struct PlanView<'a> {
     pub warnings: &'a [PlanWarning],
     pub firmware: &'a str,
     pub trust: &'a str,
+    pub source: Option<&'a SourceProvenance>,
     pub registry_rev: u64,
     pub live_state: &'a str,
     pub plan_id: &'a str,
@@ -211,6 +217,7 @@ impl Plan {
             warnings: &self.warnings,
             firmware: &self.firmware,
             trust: &self.trust_decision,
+            source: self.source.as_ref(),
             registry_rev: self.registry_rev,
             live_state: &self.live_state,
             plan_id: &self.plan_id,
@@ -292,7 +299,7 @@ impl Plan {
                 })
             })
             .collect();
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "canon": "scourge-plan-v1",
             "id": self.id,
             "version": self.version,
@@ -322,6 +329,15 @@ impl Plan {
             "warnings": self.warnings,
             "firmware": self.firmware,
         });
+        // Provenance is part of consent, so it is part of the canonical bytes
+        // and therefore of `plan_sha256` and `consent_fp`. It is omitted only
+        // when there is none, which is what keeps existing local-bundle plan
+        // hashes and signed consent fingerprints unchanged.
+        if let Some(source) = &self.source {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("source".to_string(), serde_json::to_value(source)?);
+            }
+        }
         Ok(serde_json::to_vec(&value)?)
     }
 
@@ -393,6 +409,16 @@ impl Plan {
             "class: {}  protected: {}  removable: {}  reboot: {}\n",
             self.provenance, self.protected, self.removable, self.requires_reboot
         ));
+        if let Some(source) = &self.source {
+            out.push_str(&format!(
+                "source: {}  channel: {}  commit: {}  sha256: {}  pin: {}\n",
+                source.repo,
+                source.channel,
+                source.commit,
+                source.artifact_sha256(),
+                &source.pin_id[..12.min(source.pin_id.len())]
+            ));
+        }
         if !self.operations.is_empty() {
             out.push_str(&format!("operations: {}\n", self.operations.join(", ")));
         }
@@ -2234,6 +2260,7 @@ pub fn sigfree_plan(gates: &Gates, paths: &Paths) -> Result<Plan> {
         firmware: gates.firmware.clone(),
         bundle_sha256: String::new(),
         trust_decision: "builtin".into(),
+        source: None,
         registry_rev: 0,
         live_state: String::new(),
         plan_sha256: String::new(),
@@ -2250,20 +2277,29 @@ pub fn build_plan(
     paths: &Paths,
     installed: Option<&Installed>,
 ) -> Result<Plan> {
-    build_plan_with(bundle, gates, paths, installed, "unsigned")
+    build_plan_with(bundle, gates, paths, installed, "unsigned", None)
 }
 
 /// Planner shared by schema 1 and schema 2. `trust` is the verified signature
 /// decision (`unsigned` or `signed:<key-id>`); it is part of `consent_fp` and
 /// the sole input to the unsigned H1, so `repo-trust`/`unsigned` both warn.
+///
+/// `source` is the pin the manager read out of `sources.lock` for this exact
+/// bundle (`source::provenance_for_bundle`). It is validated, recorded in the
+/// plan and — with an unsigned trust decision — turned into the `repo-trust`
+/// H1. Nothing in the bundle can supply it.
 pub fn build_plan_with(
     bundle: &Bundle,
     gates: &Gates,
     paths: &Paths,
     installed: Option<&Installed>,
     trust: &str,
+    source: Option<&SourceProvenance>,
 ) -> Result<Plan> {
     let m = &bundle.manifest;
+    if let Some(provenance) = source {
+        provenance.validate()?;
+    }
     if !m.is_compatible(&gates.firmware) {
         bail!(
             "package {} does not list firmware {} (it lists: {})",
@@ -2621,7 +2657,20 @@ pub fn build_plan_with(
     // decision itself (`!trust.starts_with("signed:")`), so no trust label can
     // suppress it, and root mode comes from the live config, not the manifest.
     let mode = Config::load(paths)?.package_mode;
-    let facts = warnings::WarningFacts::from_context(m, &known, trust, &mode);
+    let mut facts = warnings::WarningFacts::from_context(m, &known, trust, &mode);
+    if let Some(provenance) = source {
+        // A repository is "known" once a receipt records an install from it.
+        // The flag only picks the wording: an unsigned install from a known
+        // repository is still the `repo-trust` H1.
+        let first_install = !known.iter().any(|receipt| {
+            receipt
+                .source
+                .as_ref()
+                .map(|installed| installed.repo == provenance.repo)
+                .unwrap_or(false)
+        });
+        facts.source = Some(provenance.trust_fact(first_install));
+    }
     let warnings = warnings::build(&facts);
 
     let mut plan = Plan {
@@ -2659,6 +2708,7 @@ pub fn build_plan_with(
         firmware: gates.firmware.clone(),
         bundle_sha256: bundle.manifest_sha256.clone(),
         trust_decision: trust.to_string(),
+        source: source.cloned(),
         registry_rev: 0,
         live_state: String::new(),
         plan_sha256: String::new(),
@@ -3400,6 +3450,7 @@ impl<'a> Engine<'a> {
                 accepted_warning_ids: accepted_warning_ids.to_vec(),
                 soft_warnings,
                 note,
+                source: plan.source.clone(),
                 finished_at: util::now_epoch(),
             };
             let _ = receipt.save(self.paths);
@@ -3520,6 +3571,7 @@ impl<'a> Engine<'a> {
             trust: plan.trust_decision.clone(),
             accepted_warning_ids: accepted_warning_ids.to_vec(),
             soft_warnings,
+            source: plan.source.clone(),
             note: if plan.requires_reboot {
                 "installed; reboot required for replaced running binaries".into()
             } else {
@@ -3597,6 +3649,7 @@ impl<'a> Engine<'a> {
                 replaced_service_states: retired_state,
                 legacy_service: None,
                 legacy_service_active: false,
+                source: plan.source.clone(),
             };
             installed.save(self.paths)?;
             if !plan.replaces.is_empty() {
@@ -4135,6 +4188,7 @@ impl<'a> Engine<'a> {
             firmware: String::new(),
             bundle_sha256: installed.manifest_sha256.clone(),
             trust_decision: "manager".into(),
+            source: installed.source.clone(),
             registry_rev: 0,
             live_state: String::new(),
             plan_sha256: String::new(),
@@ -5165,6 +5219,7 @@ mod tests {
             replaced_service_states: Vec::new(),
             legacy_service: None,
             legacy_service_active: false,
+            source: None,
         }
     }
 
@@ -5927,7 +5982,7 @@ mod tests {
         );
         let bundle = Bundle::open(&bundle_dir).unwrap();
         for trust in ["unsigned", "repo-trust", "unsigned:repo-trust"] {
-            let plan = build_plan_with(&bundle, &tiny_gates(), &paths, None, trust).unwrap();
+            let plan = build_plan_with(&bundle, &tiny_gates(), &paths, None, trust, None).unwrap();
             let warning = plan
                 .warnings
                 .iter()
@@ -5945,7 +6000,7 @@ mod tests {
                 "trust {trust:?}: {err:#}"
             );
         }
-        let signed = build_plan_with(&bundle, &tiny_gates(), &paths, None, "signed:owner").unwrap();
+        let signed = build_plan_with(&bundle, &tiny_gates(), &paths, None, "signed:owner", None).unwrap();
         assert!(!signed
             .warnings
             .iter()
@@ -5965,7 +6020,7 @@ mod tests {
         );
         let bundle = Bundle::open(&bundle_dir).unwrap();
         let plan =
-            build_plan_with(&bundle, &tiny_gates(), &paths, None, "signed:owner-key").unwrap();
+            build_plan_with(&bundle, &tiny_gates(), &paths, None, "signed:owner-key", None).unwrap();
         let signed_fp = plan.consent_fp.clone();
         assert!(!plan
             .warnings
@@ -6651,6 +6706,7 @@ mod tests {
             replaced_service_states: Vec::new(),
             legacy_service: Some("wifi1b-daemon.service".into()),
             legacy_service_active: false,
+            source: None,
         };
         receipt.save(paths).unwrap();
         receipt
