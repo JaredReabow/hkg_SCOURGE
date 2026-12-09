@@ -843,8 +843,8 @@ Evidence matrix:
 
 | Claim | Baseline observed | Target acceptance | Car pending |
 |---|---|---|---|
-| Manager schema/API | schema 2, registry/layout/adoption/replaces unit + host-fixture tests | power-loss, retry, stale-job, concurrent CLI/API cases; car | car |
-| Package transactions | WIP unit/integration tests | power-loss, retry, stale-job, concurrent CLI/API cases | car |
+| Manager schema/API | schema 2, registry/layout/adoption/replaces unit + host-fixture tests; the mutation guard, upgrade journal/replay and factory fallback now have named code paths and tests (docs/30 §8); audit, support bundle and health/readiness likewise (docs/31) — all host/VM, none car | power-loss, retry, stale-job, concurrent CLI/API cases; car | car |
+| Package transactions | WIP unit/integration tests; crash consistency is covered by the guard/journal refusals (exit 17/18) and replay states in docs/30, with the systemd-live rotation still unexecuted on a real image (docs/30 §7) | power-loss, retry, stale-job, concurrent CLI/API cases | car |
 | HomeScreen adapter | current page Qt offscreen only | authenticated vendor Qt tile activation, page lifecycle, cache reload, All Apps | car |
 | External authentic UI | docs/24 reference VM, `/app` read-only | test-image capture + sidecar | car |
 | Tweaks split | monolith tests | host/core/modules/reboot + legacy split/rollback | car |

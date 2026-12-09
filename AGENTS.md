@@ -101,6 +101,8 @@ repo.
 | To port to another firmware/region/car | docs/09 gates first; docs/10 only if hashes differ |
 | To build/fix a package's UI | `docs/ui/styleguide.md` → `deployment-modes.md` → `ux-patterns.md` → the overlay checklist, before writing any QML |
 | To debug a failure | docs/11; rig issues also docs/04 + the upstream field journal (docs/13) |
+| A mutation is refused (exit 17/18) or a manager handoff is fenced | docs/30 → `scourge-pkg recover`, then `self status` / `self healthcheck` |
+| To run day-2 operations (audit trail, support bundle, logs, health) | docs/31 |
 | To investigate writable-data usage | docs/18 for the tentative reference and read-only report |
 | To bench-test something in the VM lab before the car | docs/14 overview → docs/22 build (fidelity/usable) and docs/24 for authentic-UI reference |
 | To build a fidelity or usable VM from your own firmware | docs/22 → `scripts/22_build_vm.sh` → `tools/vm/build_vm.py` |
@@ -163,7 +165,7 @@ repo.
     material never gets our header.
 - Package installers follow the docs/06 house rules (manifest, stock-hash
   guards, backups, idempotency, explicit status lines).
-- Docs are numbered `docs/01–27`; UI research lives in `docs/ui/`.
+- Docs are numbered `docs/01–31`; UI research lives in `docs/ui/`.
 - `tools/car-assets/` is a first-party capture/extraction lane. Its outputs
   (`captures/`, `car-assets/`) are local-only and gitignored; tests live under
   `tools/vm/tests/` so the VM gate covers them.
