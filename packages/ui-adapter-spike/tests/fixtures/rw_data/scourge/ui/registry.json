@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "revision": 1,
+  "manifests": [
+    {
+      "id": "adapter-demo",
+      "display_name": "Adapter Demo",
+      "subtitle": "Single-tile manifest",
+      "glyph": "A",
+      "order": 10,
+      "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/adapter-demo/Tile.qml",
+      "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/adapter-demo/Page.qml",
+      "qml_generation": 1
+    },
+    {
+      "id": "multi-demo",
+      "tile_id": "clock",
+      "display_name": "Multi Clock",
+      "subtitle": "Multi-tile manifest",
+      "glyph": "C",
+      "order": 20,
+      "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/multi-demo/tiles/clock/Tile.qml",
+      "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/multi-demo/pages/clock/Page.qml",
+      "qml_generation": 1
+    }
+  ]
+}
