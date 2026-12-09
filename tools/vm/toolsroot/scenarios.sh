@@ -762,11 +762,288 @@ EOF
         # second run has nothing left to do.
         second_ok=0
         "$PKG" recover --json > "$work/recover3.json" 2>&1 && second_ok=1
-        empty=$(tr -d '[:space:]' < "$work/recover3.json")
-        if [ "$second_ok" = 1 ] && [ ! -e "$marker2" ] && [ "$empty" = '[]' ]; then
+        # `recover --json` reports {"recovered": [...], "replay": {...}}: nothing
+        # left to do is an empty `recovered` list, not a bare `[]`.
+        if [ "$second_ok" = 1 ] && [ ! -e "$marker2" ] \
+            && grep -q '"recovered": \[\]' "$work/recover3.json"; then
             echo 'HARNESS_CHECK recovery-marker-cleared PASS'
         else
             echo 'HARNESS_CHECK recovery-marker-cleared FAIL'
+        fi
+        ;;
+    package-manager-selfupdate)
+        # docs/25 WS1b: the manager lifecycle end to end. A hash-pinned
+        # generation built from the real binaries is installed, selected,
+        # rolled back, and a stale health record must not block the next
+        # verified install. Every check drives the real manager; a rootfs
+        # without the binaries is BLOCKED (77), never PASS.
+        PKG=$(manager_bin scourge-pkg "${SCOURGE_PKG_BIN:-}") || PKG=
+        if [ -z "$PKG" ]; then
+            echo 'HARNESS_BLOCKED selfupdate: scourge-pkg not found (SCOURGE_MANAGER_BIN_DIR, /media/tools or the installed path)'
+            exit 77
+        fi
+        SCOURGED=$(manager_bin scourged) || SCOURGED=
+        TERM=$(manager_bin scourge-term) || TERM=
+        if [ -z "$SCOURGED" ] || [ -z "$TERM" ]; then
+            echo 'HARNESS_BLOCKED selfupdate: scourged and scourge-term are needed to build a generation'
+            exit 77
+        fi
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            echo 'HARNESS_BLOCKED selfupdate: sha256sum missing on this firmware'
+            exit 77
+        fi
+        LAUNCH=$(manager_bin scourge-launch) || LAUNCH=
+        work=/tmp/package-manager-selfupdate
+        rm -rf "$work"
+        mkdir -p "$work/state" "$work/fs/app/share/scourge/bin"
+        export SCOURGE_ROOT="$work/state" SCOURGE_FS_ROOT="$work/fs"
+        export SCOURGE_NO_SYSTEMD=1 SCOURGE_NO_REMOUNT=1
+        versions="$SCOURGE_ROOT/state/versions"
+        current="$versions/current"
+        factory="$SCOURGE_FS_ROOT/app/share/scourge"
+        # The factory tree carries no manager.json, so the selector trusts it
+        # as image-baked and the fallback has a real tree to resolve to. It
+        # holds real copies, not links: the launcher refuses a symlinked role.
+        cp "$SCOURGED" "$factory/bin/scourged"
+        cp "$TERM" "$factory/bin/scourge-term"
+        units='["scourged.service","scourge-logd.service","scourge-manager-healthcheck.service","scourge-micomd.service","scourge-recover.service","scourge-term.service"]'
+        make_generation() {
+            # make_generation <dir> <version> <build> [scourged-pin-override]
+            gen=$1 version=$2 build=$3 pin=${4:-}
+            rm -rf "$gen"
+            mkdir -p "$gen/bin"
+            cp "$SCOURGED" "$gen/bin/scourged"
+            cp "$TERM" "$gen/bin/scourge-term"
+            gen_scourged_sha=$(sha256sum "$gen/bin/scourged" | cut -d' ' -f1)
+            gen_term_sha=$(sha256sum "$gen/bin/scourge-term" | cut -d' ' -f1)
+            if [ -n "$pin" ]; then
+                gen_scourged_sha=$pin
+            fi
+            cat > "$gen/manager.json" <<EOF
+{
+  "schema": 1,
+  "version": "$version",
+  "commit": "5c0ffee",
+  "build_id": "$build",
+  "bins": {"scourged": "$gen_scourged_sha", "scourge-term": "$gen_term_sha"},
+  "units": $units,
+  "signature": "none"
+}
+EOF
+        }
+
+        # selfupdate-install-generation: the candidate's own pins verify, the
+        # committed generation is byte-identical to the binaries it pins, and
+        # the selector is the only thing that changed.
+        make_generation "$work/gen-a" 9.0.0 build-a
+        a_sha=$(sha256sum "$work/gen-a/bin/scourged" | cut -d' ' -f1)
+        gen_a="$versions/9.0.0+build-a"
+        install_a=0
+        "$PKG" self install "$work/gen-a" --approve --json \
+            > "$work/install-a.json" 2> "$work/install-a.err" && install_a=1
+        link_a=$(readlink "$current" 2>/dev/null) || link_a=
+        if [ "$install_a" = 1 ] \
+            && grep -q '"status": "installed"' "$work/install-a.json" \
+            && grep -q '"generation": "9.0.0+build-a"' "$work/install-a.json" \
+            && [ "$link_a" = '9.0.0+build-a' ] \
+            && cmp -s "$SCOURGED" "$gen_a/bin/scourged" \
+            && cmp -s "$TERM" "$gen_a/bin/scourge-term" \
+            && grep -q "$a_sha" "$gen_a/manager.json"; then
+            echo 'HARNESS_CHECK selfupdate-install-generation PASS'
+        else
+            echo 'HARNESS_CHECK selfupdate-install-generation FAIL'
+            sed -n '1,5p' "$work/install-a.err" >&2 || true
+        fi
+
+        # selfupdate-status-selected: `self status` reports the verified
+        # generation as the selection, in both renderings.
+        status_json=0
+        status_text=0
+        "$PKG" self status --json > "$work/status-a.json" 2>/dev/null && status_json=1
+        "$PKG" self status > "$work/status-a.txt" 2>/dev/null && status_text=1
+        if [ "$status_json" = 1 ] && [ "$status_text" = 1 ] \
+            && grep -q '"ok": true' "$work/status-a.json" \
+            && grep -q '"selection": "generation"' "$work/status-a.json" \
+            && grep -q '"id": "9.0.0+build-a"' "$work/status-a.json" \
+            && grep -q '"verified": true' "$work/status-a.json" \
+            && grep -q "\"dir\": \"$SCOURGE_ROOT/state/versions/9.0.0+build-a\"" "$work/status-a.json" \
+            && grep -q "\"dir\": \"$factory\"" "$work/status-a.json" \
+            && grep -qx 'selection=generation' "$work/status-a.txt" \
+            && grep -q '^current=9.0.0+build-a verified=true' "$work/status-a.txt"; then
+            echo 'HARNESS_CHECK selfupdate-status-selected PASS'
+        else
+            echo 'HARNESS_CHECK selfupdate-status-selected FAIL'
+        fi
+
+        # selfupdate-fallback-factory: a missing selector resolves to the
+        # factory, and one that names tampered bytes is rejected instead of
+        # exec'd. Both the reporting side and the exec side are measured.
+        missing_ok=0
+        rm -f "$current"
+        "$PKG" self status --json > "$work/status-factory.json" 2>/dev/null || true
+        if grep -q '"selection": "factory"' "$work/status-factory.json" \
+            && grep -q '"current": null' "$work/status-factory.json" \
+            && grep -q '"ok": true' "$work/status-factory.json" \
+            && grep -q '"fallback_reason": "no current selector"' "$work/status-factory.json"; then
+            missing_ok=1
+        fi
+        launcher_ok=1
+        if [ -n "${LAUNCH:-}" ]; then
+            launch_out=$("$LAUNCH" --resolve scourged 2>/dev/null) || launch_out=
+            if [ "$launch_out" != "$factory/bin/scourged" ]; then
+                launcher_ok=0
+            fi
+        fi
+        corrupt_ok=0
+        cp -a "$gen_a" "$versions/9.3.0+build-tampered" 2>/dev/null || true
+        printf 'tampered\n' >> "$versions/9.3.0+build-tampered/bin/scourged" 2>/dev/null || true
+        ln -sfn 9.3.0+build-tampered "$current"
+        "$PKG" self status --json > "$work/status-corrupt.json" 2>/dev/null || true
+        if grep -q '"selection": "factory"' "$work/status-corrupt.json" \
+            && grep -q '"verified": false' "$work/status-corrupt.json" \
+            && grep -q 'hash-mismatch' "$work/status-corrupt.json"; then
+            corrupt_ok=1
+        fi
+        if [ -n "${LAUNCH:-}" ]; then
+            launch_out=$("$LAUNCH" --resolve scourged 2>/dev/null) || launch_out=
+            if [ "$launch_out" != "$factory/bin/scourged" ]; then
+                launcher_ok=0
+            fi
+        fi
+        rm -rf "$versions/9.3.0+build-tampered"
+        ln -sfn 9.0.0+build-a "$current"
+        if [ "$missing_ok" = 1 ] && [ "$corrupt_ok" = 1 ] && [ "$launcher_ok" = 1 ]; then
+            echo 'HARNESS_CHECK selfupdate-fallback-factory PASS'
+        else
+            echo 'HARNESS_CHECK selfupdate-fallback-factory FAIL'
+        fi
+
+        # selfupdate-rollback: installing a second generation then rolling back
+        # returns the selector to the previous one and deletes nothing.
+        make_generation "$work/gen-b" 9.1.0 build-b
+        install_b=0
+        "$PKG" self install "$work/gen-b" --approve --json \
+            > "$work/install-b.json" 2> "$work/install-b.err" && install_b=1
+        rollback_ok=0
+        "$PKG" self rollback --approve --json \
+            > "$work/rollback.json" 2> "$work/rollback.err" && rollback_ok=1
+        "$PKG" self status --json > "$work/status-rollback.json" 2>/dev/null || true
+        link_rolled=$(readlink "$current" 2>/dev/null) || link_rolled=
+        if [ "$install_b" = 1 ] && [ "$rollback_ok" = 1 ] \
+            && grep -q '"status": "rolled-back"' "$work/rollback.json" \
+            && grep -q '"from": "9.1.0+build-b"' "$work/rollback.json" \
+            && grep -q '"to": "9.0.0+build-a"' "$work/rollback.json" \
+            && [ "$link_rolled" = '9.0.0+build-a' ] \
+            && grep -q "\"dir\": \"$SCOURGE_ROOT/state/versions/9.0.0+build-a\"" "$work/rollback.json" \
+            && [ -f "$versions/9.1.0+build-b/manager.json" ] \
+            && grep -q '"selection": "generation"' "$work/status-rollback.json" \
+            && grep -q '"id": "9.0.0+build-a"' "$work/status-rollback.json"; then
+            echo 'HARNESS_CHECK selfupdate-rollback PASS'
+        else
+            echo 'HARNESS_CHECK selfupdate-rollback FAIL'
+            sed -n '1,5p' "$work/rollback.err" >&2 || true
+        fi
+
+        # selfupdate-refuse-unpinned: a candidate whose manager.json does not
+        # describe its own bytes is a refused install (18), and nothing is
+        # published or switched.
+        zero=0000000000000000000000000000000000000000000000000000000000000000
+        make_generation "$work/gen-bad" 9.4.0 build-bad "$zero"
+        refuse_rc=0
+        "$PKG" self install "$work/gen-bad" --approve --json \
+            > "$work/refuse.json" 2> "$work/refuse.err" || refuse_rc=$?
+        link_refused=$(readlink "$current" 2>/dev/null) || link_refused=
+        if [ "$refuse_rc" = 18 ] \
+            && grep -q 'hash-mismatch' "$work/refuse.err" \
+            && grep -q "$zero" "$work/refuse.err" \
+            && [ ! -e "$versions/9.4.0+build-bad" ] \
+            && [ "$link_refused" = '9.0.0+build-a' ]; then
+            echo 'HARNESS_CHECK selfupdate-refuse-unpinned PASS'
+        else
+            echo 'HARNESS_CHECK selfupdate-refuse-unpinned FAIL'
+            sed -n '1,5p' "$work/refuse.err" >&2 || true
+        fi
+
+        # selfupdate-degraded-does-not-wedge: a degraded record is history about
+        # one generation. A record naming the candidate must keep its handoff
+        # uncommitted; a record naming an older generation must not stop the
+        # newer verified one from committing (the DS1017 wedge). The lane is
+        # `self apply` + `self healthcheck`; a binary without either, or a
+        # rootfs the healthcheck cannot use, is BLOCKED (77) - an unmeasured
+        # check is never PASS.
+        manager_state="$SCOURGE_ROOT/state/manager"
+        fence_file="$SCOURGE_ROOT/state/upgrade.fence"
+        degraded_file="$manager_state/degraded.json"
+        mkdir -p "$manager_state"
+        "$PKG" self healthcheck --json \
+            > "$work/healthcheck-cap.json" 2> "$work/healthcheck-cap.err" || true
+        if grep -q 'unknown self subcommand healthcheck' "$work/healthcheck-cap.err"; then
+            echo 'HARNESS_BLOCKED selfupdate-degraded-does-not-wedge: scourge-pkg has no `self healthcheck`'
+            exit 77
+        fi
+        make_generation "$work/gen-c" 9.2.0 build-c
+        apply_rc=0
+        "$PKG" self apply "$work/gen-c" --approve --json \
+            > "$work/apply-c.json" 2> "$work/apply-c.err" || apply_rc=$?
+        if grep -q 'unknown self subcommand apply' "$work/apply-c.err"; then
+            echo 'HARNESS_BLOCKED selfupdate-degraded-does-not-wedge: scourge-pkg has no `self apply`'
+            exit 77
+        fi
+        held=0
+        if [ "$apply_rc" = 0 ] \
+            && grep -q '"fence": "held"' "$work/apply-c.json" \
+            && grep -q '"step": "renamed"' "$manager_state/journal.json" \
+            && grep -q '"generation": "9.2.0+build-c"' "$manager_state/journal.json" \
+            && [ -e "$fence_file" ]; then
+            held=1
+        fi
+        # The healthcheck writes run/ and state/manager/ under the disposable
+        # root; spell that root out on the command so no inherited value can
+        # send it to /run/scourge.
+        printf '{"schema":1,"generation":"9.2.0+build-c","reason":"reverted after three boots","boot_id":"fixture","attempts":3,"at":1}\n' \
+            > "$degraded_file"
+        named_rc=0
+        SCOURGE_ROOT="$SCOURGE_ROOT" SCOURGE_FS_ROOT="$SCOURGE_FS_ROOT" SCOURGE_NO_SYSTEMD=1 \
+            "$PKG" self healthcheck --json \
+            > "$work/healthcheck-named.json" 2> "$work/healthcheck-named.err" || named_rc=$?
+        # Read the fence and the journal before the commit half releases them.
+        named_ok=0
+        if [ "$named_rc" = 2 ] \
+            && grep -q '"committed": false' "$work/healthcheck-named.json" \
+            && grep -q 'was reverted' "$work/healthcheck-named.json" \
+            && [ -e "$fence_file" ] \
+            && grep -q '"step": "renamed"' "$manager_state/journal.json"; then
+            named_ok=1
+        fi
+        printf '{"schema":1,"generation":"9.1.0+build-b","reason":"reverted after three boots","boot_id":"fixture","attempts":3,"at":1}\n' \
+            > "$degraded_file"
+        commit_rc=0
+        SCOURGE_ROOT="$SCOURGE_ROOT" SCOURGE_FS_ROOT="$SCOURGE_FS_ROOT" SCOURGE_NO_SYSTEMD=1 \
+            "$PKG" self healthcheck --json \
+            > "$work/healthcheck-commit.json" 2> "$work/healthcheck-commit.err" || commit_rc=$?
+        "$PKG" self status --json > "$work/status-commit.json" 2>/dev/null || true
+        if grep -qE 'cannot create /run|Permission denied' \
+            "$work/healthcheck-named.err" "$work/healthcheck-commit.err"; then
+            echo 'HARNESS_BLOCKED selfupdate-degraded-does-not-wedge: the healthcheck cannot use this rootfs'
+            exit 77
+        fi
+        committed=0
+        if [ "$commit_rc" = 0 ] \
+            && grep -q '"committed": true' "$work/healthcheck-commit.json" \
+            && grep -q '"generation": "9.2.0+build-c"' "$work/healthcheck-commit.json" \
+            && [ ! -e "$fence_file" ] && [ ! -e "$degraded_file" ] \
+            && grep -q '"fence": false' "$work/status-commit.json" \
+            && grep -q '"selection": "generation"' "$work/status-commit.json" \
+            && grep -q '"id": "9.2.0+build-c"' "$work/status-commit.json"; then
+            committed=1
+        fi
+        if [ "$held" = 1 ] && [ "$named_ok" = 1 ] && [ "$committed" = 1 ]; then
+            echo 'HARNESS_CHECK selfupdate-degraded-does-not-wedge PASS'
+        else
+            echo 'HARNESS_CHECK selfupdate-degraded-does-not-wedge FAIL'
+            sed -n '1,5p' "$work/apply-c.err" >&2 || true
+            sed -n '1,5p' "$work/healthcheck-named.err" >&2 || true
+            sed -n '1,5p' "$work/healthcheck-commit.err" >&2 || true
         fi
         ;;
     *) echo "HARNESS_FAIL unknown scenario $SCENARIO"; exit 1 ;;
