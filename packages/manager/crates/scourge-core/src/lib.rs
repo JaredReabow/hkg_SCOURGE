@@ -10,6 +10,8 @@ pub mod micom;
 pub mod state;
 pub mod transaction;
 pub mod util;
+pub mod vehicle;
+pub mod warnings;
 
 pub use anyhow::{bail, Context, Result};
 

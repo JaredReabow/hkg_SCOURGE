@@ -38,6 +38,7 @@ pub struct Response {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
+    pub headers: Vec<(String, String)>,
 }
 
 impl Response {
@@ -47,6 +48,7 @@ impl Response {
                 status,
                 content_type: "application/json".into(),
                 body,
+                headers: Vec::new(),
             },
             Err(e) => Response::text(500, &format!("{{\"error\":\"{e}\"}}")),
         }
@@ -56,6 +58,7 @@ impl Response {
             status,
             content_type: "text/plain; charset=utf-8".into(),
             body: text.as_bytes().to_vec(),
+            headers: Vec::new(),
         }
     }
     pub fn error(status: u16, message: &str) -> Response {
@@ -160,17 +163,24 @@ fn write_response(mut stream: &TcpStream, resp: &Response) -> Result<()> {
     let reason = match resp.status {
         200 => "OK",
         201 => "Created",
+        202 => "Accepted",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         409 => "Conflict",
         500 => "Internal Server Error",
+        507 => "Insufficient Storage",
         _ => "Error",
     };
-    let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n",
         resp.status, reason, resp.content_type, resp.body.len()
     );
+    for (name, value) in &resp.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
     stream.write_all(&resp.body)?;
     stream.flush()?;

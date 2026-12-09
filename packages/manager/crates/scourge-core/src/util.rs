@@ -78,6 +78,11 @@ pub fn validate_destination(dest: &str) -> Result<()> {
     if dest.is_empty() || dest.contains('\0') {
         bail!("empty or NUL-containing destination");
     }
+    // QML/file consumers decode URL escapes; a manifest path must never carry
+    // an encoded traversal/query/fragment.
+    if dest.contains('%') || dest.contains('?') || dest.contains('#') {
+        bail!("destination contains a URL escape/query/fragment: {dest}");
+    }
     let path = Path::new(dest);
     if !path.is_absolute() {
         bail!("destination is not absolute: {dest}");

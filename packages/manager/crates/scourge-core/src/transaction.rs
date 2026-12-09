@@ -5,19 +5,24 @@
 use crate::builtin;
 use crate::gates::Gates;
 use crate::manifest::{
-    Bundle, FileSpec, MicomRequest, PriorState, ServiceSpec, ServiceStart, SCHEMA_2,
+    Bundle, Capability, Conflict, ConflictKind, ConflictSeverity, FileSpec, MicomRequest,
+    PriorState, ReplaceSpec, ServiceSpec, ServiceStart, SystemChange, SCHEMA_2,
+    version_matches_capability, version_matches_package,
 };
 use crate::state::{
-    backup_path, default_packages, new_transaction_id, Config, FileRecord, Installed,
+    backup_path, default_packages, new_transaction_id, Config, FileRecord, Installed, InstalledTile,
     OperationRecord, Paths, Receipt,
 };
 use crate::util::{
     self, atomic_write, copy_file_with_metadata, exclusive_lock, free_space, read_bytes,
     reject_symlink_destination, remount_root_rw, sha256_bytes, sha256_file,
 };
+use crate::warnings::{
+    self, hard_warning_ids, live_state_identity, validate_accepted, Consent, PlanWarning,
+};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
@@ -29,6 +34,27 @@ use std::process::Command;
 pub enum Expected {
     Absent,
     Sha256 { value: String },
+}
+
+/// A plan whose consent or live-state basis changed. Callers map this to
+/// HTTP 409 `stale_plan`; the engine still fails closed if a caller ignores it.
+#[derive(Debug)]
+pub struct StalePlan(pub String);
+
+impl std::fmt::Display for StalePlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "stale plan: {}", self.0)
+    }
+}
+
+impl std::error::Error for StalePlan {}
+
+pub fn stale_plan(message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(StalePlan(message.into()))
+}
+
+pub fn is_stale_plan(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<StalePlan>())
 }
 
 impl Expected {
@@ -56,8 +82,17 @@ pub struct Mutation {
     pub remove: bool,
 }
 
-/// A concrete, previewable plan. Apply consent (Phase 1B) is keyed by
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanTile {
+    pub tile_id: String,
+    pub order: u32,
+    pub display_name: String,
+}
+
+/// A concrete, previewable plan. Apply consent is keyed by
 /// `accepted_warning_ids`; there is deliberately no `accept_warnings` alias.
+/// All fields are part of the canonical plan or the consent fingerprint; see
+/// `crate::warnings` for the canonicalization contract.
 #[derive(Debug, Clone, Serialize)]
 pub struct Plan {
     pub id: String,
@@ -73,6 +108,25 @@ pub struct Plan {
     pub operations: Vec<String>,
     pub notes: Vec<String>,
     pub micom: Vec<MicomRequest>,
+    pub schema: u32,
+    pub lineage: String,
+    pub scope: String,
+    pub provides: Vec<Capability>,
+    pub conflicts: Vec<Conflict>,
+    pub replaces: Vec<String>,
+    pub replace_specs: Vec<ReplaceSpec>,
+    pub retire_services: Vec<String>,
+    pub tiles: Vec<PlanTile>,
+    pub system_steps: Vec<String>,
+    pub warnings: Vec<PlanWarning>,
+    pub firmware: String,
+    pub bundle_sha256: String,
+    pub trust_decision: String,
+    pub registry_rev: u64,
+    pub live_state: String,
+    pub plan_sha256: String,
+    pub plan_id: String,
+    pub consent_fp: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,6 +141,19 @@ pub struct PlanView<'a> {
     pub operations: &'a [String],
     pub notes: &'a [String],
     pub micom: &'a [MicomRequest],
+    pub schema: u32,
+    pub lineage: &'a str,
+    pub scope: &'a str,
+    pub replaces: &'a [String],
+    pub system_steps: &'a [String],
+    pub warnings: &'a [PlanWarning],
+    pub firmware: &'a str,
+    pub trust: &'a str,
+    pub registry_rev: u64,
+    pub live_state: &'a str,
+    pub plan_id: &'a str,
+    pub plan_sha256: &'a str,
+    pub consent_fp: &'a str,
     pub files: Vec<PlanFileView<'a>>,
 }
 
@@ -112,6 +179,19 @@ impl Plan {
             operations: &self.operations,
             notes: &self.notes,
             micom: &self.micom,
+            schema: self.schema,
+            lineage: &self.lineage,
+            scope: &self.scope,
+            replaces: &self.replaces,
+            system_steps: &self.system_steps,
+            warnings: &self.warnings,
+            firmware: &self.firmware,
+            trust: &self.trust_decision,
+            registry_rev: self.registry_rev,
+            live_state: &self.live_state,
+            plan_id: &self.plan_id,
+            plan_sha256: &self.plan_sha256,
+            consent_fp: &self.consent_fp,
             files: self
                 .mutations
                 .iter()
@@ -124,6 +204,140 @@ impl Plan {
                 })
                 .collect(),
         }
+    }
+
+    /// Deterministic canonical content. `serde_json` objects are key-sorted,
+    /// mutation order is semantic and warning order is already deterministic.
+    /// Consent fields (`plan_id`, `consent_fp`, live state) are deliberately
+    /// excluded so they can be derived from this value.
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>> {
+        let services: Vec<serde_json::Value> = self
+            .services
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "unit": s.unit,
+                    "enable": s.enable,
+                    "start": s.start,
+                    "runtime_control": s.runtime_control,
+                })
+            })
+            .collect();
+        let mutations: Vec<serde_json::Value> = self
+            .mutations
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "destination": m.destination,
+                    "expected": m.expected,
+                    "result_sha256": m.result_sha256,
+                    "mode": m.mode,
+                    "uid": m.uid,
+                    "gid": m.gid,
+                    "preserve_xattrs": m.preserve_xattrs,
+                    "description": m.description,
+                    "remove": m.remove,
+                })
+            })
+            .collect();
+        let tiles: Vec<serde_json::Value> = self
+            .tiles
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "tile_id": t.tile_id,
+                    "order": t.order,
+                    "display_name": t.display_name,
+                })
+            })
+            .collect();
+        let value = serde_json::json!({
+            "canon": "scourge-plan-v1",
+            "id": self.id,
+            "version": self.version,
+            "display_name": self.display_name,
+            "schema": self.schema,
+            "lineage": self.lineage,
+            "scope": self.scope,
+            "manifest_sha256": self.manifest_sha256,
+            "protected": self.protected,
+            "removable": self.removable,
+            "requires_reboot": self.requires_reboot,
+            "provenance": self.provenance,
+            "operations": self.operations,
+            "notes": self.notes,
+            "micom": self.micom,
+            "mutations": mutations,
+            "services": services,
+            "provides": self.provides,
+            "conflicts": self.conflicts,
+            "replaces": self.replaces,
+            "replace_specs": self.replace_specs,
+            "retire_services": self.retire_services,
+            "tiles": tiles,
+            "system_steps": self.system_steps,
+            "warnings": self.warnings,
+            "firmware": self.firmware,
+        });
+        Ok(serde_json::to_vec(&value)?)
+    }
+
+    pub fn hard_warning_ids(&self) -> Vec<String> {
+        hard_warning_ids(&self.warnings)
+    }
+
+    /// Recompute the content hash and consent fingerprint from the plan as it
+    /// exists in memory. Used by apply under the mutation lock.
+    pub fn reseal(&mut self, paths: &Paths) -> Result<()> {
+        let canonical = self.canonical_bytes()?;
+        self.plan_sha256 = sha256_bytes(&canonical);
+        self.plan_id = format!("plan-{}", &self.plan_sha256[..16]);
+        self.registry_rev = paths.registry_rev()?;
+        self.live_state = live_state_identity(paths, &self.firmware)?;
+        let ids = self.hard_warning_ids();
+        self.consent_fp = warnings::consent_fingerprint(
+            &self.plan_sha256,
+            &self.bundle_sha256,
+            &self.trust_decision,
+            self.registry_rev,
+            &ids,
+            &self.live_state,
+        );
+        Ok(())
+    }
+
+    /// Consent and stale-state validation. State-dependent checks are also
+    /// repeated by [`Engine::apply_consented`] while the mutation lock is held.
+    pub fn validate_consent(&self, consent: &Consent, paths: &Paths) -> Result<()> {
+        if !consent.plan_id.is_empty() && consent.plan_id != self.plan_id {
+            return Err(stale_plan(format!(
+                "plan_id changed (approved {}, current {})",
+                consent.plan_id, self.plan_id
+            )));
+        }
+        if consent.consent_fp != self.consent_fp {
+            return Err(stale_plan(format!(
+                "consent fingerprint changed (approved {}, current {})",
+                consent.consent_fp, self.consent_fp
+            )));
+        }
+        validate_accepted(&self.warnings, &consent.accepted_warning_ids, consent.confirm_h1)?;
+        let current_rev = paths.registry_rev()?;
+        if current_rev != self.registry_rev {
+            return Err(stale_plan(format!(
+                "registry revision changed (approved {}, current {current_rev})",
+                self.registry_rev
+            )));
+        }
+        let current_live = live_state_identity(paths, &self.firmware)?;
+        if current_live != self.live_state {
+            return Err(stale_plan("target live state changed since the plan was approved"));
+        }
+        let canonical = self.canonical_bytes()?;
+        if sha256_bytes(&canonical) != self.plan_sha256 {
+            return Err(stale_plan("plan content changed since the plan was approved"));
+        }
+        Ok(())
     }
 
     pub fn summary(&self) -> String {
@@ -154,9 +368,23 @@ impl Plan {
         for n in &self.notes {
             out.push_str(&format!("  note: {n}\n"));
         }
+        for warning in &self.warnings {
+            let severity = match warning.severity {
+                crate::warnings::WarningSeverity::Hard => "hard",
+                crate::warnings::WarningSeverity::Soft => "soft",
+            };
+            out.push_str(&format!(
+                "  warning [{severity}{}]: {} {}\n",
+                if warning.h1 { ",h1" } else { "" },
+                warning.id,
+                warning.title
+            ));
+        }
         if self.requires_reboot {
             out.push_str("  note: reboot required for the new binaries to take effect\n");
         }
+        out.push_str(&format!("plan_id: {}\n", self.plan_id));
+        out.push_str(&format!("consent_fp: {}\n", self.consent_fp));
         out
     }
 }
@@ -185,7 +413,7 @@ fn version_at_least(current: &str, minimum: &str) -> bool {
 fn expected_for(
     spec: &FileSpec,
     host: &Path,
-    installed: Option<&Installed>,
+    receipts: &[&Installed],
     result_sha: &str,
 ) -> Result<Option<Expected>> {
     let current_sha = if host.exists() {
@@ -244,17 +472,18 @@ fn expected_for(
             }
         }
         PriorState::Installed => {
-            let receipt = installed.ok_or_else(|| {
+            let mut record = None;
+            let mut owners = Vec::new();
+            for receipt in receipts {
+                if let Some(file) = receipt.file(&spec.destination) {
+                    owners.push(receipt.id.clone());
+                    record = Some(file);
+                }
+            }
+            let record = record.ok_or_else(|| {
                 anyhow::anyhow!(
-                    "{} expects a previously installed package, but no receipt exists",
+                    "{} expects a previously installed package, but no receipt records it",
                     spec.destination
-                )
-            })?;
-            let record = receipt.file(&spec.destination).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "{} is not in the installed receipt for {}",
-                    spec.destination,
-                    receipt.id
                 )
             })?;
             match current_sha {
@@ -262,15 +491,652 @@ fn expected_for(
                     value: sha,
                 })),
                 Some(sha) => bail!(
-                    "{} has drifted ({}); receipt expects {}",
+                    "{} has drifted ({}); receipt {} expects {}",
                     spec.destination,
                     sha,
+                    owners.join(", "),
                     record.sha256
                 ),
-                None => bail!("{} is missing; receipt expects it", spec.destination),
+                None => bail!(
+                    "{} is missing; receipt {} expects it",
+                    spec.destination,
+                    owners.join(", ")
+                ),
             }
         }
     }
+}
+
+fn under_prefix(path: &str, prefix: &str) -> bool {
+    path == prefix.trim_end_matches('/') || path.starts_with(prefix)
+}
+
+fn is_package_owned_destination(id: &str, destination: &str, units: &[String]) -> bool {
+    let prefixes = [
+        format!("/app/share/scourge/packages/{id}/"),
+        format!("/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/{id}/"),
+        format!("/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/{id}/"),
+        format!("/rw_data/{id}/"),
+    ];
+    if prefixes
+        .iter()
+        .any(|prefix| under_prefix(destination, prefix))
+    {
+        return true;
+    }
+    units
+        .iter()
+        .any(|unit| destination == format!("/etc/systemd/system/{unit}"))
+}
+
+fn is_package_data_path(id: &str, path: &str) -> bool {
+    under_prefix(path, &format!("/rw_data/{id}/"))
+}
+
+/// HomeScreen host files are owned by the adapter. No managed system change
+/// may name them, including a path under the adapter root that is not inside a
+/// package-specific `scourge-packages/<id>/` directory.
+fn is_homescreen_host_path(path: &str) -> bool {
+    const ROOT: &str = "/app/share/AppHomeScreen/qml_eco3.0/";
+    path.starts_with(ROOT) && !path.contains("/scourge-packages/")
+}
+
+fn check_schema2_scope_and_ownership(m: &crate::manifest::Manifest) -> Result<()> {
+    if m.schema != SCHEMA_2 {
+        return Ok(());
+    }
+    let units: Vec<String> = m.services.iter().map(|s| s.unit.clone()).collect();
+    for file in &m.files {
+        if !is_package_owned_destination(&m.id, &file.destination, &units) {
+            bail!(
+                "scope {} package {} may not write {}; destinations must be under /app/share/scourge/packages/{}/, the adapter scourge-packages/{}/ paths, /rw_data/{}/, or the package's own unit path",
+                m.effective_scope(),
+                m.id,
+                file.destination,
+                m.id,
+                m.id,
+                m.id
+            );
+        }
+    }
+    for data in &m.data {
+        if !is_package_data_path(&m.id, &data.path) {
+            bail!(
+                "scope {} package {} has data path {} outside /rw_data/{}/",
+                m.effective_scope(),
+                m.id,
+                data.path,
+                m.id
+            );
+        }
+    }
+    if m.effective_scope() != "system" {
+        // Scope constrains destinations, not operation kinds: a package-scope
+        // package may use enumerated operations that stay inside its own
+        // namespace (Battery's vendor-copy to /rw_data/battery) and the
+        // manager-owned home-ui-refresh. Account moves, unit replacement,
+        // vendor/system QML replacement and file retirement need system scope.
+        for change in &m.system_changes {
+            match change {
+                SystemChange::VendorCopy { destination, .. } => {
+                    if !is_package_owned_destination(&m.id, destination, &units) {
+                        bail!(
+                            "package-scope vendor-copy destination {destination} is not package-owned"
+                        );
+                    }
+                }
+                SystemChange::HomeUiRefresh => {}
+                other => bail!(
+                    "system change `{}` requires scope: system, not scope: package",
+                    crate::manifest::system_change_name(other)
+                ),
+            }
+        }
+    }
+    let prefix = format!("scourge-packages/{}/", m.id);
+    for tile in &m.ui.tiles {
+        for (kind, path) in [
+            ("tile_qml", &tile.tile_qml),
+            ("page_qml", &tile.page_qml),
+            ("icon", &tile.icon),
+        ] {
+            if path.starts_with('/') {
+                if !is_package_owned_destination(&m.id, path, &units) {
+                    bail!(
+                        "tile {} {kind} {} is outside the package-owned namespaces",
+                        tile.tile_id,
+                        path
+                    );
+                }
+            } else if !path.starts_with(&prefix) {
+                bail!(
+                    "tile {} {kind} must be under adapter path {}",
+                    tile.tile_id,
+                    prefix
+                );
+            }
+        }
+    }
+    let mut seen_units = HashSet::new();
+    for service in &m.services {
+        if !seen_units.insert(service.unit.clone()) {
+            bail!("duplicate service unit in manifest: {}", service.unit);
+        }
+        let unit_path = format!("/etc/systemd/system/{}", service.unit);
+        if !m.files.iter().any(|f| f.destination == unit_path) {
+            bail!(
+                "service {} is not installed at the package's own unit path {}",
+                service.unit,
+                unit_path
+            );
+        }
+    }
+    Ok(())
+}
+
+fn owned_payload(bundle: &Bundle, source: &str) -> Result<Vec<u8>> {
+    let spec = bundle
+        .manifest
+        .files
+        .iter()
+        .find(|f| f.destination == source)
+        .ok_or_else(|| anyhow::anyhow!("{source} is not a package-owned file"))?;
+    let data = bundle.payload(&spec.payload)?;
+    if data.len() as u64 != spec.size || sha256_bytes(&data) != spec.sha256 {
+        bail!("package payload for {source} changed while planning");
+    }
+    Ok(data)
+}
+
+/// A vendor-copy source is read-only vendor state, never a package payload or
+/// owner data. The bytes are read from the target filesystem and hash-gated by
+/// the manifest's `sha256`; vendor bytes are never committed to the bundle.
+fn vendor_source_bytes(paths: &Paths, source: &str) -> Result<Vec<u8>> {
+    let host = paths.host(source)?;
+    let meta = fs::symlink_metadata(&host)
+        .with_context(|| format!("vendor-copy source {source} is missing"))?;
+    if !meta.file_type().is_file() {
+        bail!("vendor-copy source {source} is not a regular file");
+    }
+    read_bytes(&host)
+}
+
+fn file_meta(host: &Path) -> Result<(u32, u32, u32)> {
+    let meta = fs::metadata(host)?;
+    Ok((meta.mode() & 0o7777, meta.uid(), meta.gid()))
+}
+
+/// Enumerated system changes this Phase 1B-1 build can execute. They are all
+/// hash-gated file operations; account/namespace moves, unit replacement, the
+/// WiFi composite and adoption stay explicit fail-closed paths until their
+/// dedicated phase lands.
+fn system_change_mutations(
+    bundle: &Bundle,
+    paths: &Paths,
+    change: &SystemChange,
+    notes: &mut Vec<String>,
+    steps: &mut Vec<String>,
+) -> Result<Vec<Mutation>> {
+    let kind = match change {
+        SystemChange::VendorCopy { .. } => "vendor-copy",
+        SystemChange::PreserveAndReplace { .. } => "preserve-and-replace",
+        SystemChange::QmlReplace { .. } => "qml-replace",
+        SystemChange::FileRetire { .. } => "file-retire",
+        SystemChange::HomeUiRefresh => "home-ui-refresh",
+        other => {
+            let name = match other {
+                SystemChange::AccountEnsure { .. } => "account-ensure",
+                SystemChange::AccountRename { .. } => "account-rename",
+                SystemChange::DataMove { .. } => "data-move",
+                SystemChange::UnitReplace { .. } => "unit-replace",
+                SystemChange::WifiNamespaceMigrate { .. } => "wifi-namespace-migrate",
+                _ => "unknown",
+            };
+            bail!(
+                "system change `{name}` is not implemented in this manager build (Phase 1B-1); refusing to plan rather than skipping it"
+            );
+        }
+    };
+    match change {
+        SystemChange::HomeUiRefresh => {
+            notes.push(
+                "home-ui-refresh: recorded; QML cache clear/AppHomeScreen restart is pending the adapter lane"
+                    .into(),
+            );
+            steps.push(kind.to_string());
+            Ok(Vec::new())
+        }
+        SystemChange::VendorCopy {
+            source,
+            destination,
+            sha256,
+            mode,
+        } => {
+            if is_homescreen_host_path(destination) {
+                bail!("vendor-copy may not target HomeScreen host QML: {destination}");
+            }
+            let units: Vec<String> = bundle
+                .manifest
+                .services
+                .iter()
+                .map(|s| s.unit.clone())
+                .collect();
+            if !is_package_owned_destination(&bundle.manifest.id, destination, &units) {
+                bail!(
+                    "vendor-copy destination {destination} is outside the package-owned namespaces"
+                );
+            }
+            let data = vendor_source_bytes(paths, source)?;
+            if &sha256_bytes(&data) != sha256 {
+                bail!("vendor-copy source hash for {source} does not match the declared sha256");
+            }
+            let host = paths.host(destination)?;
+            let result_sha = sha256_bytes(&data);
+            if host.exists() {
+                if sha256_file(&host)? == result_sha {
+                    notes.push(format!("{destination} already has the vendor-copy bytes"));
+                    steps.push(format!("{kind}:{destination}:already-present"));
+                    return Ok(Vec::new());
+                }
+                bail!(
+                    "vendor-copy destination {destination} exists with different bytes; refusing to overwrite"
+                );
+            }
+            steps.push(format!("{kind}:{destination}"));
+            Ok(vec![Mutation {
+                destination: destination.clone(),
+                expected: Expected::Absent,
+                result_sha256: Some(result_sha),
+                contents: Some(data),
+                mode: *mode,
+                uid: 0,
+                gid: 0,
+                preserve_xattrs: false,
+                description: "enumerated vendor-copy".into(),
+                remove: false,
+            }])
+        }
+        SystemChange::PreserveAndReplace {
+            source,
+            destination,
+            sha256,
+            preserve_xattrs,
+        } => {
+            if is_homescreen_host_path(destination) {
+                bail!("preserve-and-replace may not target HomeScreen host QML: {destination}");
+            }
+            let data = owned_payload(bundle, source)?;
+            let host = paths.host(destination)?;
+            if !host.exists() {
+                bail!("preserve-and-replace destination {destination} is missing");
+            }
+            let current = sha256_file(&host)?;
+            if &current != sha256 {
+                bail!(
+                    "preserve-and-replace destination {destination} has unexpected bytes ({current}); want {sha256}"
+                );
+            }
+            let (mode, uid, gid) = file_meta(&host)?;
+            steps.push(format!("{kind}:{destination}"));
+            Ok(vec![Mutation {
+                destination: destination.clone(),
+                expected: Expected::Sha256 { value: current },
+                result_sha256: Some(sha256_bytes(&data)),
+                contents: Some(data),
+                mode,
+                uid,
+                gid,
+                preserve_xattrs: *preserve_xattrs,
+                description: "enumerated preserve-and-replace".into(),
+                remove: false,
+            }])
+        }
+        SystemChange::QmlReplace {
+            source,
+            destination,
+            sha256,
+        } => {
+            if is_homescreen_host_path(destination) {
+                bail!("qml-replace may not target HomeScreen host QML: {destination}");
+            }
+            let pinned = sha256.as_deref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "qml-replace destination {destination} requires a pinned prior sha256"
+                )
+            })?;
+            let data = owned_payload(bundle, source)?;
+            let host = paths.host(destination)?;
+            if !host.exists() {
+                bail!("qml-replace destination {destination} is missing");
+            }
+            let current = sha256_file(&host)?;
+            if &current != pinned {
+                bail!(
+                    "qml-replace destination {destination} has unknown/modified bytes ({current}); want pinned {pinned}"
+                );
+            }
+            let (mode, uid, gid) = file_meta(&host)?;
+            steps.push(format!("{kind}:{destination}"));
+            Ok(vec![Mutation {
+                destination: destination.clone(),
+                expected: Expected::Sha256 { value: current },
+                result_sha256: Some(sha256_bytes(&data)),
+                contents: Some(data),
+                mode,
+                uid,
+                gid,
+                preserve_xattrs: true,
+                description: "enumerated qml-replace".into(),
+                remove: false,
+            }])
+        }
+        SystemChange::FileRetire { path, sha256, .. } => {
+            if is_homescreen_host_path(path) {
+                bail!("file-retire may not target HomeScreen host QML: {path}");
+            }
+            let pinned = sha256.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("file-retire {path} requires a pinned prior sha256")
+            })?;
+            let host = paths.host(path)?;
+            if !host.exists() {
+                notes.push(format!("{path} is already absent"));
+                steps.push(format!("{kind}:{path}:already-absent"));
+                return Ok(Vec::new());
+            }
+            let current = sha256_file(&host)?;
+            if &current != pinned {
+                bail!(
+                    "file-retire {path} has unknown/modified bytes ({current}); want pinned {pinned}"
+                );
+            }
+            steps.push(format!("{kind}:{path}"));
+            Ok(vec![Mutation {
+                destination: path.clone(),
+                expected: Expected::Sha256 { value: current },
+                result_sha256: None,
+                contents: None,
+                mode: 0,
+                uid: 0,
+                gid: 0,
+                preserve_xattrs: false,
+                description: "enumerated file-retire".into(),
+                remove: true,
+            }])
+        }
+        _ => unreachable!("kind filter above"),
+    }
+}
+
+fn same_id_upgrade_files(
+    m: &crate::manifest::Manifest,
+    old: &Installed,
+    retired: &HashSet<String>,
+) -> Result<()> {
+    if m.schema != SCHEMA_2 {
+        return Ok(());
+    }
+    let destinations: HashSet<&str> = m.files.iter().map(|f| f.destination.as_str()).collect();
+    let system_destinations: HashSet<&str> = m
+        .system_changes
+        .iter()
+        .filter_map(|change| match change {
+            SystemChange::VendorCopy { destination, .. }
+            | SystemChange::PreserveAndReplace { destination, .. }
+            | SystemChange::QmlReplace { destination, .. } => Some(destination.as_str()),
+            SystemChange::FileRetire { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    for file in &old.files {
+        if destinations.contains(file.destination.as_str())
+            || system_destinations.contains(file.destination.as_str())
+            || retired.contains(&file.destination)
+        {
+            continue;
+        }
+        bail!(
+            "unknown extra managed file {} is in the installed receipt for {} but not in the new manifest",
+            file.destination,
+            old.id
+        );
+    }
+    Ok(())
+}
+
+struct PlanBuildInput<'a> {
+    manifest: &'a crate::manifest::Manifest,
+    same_receipt: Option<&'a Installed>,
+    replace_receipts: &'a [&'a Installed],
+    all_installed: &'a [Installed],
+    planned_destinations: &'a HashSet<String>,
+    retired_paths: &'a HashSet<String>,
+}
+
+fn check_schema2_conflicts(input: &PlanBuildInput<'_>, tiles: &[PlanTile]) -> Result<()> {
+    let m = input.manifest;
+    if m.schema != SCHEMA_2 {
+        return Ok(());
+    }
+    let replaced: HashSet<&str> = input
+        .replace_receipts
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect();
+    for receipt in input.all_installed {
+        if receipt.id == m.id || replaced.contains(receipt.id.as_str()) {
+            continue;
+        }
+        for file in &receipt.files {
+            if input.planned_destinations.contains(&file.destination) {
+                bail!(
+                    "destination {} is already owned by installed package {}",
+                    file.destination,
+                    receipt.id
+                );
+            }
+        }
+        for tile in &receipt.ui_tiles {
+            if tiles.iter().any(|t| t.tile_id == tile.tile_id) {
+                bail!(
+                    "tile id {} is already registered by installed package {}",
+                    tile.tile_id,
+                    receipt.id
+                );
+            }
+        }
+        if receipt.replaces.iter().any(|replace| replace.id() == m.id) {
+            bail!(
+                "installed package {} already replaces package id {}",
+                receipt.id,
+                m.id
+            );
+        }
+    }
+
+    let mut providers: HashSet<(String, u32)> = m
+        .relations
+        .provides
+        .iter()
+        .map(|c| (c.name.clone(), c.version))
+        .collect();
+    for receipt in input.all_installed {
+        if receipt.id == m.id || replaced.contains(receipt.id.as_str()) {
+            continue;
+        }
+        for capability in &receipt.provides {
+            providers.insert((capability.name.clone(), capability.version));
+        }
+    }
+    for required in &m.relations.requires {
+        let satisfied = providers.iter().any(|(name, version)| {
+            name == &required.name
+                && match &required.range {
+                    Some(range) => version_matches_capability(range, *version).unwrap_or(false),
+                    None => *version == required.version,
+                }
+        });
+        if !satisfied {
+            bail!(
+                "missing required capability {}{}",
+                required.name,
+                match &required.range {
+                    Some(range) => format!(" (range {range})"),
+                    None => format!("@{}", required.version),
+                }
+            );
+        }
+    }
+
+    for receipt in input.all_installed {
+        if receipt.id == m.id || replaced.contains(receipt.id.as_str()) {
+            continue;
+        }
+        for capability in &receipt.provides {
+            for conflict in &m.relations.conflicts {
+                if conflict.severity != ConflictSeverity::Hard {
+                    continue;
+                }
+                let matched = match conflict.kind {
+                    ConflictKind::Capability => {
+                        conflict.name == capability.name
+                            && match &conflict.range {
+                                Some(range) => version_matches_capability(
+                                    range,
+                                    capability.version,
+                                )
+                                .unwrap_or(false),
+                                None => conflict.version == capability.version,
+                            }
+                    }
+                    ConflictKind::Package => false,
+                };
+                if matched {
+                    bail!(
+                        "exclusive conflict: installed package {} holds {}@{}",
+                        receipt.id,
+                        capability.name,
+                        capability.version
+                    );
+                }
+            }
+        }
+        for conflict in &receipt.conflicts {
+            if conflict.severity != ConflictSeverity::Hard {
+                continue;
+            }
+            let matched = match conflict.kind {
+                ConflictKind::Capability => m.relations.provides.iter().any(|capability| {
+                    capability.name == conflict.name
+                        && match &conflict.range {
+                            Some(range) => version_matches_capability(
+                                range,
+                                capability.version,
+                            )
+                            .unwrap_or(false),
+                            None => capability.version == conflict.version,
+                        }
+                }),
+                ConflictKind::Package => {
+                    conflict.name == m.id
+                        && match &conflict.range {
+                            Some(range) => {
+                                version_matches_package(range, &m.version).unwrap_or(false)
+                            }
+                            None => false,
+                        }
+                }
+            };
+            if matched {
+                bail!(
+                    "exclusive conflict: installed package {} conflicts with this package",
+                    receipt.id
+                );
+            }
+        }
+        for conflict in &m.relations.conflicts {
+            if conflict.kind == ConflictKind::Package
+                && conflict.severity == ConflictSeverity::Hard
+                && conflict.name == receipt.id
+                && match &conflict.range {
+                    Some(range) => version_matches_package(range, &receipt.version).unwrap_or(false),
+                    None => false,
+                }
+            {
+                bail!(
+                    "exclusive conflict: installed package {} matches the declared package conflict",
+                    receipt.id
+                );
+            }
+        }
+    }
+
+    for replace in &m.relations.replaces {
+        let target = replace.id();
+        let Some(target_receipt) = input.replace_receipts.iter().find(|r| r.id == target) else {
+            if default_packages().iter().any(|p| p.id == target) {
+                bail!("package {} may not replace built-in package {target}", m.id);
+            }
+            bail!(
+                "package {} declares replaces {} but that package is not installed",
+                m.id,
+                target
+            );
+        };
+        if let Some(range) = replace.range() {
+            if !version_matches_package(range, &target_receipt.version).unwrap_or(false) {
+                bail!(
+                    "package {} replaces {} with range {}, but installed version {} does not match",
+                    m.id,
+                    target,
+                    range,
+                    target_receipt.version
+                );
+            }
+        }
+        let claimants = input
+            .all_installed
+            .iter()
+            .filter(|r| {
+                r.id != m.id
+                    && r.id != target
+                    && r.replaces.iter().any(|other| other.id() == target)
+            })
+            .count();
+        if claimants > 0 {
+            bail!("package {target} is already claimed by another installed replacement");
+        }
+    }
+
+    if let Some(old) = input.same_receipt {
+        if !m.lineage.is_empty() && !old.lineage.is_empty() && m.lineage != old.lineage {
+            bail!(
+                "lineage mismatch for {}: manifest says {}, installed receipt says {}",
+                m.id,
+                m.lineage,
+                old.lineage
+            );
+        }
+        same_id_upgrade_files(m, old, input.retired_paths)?;
+    }
+    Ok(())
+}
+
+fn seal_plan(plan: &mut Plan, paths: &Paths) -> Result<()> {
+    plan.registry_rev = paths.registry_rev()?;
+    plan.live_state = live_state_identity(paths, &plan.firmware)?;
+    let canonical = plan.canonical_bytes()?;
+    plan.plan_sha256 = sha256_bytes(&canonical);
+    plan.plan_id = format!("plan-{}", &plan.plan_sha256[..16]);
+    let hard = plan.hard_warning_ids();
+    plan.consent_fp = warnings::consent_fingerprint(
+        &plan.plan_sha256,
+        &plan.bundle_sha256,
+        &plan.trust_decision,
+        plan.registry_rev,
+        &hard,
+        &plan.live_state,
+    );
+    Ok(())
 }
 
 /// Plan the protected `sigfree` platform package from the built-in gate table.
@@ -284,7 +1150,7 @@ pub fn sigfree_plan(gates: &Gates, paths: &Paths) -> Result<Plan> {
         notes.extend(outcome.notes);
         mutations.extend(outcome.mutations);
     }
-    Ok(Plan {
+    let mut plan = Plan {
         id: "sigfree".into(),
         version: "1.0.0".into(),
         display_name: "Signatureless Updates + DeSMACK".into(),
@@ -292,13 +1158,34 @@ pub fn sigfree_plan(gates: &Gates, paths: &Paths) -> Result<Plan> {
         protected: true,
         removable: false,
         requires_reboot: true,
-        provenance: "manager".into(),
+        provenance: "builtin".into(),
         mutations,
         services: Vec::new(),
         operations: vec!["update-gates@1".into(), "smack-permissive@1".into()],
         notes,
         micom: Vec::new(),
-    })
+        schema: 1,
+        lineage: String::new(),
+        scope: "system".into(),
+        provides: Vec::new(),
+        conflicts: Vec::new(),
+        replaces: Vec::new(),
+        replace_specs: Vec::new(),
+        retire_services: Vec::new(),
+        tiles: Vec::new(),
+        system_steps: vec!["update-gates@1".into(), "smack-permissive@1".into()],
+        warnings: Vec::new(),
+        firmware: gates.firmware.clone(),
+        bundle_sha256: String::new(),
+        trust_decision: "builtin".into(),
+        registry_rev: 0,
+        live_state: String::new(),
+        plan_sha256: String::new(),
+        plan_id: String::new(),
+        consent_fp: String::new(),
+    };
+    seal_plan(&mut plan, paths)?;
+    Ok(plan)
 }
 
 pub fn build_plan(
@@ -307,17 +1194,19 @@ pub fn build_plan(
     paths: &Paths,
     installed: Option<&Installed>,
 ) -> Result<Plan> {
+    build_plan_with(bundle, gates, paths, installed, "unsigned")
+}
+
+/// Schema-2-aware planner. `trust` is the verified signature decision
+/// (`unsigned` or `signed:<key-id>`); it is part of `consent_fp`.
+pub fn build_plan_with(
+    bundle: &Bundle,
+    gates: &Gates,
+    paths: &Paths,
+    installed: Option<&Installed>,
+    trust: &str,
+) -> Result<Plan> {
     let m = &bundle.manifest;
-    // Phase 1A ships the schema-2 model and validation only. Refuse to plan a
-    // schema-2 bundle rather than silently ignoring system_changes, adoption,
-    // relations, or tiles; the planner lands in Phase 1B.
-    if m.schema >= SCHEMA_2 {
-        bail!(
-            "package {} uses schema {}; this manager build can validate schema 2 but its planner is not implemented yet",
-            m.id,
-            m.schema
-        );
-    }
     if !m.is_compatible(&gates.firmware) {
         bail!(
             "package {} does not list firmware {} (it lists: {})",
@@ -339,9 +1228,44 @@ pub fn build_plan(
             crate::PLATFORM_VERSION
         );
     }
+    if !m.adopt.is_empty() {
+        bail!(
+            "package {} declares legacy adoption, which is not implemented in this manager build (Phase 1B-1); refusing to plan",
+            m.id
+        );
+    }
+    if !m.ui.contributions.is_empty() {
+        bail!(
+            "package {} declares UI contributions, which are not implemented in this manager build (Phase 1B-1); refusing to plan",
+            m.id
+        );
+    }
+    check_schema2_scope_and_ownership(m)?;
+
+    let mut known = Installed::all(paths)?;
+    if let Some(receipt) = installed {
+        if !known.iter().any(|r| r.id == receipt.id) {
+            known.push(receipt.clone());
+        }
+    }
+    let same_receipt = known.iter().find(|r| r.id == m.id);
+    let replace_receipts: Vec<&Installed> = known
+        .iter()
+        .filter(|r| m.relations.replaces.iter().any(|replace| replace.id() == r.id))
+        .collect();
+    let mut prior_receipts: Vec<&Installed> = Vec::new();
+    if let Some(receipt) = same_receipt {
+        prior_receipts.push(receipt);
+    }
+    for receipt in &replace_receipts {
+        if !prior_receipts.iter().any(|r| r.id == receipt.id) {
+            prior_receipts.push(receipt);
+        }
+    }
 
     let mut mutations = Vec::new();
     let mut notes = Vec::new();
+    let mut system_steps = Vec::new();
     for request in &m.permissions.micom {
         notes.push(format!(
             "MICOM request: {} -> {} (owner/broker grant required)",
@@ -349,6 +1273,102 @@ pub fn build_plan(
             request.operations.join(", ")
         ));
     }
+
+    let new_destinations: HashSet<String> = m.files.iter().map(|f| f.destination.clone()).collect();
+    let system_destinations: HashSet<String> = m
+        .system_changes
+        .iter()
+        .filter_map(|change| match change {
+            SystemChange::VendorCopy { destination, .. }
+            | SystemChange::PreserveAndReplace { destination, .. }
+            | SystemChange::QmlReplace { destination, .. } => Some(destination.clone()),
+            SystemChange::FileRetire { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    let retired_paths: HashSet<String> = m
+        .system_changes
+        .iter()
+        .filter_map(|change| match change {
+            SystemChange::FileRetire { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+
+    // Retire files and services belonging to a package this plan replaces.
+    let mut retire_services: Vec<String> = Vec::new();
+    for receipt in &replace_receipts {
+        for file in &receipt.files {
+            if new_destinations.contains(&file.destination)
+                || system_destinations.contains(&file.destination)
+            {
+                continue;
+            }
+            let host = paths.host(&file.destination)?;
+            if !host.exists() {
+                bail!(
+                    "{} from replaced package {} is missing; refusing the replacement",
+                    file.destination,
+                    receipt.id
+                );
+            }
+            let current = sha256_file(&host)?;
+            if current != file.sha256 {
+                bail!(
+                    "{} from replaced package {} has drifted (want {}, got {}); refusing the replacement",
+                    file.destination,
+                    receipt.id,
+                    file.sha256,
+                    current
+                );
+            }
+            if let Some(backup) = &file.backup {
+                let backup = PathBuf::from(backup);
+                if !backup.exists() {
+                    bail!(
+                        "backup for {} from replaced package {} is missing; refusing the replacement",
+                        file.destination,
+                        receipt.id
+                    );
+                }
+                let data = read_bytes(&backup)?;
+                let (mode, uid, gid) = file_meta(&backup)?;
+                mutations.push(Mutation {
+                    destination: file.destination.clone(),
+                    expected: Expected::Sha256 { value: current },
+                    result_sha256: Some(sha256_bytes(&data)),
+                    contents: Some(data),
+                    mode,
+                    uid,
+                    gid,
+                    preserve_xattrs: true,
+                    description: format!("restore replaced package {}", receipt.id),
+                    remove: false,
+                });
+            } else {
+                mutations.push(Mutation {
+                    destination: file.destination.clone(),
+                    expected: Expected::Sha256 { value: current },
+                    result_sha256: None,
+                    contents: None,
+                    mode: 0,
+                    uid: 0,
+                    gid: 0,
+                    preserve_xattrs: false,
+                    description: format!("retire replaced package {}", receipt.id),
+                    remove: true,
+                });
+            }
+        }
+        for unit in &receipt.services {
+            if !m.services.iter().any(|s| &s.unit == unit)
+                && !retire_services.contains(unit)
+            {
+                retire_services.push(unit.clone());
+            }
+        }
+    }
+
     for spec in &m.files {
         let data = bundle.payload(&spec.payload)?;
         if data.len() as u64 != spec.size {
@@ -359,7 +1379,7 @@ pub fn build_plan(
             bail!("payload hash changed while planning: {}", spec.payload);
         }
         let host = paths.host(&spec.destination)?;
-        let expected = match expected_for(spec, &host, installed, &sha)? {
+        let expected = match expected_for(spec, &host, &prior_receipts, &sha)? {
             Some(e) => e,
             None => {
                 notes.push(format!(
@@ -381,6 +1401,16 @@ pub fn build_plan(
             description: format!("payload {}", spec.payload),
             remove: false,
         });
+    }
+
+    for change in &m.system_changes {
+        mutations.extend(system_change_mutations(
+            bundle,
+            paths,
+            change,
+            &mut notes,
+            &mut system_steps,
+        )?);
     }
 
     let mut operations = Vec::new();
@@ -408,7 +1438,47 @@ pub fn build_plan(
         operations.push(format!("{}@{}", op.name, op.version));
     }
 
-    Ok(Plan {
+    let mut destinations = HashSet::new();
+    for mutation in &mutations {
+        if !destinations.insert(mutation.destination.clone()) {
+            bail!(
+                "duplicate destination within the plan: {}",
+                mutation.destination
+            );
+        }
+    }
+
+    let tiles: Vec<PlanTile> = m
+        .ui
+        .tiles
+        .iter()
+        .map(|t| PlanTile {
+            tile_id: t.tile_id.clone(),
+            order: t.order,
+            display_name: t.display_name.clone(),
+        })
+        .collect();
+    let planned: HashSet<String> = mutations.iter().map(|m| m.destination.clone()).collect();
+    let input = PlanBuildInput {
+        manifest: m,
+        same_receipt,
+        replace_receipts: &replace_receipts,
+        all_installed: &known,
+        planned_destinations: &planned,
+        retired_paths: &retired_paths,
+    };
+    check_schema2_conflicts(&input, &tiles)?;
+
+    let warnings = if m.schema == SCHEMA_2 {
+        let mut facts = warnings::WarningFacts::from_manifest(m, &known);
+        facts.unsigned_bundle = trust == "unsigned";
+        facts.root_mode = Config::load(paths)?.package_mode == "root";
+        warnings::build(&facts)
+    } else {
+        Vec::new()
+    };
+
+    let mut plan = Plan {
         id: m.id.clone(),
         version: m.version.clone(),
         display_name: if m.display_name.is_empty() {
@@ -426,7 +1496,28 @@ pub fn build_plan(
         operations,
         notes,
         micom: m.permissions.micom.clone(),
-    })
+        schema: m.schema,
+        lineage: m.lineage.clone(),
+        scope: m.effective_scope().to_string(),
+        provides: m.relations.provides.clone(),
+        conflicts: m.relations.conflicts.clone(),
+        replaces: m.relations.replaces.iter().map(|r| r.id().to_string()).collect(),
+        replace_specs: m.relations.replaces.clone(),
+        retire_services,
+        tiles,
+        system_steps,
+        warnings,
+        firmware: gates.firmware.clone(),
+        bundle_sha256: bundle.manifest_sha256.clone(),
+        trust_decision: trust.to_string(),
+        registry_rev: 0,
+        live_state: String::new(),
+        plan_sha256: String::new(),
+        plan_id: String::new(),
+        consent_fp: String::new(),
+    };
+    seal_plan(&mut plan, paths)?;
+    Ok(plan)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -439,9 +1530,18 @@ struct JournalStep {
     status: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServicePriorState {
+    pub unit: String,
+    pub enabled: Option<bool>,
+    pub active: Option<bool>,
+}
+
 pub struct Engine<'a> {
     pub paths: &'a Paths,
     pub no_systemd: bool,
+    /// `systemctl` binary; tests point this at a fake. Production uses PATH.
+    pub systemctl: PathBuf,
 }
 
 impl<'a> Engine<'a> {
@@ -449,7 +1549,86 @@ impl<'a> Engine<'a> {
         Engine {
             paths,
             no_systemd: std::env::var_os("SCOURGE_NO_SYSTEMD").is_some(),
+            systemctl: std::env::var_os("SCOURGE_SYSTEMCTL")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("systemctl")),
         }
+    }
+
+    /// Test constructor: no service activation and the normal systemctl name.
+    pub fn for_test(paths: &'a Paths) -> Self {
+        Engine {
+            paths,
+            no_systemd: true,
+            systemctl: PathBuf::from("systemctl"),
+        }
+    }
+
+    fn systemctl(&self, args: &[&str]) -> Result<()> {
+        let status = Command::new(&self.systemctl)
+            .args(args)
+            .status()
+            .with_context(|| format!("cannot run {} {}", self.systemctl.display(), args.join(" ")))?;
+        if !status.success() {
+            bail!("systemctl {} failed", args.join(" "));
+        }
+        Ok(())
+    }
+
+    /// `systemctl is-enabled/is-active` style probe: a non-zero exit is a
+    /// false answer, not a transaction error.
+    fn systemctl_bool(&self, args: &[&str]) -> Result<bool> {
+        let status = Command::new(&self.systemctl)
+            .args(args)
+            .status()
+            .with_context(|| format!("cannot run {} {}", self.systemctl.display(), args.join(" ")))?;
+        Ok(status.success())
+    }
+
+    fn capture_services(&self, plan: &Plan) -> Result<Vec<ServicePriorState>> {
+        if self.no_systemd {
+            return Ok(Vec::new());
+        }
+        let mut units: Vec<String> = plan.services.iter().map(|s| s.unit.clone()).collect();
+        for unit in &plan.retire_services {
+            if !units.contains(unit) {
+                units.push(unit.clone());
+            }
+        }
+        let mut out = Vec::new();
+        for unit in units {
+            let enabled = self.systemctl_bool(&["is-enabled", "--quiet", &unit])?;
+            let active = self.systemctl_bool(&["is-active", "--quiet", &unit])?;
+            out.push(ServicePriorState {
+                unit,
+                enabled: Some(enabled),
+                active: Some(active),
+            });
+        }
+        Ok(out)
+    }
+
+    fn restore_services(&self, states: &[ServicePriorState]) -> Result<()> {
+        if self.no_systemd || states.is_empty() {
+            return Ok(());
+        }
+        let _ = self.systemctl(&["daemon-reload"]);
+        for state in states {
+            if state.active == Some(false) {
+                let _ = self.systemctl(&["stop", &state.unit]);
+            }
+            match state.enabled {
+                Some(true) => self.systemctl(&["enable", &state.unit])?,
+                Some(false) => {
+                    let _ = self.systemctl(&["disable", &state.unit]);
+                }
+                None => {}
+            }
+            if state.active == Some(true) {
+                self.systemctl(&["start", &state.unit])?;
+            }
+        }
+        Ok(())
     }
 
     fn check_space(&self, plan: &Plan) -> Result<()> {
@@ -492,46 +1671,80 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    fn prepare_services(&self, plan: &Plan) -> Result<()> {
+        if self.no_systemd || plan.retire_services.is_empty() {
+            return Ok(());
+        }
+        self.systemctl(&["daemon-reload"])?;
+        for unit in &plan.retire_services {
+            let _ = self.systemctl(&["stop", unit]);
+            let _ = self.systemctl(&["disable", unit]);
+        }
+        Ok(())
+    }
+
     fn deactivate_services(&self, plan: &Plan) -> Result<()> {
         if self.no_systemd || plan.services.is_empty() {
             return Ok(());
         }
-        let _ = run_systemctl(&["daemon-reload"]);
+        let _ = self.systemctl(&["daemon-reload"]);
         for service in &plan.services {
-            let _ = run_systemctl(&["stop", &service.unit]);
+            let _ = self.systemctl(&["stop", &service.unit]);
             if service.enable {
-                let _ = run_systemctl(&["disable", &service.unit]);
+                let _ = self.systemctl(&["disable", &service.unit]);
             }
         }
         Ok(())
     }
 
-    fn activate_services(&self, plan: &Plan, remove: bool) -> Result<()> {
+    fn activate_services(
+        &self,
+        plan: &Plan,
+        remove: bool,
+        runtime_soft_warnings: &mut Vec<String>,
+    ) -> Result<()> {
         if self.no_systemd || plan.services.is_empty() {
             return Ok(());
         }
-        run_systemctl(&["daemon-reload"])?;
+        self.systemctl(&["daemon-reload"])?;
         for service in &plan.services {
             if remove {
-                let _ = run_systemctl(&["stop", &service.unit]);
+                let _ = self.systemctl(&["stop", &service.unit]);
                 if service.enable {
-                    run_systemctl(&["disable", &service.unit])?;
+                    self.systemctl(&["disable", &service.unit])?;
                 }
             } else {
                 if service.enable {
-                    run_systemctl(&["enable", &service.unit])?;
+                    self.systemctl(&["enable", &service.unit])?;
                 }
                 match service.start {
                     Some(ServiceStart::Try) => {
-                        // A try start is best-effort: a failure to become
-                        // active does not roll the transaction back. Phase 1B
-                        // records the failed attempt as a soft warning; this
-                        // model-only phase does not add a receipt status yet.
-                        let _ = run_systemctl(&["restart", &service.unit]);
+                        // A try start records the attempt; a failure to become
+                        // active is a Soft warning and does not roll back.
+                        let restarted = self.systemctl(&["restart", &service.unit]);
+                        let active = if restarted.is_ok() {
+                            self.systemctl_bool(&["is-active", "--quiet", &service.unit])
+                                .unwrap_or(false)
+                        } else {
+                            false
+                        };
+                        if !active {
+                            runtime_soft_warnings.push(format!(
+                                "service {} did not become active (start: try)",
+                                service.unit
+                            ));
+                        }
                     }
                     Some(ServiceStart::Require) => {
-                        run_systemctl(&["restart", &service.unit])?;
-                        run_systemctl(&["is-active", "--quiet", &service.unit])?;
+                        // A failed restart and an inactive unit are the same
+                        // transaction failure; report the actionable reason.
+                        let _ = self.systemctl(&["restart", &service.unit]);
+                        if !self.systemctl_bool(&["is-active", "--quiet", &service.unit])? {
+                            bail!(
+                                "service {} did not become active (start: require); rolling back",
+                                service.unit
+                            );
+                        }
                     }
                     None => {}
                 }
@@ -540,16 +1753,50 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    /// Low-level apply without consent revalidation. External surfaces (CLI,
+    /// HTTP, jobs) must use [`Engine::apply_consented`]; this entry point is
+    /// kept for internal removal/built-in paths and tests.
     pub fn apply(&self, plan: &Plan) -> Result<Receipt> {
+        self.apply_inner(plan, None, &[])
+    }
+
+    /// Apply a plan with per-warning consent. Consent, plan content and the
+    /// target live state are revalidated while the mutation lock is held; a
+    /// changed state is a stale plan and never auto-replayed.
+    pub fn apply_consented(&self, plan: &Plan, consent: &Consent) -> Result<Receipt> {
+        self.apply_inner(plan, Some(consent), &consent.accepted_warning_ids)
+    }
+
+    fn apply_inner(
+        &self,
+        plan: &Plan,
+        consent: Option<&Consent>,
+        accepted_warning_ids: &[String],
+    ) -> Result<Receipt> {
         let removing = plan.provenance == "remove";
         self.paths.ensure_dirs()?;
         self.check_space(plan)?;
         let _lock = exclusive_lock(&self.paths.lock())?;
+        // The Park gate is server-side and read under the mutation lock, not
+        // from a UI acknowledgement or a plan-time snapshot.
+        crate::vehicle::check_park(self.paths).map_err(anyhow::Error::new)?;
+        if let Some(consent) = consent {
+            plan.validate_consent(consent, self.paths)?;
+        }
         let txn = new_transaction_id(&plan.id);
         let txn_dir = self.paths.transactions().join(&txn);
         fs::create_dir_all(&txn_dir)?;
         let plan_json = serde_json::to_vec_pretty(&plan.view())?;
         atomic_write(&txn_dir.join("plan.json"), &plan_json, 0o644, 0, 0, None)?;
+        let service_prior = self.capture_services(plan)?;
+        atomic_write(
+            &txn_dir.join("services.json"),
+            &serde_json::to_vec_pretty(&service_prior)?,
+            0o600,
+            0,
+            0,
+            None,
+        )?;
         atomic_write(&txn_dir.join("pending"), b"pending\n", 0o644, 0, 0, None)?;
         let mut journal = OpenOptions::new()
             .create_new(true)
@@ -558,10 +1805,13 @@ impl<'a> Engine<'a> {
         let mount = remount_root_rw(&self.paths.fs_root)?;
         let mut applied: Vec<(Mutation, Option<PathBuf>)> = Vec::new();
         let mut records: Vec<FileRecord> = Vec::new();
+        let mut unchanged: Vec<String> = Vec::new();
+        let mut runtime_soft_warnings: Vec<String> = Vec::new();
         let mut seq = 0u64;
         let mut grant_changed = false;
 
         let result = (|| -> Result<()> {
+            self.prepare_services(plan)?;
             for m in &plan.mutations {
                 let host = self.paths.host(&m.destination)?;
                 reject_symlink_destination(&host)?;
@@ -586,6 +1836,9 @@ impl<'a> Engine<'a> {
                                     status: "already-present".into(),
                                 },
                             )?;
+                            if !unchanged.contains(&m.destination) {
+                                unchanged.push(m.destination.clone());
+                            }
                             continue;
                         }
                     }
@@ -683,7 +1936,17 @@ impl<'a> Engine<'a> {
                     crate::micom::reload_broker();
                 }
             }
-            self.activate_services(plan, removing)?;
+            self.activate_services(plan, removing, &mut runtime_soft_warnings)?;
+            if plan
+                .system_steps
+                .iter()
+                .any(|step| step == "home-ui-refresh")
+            {
+                runtime_soft_warnings.push(
+                    "home-ui-refresh: layout takes effect on the next AppHomeScreen reload/reboot"
+                        .into(),
+                );
+            }
             if !removing && plan.micom.is_empty() {
                 // A package that dropped its MICOM requests on upgrade loses
                 // the grant, but only after activation has succeeded.
@@ -694,26 +1957,56 @@ impl<'a> Engine<'a> {
             Ok(())
         })();
 
+        let mut soft_warnings: Vec<String> = plan
+            .warnings
+            .iter()
+            .filter(|w| !w.accept_required)
+            .map(|w| w.id.clone())
+            .collect();
+        soft_warnings.extend(runtime_soft_warnings.iter().cloned());
+
         if let Err(error) = result {
             if grant_changed {
                 let _ = crate::micom::revoke(self.paths, &plan.id);
             }
             let _ = self.deactivate_services(plan);
-            let _ = self.rollback(&txn_dir, &mut journal, &applied);
+            let rollback_result = self.rollback(&txn_dir, &mut journal, &applied);
+            let restore_result = self.restore_services(&service_prior);
             let _ = mount.restore();
+            let mut note = format!("rolled back: {error}");
+            if let Err(e) = &rollback_result {
+                note.push_str(&format!("; rollback incomplete: {e:#}"));
+            }
+            if let Err(e) = &restore_result {
+                note.push_str(&format!("; service restore incomplete: {e:#}"));
+            }
             let receipt = Receipt {
                 status: "failed".into(),
                 package: plan.id.clone(),
                 version: plan.version.clone(),
                 transaction: txn.clone(),
-                action: "apply".into(),
+                action: if removing { "remove".into() } else { "apply".into() },
                 changed: Vec::new(),
+                unchanged: unchanged.clone(),
+                rolled_back: applied
+                    .iter()
+                    .map(|(mutation, _)| mutation.destination.clone())
+                    .collect(),
                 operations: plan.operations.clone(),
                 requires_reboot: plan.requires_reboot,
-                note: format!("rolled back: {error}"),
+                plan_id: plan.plan_id.clone(),
+                consent_fp: plan.consent_fp.clone(),
+                accepted_warning_ids: accepted_warning_ids.to_vec(),
+                soft_warnings,
+                note,
                 finished_at: util::now_epoch(),
             };
             let _ = receipt.save(self.paths);
+            if rollback_result.is_err() || restore_result.is_err() {
+                return Err(anyhow::anyhow!(
+                    "{error:#}; rollback incomplete, do not claim success"
+                ));
+            }
             return Err(error);
         }
 
@@ -756,8 +2049,14 @@ impl<'a> Engine<'a> {
             transaction: txn.clone(),
             action: if removing { "remove".into() } else { "apply".into() },
             changed: receipt_files.iter().map(|f| f.destination.clone()).collect(),
+            unchanged: unchanged.clone(),
+            rolled_back: Vec::new(),
             operations: plan.operations.clone(),
             requires_reboot: plan.requires_reboot,
+            plan_id: plan.plan_id.clone(),
+            consent_fp: plan.consent_fp.clone(),
+            accepted_warning_ids: accepted_warning_ids.to_vec(),
+            soft_warnings,
             note: if plan.requires_reboot {
                 "installed; reboot required for replaced running binaries".into()
             } else {
@@ -792,9 +2091,31 @@ impl<'a> Engine<'a> {
                 services: plan.services.iter().map(|s| s.unit.clone()).collect(),
                 data: Vec::new(),
                 micom: crate::micom::operations_for(self.paths, &plan.id).unwrap_or_default(),
+                lineage: plan.lineage.clone(),
+                class: String::new(),
+                scope: plan.scope.clone(),
+                provides: plan.provides.clone(),
+                conflicts: plan.conflicts.clone(),
+                replaces: plan.replace_specs.clone(),
+                ui_tiles: plan
+                    .tiles
+                    .iter()
+                    .map(|t| InstalledTile {
+                        tile_id: t.tile_id.clone(),
+                        order: t.order,
+                        display_name: t.display_name.clone(),
+                    })
+                    .collect(),
             };
             installed.save(self.paths)?;
+            for replaced in &plan.replaces {
+                let _ = crate::micom::revoke(self.paths, replaced);
+                let _ = Installed::remove_file(self.paths, replaced);
+            }
+        } else {
+            Installed::remove_file(self.paths, &plan.id)?;
         }
+        let _ = self.paths.bump_registry_rev();
         receipt.save(self.paths)?;
         Ok(receipt)
     }
@@ -903,6 +2224,14 @@ impl<'a> Engine<'a> {
             }
             let _ = fs::remove_file(dir.join("pending"));
             atomic_write(&dir.join("rolled-back"), b"rolled-back\n", 0o644, 0, 0, None)?;
+            if let Ok(text) = fs::read_to_string(dir.join("services.json")) {
+                if let Ok(states) = serde_json::from_str::<Vec<ServicePriorState>>(&text) {
+                    if let Err(e) = self.restore_services(&states) {
+                        out.push(format!("{txn}: rolled back; service restore failed: {e:#}"));
+                        continue;
+                    }
+                }
+            }
             out.push(format!("{txn}: rolled back"));
         }
         Ok(out)
@@ -967,7 +2296,7 @@ impl<'a> Engine<'a> {
                 });
             }
         }
-        let plan = Plan {
+        let mut plan = Plan {
             id: installed.id.clone(),
             version: installed.version.clone(),
             display_name: installed.display_name.clone(),
@@ -990,7 +2319,27 @@ impl<'a> Engine<'a> {
             operations: Vec::new(),
             notes: Vec::new(),
             micom: Vec::new(),
+            schema: 1,
+            lineage: installed.lineage.clone(),
+            scope: installed.scope.clone(),
+            provides: Vec::new(),
+            conflicts: Vec::new(),
+            replaces: Vec::new(),
+            replace_specs: Vec::new(),
+            retire_services: Vec::new(),
+            tiles: Vec::new(),
+            system_steps: Vec::new(),
+            warnings: Vec::new(),
+            firmware: String::new(),
+            bundle_sha256: installed.manifest_sha256.clone(),
+            trust_decision: "manager".into(),
+            registry_rev: 0,
+            live_state: String::new(),
+            plan_sha256: String::new(),
+            plan_id: String::new(),
+            consent_fp: String::new(),
         };
+        let _ = seal_plan(&mut plan, self.paths);
         let receipt = self.apply(&plan)?;
         let _ = crate::micom::revoke(self.paths, id);
         Installed::remove_file(self.paths, id)?;
@@ -1074,20 +2423,19 @@ pub struct ListEntry {
     pub status: String,
 }
 
-fn run_systemctl(args: &[&str]) -> Result<()> {
-    let status = Command::new("systemctl")
-        .args(args)
-        .status()
-        .with_context(|| format!("cannot run systemctl {}", args.join(" ")))?;
-    if !status.success() {
-        bail!("systemctl {} failed", args.join(" "));
-    }
-    Ok(())
-}
-
 /// Load the active package mode without failing if the config is absent.
 pub fn package_mode(paths: &Paths) -> Result<String> {
     Ok(Config::load(paths)?.package_mode)
+}
+
+#[cfg(test)]
+fn parked_for_test(paths: &Paths) {
+    std::fs::create_dir_all(&paths.root).unwrap();
+    std::fs::write(
+        crate::vehicle::vehicle_path(paths),
+        br#"{"gear":"P","known":true,"age_ms":0}"#,
+    )
+    .unwrap();
 }
 
 #[cfg(test)]
@@ -1174,6 +2522,69 @@ mod tests {
         bundle
     }
 
+    /// Build a minimal schema-2 bundle. Payload names are p0, p1, ... in the
+    /// same order as `files`; the caller may mutate the manifest before it is
+    /// written, so tests can add relations, UI, services and system changes.
+    fn make_schema2_bundle(
+        root: &Path,
+        id: &str,
+        files: &[(&str, &[u8])],
+        mutate: impl FnOnce(&mut serde_json::Value),
+    ) -> PathBuf {
+        let bundle = root.join(format!("bundle-{id}"));
+        fs::create_dir_all(bundle.join("payload")).unwrap();
+        let mut payload = Vec::new();
+        let mut specs = Vec::new();
+        for (index, (destination, data)) in files.iter().enumerate() {
+            let name = format!("p{index}");
+            fs::write(bundle.join("payload").join(&name), data).unwrap();
+            payload.push(json!({
+                "path": name,
+                "sha256": sha256_bytes(data),
+                "size": data.len(),
+            }));
+            specs.push(json!({
+                "payload": name,
+                "destination": destination,
+                "sha256": sha256_bytes(data),
+                "size": data.len(),
+                "mode": 420,
+                "prior": {"kind": "absent"},
+            }));
+        }
+        let mut manifest = json!({
+            "schema": 2,
+            "id": id,
+            "version": "1.0.0",
+            "class": "app",
+            "scope": "package",
+            "lineage": format!("scourge.{id}"),
+            "display_name": id,
+            "firmware": ["TEST"],
+            "arch": ["x86_64"],
+            "manager_min": "0.7.0",
+            "removable": true,
+            "payload": payload,
+            "files": specs,
+        });
+        mutate(&mut manifest);
+        fs::write(
+            bundle.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        bundle
+    }
+
+    fn accept_all_hard(plan: &Plan) -> Consent {
+        Consent {
+            plan_id: plan.plan_id.clone(),
+            consent_fp: plan.consent_fp.clone(),
+            accepted_warning_ids: plan.hard_warning_ids(),
+            confirm_h1: true,
+        }
+    }
+
     fn tiny_gates() -> Gates {
         let stock = b"0123456789ABCDEF".to_vec();
         let mut patched = stock.clone();
@@ -1221,54 +2632,26 @@ mod tests {
     fn create_apply_and_remove() {
         let root = unique("create");
         let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
         let bundle_dir = make_bundle(&root, "demo", false, true, &[("/etc/demo.conf", b"v1", None)], &[]);
         let bundle = Bundle::open(&bundle_dir).unwrap();
         let gates = tiny_gates();
         let plan = build_plan(&bundle, &gates, &paths, None).unwrap();
-        let receipt = Engine { paths: &paths, no_systemd: true }.apply(&plan).unwrap();
+        let receipt = Engine::for_test(&paths).apply(&plan).unwrap();
         assert_eq!(receipt.status, "ok");
         assert_eq!(fs::read_to_string(root.join("etc/demo.conf")).unwrap(), "v1");
         let installed = Installed::load(&paths, "demo").unwrap().unwrap();
         assert_eq!(installed.files.len(), 1);
-        Engine { paths: &paths, no_systemd: true }.remove("demo").unwrap_or_else(|e| panic!("{e:#}"));
+        Engine::for_test(&paths).remove("demo").unwrap_or_else(|e| panic!("{e:#}"));
         assert!(!root.join("etc/demo.conf").exists());
         assert!(Installed::load(&paths, "demo").unwrap().is_none());
-    }
-
-    #[test]
-    fn schema2_planner_refusal_is_explicit() {
-        let root = unique("schema2-refusal");
-        let paths = Paths::for_test(&root);
-        let bundle_dir = root.join("bundle");
-        fs::create_dir_all(&bundle_dir).unwrap();
-        let manifest = serde_json::json!({
-            "schema": 2,
-            "id": "demo2",
-            "version": "1.0.0",
-            "lineage": "scourge.demo2",
-            "class": "app",
-            "scope": "package",
-            "firmware": ["TEST"],
-            "arch": ["x86_64"],
-            "manager_min": "0.7.0"
-        });
-        fs::write(
-            bundle_dir.join("manifest.json"),
-            serde_json::to_vec_pretty(&manifest).unwrap(),
-        )
-        .unwrap();
-        let bundle = Bundle::open(&bundle_dir).unwrap();
-        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
-        assert!(
-            err.to_string().contains("planner is not implemented yet"),
-            "{err:#}"
-        );
     }
 
     #[test]
     fn replace_then_remove_restores_original() {
         let root = unique("replace");
         let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
         fs::create_dir_all(root.join("etc")).unwrap();
         fs::write(root.join("etc/demo.conf"), b"old").unwrap();
         let bundle_dir = make_bundle(
@@ -1282,9 +2665,9 @@ mod tests {
         let bundle = Bundle::open(&bundle_dir).unwrap();
         let gates = tiny_gates();
         let plan = build_plan(&bundle, &gates, &paths, None).unwrap();
-        Engine { paths: &paths, no_systemd: true }.apply(&plan).unwrap();
+        Engine::for_test(&paths).apply(&plan).unwrap();
         assert_eq!(fs::read_to_string(root.join("etc/demo.conf")).unwrap(), "new");
-        Engine { paths: &paths, no_systemd: true }.remove("demo").unwrap_or_else(|e| panic!("{e:#}"));
+        Engine::for_test(&paths).remove("demo").unwrap_or_else(|e| panic!("{e:#}"));
         assert_eq!(fs::read_to_string(root.join("etc/demo.conf")).unwrap(), "old");
     }
 
@@ -1292,6 +2675,7 @@ mod tests {
     fn platform_package_applies_and_cannot_be_removed() {
         let root = unique("sigfree");
         let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
         fs::create_dir_all(root.join("app/bin")).unwrap();
         fs::create_dir_all(root.join("etc")).unwrap();
         fs::write(root.join("app/bin/AppLauncher"), b"0123456789ABCDEF").unwrap();
@@ -1307,14 +2691,14 @@ mod tests {
         let bundle = Bundle::open(&bundle_dir).unwrap();
         let gates = tiny_gates();
         let plan = build_plan(&bundle, &gates, &paths, None).unwrap();
-        Engine { paths: &paths, no_systemd: true }.apply(&plan).unwrap();
+        Engine::for_test(&paths).apply(&plan).unwrap();
         assert_eq!(
             sha256_file(&root.join("app/bin/AppLauncher")).unwrap(),
             gates.binaries[0].patched_sha256
         );
         assert!(root.join("etc/smack_permissive").exists());
         assert!(root.join("etc/smack_setup.sh").exists());
-        let err = Engine { paths: &paths, no_systemd: true }
+        let err = Engine::for_test(&paths)
             .remove("sigfree")
             .unwrap_err();
         assert!(err.to_string().contains("protected"));
@@ -1324,6 +2708,7 @@ mod tests {
     fn failure_after_first_file_rolls_back() {
         let root = unique("rollback");
         let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
         let bundle_dir = make_bundle(
             &root,
             "demo",
@@ -1337,7 +2722,7 @@ mod tests {
         let plan = build_plan(&bundle, &gates, &paths, None).unwrap();
         fs::create_dir_all(root.join("etc")).unwrap();
         std::os::unix::fs::symlink("somewhere", root.join("etc/b.conf")).unwrap();
-        let err = Engine { paths: &paths, no_systemd: true }.apply(&plan).unwrap_err();
+        let err = Engine::for_test(&paths).apply(&plan).unwrap_err();
         assert!(err.to_string().contains("symlink"), "{err}");
         assert!(!root.join("etc/a.conf").exists());
     }
@@ -1346,6 +2731,7 @@ mod tests {
     fn recovery_restores_a_pending_transaction() {
         let root = unique("recover");
         let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
         paths.ensure_dirs().unwrap();
         fs::create_dir_all(root.join("etc")).unwrap();
         fs::write(root.join("etc/recover.conf"), b"new").unwrap();
@@ -1364,10 +2750,719 @@ mod tests {
             "status": "applied",
         });
         fs::write(txn.join("journal.jsonl"), format!("{step}\n")).unwrap();
-        let out = Engine { paths: &paths, no_systemd: true }.recover().unwrap();
+        let out = Engine::for_test(&paths).recover().unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(fs::read_to_string(root.join("etc/recover.conf")).unwrap(), "old");
         assert!(txn.join("rolled-back").exists());
+    }
+
+    fn installed_receipt(
+        id: &str,
+        version: &str,
+        lineage: &str,
+        files: &[(&str, &[u8])],
+        provides: Vec<Capability>,
+        conflicts: Vec<Conflict>,
+        replaces: Vec<ReplaceSpec>,
+        tiles: Vec<&str>,
+    ) -> Installed {
+        Installed {
+            id: id.into(),
+            version: version.into(),
+            display_name: id.into(),
+            manifest_sha256: sha256_bytes(format!("{id}-{version}").as_bytes()),
+            provenance: "test".into(),
+            protected: false,
+            removable: true,
+            requires_reboot: false,
+            installed_at: 0,
+            files: files
+                .iter()
+                .map(|(destination, data)| FileRecord {
+                    destination: (*destination).into(),
+                    sha256: sha256_bytes(data),
+                    operation: "write".into(),
+                    prior_sha256: None,
+                    backup: None,
+                })
+                .collect(),
+            operations: Vec::new(),
+            services: Vec::new(),
+            data: Vec::new(),
+            micom: Vec::new(),
+            lineage: lineage.into(),
+            class: "app".into(),
+            scope: "package".into(),
+            provides,
+            conflicts,
+            replaces,
+            ui_tiles: tiles
+                .iter()
+                .map(|tile_id| InstalledTile {
+                    tile_id: (*tile_id).into(),
+                    order: 0,
+                    display_name: (*tile_id).into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn schema2_package_plan_scope_warnings_and_consent() {
+        let root = unique("schema2-plan");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let binary = "/app/share/scourge/packages/demo2/bin/demo";
+        let unit = "/etc/systemd/system/demo2.service";
+        let bundle_dir = make_schema2_bundle(&root, "demo2", &[(binary, b"v1"), (unit, b"unit")], |m| {
+            m["ui"] = json!({"tiles": [{
+                "tile_id": "demo2",
+                "order": 10,
+                "display_name": "Demo",
+                "tile_qml": binary,
+                "page_qml": binary,
+                "icon": binary
+            }]});
+            m["services"] = json!([{
+                "unit": "demo2.service", "enable": true, "start": "try"
+            }]);
+            m["validation"] = json!({
+                "level": "offline-only",
+                "facets": ["manager plan/apply", {"name": "ui", "level": "vm-validated"}]
+            });
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert!(plan.warnings.iter().any(|w| w.family == "package-ui" && w.accept_required));
+        assert!(plan.warnings.iter().any(|w| w.family == "start-try" && !w.accept_required));
+        assert!(plan.warnings.iter().any(|w| w.family == "validation-not-car"));
+        assert!(!plan.plan_id.is_empty());
+        assert!(!plan.consent_fp.is_empty());
+
+        let mut consent = accept_all_hard(&plan);
+        consent.accepted_warning_ids.clear();
+        let err = Engine::for_test(&paths)
+            .apply_consented(&plan, &consent)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("must be accepted"), "{err:#}");
+        assert!(!root.join(binary.trim_start_matches('/')).exists());
+
+        let receipt = Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert_eq!(receipt.status, "ok");
+        assert_eq!(fs::read_to_string(root.join(binary.trim_start_matches('/'))).unwrap(), "v1");
+        assert!(receipt.soft_warnings.iter().any(|id| id.starts_with("warn-")));
+    }
+
+    #[test]
+    fn apply_refuses_driving_unknown_malformed_and_stale_vehicle_states() {
+        let root = unique("park-gate");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let destination = "/app/share/scourge/packages/parkdemo/x";
+        let bundle_dir = make_schema2_bundle(&root, "parkdemo", &[(destination, b"x")], |_| {});
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let vehicle = crate::vehicle::vehicle_path(&paths);
+        for (label, text) in [
+            ("driving", Some(r#"{"gear":"D","known":true,"age_ms":0}"#)),
+            ("unknown", Some(r#"{"gear":"P","known":false,"age_ms":0}"#)),
+            ("malformed", Some("{not json")),
+            ("stale", Some(r#"{"gear":"P","known":true,"age_ms":60000}"#)),
+            ("missing", None),
+        ] {
+            match text {
+                Some(text) => fs::write(&vehicle, text).unwrap(),
+                None => {
+                    let _ = fs::remove_file(&vehicle);
+                }
+            }
+            let err = Engine::for_test(&paths)
+                .apply_consented(&plan, &accept_all_hard(&plan))
+                .unwrap_err();
+            assert!(
+                crate::vehicle::is_park_refusal(&err),
+                "{label} was not refused: {err:#}"
+            );
+            assert!(!root.join(destination.trim_start_matches('/')).exists());
+        }
+        parked_for_test(&paths);
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+    }
+
+    #[test]
+    fn package_scope_allows_package_owned_vendor_copy_and_home_refresh() {
+        let root = unique("battery-scope");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        fs::create_dir_all(root.join("usr/bin")).unwrap();
+        let vendor = b"#!/bin/sh\n";
+        fs::write(root.join("usr/bin/dbus-send"), vendor).unwrap();
+        let destination = "/rw_data/battery/bin/CANService";
+        let bundle_dir = make_schema2_bundle(&root, "battery", &[], |m| {
+            m["system_changes"] = json!([
+                {
+                    "kind": "vendor-copy",
+                    "source": "/usr/bin/dbus-send",
+                    "destination": destination,
+                    "sha256": sha256_bytes(vendor),
+                    "mode": 493
+                },
+                {"kind": "home-ui-refresh"}
+            ]);
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert_eq!(plan.scope, "package");
+        assert!(!plan.warnings.iter().any(|w| w.family == "scope-system"));
+        assert!(plan.warnings.iter().any(|w| w.family == "vendor-copy" && w.h1 == false));
+        assert!(plan.warnings.iter().any(|w| w.family == "multi-step"));
+        assert!(plan.system_steps.iter().any(|s| s == "home-ui-refresh"));
+        let receipt = Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert_eq!(
+            fs::read(root.join(destination.trim_start_matches('/'))).unwrap(),
+            vendor
+        );
+        assert!(receipt
+            .soft_warnings
+            .iter()
+            .any(|w| w.contains("home-ui-refresh")));
+    }
+
+    #[test]
+    fn package_scope_rejects_system_only_changes() {
+        let root = unique("package-system-only");
+        let paths = Paths::for_test(&root);
+        for change in [
+            json!({"kind": "account-ensure", "name": "demo"}),
+            json!({"kind": "data-move", "from": "/rw_data/demo/a", "to": "/rw_data/demo/b"}),
+            json!({"kind": "file-retire", "path": "/app/share/demo/old.qml", "sha256": "a".repeat(64)}),
+        ] {
+            let bundle_dir = make_schema2_bundle(&root, "demo", &[], |m| {
+                m["system_changes"] = json!([change.clone()]);
+            });
+            let bundle = Bundle::open(&bundle_dir).unwrap();
+            let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("requires scope: system"),
+                "{change}: {err:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn schema2_scope_violation_fails_closed() {
+        let root = unique("scope");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let bundle_dir = make_schema2_bundle(&root, "demo2", &[("/opt/demo/x", b"x")], |_| {});
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("may not write"), "{err:#}");
+    }
+
+    #[test]
+    fn vendor_copy_reads_hash_gated_vendor_source() {
+        let root = unique("vendor-copy");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        fs::create_dir_all(root.join("usr/bin")).unwrap();
+        let vendor = b"vendor-bytes";
+        fs::write(root.join("usr/bin/dbus-send"), vendor).unwrap();
+        let destination = "/rw_data/demo/bin/CANService";
+        let bundle_dir = make_schema2_bundle(&root, "demo", &[], |m| {
+            m["class"] = json!("mod");
+            m["scope"] = json!("system");
+            m["system_changes"] = json!([{
+                "kind": "vendor-copy",
+                "source": "/usr/bin/dbus-send",
+                "destination": destination,
+                "sha256": sha256_bytes(vendor),
+                "mode": 493
+            }]);
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert!(plan.warnings.iter().any(|w| w.family == "vendor-copy" && w.accept_required));
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert_eq!(
+            fs::read(root.join(destination.trim_start_matches('/'))).unwrap(),
+            vendor
+        );
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(root.join(destination.trim_start_matches('/')))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+    }
+
+    #[test]
+    fn system_change_host_files_and_prior_gates() {
+        let root = unique("host-gate");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let source = "/rw_data/demo/Page.qml";
+        let bundle_dir = make_schema2_bundle(&root, "demo", &[(source, b"page")], |m| {
+            m["class"] = json!("mod");
+            m["scope"] = json!("system");
+            m["system_changes"] = json!([{
+                "kind": "qml-replace",
+                "source": source,
+                "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml"
+            }]);
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("HomeScreen host QML"), "{err:#}");
+
+        let old = "/rw_data/demo/old.bin";
+        fs::create_dir_all(root.join("rw_data/demo")).unwrap();
+        fs::write(root.join("rw_data/demo/old.bin"), b"legacy").unwrap();
+        let bundle_dir = make_schema2_bundle(&root, "demo", &[], |m| {
+            m["class"] = json!("mod");
+            m["scope"] = json!("system");
+            m["system_changes"] = json!([{
+                "kind": "file-retire", "path": old, "reason": "test",
+                "sha256": sha256_bytes(b"legacy")
+            }]);
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let retire = plan
+            .warnings
+            .iter()
+            .find(|w| w.family == "file-retire")
+            .expect("h1 warning");
+        assert!(retire.h1);
+        fs::write(root.join("rw_data/demo/old.bin"), b"changed").unwrap();
+        let err = Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("changed during the transaction"), "{err:#}");
+        assert!(root.join("rw_data/demo/old.bin").exists());
+    }
+
+    #[test]
+    fn schema2_relations_ranges_replaces_and_conflicts() {
+        let root = unique("relations");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let old_file = "/app/share/scourge/packages/old/bin/old";
+        let old_host = root.join(old_file.trim_start_matches('/'));
+        fs::create_dir_all(old_host.parent().unwrap()).unwrap();
+        fs::write(&old_host, b"old").unwrap();
+        installed_receipt(
+            "old",
+            "1.2.0",
+            "scourge.old",
+            &[(old_file, b"old")],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .save(&paths)
+        .unwrap();
+        installed_receipt(
+            "core",
+            "2.0.0",
+            "scourge.core",
+            &[],
+            vec![Capability { name: "scourge.core".into(), version: 2, range: None }],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .save(&paths)
+        .unwrap();
+
+        let bundle_dir = make_schema2_bundle(&root, "demo3", &[], |m| {
+            m["relations"] = json!({
+                "requires": [{"name": "scourge.core", "range": ">=2.0.0"}],
+                "replaces": [{"id": "old", "range": ">=1.0.0"}]
+            });
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert!(plan.warnings.iter().any(|w| w.family == "replaces-installed"));
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert!(!root.join(old_file.trim_start_matches('/')).exists());
+        assert!(Installed::load(&paths, "old").unwrap().is_none());
+        assert!(Installed::load(&paths, "demo3").unwrap().is_some());
+
+        let bundle_dir = make_schema2_bundle(&root, "demo4", &[], |m| {
+            m["relations"] = json!({
+                "requires": [{"name": "scourge.core", "range": ">=3.0.0"}]
+            });
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("missing required capability"), "{err:#}");
+
+        let bundle_dir = make_schema2_bundle(&root, "demo5", &[], |m| {
+            m["relations"] = json!({
+                "conflicts": [{"name": "core", "kind": "package", "range": ">=2.0.0", "severity": "hard"}]
+            });
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("exclusive conflict"), "{err:#}");
+    }
+
+    #[test]
+    fn schema2_lineage_unknown_file_and_tile_conflicts() {
+        let root = unique("identity");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let old_file = "/app/share/scourge/packages/demo6/bin/demo";
+        let old_host = root.join(old_file.trim_start_matches('/'));
+        fs::create_dir_all(old_host.parent().unwrap()).unwrap();
+        fs::write(&old_host, b"old").unwrap();
+        installed_receipt(
+            "demo6",
+            "0.9.0",
+            "scourge.other",
+            &[
+                (old_file, b"old"),
+                ("/app/share/scourge/packages/demo6/extra", b"extra"),
+            ],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec!["demo6"],
+        )
+        .save(&paths)
+        .unwrap();
+        let bundle_dir = make_schema2_bundle(&root, "demo6", &[(old_file, b"new")], |m| {
+            m["files"][0]["prior"] = json!({"kind": "installed"});
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("lineage mismatch"), "{err:#}");
+
+        let mut receipt = Installed::load(&paths, "demo6").unwrap().unwrap();
+        receipt.lineage = "scourge.demo6".into();
+        receipt.save(&paths).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("unknown extra managed file"), "{err:#}");
+
+        installed_receipt(
+            "other",
+            "1.0.0",
+            "scourge.other",
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec!["demo6"],
+        )
+        .save(&paths)
+        .unwrap();
+        let tile = "/app/share/scourge/packages/demo7/Tile.qml";
+        let bundle_dir = make_schema2_bundle(&root, "demo7", &[(tile, b"t")], |m| {
+            m["ui"] = json!({"tiles": [{
+                "tile_id": "demo6", "order": 1, "display_name": "Demo",
+                "tile_qml": tile,
+                "page_qml": tile,
+                "icon": tile
+            }]});
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("tile id demo6"), "{err:#}");
+    }
+
+    #[test]
+    fn schema2_adoption_contributions_and_unsupported_changes_fail_closed() {
+        let root = unique("refusals");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let bundle_dir = make_schema2_bundle(&root, "demo", &[], |m| {
+            m["adopt"] = json!({"legacy_id": "legacy", "inventory_path": "/rw_data/legacy"});
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("adoption"), "{err:#}");
+
+        let bundle_dir = make_schema2_bundle(&root, "demo", &[], |m| {
+            m["ui"] = json!({"contributions": [{
+                "contract": "ui.contributions@1",
+                "schema": 1,
+                "host": "tweaks",
+                "host_abi": "ui.host.tweaks@1",
+                "package": "demo",
+                "type": "control",
+                "controls": [{
+                    "id": "demo",
+                    "kind": "toggle",
+                    "title": "Demo",
+                    "order": 1,
+                    "default": true,
+                    "apply": {"kind": "http", "service": "demo"}
+                }]
+            }]});
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("UI contributions"), "{err:#}");
+
+        let bundle_dir = make_schema2_bundle(&root, "demo", &[], |m| {
+            m["class"] = json!("mod");
+            m["scope"] = json!("system");
+            m["system_changes"] = json!([{"kind": "account-ensure", "name": "demo"}]);
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("account-ensure"), "{err:#}");
+        assert!(format!("{err:#}").contains("not implemented"), "{err:#}");
+    }
+
+    #[test]
+    fn replaces_range_mismatch_and_soft_conflict_are_explicit() {
+        let root = unique("replace-range");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        installed_receipt(
+            "old",
+            "1.2.0",
+            "scourge.old",
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .save(&paths)
+        .unwrap();
+        installed_receipt(
+            "core",
+            "2.0.0",
+            "scourge.core",
+            &[],
+            vec![Capability { name: "scourge.core".into(), version: 2, range: None }],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .save(&paths)
+        .unwrap();
+
+        let bundle_dir = make_schema2_bundle(&root, "demo9", &[], |m| {
+            m["relations"] = json!({"replaces": [{"id": "old", "range": ">=2.0.0"}]});
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("does not match"), "{err:#}");
+
+        let bundle_dir = make_schema2_bundle(&root, "demo9", &[], |m| {
+            m["relations"] = json!({"conflicts": [{
+                "name": "core", "kind": "package", "range": ">=2.0.0", "severity": "soft"
+            }]});
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        assert!(plan.warnings.iter().any(|w| w.family == "conflict-soft"));
+    }
+
+    #[test]
+    fn preserve_and_replace_requires_the_declared_vendor_prior() {
+        let root = unique("preserve");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        fs::create_dir_all(root.join("app/bin")).unwrap();
+        fs::write(root.join("app/bin/VendorWrapper"), b"vendor").unwrap();
+        let source = "/rw_data/demo/bin/wrapper";
+        let bundle_dir = make_schema2_bundle(&root, "demo", &[(source, b"replacement")], |m| {
+            m["class"] = json!("mod");
+            m["scope"] = json!("system");
+            m["system_changes"] = json!([{
+                "kind": "preserve-and-replace",
+                "source": source,
+                "destination": "/app/bin/VendorWrapper",
+                "sha256": sha256_bytes(b"wrong")
+            }]);
+        });
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(format!("{err:#}").contains("unexpected bytes"), "{err:#}");
+    }
+
+    #[test]
+    fn unsigned_bundle_is_h1_and_needs_typed_confirmation() {
+        let root = unique("unsigned-h1");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "unsigned-demo",
+            &[("/app/share/scourge/packages/unsigned-demo/x", b"x")],
+            |_| {},
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let warning = plan
+            .warnings
+            .iter()
+            .find(|w| w.family == "unsigned-bundle")
+            .expect("unsigned warning");
+        assert!(warning.h1);
+        assert!(warning.accept_required);
+
+        let mut consent = accept_all_hard(&plan);
+        consent.confirm_h1 = false;
+        let err = Engine::for_test(&paths)
+            .apply_consented(&plan, &consent)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("typed confirmation"), "{err:#}");
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+    }
+
+    #[test]
+    fn root_mode_is_a_h1_warning() {
+        let root = unique("root-mode");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        crate::state::Config {
+            package_mode: "root".into(),
+            ..crate::state::Config::default()
+        }
+        .save(&paths)
+        .unwrap();
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "root-demo",
+            &[("/app/share/scourge/packages/root-demo/x", b"x")],
+            |_| {},
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let warning = plan
+            .warnings
+            .iter()
+            .find(|w| w.family == "root-mode")
+            .expect("root mode warning");
+        assert!(warning.h1);
+        assert!(warning.accept_required);
+    }
+
+    #[test]
+    fn stale_plan_is_rejected_after_state_change() {
+        let root = unique("stale");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "demo8",
+            &[("/app/share/scourge/packages/demo8/x", b"x")],
+            |_| {},
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        paths.bump_registry_rev().unwrap();
+        let err = Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap_err();
+        assert!(is_stale_plan(&err), "{err:#}");
+    }
+
+    fn fake_systemctl(root: &Path, restart_fails: bool) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let log = root.join("systemctl.log");
+        let failed_flag = root.join("fake-systemctl-restart-failed");
+        let script = root.join("fake-systemctl");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> \"{}\"\ncase \"$1\" in\n  is-enabled) exit 0 ;;\n  is-active) if [ -f \"{}\" ]; then exit 1; else exit 0; fi ;;\n  restart) touch \"{}\"; exit {} ;;\n  *) exit 0 ;;\nesac\n",
+                log.display(),
+                failed_flag.display(),
+                failed_flag.display(),
+                if restart_fails { 1 } else { 0 }
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    fn service_bundle(root: &Path, start: &str) -> Bundle {
+        let unit = "/etc/systemd/system/demo.service";
+        let dest = "/app/share/scourge/packages/demo/bin/demo";
+        let dir = make_schema2_bundle(root, "demo", &[(unit, b"unit"), (dest, b"bin")], |m| {
+            m["services"] = json!([{
+                "unit": "demo.service", "enable": true, "start": start
+            }]);
+        });
+        Bundle::open(&dir).unwrap()
+    }
+
+    #[test]
+    fn service_require_failure_rolls_back_and_restores_prior_state() {
+        let root = unique("svc-require");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let script = fake_systemctl(&root, true);
+        let bundle = service_bundle(&root, "require");
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let engine = Engine {
+            paths: &paths,
+            no_systemd: false,
+            systemctl: script.clone(),
+        };
+        let err = engine
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("did not become active"), "{err:#}");
+        assert!(!root.join("app/share/scourge/packages/demo/bin/demo").exists());
+        let log = fs::read_to_string(root.join("systemctl.log")).unwrap();
+        assert!(log.contains("restart demo.service"), "{log}");
+        assert!(log.contains("start demo.service"), "{log}");
+        assert!(log.contains("enable demo.service"), "{log}");
+        let receipt = crate::state::Installed::load(&paths, "demo").unwrap();
+        assert!(receipt.is_none());
+    }
+
+    #[test]
+    fn service_try_failure_is_a_soft_warning_without_rollback() {
+        let root = unique("svc-try");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let script = fake_systemctl(&root, true);
+        let bundle = service_bundle(&root, "try");
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        let engine = Engine {
+            paths: &paths,
+            no_systemd: false,
+            systemctl: script,
+        };
+        let receipt = engine
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        assert_eq!(receipt.status, "ok");
+        assert!(receipt
+            .soft_warnings
+            .iter()
+            .any(|w| w.contains("demo.service did not become active")));
+        assert!(root.join("app/share/scourge/packages/demo/bin/demo").exists());
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
     }
 }
 
@@ -1464,19 +3559,20 @@ mod micom_tests {
         std::env::set_var("SCOURGE_NO_SYSTEMD", "1");
         let root = unique("grant");
         let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
         paths.ensure_dirs().unwrap();
         catalog(&paths);
         let b = Bundle::open(&bundle(&root, true, "battery.preheat")).unwrap();
         let plan = build_plan(&b, &gates(), &paths, None).unwrap();
         assert_eq!(plan.micom.len(), 1);
-        Engine { paths: &paths, no_systemd: true }.apply(&plan).unwrap();
+        Engine::for_test(&paths).apply(&plan).unwrap();
         let policy = load_policy(&paths).unwrap();
         let grant = policy.grants.get("battery").expect("grant");
         assert_eq!(grant.operations, vec!["battery.preheat"]);
         assert!(paths.root.join("micom/tokens/battery.token").exists());
         let installed = Installed::load(&paths, "battery").unwrap().unwrap();
         assert_eq!(installed.micom, vec!["battery.preheat"]);
-        Engine { paths: &paths, no_systemd: true }.remove("battery").unwrap();
+        Engine::for_test(&paths).remove("battery").unwrap();
         assert!(load_policy(&paths).unwrap().grants.get("battery").is_none());
         assert!(!paths.root.join("micom/tokens/battery.token").exists());
     }
@@ -1486,11 +3582,12 @@ mod micom_tests {
         std::env::set_var("SCOURGE_NO_SYSTEMD", "1");
         let root = unique("missing");
         let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
         paths.ensure_dirs().unwrap();
         catalog(&paths);
         let b = Bundle::open(&bundle(&root, true, "battery.open_door")).unwrap();
         let plan = build_plan(&b, &gates(), &paths, None).unwrap();
-        let err = Engine { paths: &paths, no_systemd: true }
+        let err = Engine::for_test(&paths)
             .apply(&plan)
             .unwrap_err();
         assert!(err.to_string().contains("not in the broker catalog"), "{err:#}");

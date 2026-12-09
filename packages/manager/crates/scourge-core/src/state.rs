@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Durable installed state, configuration and receipts.
 
+use crate::manifest::{Capability, Conflict, ReplaceSpec};
 use crate::util::{atomic_write, ensure_parent, now_epoch, resolve_in_root, sha256_file, validate_destination};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -59,7 +60,9 @@ impl Paths {
         self.root.join("trust")
     }
     pub fn jobs(&self) -> PathBuf {
-        self.state().join("jobs")
+        // docs/25 §2.7: jobs live under /rw_data/scourge/jobs, not under the
+        // transaction state directory.
+        self.root.join("jobs")
     }
     pub fn run(&self) -> PathBuf {
         if self.fs_root == Path::new("/") {
@@ -73,6 +76,65 @@ impl Paths {
     }
     pub fn lock(&self) -> PathBuf {
         self.state().join("install.lock")
+    }
+    pub fn registry_rev_path(&self) -> PathBuf {
+        self.state().join("registry.rev")
+    }
+    pub fn completion_seq_path(&self) -> PathBuf {
+        self.jobs().join("completion.seq")
+    }
+    pub fn ui_seen_path(&self) -> PathBuf {
+        self.state().join("ui_seen.json")
+    }
+
+    /// Layout/registry generation token. Phase 1B-1 has no layout allocator
+    /// yet; this counter still bumps on every successful mutation so plan
+    /// consent is invalidated by a registry/state change.
+    pub fn registry_rev(&self) -> Result<u64> {
+        let path = self.registry_rev_path();
+        if !path.exists() {
+            return Ok(0);
+        }
+        let text = fs::read_to_string(&path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        Ok(text.trim().parse().unwrap_or(0))
+    }
+
+    pub fn bump_registry_rev(&self) -> Result<u64> {
+        let next = self.registry_rev()?.saturating_add(1);
+        atomic_write(
+            &self.registry_rev_path(),
+            format!("{next}\n").as_bytes(),
+            0o644,
+            0,
+            0,
+            None,
+        )?;
+        Ok(next)
+    }
+
+    /// Monotonic completion sequence for the "finished while away" UI state.
+    pub fn completion_seq(&self) -> Result<u64> {
+        let path = self.completion_seq_path();
+        if !path.exists() {
+            return Ok(0);
+        }
+        let text = fs::read_to_string(&path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        Ok(text.trim().parse().unwrap_or(0))
+    }
+
+    pub fn next_completion_seq(&self) -> Result<u64> {
+        let next = self.completion_seq()?.saturating_add(1);
+        atomic_write(
+            &self.completion_seq_path(),
+            format!("{next}\n").as_bytes(),
+            0o644,
+            0,
+            0,
+            None,
+        )?;
+        Ok(next)
     }
 
     pub fn ensure_dirs(&self) -> Result<()> {
@@ -206,6 +268,15 @@ pub struct OperationRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledTile {
+    pub tile_id: String,
+    #[serde(default)]
+    pub order: u32,
+    #[serde(default)]
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Installed {
     pub id: String,
     pub version: String,
@@ -233,6 +304,22 @@ pub struct Installed {
     pub data: Vec<String>,
     #[serde(default)]
     pub micom: Vec<String>,
+    /// Schema-2 identity/relation metadata. Old schema-1 receipts load with
+    /// empty defaults; an empty lineage is "unknown", not a mismatch.
+    #[serde(default)]
+    pub lineage: String,
+    #[serde(default)]
+    pub class: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub provides: Vec<Capability>,
+    #[serde(default)]
+    pub conflicts: Vec<Conflict>,
+    #[serde(default)]
+    pub replaces: Vec<ReplaceSpec>,
+    #[serde(default)]
+    pub ui_tiles: Vec<InstalledTile>,
 }
 
 impl Installed {
@@ -324,9 +411,21 @@ pub struct Receipt {
     #[serde(default)]
     pub changed: Vec<String>,
     #[serde(default)]
+    pub unchanged: Vec<String>,
+    #[serde(default)]
+    pub rolled_back: Vec<String>,
+    #[serde(default)]
     pub operations: Vec<String>,
     #[serde(default)]
     pub requires_reboot: bool,
+    #[serde(default)]
+    pub plan_id: String,
+    #[serde(default)]
+    pub consent_fp: String,
+    #[serde(default)]
+    pub accepted_warning_ids: Vec<String>,
+    #[serde(default)]
+    pub soft_warnings: Vec<String>,
     #[serde(default)]
     pub note: String,
     #[serde(default)]
@@ -344,6 +443,18 @@ impl Receipt {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobPhase {
+    pub name: String,
+    pub status: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub started_at: u64,
+    #[serde(default)]
+    pub finished_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
     pub bundle: String,
@@ -355,6 +466,42 @@ pub struct Job {
     pub created: u64,
     #[serde(default)]
     pub updated: u64,
+    /// Consent captured when the job was accepted. The worker rebuilds the
+    /// plan and revalidates this under the mutation lock before applying.
+    #[serde(default)]
+    pub plan_id: String,
+    #[serde(default)]
+    pub plan_sha256: String,
+    #[serde(default)]
+    pub consent_fp: String,
+    #[serde(default)]
+    pub accepted_warning_ids: Vec<String>,
+    #[serde(default)]
+    pub confirm_h1: bool,
+    #[serde(default)]
+    pub trust_decision: String,
+    /// Assigned when the job reaches a terminal state. Strictly increasing
+    /// across all completed jobs.
+    #[serde(default)]
+    pub completion_seq: u64,
+    #[serde(default)]
+    pub started_at: Option<u64>,
+    #[serde(default)]
+    pub finished_at: Option<u64>,
+    #[serde(default)]
+    pub receipt_id: Option<String>,
+    #[serde(default)]
+    pub changed: Vec<String>,
+    #[serde(default)]
+    pub unchanged: Vec<String>,
+    #[serde(default)]
+    pub rolled_back: Vec<String>,
+    #[serde(default)]
+    pub soft_warnings: Vec<String>,
+    #[serde(default)]
+    pub reboot_required: bool,
+    #[serde(default)]
+    pub phases: Vec<JobPhase>,
     #[serde(default)]
     pub receipt: Option<Receipt>,
     #[serde(default)]
@@ -362,6 +509,85 @@ pub struct Job {
 }
 
 impl Job {
+    pub fn new(
+        id: String,
+        bundle: String,
+        allow_unsigned: bool,
+        plan_id: &str,
+        plan_sha256: &str,
+        consent_fp: &str,
+        accepted_warning_ids: &[String],
+        confirm_h1: bool,
+        trust_decision: &str,
+    ) -> Job {
+        let now = now_epoch();
+        Job {
+            id,
+            bundle,
+            approve: true,
+            allow_unsigned,
+            status: "pending".into(),
+            created: now,
+            updated: now,
+            plan_id: plan_id.to_string(),
+            plan_sha256: plan_sha256.to_string(),
+            consent_fp: consent_fp.to_string(),
+            accepted_warning_ids: accepted_warning_ids.to_vec(),
+            confirm_h1,
+            trust_decision: trust_decision.to_string(),
+            completion_seq: 0,
+            started_at: None,
+            finished_at: None,
+            receipt_id: None,
+            changed: Vec::new(),
+            unchanged: Vec::new(),
+            rolled_back: Vec::new(),
+            soft_warnings: Vec::new(),
+            reboot_required: false,
+            phases: vec![
+                phase("load"),
+                phase("consent"),
+                phase("apply"),
+                phase("finalize"),
+            ],
+            receipt: None,
+            error: None,
+        }
+    }
+
+    pub fn phase(&mut self, name: &str, status: &str, detail: &str) {
+        let now = now_epoch();
+        if let Some(phase) = self.phases.iter_mut().find(|p| p.name == name) {
+            if status == "running" && phase.started_at == 0 {
+                phase.started_at = now;
+            }
+            if matches!(status, "ok" | "failed" | "skipped") {
+                phase.finished_at = now;
+            }
+            phase.status = status.to_string();
+            if !detail.is_empty() {
+                phase.detail = detail.to_string();
+            }
+        }
+        self.updated = now;
+    }
+
+    pub fn finish(&mut self, status: &str) {
+        let now = now_epoch();
+        self.status = status.to_string();
+        self.finished_at = Some(now);
+        self.updated = now;
+    }
+
+    /// The currently active mutating job, if any. Pending jobs are included:
+    /// accepting a second job while one is queued would violate the single
+    /// active mutating job invariant.
+    pub fn active(paths: &Paths) -> Result<Option<Job>> {
+        Ok(Self::list(paths)?
+            .into_iter()
+            .find(|j| matches!(j.status.as_str(), "pending" | "running")))
+    }
+
     pub fn save(&self, paths: &Paths) -> Result<()> {
         paths.ensure_dirs()?;
         if !Self::id_is_safe(&self.id) {
@@ -375,13 +601,19 @@ impl Job {
         if !Self::id_is_safe(id) {
             bail!("invalid job id");
         }
-        let path = paths.jobs().join(format!("{id}.json"));
-        if !path.exists() {
-            return Ok(None);
+        let candidates = [
+            paths.jobs().join(format!("{id}.json")),
+            paths.state().join("jobs").join(format!("{id}.json")),
+        ];
+        for path in candidates.iter() {
+            if !path.exists() {
+                continue;
+            }
+            let job: Job = serde_json::from_slice(&fs::read(path)?)
+                .with_context(|| format!("invalid job {}", path.display()))?;
+            return Ok(Some(job));
         }
-        let job: Job = serde_json::from_slice(&fs::read(&path)?)
-            .with_context(|| format!("invalid job {}", path.display()))?;
-        Ok(Some(job))
+        Ok(None)
     }
 
     pub fn list(paths: &Paths) -> Result<Vec<Job>> {
@@ -403,7 +635,7 @@ impl Job {
                 ),
             }
         }
-        out.sort_by_key(|j| j.created);
+        out.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
         Ok(out)
     }
 
@@ -413,6 +645,47 @@ impl Job {
             && id
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    }
+}
+
+fn phase(name: &str) -> JobPhase {
+    JobPhase {
+        name: name.to_string(),
+        status: "pending".into(),
+        detail: String::new(),
+        started_at: 0,
+        finished_at: 0,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UiSeen {
+    #[serde(default)]
+    pub last_seen_seq: u64,
+    #[serde(default)]
+    pub updated: u64,
+}
+
+impl UiSeen {
+    pub fn load(paths: &Paths) -> Result<UiSeen> {
+        let path = paths.ui_seen_path();
+        if !path.exists() {
+            return Ok(UiSeen::default());
+        }
+        serde_json::from_slice(&fs::read(&path)?)
+            .with_context(|| format!("invalid UI seen state {}", path.display()))
+    }
+
+    pub fn save(&self, paths: &Paths) -> Result<()> {
+        paths.ensure_dirs()?;
+        atomic_write(
+            &paths.ui_seen_path(),
+            &serde_json::to_vec_pretty(self)?,
+            0o644,
+            0,
+            0,
+            None,
+        )
     }
 }
 

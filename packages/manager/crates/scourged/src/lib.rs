@@ -7,9 +7,13 @@ use scourge_core::builtin;
 use scourge_core::gates::Gates;
 use scourge_core::http::{self, Request, Response};
 use scourge_core::manifest::{sign_bundle, Bundle};
-use scourge_core::state::{new_job_id, Config, Installed, Job, Paths, Receipt};
-use scourge_core::transaction::{build_plan, sigfree_plan, Engine};
+use scourge_core::state::{new_job_id, Config, Installed, Job, Paths, Receipt, UiSeen};
+use scourge_core::transaction::{
+    build_plan_with, is_stale_plan, sigfree_plan, stale_plan, Engine,
+};
 use scourge_core::util;
+use scourge_core::vehicle;
+use scourge_core::warnings::{validate_accepted, Consent};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
@@ -21,8 +25,10 @@ SCOURGE package manager
 
 usage:
   scourge-pkg plan <bundle-dir> [--json] [--allow-unsigned] [--gates FILE]
-  scourge-pkg apply <bundle-dir> --approve [--allow-unsigned] [--gates FILE]
-  scourge-pkg apply-detached <bundle-dir> --approve [--allow-unsigned]
+  scourge-pkg apply <bundle-dir> --approve [--accept-warning ID]...
+      [--consent-fp FP] [--confirm-h1] [--allow-unsigned]
+  scourge-pkg apply-detached <bundle-dir> --approve [--accept-warning ID]...
+      [--consent-fp FP] [--confirm-h1] [--allow-unsigned]
   scourge-pkg job <id> | jobs
   scourge-pkg apply-builtin sigfree --approve [--gates FILE]
   scourge-pkg list [--json]
@@ -36,6 +42,9 @@ usage:
   scourge-pkg keygen
   scourged [serve] [--bind 127.0.0.1:8094]
 
+apply requires every Hard warning ID separately (--accept-warning) and the
+current plan consent fingerprint. There is no wildcard or accept-all.
+
 environment:
   SCOURGE_ROOT       state root (default /rw_data/scourge)
   SCOURGE_FS_ROOT    host root used for destinations (default /)
@@ -48,11 +57,15 @@ struct Args {
     command: String,
     positional: Vec<String>,
     flags: HashMap<String, String>,
+    repeated: HashMap<String, Vec<String>>,
 }
 
 impl Args {
     fn flag(&self, name: &str) -> Option<&str> {
         self.flags.get(name).map(|s| s.as_str())
+    }
+    fn values(&self, name: &str) -> Vec<String> {
+        self.repeated.get(name).cloned().unwrap_or_default()
     }
     fn bool(&self, name: &str) -> bool {
         self.flags.contains_key(name)
@@ -65,6 +78,7 @@ fn parse_args(argv: Vec<String>) -> Result<Args> {
             command: "help".into(),
             positional: Vec::new(),
             flags: HashMap::new(),
+            repeated: HashMap::new(),
         });
     }
     let mut command = argv[0].clone();
@@ -73,18 +87,21 @@ fn parse_args(argv: Vec<String>) -> Result<Args> {
     }
     let mut positional = Vec::new();
     let mut flags = HashMap::new();
+    let mut repeated: HashMap<String, Vec<String>> = HashMap::new();
     let mut i = if command == "help" { 0 } else { 1 };
     while i < argv.len() {
         let arg = &argv[i];
         if let Some(rest) = arg.strip_prefix("--") {
-            if let Some((k, v)) = rest.split_once('=') {
-                flags.insert(k.to_string(), v.to_string());
+            let (key, value) = if let Some((k, v)) = rest.split_once('=') {
+                (k.to_string(), v.to_string())
             } else if i + 1 < argv.len() && !argv[i + 1].starts_with('-') {
-                flags.insert(rest.to_string(), argv[i + 1].clone());
                 i += 1;
+                (rest.to_string(), argv[i].clone())
             } else {
-                flags.insert(rest.to_string(), "true".into());
-            }
+                (rest.to_string(), "true".into())
+            };
+            flags.insert(key.clone(), value.clone());
+            repeated.entry(key).or_default().push(value);
         } else {
             positional.push(arg.clone());
         }
@@ -94,6 +111,7 @@ fn parse_args(argv: Vec<String>) -> Result<Args> {
         command,
         positional,
         flags,
+        repeated,
     })
 }
 
@@ -110,6 +128,29 @@ fn paths_from_env() -> Paths {
 fn gates_from_args(args: &Args) -> Result<Gates> {
     Gates::load(args.flag("gates").map(Path::new))
 }
+
+/// Verify the signature and return the consent-visible trust decision.
+fn trust_decision(bundle: &Bundle, trust_dir: &Path, allow_unsigned: bool) -> Result<String> {
+    let key_id = bundle.verify_signature(trust_dir, allow_unsigned)?;
+    Ok(if key_id == "unsigned" {
+        "unsigned".to_string()
+    } else {
+        format!("signed:{key_id}")
+    })
+}
+
+fn consent_from_args(args: &Args, plan: &scourge_core::transaction::Plan) -> Consent {
+    Consent {
+        plan_id: plan.plan_id.clone(),
+        consent_fp: args
+            .flag("consent-fp")
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| plan.consent_fp.clone()),
+        accepted_warning_ids: args.values("accept-warning"),
+        confirm_h1: args.bool("confirm-h1"),
+    }
+}
+
 
 fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
@@ -137,12 +178,11 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
         "plan" => {
             let bundle = Bundle::open(Path::new(require_bundle(&args)?))?;
             let gates = gates_from_args(&args)?;
-            bundle.verify_signature(
-                args.flag("trust").map(Path::new).unwrap_or(&paths.trust()),
-                args.bool("allow-unsigned"),
-            )?;
+            let default_trust = paths.trust();
+            let trust_dir = args.flag("trust").map(Path::new).unwrap_or(&default_trust);
+            let trust = trust_decision(&bundle, trust_dir, args.bool("allow-unsigned"))?;
             let installed = Installed::load(&paths, &bundle.manifest.id)?;
-            let plan = build_plan(&bundle, &gates, &paths, installed.as_ref())?;
+            let plan = build_plan_with(&bundle, &gates, &paths, installed.as_ref(), &trust)?;
             if args.bool("json") {
                 print_json(&plan.view())?;
             } else {
@@ -153,17 +193,19 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
         "apply" => {
             let bundle = Bundle::open(Path::new(require_bundle(&args)?))?;
             let gates = gates_from_args(&args)?;
-            bundle.verify_signature(
-                args.flag("trust").map(Path::new).unwrap_or(&paths.trust()),
-                args.bool("allow-unsigned"),
-            )?;
+            let default_trust = paths.trust();
+            let trust_dir = args.flag("trust").map(Path::new).unwrap_or(&default_trust);
+            let trust = trust_decision(&bundle, trust_dir, args.bool("allow-unsigned"))?;
             let installed = Installed::load(&paths, &bundle.manifest.id)?;
-            let plan = build_plan(&bundle, &gates, &paths, installed.as_ref())?;
+            let plan = build_plan_with(&bundle, &gates, &paths, installed.as_ref(), &trust)?;
             if !args.bool("approve") {
                 print!("{}", plan.summary());
                 bail!("refusing to apply without --approve");
             }
-            let receipt = engine.apply(&plan)?;
+            let consent = consent_from_args(&args, &plan);
+            plan.validate_consent(&consent, &paths)
+                .map_err(|e| anyhow::anyhow!("{e:#}; re-run plan and pass --accept-warning for every hard warning"))?;
+            let receipt = engine.apply_consented(&plan, &consent)?;
             if args.bool("json") {
                 print_json(&receipt)?;
             } else {
@@ -188,29 +230,41 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
                 print!("{}", plan.summary());
                 bail!("refusing to apply without --approve");
             }
-            let receipt = engine.apply(&plan)?;
+            let consent = Consent {
+                plan_id: plan.plan_id.clone(),
+                consent_fp: plan.consent_fp.clone(),
+                accepted_warning_ids: Vec::new(),
+                confirm_h1: false,
+            };
+            let receipt = engine.apply_consented(&plan, &consent)?;
             print_json(&receipt)?;
             Ok(0)
         }
         "apply-detached" => {
             let bundle = Bundle::open(Path::new(require_bundle(&args)?))?;
             let gates = gates_from_args(&args)?;
-            bundle.verify_signature(
-                args.flag("trust").map(Path::new).unwrap_or(&paths.trust()),
-                args.bool("allow-unsigned"),
-            )?;
+            let default_trust = paths.trust();
+            let trust_dir = args.flag("trust").map(Path::new).unwrap_or(&default_trust);
+            let trust = trust_decision(&bundle, trust_dir, args.bool("allow-unsigned"))?;
             if !args.bool("approve") {
                 bail!("refusing to queue without --approve");
+            }
+            vehicle::check_park(&paths).map_err(anyhow::Error::new)?;
+            if Job::active(&paths)?.is_some() {
+                bail!("another mutating job is already active");
             }
             // Validate the plan before accepting the job; a queued job must
             // not be a surprise failure caused by an obviously bad bundle.
             let installed = Installed::load(&paths, &bundle.manifest.id)?;
-            let plan = build_plan(&bundle, &gates, &paths, installed.as_ref())?;
+            let plan = build_plan_with(&bundle, &gates, &paths, installed.as_ref(), &trust)?;
             if plan.mutations.is_empty() && !plan.protected {
                 bail!("nothing to do for {}", plan.id);
             }
+            let consent = consent_from_args(&args, &plan);
+            plan.validate_consent(&consent, &paths).map_err(|e| {
+                anyhow::anyhow!("{e:#}; re-run plan and pass --accept-warning for every hard warning")
+            })?;
             let id = new_job_id();
-            let now = util::now_epoch();
             // Copy the complete bundle into local state before accepting the
             // job. The USB stick or SSH upload can disappear afterwards.
             let need = dir_size(&bundle.root)? + 8 * 1024 * 1024;
@@ -225,17 +279,17 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             }
             let staged = paths.jobs().join(&id).join("bundle");
             stage_bundle(&bundle.root, &staged)?;
-            let job = Job {
-                id: id.clone(),
-                bundle: staged.to_string_lossy().to_string(),
-                approve: true,
-                allow_unsigned: args.bool("allow-unsigned"),
-                status: "pending".into(),
-                created: now,
-                updated: now,
-                receipt: None,
-                error: None,
-            };
+            let job = Job::new(
+                id.clone(),
+                staged.to_string_lossy().to_string(),
+                args.bool("allow-unsigned"),
+                &plan.plan_id,
+                &plan.plan_sha256,
+                &plan.consent_fp,
+                &consent.accepted_warning_ids,
+                consent.confirm_h1,
+                &trust,
+            );
             job.save(&paths)?;
             println!("{id}");
             Ok(0)
@@ -433,51 +487,158 @@ fn serve(_args: &Args, paths: Paths) -> Result<i32> {
 fn job_worker(paths: Arc<Paths>, gates: Arc<Gates>) {
     let engine = Engine::new(&paths);
     let _ = engine.recover();
-    // A job marked running before a reboot is retried; the transaction engine
-    // is idempotent when the target bytes are already present.
-    if let Ok(jobs) = Job::list(&paths) {
-        for mut job in jobs {
-            if job.status == "running" {
-                job.status = "pending".into();
-                job.updated = util::now_epoch();
-                let _ = job.save(&paths);
-            }
-        }
-    }
+    let _ = recover_jobs(&paths);
     loop {
         if let Ok(jobs) = Job::list(&paths) {
-            for mut job in jobs.into_iter().filter(|j| j.status == "pending") {
-                job.status = "running".into();
-                job.updated = util::now_epoch();
-                let _ = job.save(&paths);
-                let result = (|| -> anyhow::Result<Receipt> {
-                    if !job.approve {
-                        anyhow::bail!("job was not approved");
-                    }
-                    let bundle = Bundle::open(Path::new(&job.bundle))?;
-                    bundle.verify_signature(&paths.trust(), job.allow_unsigned)?;
-                    let installed = Installed::load(&paths, &bundle.manifest.id)?;
-                    let plan = build_plan(&bundle, &gates, &paths, installed.as_ref())?;
-                    Engine::new(&paths).apply(&plan)
-                })();
-                job.updated = util::now_epoch();
-                match result {
-                    Ok(receipt) => {
-                        job.status = "ok".into();
-                        job.receipt = Some(receipt);
-                        job.error = None;
-                    }
-                    Err(e) => {
-                        job.status = "failed".into();
-                        job.error = Some(format!("{e:#}"));
-                    }
-                }
-                let _ = job.save(&paths);
-                let _ = fs::remove_dir_all(paths.jobs().join(&job.id).join("bundle"));
+            for job in jobs.into_iter().filter(|j| j.status == "pending") {
+                let _ = run_job(&paths, &gates, &job.id);
             }
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
+}
+
+/// Recover jobs that were running when the daemon stopped. A running job is
+/// never auto-replayed: it is promoted to `ok` only when a matching committed
+/// receipt proves the prior transaction completed, otherwise it is failed as
+/// ambiguous.
+pub fn recover_jobs(paths: &Paths) -> Result<Vec<Job>> {
+    let mut out = Vec::new();
+    for mut job in Job::list(paths)? {
+        if job.status != "running" {
+            continue;
+        }
+        let bundle_id = Bundle::open(Path::new(&job.bundle))
+            .ok()
+            .map(|bundle| bundle.manifest.id);
+        let committed = match (bundle_id, last_receipt(paths)?) {
+            (Some(id), Some(receipt)) => {
+                receipt.status == "ok"
+                    && receipt.package == id
+                    && receipt.finished_at >= job.started_at.unwrap_or(0)
+            }
+            _ => false,
+        };
+        if committed {
+            let receipt = last_receipt(paths)?.expect("checked above");
+            job.receipt_id = Some(receipt.transaction.clone());
+            job.changed = receipt.changed.clone();
+            job.unchanged = receipt.unchanged.clone();
+            job.rolled_back = receipt.rolled_back.clone();
+            job.soft_warnings.extend(receipt.soft_warnings.iter().cloned());
+            job.reboot_required = receipt.requires_reboot;
+            job.receipt = Some(receipt);
+            job.error = None;
+            job.phase("apply", "ok", "recovered committed transaction");
+            job.phase("finalize", "ok", "recovered without replay");
+            job.finish("ok");
+        } else {
+            let detail =
+                "recovery ambiguous: no committed transaction receipt; refusing to auto-replay";
+            job.error = Some(detail.into());
+            job.phase("apply", "failed", detail);
+            job.finish("failed");
+        }
+        job.completion_seq = paths.next_completion_seq()?;
+        job.save(paths)?;
+        let _ = fs::remove_dir_all(paths.jobs().join(&job.id).join("bundle"));
+        out.push(job);
+    }
+    Ok(out)
+}
+
+/// Execute one queued job. A failed apply is represented in the returned job
+/// (`status: failed` + `error`), not as an Err; Err is only a store/read fault.
+pub fn run_job(paths: &Paths, gates: &Gates, job_id: &str) -> Result<Job> {
+    let mut job = Job::load(paths, job_id)?
+        .ok_or_else(|| anyhow::anyhow!("no such job: {job_id}"))?;
+    if job.status != "pending" {
+        // Running jobs are never replayed here; startup recovery decides
+        // whether a prior transaction is proven committed or ambiguous.
+        return Ok(job);
+    }
+    job.status = "running".into();
+    job.started_at = Some(util::now_epoch());
+    job.phase("load", "running", "");
+    job.save(paths)?;
+    let started_at = job.started_at.unwrap_or_else(util::now_epoch);
+
+    let outcome = (|| -> Result<(scourge_core::transaction::Plan, Receipt)> {
+        let bundle = Bundle::open(Path::new(&job.bundle))?;
+        let trust = trust_decision(&bundle, &paths.trust(), job.allow_unsigned)?;
+        if !job.trust_decision.is_empty() && job.trust_decision != trust {
+            return Err(stale_plan("trust decision changed since the job was accepted"));
+        }
+        let installed = Installed::load(paths, &bundle.manifest.id)?;
+        let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), &trust)?;
+        job.phase("load", "ok", "");
+        job.phase("consent", "running", "");
+        if job.plan_id != plan.plan_id
+            || job.plan_sha256 != plan.plan_sha256
+            || job.consent_fp != plan.consent_fp
+        {
+            return Err(stale_plan(
+                "plan or consent fingerprint changed since the job was accepted",
+            ));
+        }
+        let consent = Consent {
+            plan_id: job.plan_id.clone(),
+            consent_fp: job.consent_fp.clone(),
+            accepted_warning_ids: job.accepted_warning_ids.clone(),
+            confirm_h1: job.confirm_h1,
+        };
+        validate_accepted(&plan.warnings, &consent.accepted_warning_ids, consent.confirm_h1)?;
+        job.phase("consent", "ok", "");
+        job.phase("apply", "running", "");
+        let receipt = Engine::new(paths).apply_consented(&plan, &consent)?;
+        job.phase("apply", "ok", "");
+        job.phase("finalize", "running", "");
+        Ok((plan, receipt))
+    })();
+
+    job.updated = util::now_epoch();
+    match outcome {
+        Ok((plan, receipt)) => {
+            job.receipt_id = Some(receipt.transaction.clone());
+            job.changed = receipt.changed.clone();
+            job.unchanged = receipt.unchanged.clone();
+            job.rolled_back = receipt.rolled_back.clone();
+            job.soft_warnings = plan
+                .warnings
+                .iter()
+                .filter(|w| !w.accept_required)
+                .map(|w| w.id.clone())
+                .collect();
+            job.soft_warnings.extend(receipt.soft_warnings.iter().cloned());
+            job.reboot_required = receipt.requires_reboot;
+            job.receipt = Some(receipt);
+            job.error = None;
+            job.phase("finalize", "ok", "");
+            job.finish("ok");
+        }
+        Err(error) => {
+            let stale = is_stale_plan(&error);
+            let mut detail = format!("{error:#}");
+            if stale {
+                detail = format!("{detail}; refusing to auto-replay, re-plan and re-consent");
+            }
+            job.phase("apply", "failed", &detail);
+            if let Ok(Some(receipt)) = last_receipt(paths) {
+                if receipt.status == "failed" && receipt.finished_at >= started_at {
+                    job.unchanged = receipt.unchanged.clone();
+                    job.rolled_back = receipt.rolled_back.clone();
+                    job.soft_warnings.extend(receipt.soft_warnings.iter().cloned());
+                    job.receipt_id = Some(receipt.transaction.clone());
+                }
+            }
+            job.error = Some(detail);
+            job.finish("failed");
+        }
+    }
+    job.completion_seq = paths.next_completion_seq()?;
+    job.save(paths)?;
+    let _ = fs::remove_dir_all(paths.jobs().join(&job.id).join("bundle"));
+    Ok(job)
 }
 
 fn notify_config_changed() {
@@ -530,15 +691,79 @@ fn stage_bundle(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn handle_http(req: &Request, paths: &Paths, gates: &Gates) -> Response {
-    match handle_http_inner(req, paths, gates) {
-        Ok(resp) => resp,
-        Err(e) => Response::error(400, &format!("{e:#}")),
+fn state_revision(paths: &Paths) -> u64 {
+    paths.registry_rev().unwrap_or(0)
+}
+
+fn with_state_revision<T: serde::Serialize>(value: &T, paths: &Paths) -> serde_json::Value {
+    let mut value = serde_json::to_value(value).unwrap_or_else(|_| json!({}));
+    if let Some(object) = value.as_object_mut() {
+        object.insert("state_revision".into(), json!(state_revision(paths)));
     }
+    value
+}
+
+fn origin_allowed(origin: &str) -> bool {
+    origin.starts_with("http://127.0.0.1")
+        || origin.starts_with("http://localhost")
+        || origin.starts_with("http://[::1]")
+}
+
+fn stale_response(error: &anyhow::Error) -> Response {
+    Response::json(
+        409,
+        &json!({
+            "ok": false,
+            "error": "stale_plan",
+            "message": format!("{error:#}"),
+        }),
+    )
+}
+
+fn handle_http(req: &Request, paths: &Paths, gates: &Gates) -> Response {
+    if let Some(origin) = req.headers.get("origin") {
+        if !origin_allowed(origin) {
+            return Response::error(403, "cross-origin browser requests are not allowed");
+        }
+    }
+    let mut resp = match handle_http_inner(req, paths, gates) {
+        Ok(resp) => resp,
+        Err(e) if is_stale_plan(&e) => stale_response(&e),
+        Err(e) if vehicle::is_park_refusal(&e) => Response::json(
+            403,
+            &json!({
+                "ok": false,
+                "error": "not_parked",
+                "message": format!("{e:#}"),
+            }),
+        ),
+        Err(e) => Response::error(400, &format!("{e:#}")),
+    };
+    resp.headers.push((
+        "X-SCOURGE-State-Revision".to_string(),
+        state_revision(paths).to_string(),
+    ));
+    resp
+}
+
+fn plan_for_request(
+    bundle_path: &str,
+    allow_unsigned: bool,
+    paths: &Paths,
+    gates: &Gates,
+) -> Result<(scourge_core::transaction::Plan, String)> {
+    let bundle = open_web_bundle(bundle_path)?;
+    let trust = trust_decision(&bundle, &paths.trust(), allow_unsigned)?;
+    let installed = Installed::load(paths, &bundle.manifest.id)?;
+    let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), &trust)?;
+    Ok((plan, trust))
 }
 
 fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Response> {
     let engine = Engine::new(paths);
+    if req.path.starts_with("/jobs/") && req.method == "DELETE" {
+        return Ok(Response::error(405, "job cancellation is not supported"));
+    }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => Ok(Response::json(
             200,
@@ -546,10 +771,14 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                 "ok": true,
                 "version": scourge_core::PLATFORM_VERSION,
                 "package_mode": Config::load(paths)?.package_mode,
+                "state_revision": state_revision(paths),
             }),
         )),
         ("GET", "/packages") => Ok(Response::json(200, &engine.list()?)),
-        ("GET", "/config") => Ok(Response::json(200, &Config::load(paths)?)),
+        ("GET", "/config") => Ok(Response::json(
+            200,
+            &with_state_revision(&Config::load(paths)?, paths),
+        )),
         ("POST", "/config") => {
             #[derive(serde::Deserialize)]
             struct Body {
@@ -569,18 +798,30 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             }
             cfg.save(paths)?;
             notify_config_changed();
-            Ok(Response::json(200, &cfg))
+            Ok(Response::json(
+                200,
+                &with_state_revision(&cfg, paths),
+            ))
         }
         ("GET", "/plan") => {
-            let bundle_path = req.param("bundle").unwrap_or("");
-            let bundle = open_web_bundle(bundle_path)?;
-            bundle.verify_signature(
-                &paths.trust(),
+            let (plan, _) = plan_for_request(
+                req.param("bundle").unwrap_or(""),
                 req.param("allow_unsigned") == Some("1"),
+                paths,
+                gates,
             )?;
-            let installed = Installed::load(paths, &bundle.manifest.id)?;
-            let plan = build_plan(&bundle, gates, paths, installed.as_ref())?;
-            Ok(Response::json(200, &plan.view()))
+            Ok(Response::json(200, &with_state_revision(&plan.view(), paths)))
+        }
+        ("POST", "/plan") => {
+            #[derive(serde::Deserialize)]
+            struct Body {
+                bundle: String,
+                #[serde(default)]
+                allow_unsigned: bool,
+            }
+            let body: Body = req.json()?;
+            let (plan, _) = plan_for_request(&body.bundle, body.allow_unsigned, paths, gates)?;
+            Ok(Response::json(200, &with_state_revision(&plan.view(), paths)))
         }
         ("POST", "/apply") => {
             #[derive(serde::Deserialize)]
@@ -590,17 +831,186 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                 approve: bool,
                 #[serde(default)]
                 allow_unsigned: bool,
+                #[serde(default)]
+                plan_id: String,
+                #[serde(default)]
+                consent_fp: String,
+                #[serde(default)]
+                accepted_warning_ids: Vec<String>,
+                #[serde(default)]
+                confirm_h1: bool,
             }
             let body: Body = req.json()?;
             if !body.approve {
                 return Ok(Response::error(403, "explicit approval is required"));
             }
-            let bundle = open_web_bundle(&body.bundle)?;
-            bundle.verify_signature(&paths.trust(), body.allow_unsigned)?;
-            let installed = Installed::load(paths, &bundle.manifest.id)?;
-            let plan = build_plan(&bundle, gates, paths, installed.as_ref())?;
-            let receipt = engine.apply(&plan)?;
-            Ok(Response::json(200, &receipt))
+            let (plan, _) = plan_for_request(&body.bundle, body.allow_unsigned, paths, gates)?;
+            let consent = if body.consent_fp.is_empty()
+                && plan.hard_warning_ids().is_empty()
+                && body.accepted_warning_ids.is_empty()
+            {
+                // Legacy schema-1 path: no hard warnings, so the plan's own
+                // fingerprint is the current consent basis.
+                Consent {
+                    plan_id: plan.plan_id.clone(),
+                    consent_fp: plan.consent_fp.clone(),
+                    accepted_warning_ids: Vec::new(),
+                    confirm_h1: false,
+                }
+            } else {
+                Consent {
+                    plan_id: body.plan_id,
+                    consent_fp: body.consent_fp,
+                    accepted_warning_ids: body.accepted_warning_ids,
+                    confirm_h1: body.confirm_h1,
+                }
+            };
+            validate_accepted(
+                &plan.warnings,
+                &consent.accepted_warning_ids,
+                consent.confirm_h1,
+            )
+            .map_err(|e| anyhow::anyhow!("consent rejected: {e:#}"))?;
+            let receipt = engine.apply_consented(&plan, &consent)?;
+            Ok(Response::json(200, &with_state_revision(&receipt, paths)))
+        }
+        ("GET", "/jobs") => {
+            let jobs = Job::list(paths)?;
+            Ok(Response::json(
+                200,
+                &json!({
+                    "jobs": jobs,
+                    "completion_seq": paths.completion_seq()?,
+                    "state_revision": state_revision(paths),
+                }),
+            ))
+        }
+        ("GET", path) if path.starts_with("/jobs/") => {
+            let id = &path["/jobs/".len()..];
+            let Some(job) = Job::load(paths, id)? else {
+                return Ok(Response::error(404, "no such job"));
+            };
+            Ok(Response::json(200, &with_state_revision(&job, paths)))
+        }
+        ("POST", "/jobs") => {
+            #[derive(serde::Deserialize)]
+            struct Body {
+                bundle: String,
+                #[serde(default)]
+                plan_id: String,
+                #[serde(default)]
+                consent_fp: String,
+                #[serde(default)]
+                accepted_warning_ids: Vec<String>,
+                #[serde(default)]
+                confirm_h1: bool,
+                #[serde(default)]
+                allow_unsigned: bool,
+            }
+            let body: Body = req.json()?;
+            if body.consent_fp.is_empty() {
+                return Ok(Response::json(
+                    400,
+                    &json!({"ok": false, "error": "missing_consent", "message": "consent_fp is required"}),
+                ));
+            }
+            // The parked gate is checked before any plan/consent comparison:
+            // a driving or unknown vehicle must not learn or influence the
+            // consent status.
+            let _accept_lock = util::exclusive_lock(&paths.jobs().join("accept.lock"))?;
+            {
+                let _gate_lock = util::exclusive_lock(&paths.lock())?;
+                vehicle::check_park(paths).map_err(anyhow::Error::new)?;
+            }
+            if let Some(active) = Job::active(paths)? {
+                return Ok(Response::json(
+                    409,
+                    &json!({"ok": false, "error": "job_active", "job_id": active.id}),
+                ));
+            }
+            let (plan, trust) =
+                plan_for_request(&body.bundle, body.allow_unsigned, paths, gates)?;
+            if (!body.plan_id.is_empty() && body.plan_id != plan.plan_id)
+                || body.consent_fp != plan.consent_fp
+            {
+                return Ok(stale_response(&stale_plan(
+                    "plan or consent fingerprint changed since the client planned",
+                )));
+            }
+            if let Err(e) = validate_accepted(
+                &plan.warnings,
+                &body.accepted_warning_ids,
+                body.confirm_h1,
+            ) {
+                return Ok(Response::error(403, &format!("consent rejected: {e:#}")));
+            }
+            if plan.mutations.is_empty() && !plan.protected {
+                return Ok(Response::error(409, "nothing to do for this bundle"));
+            }
+            let id = new_job_id();
+            let need = dir_size(Path::new(&body.bundle))? + 8 * 1024 * 1024;
+            let (free, _) = util::free_space(&paths.jobs())?;
+            if free < need {
+                return Ok(Response::error(
+                    507,
+                    &format!(
+                        "not enough local space to stage the bundle: need {need} bytes, {free} free"
+                    ),
+                ));
+            }
+            let staged = paths.jobs().join(&id).join("bundle");
+            stage_bundle(Path::new(&body.bundle), &staged)?;
+            let job = Job::new(
+                id,
+                staged.to_string_lossy().to_string(),
+                body.allow_unsigned,
+                &plan.plan_id,
+                &plan.plan_sha256,
+                &plan.consent_fp,
+                &body.accepted_warning_ids,
+                body.confirm_h1,
+                &trust,
+            );
+            job.save(paths)?;
+            Ok(Response::json(
+                202,
+                &json!({"job": job, "state_revision": state_revision(paths)}),
+            ))
+        }
+        ("POST", "/ui/seen") => {
+            #[derive(serde::Deserialize)]
+            struct Body {
+                last_seen_seq: u64,
+            }
+            let body: Body = req.json()?;
+            let current = paths.completion_seq()?;
+            let seen = UiSeen {
+                last_seen_seq: body.last_seen_seq.min(current),
+                updated: util::now_epoch(),
+            };
+            seen.save(paths)?;
+            Ok(Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "last_seen_seq": seen.last_seen_seq,
+                    "completion_seq": current,
+                    "state_revision": state_revision(paths),
+                }),
+            ))
+        }
+        ("GET", "/receipts/last") => {
+            let receipt = last_receipt(paths)?;
+            Ok(Response::json(
+                200,
+                &json!({"receipt": receipt, "state_revision": state_revision(paths)}),
+            ))
+        }
+        ("GET", "/vehicle") => {
+            let vehicle = vehicle::read(paths);
+            let mut value = vehicle.to_json();
+            value["state_revision"] = json!(state_revision(paths));
+            Ok(Response::json(200, &value))
         }
         ("POST", "/remove") => {
             #[derive(serde::Deserialize)]
@@ -614,7 +1024,7 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                 return Ok(Response::error(403, "explicit approval is required"));
             }
             let receipt = engine.remove(&body.id)?;
-            Ok(Response::json(200, &receipt))
+            Ok(Response::json(200, &with_state_revision(&receipt, paths)))
         }
         ("GET", "/status") => {
             let id = req.param("id").unwrap_or("");
@@ -622,7 +1032,12 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             let verify = engine.verify(id, gates)?;
             Ok(Response::json(
                 200,
-                &json!({"id": id, "installed": installed, "verify": verify}),
+                &json!({
+                    "id": id,
+                    "installed": installed,
+                    "verify": verify,
+                    "state_revision": state_revision(paths),
+                }),
             ))
         }
         ("GET", "/probe-smack") => Ok(Response::json(200, &builtin::smack_probe()?)),
@@ -652,7 +1067,7 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
         }
         ("GET", "/") => Ok(Response::text(
             200,
-            "SCOURGE package manager. Try /health, /packages, /config.\n",
+            "SCOURGE package manager. Try /health, /packages, /plan, /jobs.\n",
         )),
         _ => Ok(Response::error(404, "no such endpoint")),
     }
@@ -708,3 +1123,363 @@ pub fn version_line() -> String {
 pub fn util_version() -> String {
     util::now_epoch().to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scourge_core::gates::{Limits, SmackGate};
+    use scourge_core::manifest::Bundle;
+    use scourge_core::state::UiSeen;
+    use scourge_core::transaction::{build_plan_with, Plan};
+    use serde_json::Value;
+    use std::collections::HashMap;
+
+    fn test_root(prefix: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "scourge-jobs-{prefix}-{}-{}",
+            std::process::id(),
+            util::now_epoch()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn test_paths(root: &Path) -> Paths {
+        let paths = Paths {
+            root: root.join("rw_data/scourge"),
+            fs_root: root.to_path_buf(),
+        };
+        paths.ensure_dirs().unwrap();
+        write_vehicle(&paths, r#"{"gear":"P","known":true,"age_ms":0}"#);
+        paths
+    }
+
+    fn write_vehicle(paths: &Paths, text: &str) {
+        fs::create_dir_all(&paths.root).unwrap();
+        fs::write(scourge_core::vehicle::vehicle_path(paths), text).unwrap();
+    }
+
+    fn test_gates() -> Gates {
+        Gates {
+            schema: 1,
+            firmware: "TEST".into(),
+            generated_by: "test".into(),
+            binary_order: Vec::new(),
+            binaries: Vec::new(),
+            smack_permissive: SmackGate {
+                script: "/etc/smack_setup.sh".into(),
+                flag: "/etc/smack_permissive".into(),
+                flag_text: "flag\n".into(),
+                stock_sha256: None,
+                provisioned: false,
+                replacements: Vec::new(),
+            },
+            limits: Limits {
+                max_payload_file_bytes: 1024,
+                max_total_backup_bytes: 4096,
+                free_space_margin_bytes: 0,
+            },
+        }
+    }
+
+    fn test_bundle(root: &Path, id: &str) -> PathBuf {
+        let dir = root.join(format!("bundle-{id}"));
+        fs::create_dir_all(dir.join("payload")).unwrap();
+        let data = format!("{id}-bytes");
+        fs::write(dir.join("payload/f"), &data).unwrap();
+        let hash = util::sha256_bytes(data.as_bytes());
+        let manifest = json!({
+            "schema": 2,
+            "id": id,
+            "version": "1.0.0",
+            "class": "app",
+            "scope": "package",
+            "lineage": format!("scourge.{id}"),
+            "display_name": id,
+            "firmware": ["TEST"],
+            "arch": ["x86_64"],
+            "manager_min": "0.7.0",
+            "removable": true,
+            "payload": [{"path": "f", "sha256": hash, "size": data.len()}],
+            "files": [{
+                "payload": "f",
+                "destination": format!("/app/share/scourge/packages/{id}/f"),
+                "sha256": hash,
+                "size": data.len(),
+                "prior": {"kind": "absent"}
+            }]
+        });
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn plan_for(root: &Path, paths: &Paths, gates: &Gates, id: &str) -> (Plan, PathBuf) {
+        let dir = test_bundle(root, id);
+        let bundle = Bundle::open(&dir).unwrap();
+        let installed = Installed::load(paths, id).unwrap();
+        let plan = build_plan_with(&bundle, gates, paths, installed.as_ref(), "unsigned").unwrap();
+        (plan, dir)
+    }
+
+    fn job_for(plan: &Plan, bundle: &Path, id: &str) -> Job {
+        Job::new(
+            id.to_string(),
+            bundle.to_string_lossy().to_string(),
+            true,
+            &plan.plan_id,
+            &plan.plan_sha256,
+            &plan.consent_fp,
+            &plan.hard_warning_ids(),
+            true,
+            "unsigned",
+        )
+    }
+
+    fn request(method: &str, path: &str, body: Option<Value>) -> Request {
+        Request {
+            method: method.into(),
+            path: path.into(),
+            query: HashMap::new(),
+            headers: HashMap::new(),
+            body: body
+                .map(|value| serde_json::to_vec(&value).unwrap())
+                .unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn job_lifecycle_has_monotonic_completion_seq() {
+        let root = test_root("lifecycle");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        write_vehicle(&paths, r#"{"gear":"P","known":true,"age_ms":0}"#);
+        let (plan_a, bundle_a) = plan_for(&root, &paths, &gates, "job-a");
+        let job_a = job_for(&plan_a, &bundle_a, "job-test-a");
+        job_a.save(&paths).unwrap();
+        let done_a = run_job(&paths, &gates, "job-test-a").unwrap();
+        assert_eq!(done_a.status, "ok");
+        assert_eq!(done_a.completion_seq, 1);
+        assert!(done_a.receipt_id.is_some());
+        assert!(done_a.started_at.is_some() && done_a.finished_at.is_some());
+        assert!(done_a.changed.iter().any(|p| p.ends_with("/f")));
+        assert!(done_a.phases.iter().all(|p| p.status == "ok"));
+
+        let (plan_b, bundle_b) = plan_for(&root, &paths, &gates, "job-b");
+        let job_b = job_for(&plan_b, &bundle_b, "job-test-b");
+        job_b.save(&paths).unwrap();
+        let done_b = run_job(&paths, &gates, "job-test-b").unwrap();
+        assert_eq!(done_b.status, "ok");
+        assert_eq!(done_b.completion_seq, 2);
+    }
+
+    #[test]
+    fn job_stale_consent_fails_closed() {
+        let root = test_root("stale");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let (plan, bundle) = plan_for(&root, &paths, &gates, "job-stale");
+        let job = job_for(&plan, &bundle, "job-test-stale");
+        job.save(&paths).unwrap();
+        paths.bump_registry_rev().unwrap();
+        let done = run_job(&paths, &gates, "job-test-stale").unwrap();
+        assert_eq!(done.status, "failed");
+        assert!(done.error.as_deref().unwrap_or("").contains("stale plan"));
+        assert!(done.receipt_id.is_none());
+        assert_eq!(done.completion_seq, 1);
+    }
+
+    #[test]
+    fn recovery_fails_ambiguous_running_jobs_but_accepts_committed_ones() {
+        let root = test_root("recovery");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+
+        let (plan_a, bundle_a) = plan_for(&root, &paths, &gates, "recover-a");
+        let mut ambiguous = job_for(&plan_a, &bundle_a, "job-recover-a");
+        ambiguous.status = "running".into();
+        ambiguous.started_at = Some(util::now_epoch());
+        ambiguous.save(&paths).unwrap();
+        let recovered = recover_jobs(&paths).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].status, "failed");
+        assert!(recovered[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("ambiguous"));
+        assert!(!root
+            .join("app/share/scourge/packages/recover-a/f")
+            .exists());
+
+        let (plan_b, bundle_b) = plan_for(&root, &paths, &gates, "recover-b");
+        let job_b = job_for(&plan_b, &bundle_b, "job-recover-b");
+        job_b.save(&paths).unwrap();
+        let done = run_job(&paths, &gates, "job-recover-b").unwrap();
+        assert_eq!(done.status, "ok");
+        let mut interrupted = Job::load(&paths, "job-recover-b").unwrap().unwrap();
+        interrupted.status = "running".into();
+        interrupted.started_at = interrupted.receipt.as_ref().map(|r| r.finished_at);
+        interrupted.completion_seq = 0;
+        interrupted.save(&paths).unwrap();
+        let recovered = recover_jobs(&paths).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].status, "ok");
+        assert!(recovered[0].receipt_id.is_some());
+        assert_eq!(recovered[0].completion_seq, 3);
+    }
+
+    #[test]
+    fn jobs_api_refuses_unparked_states() {
+        let root = test_root("api-park");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let (plan, bundle) = plan_for(&root, &paths, &gates, "job-park");
+        let body = json!({
+            "bundle": bundle.to_string_lossy(),
+            "plan_id": plan.plan_id,
+            "consent_fp": plan.consent_fp,
+            "accepted_warning_ids": plan.hard_warning_ids(),
+            "confirm_h1": true,
+            "allow_unsigned": true
+        });
+        for (label, text) in [
+            ("driving", Some(r#"{"gear":"D","known":true,"age_ms":0}"#)),
+            ("unknown", Some(r#"{"gear":"P","known":false,"age_ms":0}"#)),
+            ("malformed", Some("{not json")),
+            ("stale", Some(r#"{"gear":"P","known":true,"age_ms":60000}"#)),
+            ("missing", None),
+        ] {
+            match text {
+                Some(text) => write_vehicle(&paths, text),
+                None => {
+                    let _ = fs::remove_file(scourge_core::vehicle::vehicle_path(&paths));
+                }
+            }
+            let response = handle_http(
+                &request("POST", "/jobs", Some(body.clone())),
+                &paths,
+                &gates,
+            );
+            assert_eq!(response.status, 403, "{label} was not refused");
+            let value: Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(value["error"], "not_parked", "{label}: {value}");
+        }
+        write_vehicle(&paths, r#"{"gear":"P","known":true,"age_ms":0}"#);
+        let accepted = handle_http_inner(&request("POST", "/jobs", Some(body)), &paths, &gates)
+            .unwrap();
+        assert_eq!(accepted.status, 202);
+    }
+
+    #[test]
+    fn jobs_api_status_codes_and_seen_seq() {
+        let root = test_root("api");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        write_vehicle(&paths, r#"{"gear":"P","known":true,"age_ms":0}"#);
+        let (plan, bundle) = plan_for(&root, &paths, &gates, "job-api");
+        let bundle_text = bundle.to_string_lossy().to_string();
+
+        let missing = handle_http_inner(
+            &request(
+                "POST",
+                "/jobs",
+                Some(json!({"bundle": bundle_text, "accepted_warning_ids": [], "allow_unsigned": true})),
+            ),
+            &paths,
+            &gates,
+        )
+        .unwrap();
+        assert_eq!(missing.status, 400);
+
+        let stale = handle_http_inner(
+            &request(
+                "POST",
+                "/jobs",
+                Some(json!({
+                    "bundle": bundle_text,
+                    "plan_id": plan.plan_id,
+                    "consent_fp": "wrong",
+                    "accepted_warning_ids": [],
+                    "allow_unsigned": true
+                })),
+            ),
+            &paths,
+            &gates,
+        )
+        .unwrap();
+        assert_eq!(stale.status, 409);
+
+        let body = json!({
+            "bundle": bundle_text,
+            "plan_id": plan.plan_id,
+            "consent_fp": plan.consent_fp,
+            "accepted_warning_ids": plan.hard_warning_ids(),
+            "confirm_h1": true,
+            "allow_unsigned": true
+        });
+        let created = handle_http_inner(
+            &request("POST", "/jobs", Some(body.clone())),
+            &paths,
+            &gates,
+        )
+        .unwrap();
+        assert_eq!(created.status, 202);
+        let created_json: Value = serde_json::from_slice(&created.body).unwrap();
+        let job_id = created_json["job"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created_json["job"]["plan_id"], plan.plan_id);
+        assert_eq!(created_json["job"]["consent_fp"], plan.consent_fp);
+
+        let active = handle_http_inner(&request("POST", "/jobs", Some(body)), &paths, &gates).unwrap();
+        assert_eq!(active.status, 409);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&active.body).unwrap()["error"],
+            "job_active"
+        );
+
+        let list = handle_http_inner(&request("GET", "/jobs", None), &paths, &gates).unwrap();
+        assert_eq!(list.status, 200);
+        let job_get = handle_http_inner(
+            &request("GET", &format!("/jobs/{job_id}"), None),
+            &paths,
+            &gates,
+        )
+        .unwrap();
+        assert_eq!(job_get.status, 200);
+        let missing_job =
+            handle_http_inner(&request("GET", "/jobs/nope", None), &paths, &gates).unwrap();
+        assert_eq!(missing_job.status, 404);
+
+        let _done = run_job(&paths, &gates, &job_id).unwrap();
+        let seen = handle_http_inner(
+            &request("POST", "/ui/seen", Some(json!({"last_seen_seq": 99}))),
+            &paths,
+            &gates,
+        )
+        .unwrap();
+        assert_eq!(seen.status, 200);
+        assert_eq!(UiSeen::load(&paths).unwrap().last_seen_seq, 1);
+
+        let vehicle = handle_http_inner(&request("GET", "/vehicle", None), &paths, &gates).unwrap();
+        assert_eq!(vehicle.status, 200);
+        let vehicle_json: Value = serde_json::from_slice(&vehicle.body).unwrap();
+        assert_eq!(vehicle_json["known"], true);
+        assert_eq!(vehicle_json["parked"], true);
+
+        let last = handle_http_inner(&request("GET", "/receipts/last", None), &paths, &gates).unwrap();
+        assert_eq!(last.status, 200);
+
+        let mut cross = request("GET", "/health", None);
+        cross.headers.insert("origin".into(), "http://evil.example".into());
+        assert_eq!(handle_http(&cross, &paths, &gates).status, 403);
+        let health = handle_http(&request("GET", "/health", None), &paths, &gates);
+        assert!(health
+            .headers
+            .iter()
+            .any(|(name, _)| name == "X-SCOURGE-State-Revision"));
+    }
+}
+

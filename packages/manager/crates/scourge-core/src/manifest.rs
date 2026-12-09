@@ -178,16 +178,134 @@ pub struct UiTile {
     pub icon: String,
 }
 
+fn default_contribution_schema() -> u32 {
+    1
+}
+
+/// Control kinds from `ui.contributions@1` (docs/26 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlKind {
+    Toggle,
+    Slider,
+    Select,
+    Timezone,
+    Action,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContributionApply {
+    pub kind: String,
+    pub service: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContributionOption {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContributionImport {
+    pub path: String,
+    pub sha256: String,
+}
+
+/// One control object from the Tweaks descriptor (docs/26 §4.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContributionControl {
+    pub id: String,
+    pub kind: ControlKind,
+    pub title: String,
+    pub order: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    #[serde(default)]
+    pub allow_driving: bool,
+    #[serde(rename = "default", default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<ContributionOption>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub danger: Option<bool>,
+    pub apply: ContributionApply,
+}
+
+/// One page object from the Network descriptor (docs/26 §4.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContributionPage {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub title: String,
+    pub order: u32,
+    pub path: String,
+    pub sha256: String,
+    pub generation: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<ContributionImport>,
+}
+
+/// The `ui.contributions@1` descriptor embedded in a signed manifest. A
+/// package may contribute to one host in a descriptor; the planner refuses
+/// every non-empty descriptor until the registry lane lands.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContributionDescriptor {
+    pub contract: String,
+    #[serde(default = "default_contribution_schema")]
+    pub schema: u32,
+    pub host: String,
+    pub host_abi: String,
+    pub package: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<ContributionControl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributions: Vec<ContributionPage>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct UiSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tiles: Vec<UiTile>,
+    /// `ui.contributions@1` descriptors. Planning is refused until the
+    /// contribution registry (docs/26 TS0) lands; validation still accepts
+    /// them so package manifests can be authored against the shared contract.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributions: Vec<ContributionDescriptor>,
 }
 
 impl UiSpec {
     pub fn is_empty(&self) -> bool {
-        self.tiles.is_empty()
+        self.tiles.is_empty() && self.contributions.is_empty()
     }
 }
 
@@ -195,14 +313,17 @@ fn default_capability_version() -> u32 {
     1
 }
 
-/// A versioned capability such as `ui.host.tweaks@1`. Versions are integer
-/// capability generations, not package semver.
+/// Versioned capability such as `ui.host.tweaks@1`. `version` is the integer
+/// capability generation. `requires` may add a `range` expression; providers
+/// never carry one (that would be a silent schema widening).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Capability {
     pub name: String,
     #[serde(default = "default_capability_version")]
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +339,23 @@ impl Default for ConflictSeverity {
     }
 }
 
+/// What a `conflicts.name` identifies. `capability` matches a provided
+/// capability generation; `package` matches an installed package id. The kind
+/// is explicit so a package-name conflict can never be silently treated as a
+/// capability conflict (or vice versa).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConflictKind {
+    Capability,
+    Package,
+}
+
+impl Default for ConflictKind {
+    fn default() -> Self {
+        ConflictKind::Capability
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Conflict {
@@ -225,13 +363,53 @@ pub struct Conflict {
     #[serde(default = "default_capability_version")]
     pub version: u32,
     #[serde(default)]
+    pub kind: ConflictKind,
+    #[serde(default)]
     pub severity: ConflictSeverity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+}
+
+/// `replaces` accepts the compact `"id"` spelling and the explicit
+/// `{"id": "...", "range": ">=1.2.0"}` spelling. The compact form is an
+/// unbounded identity takeover; a range is checked against the installed
+/// package version, never dropped.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum ReplaceSpec {
+    Id(String),
+    Detailed(ReplaceDetail),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceDetail {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+}
+
+impl ReplaceSpec {
+    pub fn id(&self) -> &str {
+        match self {
+            ReplaceSpec::Id(id) => id,
+            ReplaceSpec::Detailed(detail) => &detail.id,
+        }
+    }
+
+    pub fn range(&self) -> Option<&str> {
+        match self {
+            ReplaceSpec::Id(_) => None,
+            ReplaceSpec::Detailed(detail) => detail.range.as_deref(),
+        }
+    }
 }
 
 /// Declarative relations. `provides`, `requires` and `conflicts` are
-/// capability generations; `replaces` is a list of package ids this package
-/// supersedes. The planner turns these into dependency / duplicate-package
-/// checks; this module only rejects internally contradictory manifests.
+/// capability generations; `replaces` is a list of package ids/ranges this
+/// package supersedes. The planner turns these into dependency / duplicate-
+/// package checks; this module rejects internally contradictory or
+/// unparseable declarations.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Relations {
@@ -242,7 +420,7 @@ pub struct Relations {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<Conflict>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub replaces: Vec<String>,
+    pub replaces: Vec<ReplaceSpec>,
 }
 
 impl Relations {
@@ -318,11 +496,18 @@ pub enum SystemChange {
     QmlReplace {
         source: String,
         destination: String,
+        /// Exact pinned hash of the vendor destination being replaced.
+        /// Required by the planner; it is never inferred from current bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
     },
     FileRetire {
         path: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         reason: String,
+        /// Exact pinned hash of the known legacy file. Required by the planner.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
     },
     HomeUiRefresh,
     WifiNamespaceMigrate {
@@ -344,9 +529,13 @@ pub struct AdoptSpec {
 #[serde(rename_all = "kebab-case")]
 pub enum ValidationLevel {
     Unvalidated,
+    #[serde(alias = "offline-only", alias = "offline")]
     OfflineValidated,
+    #[serde(alias = "VM-validated", alias = "vm")]
     VmValidated,
+    #[serde(alias = "car")]
     CarValidated,
+    #[serde(alias = "WIP")]
     Wip,
 }
 
@@ -366,6 +555,44 @@ pub struct ValidationFacet {
     pub note: String,
 }
 
+/// docs/25's example allows facets as plain strings; the richer object form
+/// adds a per-facet level and note. Both normalize to the same struct so a
+/// string facet is never dropped.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum ValidationFacetValue {
+    Name(String),
+    Detailed {
+        name: String,
+        #[serde(default)]
+        level: ValidationLevel,
+        #[serde(default)]
+        note: String,
+    },
+}
+
+fn deserialize_validation_facets<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Vec<ValidationFacet>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<ValidationFacetValue>::deserialize(deserializer)?;
+    Ok(values
+        .into_iter()
+        .map(|value| match value {
+            ValidationFacetValue::Name(name) => ValidationFacet {
+                name,
+                level: ValidationLevel::Unvalidated,
+                note: String::new(),
+            },
+            ValidationFacetValue::Detailed { name, level, note } => {
+                ValidationFacet { name, level, note }
+            }
+        })
+        .collect())
+}
+
 /// Evidence labels are per-facet; there is deliberately no single trusted
 /// boolean. The UI presents the level next to its facet.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -373,7 +600,11 @@ pub struct ValidationFacet {
 pub struct ValidationSpec {
     #[serde(default)]
     pub level: ValidationLevel,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_validation_facets",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub facets: Vec<ValidationFacet>,
 }
 
@@ -440,12 +671,32 @@ pub struct Manifest {
     /// Schema 2: ordered privileged operations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub system_changes: Vec<SystemChange>,
-    /// Schema 2: optional legacy adoption descriptor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub adopt: Option<AdoptSpec>,
+    /// Schema 2: optional legacy adoption descriptor. docs/25's example uses
+    /// `"adopt": []`; the canonical descriptor is one object. Both spellings
+    /// normalize to a zero-or-one-element list so no separate shape reaches
+    /// the planner. An empty array means "no adoption".
+    #[serde(default, deserialize_with = "deserialize_adopt", skip_serializing_if = "Vec::is_empty")]
+    pub adopt: Vec<AdoptSpec>,
     /// Schema 2: per-facet evidence labels.
     #[serde(default, skip_serializing_if = "ValidationSpec::is_default")]
     pub validation: ValidationSpec,
+}
+
+fn deserialize_adopt<'de, D>(deserializer: D) -> std::result::Result<Vec<AdoptSpec>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum AdoptValue {
+        One(AdoptSpec),
+        Many(Vec<AdoptSpec>),
+    }
+    match Option::<AdoptValue>::deserialize(deserializer)? {
+        None => Ok(Vec::new()),
+        Some(AdoptValue::One(spec)) => Ok(vec![spec]),
+        Some(AdoptValue::Many(specs)) => Ok(specs),
+    }
 }
 
 fn default_class() -> String {
@@ -625,7 +876,7 @@ impl Manifest {
         if !self.system_changes.is_empty() {
             bail!("schema 1 manifest may not declare system_changes");
         }
-        if self.adopt.is_some() {
+        if !self.adopt.is_empty() {
             bail!("schema 1 manifest may not declare adopt");
         }
         if !self.validation.is_default() {
@@ -721,7 +972,10 @@ impl Manifest {
     }
 
     fn validate_adopt(&self) -> Result<()> {
-        let Some(adopt) = &self.adopt else {
+        if self.adopt.len() > 1 {
+            bail!("schema 2 accepts at most one adoption descriptor");
+        }
+        let Some(adopt) = self.adopt.first() else {
             return Ok(());
         };
         if !valid_id(&adopt.legacy_id) {
@@ -762,6 +1016,21 @@ impl Manifest {
             self.validate_tile_path(&tile.tile_id, "page_qml", &tile.page_qml)?;
             self.validate_tile_path(&tile.tile_id, "icon", &tile.icon)?;
         }
+        let mut controls = HashSet::new();
+        for descriptor in &self.ui.contributions {
+            validate_contribution_descriptor(&self.id, descriptor)?;
+            let host = descriptor.host.clone();
+            for control in &descriptor.controls {
+                if !controls.insert((host.clone(), control.id.clone())) {
+                    bail!("duplicate control ({}, {})", host, control.id);
+                }
+            }
+            for page in &descriptor.contributions {
+                if !controls.insert((host.clone(), page.id.clone())) {
+                    bail!("duplicate control ({}, {})", host, page.id);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -800,6 +1069,12 @@ impl Manifest {
         let mut provides = HashSet::new();
         for capability in &self.relations.provides {
             validate_capability(capability)?;
+            if capability.range.is_some() {
+                bail!(
+                    "provided capability {} may not declare a range; provide an exact version",
+                    capability.name
+                );
+            }
             if !provides.insert((capability.name.clone(), capability.version)) {
                 bail!(
                     "duplicate provided capability {}@{}",
@@ -811,7 +1086,15 @@ impl Manifest {
         let mut requires = HashSet::new();
         for capability in &self.relations.requires {
             validate_capability(capability)?;
-            if !requires.insert((capability.name.clone(), capability.version)) {
+            if let Some(range) = &capability.range {
+                validate_version_range(range)?;
+            }
+            let key = (
+                capability.name.clone(),
+                capability.version,
+                capability.range.clone(),
+            );
+            if !requires.insert(key) {
                 bail!(
                     "duplicate required capability {}@{}",
                     capability.name,
@@ -821,44 +1104,106 @@ impl Manifest {
         }
         let mut conflicts = HashSet::new();
         for conflict in &self.relations.conflicts {
-            if !valid_capability_name(&conflict.name) {
-                bail!("invalid capability name: {}", conflict.name);
+            match conflict.kind {
+                ConflictKind::Capability => {
+                    if !valid_capability_name(&conflict.name) {
+                        bail!("invalid capability name: {}", conflict.name);
+                    }
+                }
+                ConflictKind::Package => {
+                    if !valid_id(&conflict.name) {
+                        bail!("invalid conflicted package id: {}", conflict.name);
+                    }
+                    if conflict.range.is_none() {
+                        bail!(
+                            "package conflict {} must declare an explicit version range; refusing to ignore its version",
+                            conflict.name
+                        );
+                    }
+                }
             }
             if conflict.version == 0 {
                 bail!("capability {} has version 0", conflict.name);
             }
-            let key = (conflict.name.clone(), conflict.version);
-            if !conflicts.insert(key.clone()) {
+            if let Some(range) = &conflict.range {
+                validate_version_range(range)?;
+            }
+            let key = (
+                conflict.name.clone(),
+                conflict.version,
+                conflict.kind,
+                conflict.range.clone(),
+            );
+            if !conflicts.insert(key) {
                 bail!(
                     "duplicate conflict capability {}@{}",
                     conflict.name,
                     conflict.version
                 );
             }
-            if provides.contains(&key) {
-                bail!(
-                    "package conflicts with a capability it provides: {}@{}",
-                    conflict.name,
-                    conflict.version
-                );
-            }
-            if requires.contains(&key) {
-                bail!(
-                    "package requires and conflicts with the same capability: {}@{}",
-                    conflict.name,
-                    conflict.version
-                );
+            if conflict.kind == ConflictKind::Capability {
+                let overlaps_provide = provides.iter().any(|(name, version)| {
+                    name == &conflict.name
+                        && match &conflict.range {
+                            Some(range) => version_matches_capability(range, *version)
+                                .unwrap_or(false),
+                            None => *version == conflict.version,
+                        }
+                });
+                if overlaps_provide {
+                    bail!(
+                        "package conflicts with a capability it provides: {}@{}",
+                        conflict.name,
+                        conflict.version
+                    );
+                }
+                let overlaps_require = requires.iter().any(|(name, version, range)| {
+                    name == &conflict.name
+                        && match &conflict.range {
+                            Some(conflict_range) => match range {
+                                Some(require_range) => ranges_overlap(
+                                    conflict_range,
+                                    require_range,
+                                )
+                                .unwrap_or(false),
+                                None => version_matches_capability(
+                                    conflict_range,
+                                    *version,
+                                )
+                                .unwrap_or(false),
+                            },
+                            None => match range {
+                                Some(require_range) => version_matches_capability(
+                                    require_range,
+                                    conflict.version,
+                                )
+                                .unwrap_or(false),
+                                None => *version == conflict.version,
+                            },
+                        }
+                });
+                if overlaps_require {
+                    bail!(
+                        "package requires and conflicts with the same capability: {}@{}",
+                        conflict.name,
+                        conflict.version
+                    );
+                }
             }
         }
         let mut replaces = HashSet::new();
-        for id in &self.relations.replaces {
+        for replace in &self.relations.replaces {
+            let id = replace.id();
             if !valid_id(id) {
                 bail!("invalid replaced package id: {id}");
             }
-            if id == &self.id {
+            if id == self.id {
                 bail!("package cannot replace itself");
             }
-            if !replaces.insert(id.clone()) {
+            if let Some(range) = replace.range() {
+                validate_version_range(range)?;
+            }
+            if !replaces.insert(id.to_string()) {
                 bail!("duplicate replaced package id: {id}");
             }
         }
@@ -921,8 +1266,11 @@ impl Manifest {
                     sha256,
                     mode,
                 } => {
-                    self.validate_owned_file("vendor-copy source", source)?;
-                    validate_system_destination(destination)?;
+                    validate_vendor_source(source)?;
+                    validate_package_owned_system_destination(&self.id, destination)?;
+                    if source == destination {
+                        bail!("vendor-copy source and destination are identical: {source}");
+                    }
                     validate_sha256("vendor-copy", sha256)?;
                     validate_mode("vendor-copy", *mode)?;
                 }
@@ -939,12 +1287,23 @@ impl Manifest {
                 SystemChange::QmlReplace {
                     source,
                     destination,
+                    sha256,
                 } => {
                     self.validate_owned_file("qml-replace source", source)?;
                     validate_system_destination(destination)?;
+                    if let Some(sha256) = sha256 {
+                        validate_sha256("qml-replace prior", sha256)?;
+                    }
                 }
-                SystemChange::FileRetire { path, reason: _ } => {
+                SystemChange::FileRetire {
+                    path,
+                    reason: _,
+                    sha256,
+                } => {
                     validate_system_destination(path)?;
+                    if let Some(sha256) = sha256 {
+                        validate_sha256("file-retire prior", sha256)?;
+                    }
                 }
                 SystemChange::HomeUiRefresh => {}
                 SystemChange::WifiNamespaceMigrate { version } => {
@@ -968,7 +1327,7 @@ impl Manifest {
     fn validate_validation_facets(&self) -> Result<()> {
         let mut names = HashSet::new();
         for facet in &self.validation.facets {
-            if !valid_name(&facet.name, 64) {
+            if facet.name.trim().is_empty() || facet.name.len() > 128 {
                 bail!("invalid validation facet name: {}", facet.name);
             }
             if !names.insert(facet.name.clone()) {
@@ -983,9 +1342,316 @@ impl Manifest {
     }
 }
 
+/// Validate one `ui.contributions@1` descriptor against the TS0 contract
+/// (docs/26). The planner still refuses every descriptor, but a manifest
+/// authoring tool must not be able to embed a shape the hosts will reject.
+fn validate_contribution_descriptor(
+    manifest_id: &str,
+    descriptor: &ContributionDescriptor,
+) -> Result<()> {
+    if descriptor.contract != "ui.contributions@1" {
+        bail!(
+            "unsupported ui contribution contract: {}",
+            descriptor.contract
+        );
+    }
+    if descriptor.schema != default_contribution_schema() {
+        bail!(
+            "unsupported ui contribution schema: {}",
+            descriptor.schema
+        );
+    }
+    if descriptor.package != manifest_id {
+        bail!(
+            "contribution descriptor claims package {} but the manifest id is {}",
+            descriptor.package,
+            manifest_id
+        );
+    }
+    match (
+        descriptor.host.as_str(),
+        descriptor.host_abi.as_str(),
+        descriptor.kind.as_str(),
+    ) {
+        ("tweaks", "ui.host.tweaks@1", "control") => {
+            if descriptor.controls.is_empty() {
+                bail!("tweaks control descriptor has no controls");
+            }
+            if !descriptor.contributions.is_empty() {
+                bail!("tweaks control descriptor may not carry pages");
+            }
+            for control in &descriptor.controls {
+                validate_contribution_control(control)?;
+            }
+        }
+        ("network", "ui.host.network@1", "page") => {
+            if descriptor.contributions.is_empty() {
+                bail!("network page descriptor has no pages");
+            }
+            if !descriptor.controls.is_empty() {
+                bail!("network page descriptor may not carry controls");
+            }
+            for page in &descriptor.contributions {
+                validate_contribution_page(manifest_id, page)?;
+            }
+        }
+        _ => bail!(
+            "unsupported ui contribution host/abi/type combination: {}/{}/{}",
+            descriptor.host,
+            descriptor.host_abi,
+            descriptor.kind
+        ),
+    }
+    Ok(())
+}
+
+fn contribution_order(order: u32, id: &str) -> Result<()> {
+    if order > 10_000 {
+        bail!("contribution {id} order {order} is outside 0..10000");
+    }
+    Ok(())
+}
+
+fn valid_contribution_id(id: &str) -> bool {
+    valid_id(id) && !id.contains("..")
+}
+
+fn valid_lower_sha256(value: &str, label: &str) -> Result<()> {
+    if value.len() != 64
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    {
+        bail!("{label} is not a lowercase SHA-256: {value}");
+    }
+    Ok(())
+}
+
+fn valid_contribution_path(path: &str, package: &str, kind: &str) -> Result<()> {
+    if path.contains('%') || path.contains('?') || path.contains('#') || path.contains("..") {
+        bail!("contribution {kind} path contains a URL escape or traversal: {path}");
+    }
+    let prefix = format!("scourge-packages/{package}/");
+    if !path.starts_with(&prefix) {
+        bail!("contribution {kind} path must be under {prefix}: {path}");
+    }
+    Ok(())
+}
+
+fn validate_contribution_control(control: &ContributionControl) -> Result<()> {
+    if !valid_contribution_id(&control.id) {
+        bail!("invalid control id: {}", control.id);
+    }
+    if control.title.trim().is_empty() || control.title.len() > 120 {
+        bail!("control {} has an invalid title", control.id);
+    }
+    if control.description.len() > 500 {
+        bail!("control {} description is too long", control.id);
+    }
+    if control.group.len() > 80 {
+        bail!("control {} group is too long", control.id);
+    }
+    contribution_order(control.order, &control.id)?;
+    if control.apply.kind != "http" {
+        bail!(
+            "control {} apply kind must be http (descriptors never carry URLs)",
+            control.id
+        );
+    }
+    if !valid_id(&control.apply.service) {
+        bail!(
+            "control {} names an invalid apply service: {}",
+            control.id,
+            control.apply.service
+        );
+    }
+    let numeric = control.min.is_some()
+        || control.max.is_some()
+        || control.step.is_some()
+        || control.base.is_some()
+        || control.unit.is_some();
+    match control.kind {
+        ControlKind::Toggle => {
+            if !matches!(control.default_value, Some(serde_json::Value::Bool(_))) {
+                bail!("toggle control {} requires a boolean default", control.id);
+            }
+            if numeric || control.options.is_some() || control.confirm.is_some() {
+                bail!("toggle control {} carries a value shape", control.id);
+            }
+        }
+        ControlKind::Slider => {
+            let (min, max, step, base, unit, default) = match (
+                control.min,
+                control.max,
+                control.step,
+                control.base,
+                control.unit.as_deref(),
+                control.default_value.as_ref().and_then(|v| v.as_i64()),
+            ) {
+                (Some(min), Some(max), Some(step), Some(base), Some(unit), Some(default)) => {
+                    (min, max, step, base, unit, default)
+                }
+                _ => bail!(
+                    "slider control {} requires integer min, max, step, base, unit and default",
+                    control.id
+                ),
+            };
+            if step <= 0 {
+                bail!("slider control {} has a non-positive step", control.id);
+            }
+            if min > max || default < min || default > max {
+                bail!("slider control {} default is outside min..max", control.id);
+            }
+            if (default - base) % step != 0 {
+                bail!(
+                    "slider control {} default is not base + n*step",
+                    control.id
+                );
+            }
+            if unit.trim().is_empty() || unit.len() > 16 {
+                bail!("slider control {} has an invalid unit", control.id);
+            }
+            if control.options.is_some() || control.confirm.is_some() {
+                bail!("slider control {} carries a select/action shape", control.id);
+            }
+        }
+        ControlKind::Select => {
+            let options = control
+                .options
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("select control {} requires options", control.id))?;
+            if options.is_empty() || options.len() > 256 {
+                bail!("select control {} has an invalid option count", control.id);
+            }
+            let mut option_ids = HashSet::new();
+            for option in options {
+                if !valid_name(&option.id, 64) || option.label.trim().is_empty() {
+                    bail!(
+                        "select control {} has an invalid option {}",
+                        control.id,
+                        option.id
+                    );
+                }
+                if !option_ids.insert(option.id.clone()) {
+                    bail!(
+                        "duplicate option id on control {}: {}",
+                        control.id,
+                        option.id
+                    );
+                }
+            }
+            let default = control
+                .default_value
+                .as_ref()
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("select control {} requires a string default", control.id)
+                })?;
+            if !option_ids.contains(default) {
+                bail!(
+                    "select control {} default {} is not one of its options",
+                    control.id,
+                    default
+                );
+            }
+            if numeric || control.confirm.is_some() {
+                bail!("select control {} carries a numeric/action shape", control.id);
+            }
+        }
+        ControlKind::Timezone => {
+            if !matches!(control.default_value, Some(serde_json::Value::String(_))) {
+                bail!(
+                    "timezone control {} requires a string default",
+                    control.id
+                );
+            }
+            let file = control.options_file.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("timezone control {} requires options_file", control.id)
+            })?;
+            if file.starts_with('/')
+                || file.contains("..")
+                || file.contains('%')
+                || file.contains('?')
+                || file.contains('#')
+                || !file.ends_with(".json")
+            {
+                bail!("timezone control {} has an invalid options_file", control.id);
+            }
+            let hash = control.options_sha256.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("timezone control {} requires options_sha256", control.id)
+            })?;
+            valid_lower_sha256(hash, "timezone options_sha256")?;
+            if numeric || control.options.is_some() || control.confirm.is_some() {
+                bail!("timezone control {} carries a value shape", control.id);
+            }
+        }
+        ControlKind::Action => {
+            if control.confirm.is_none() {
+                bail!(
+                    "action control {} requires an explicit confirm flag",
+                    control.id
+                );
+            }
+            if control.default_value.is_some() || numeric || control.options.is_some() {
+                bail!("action control {} carries a value shape", control.id);
+            }
+            if control.options_file.is_some() || control.options_sha256.is_some() {
+                bail!("action control {} carries a timezone shape", control.id);
+            }
+        }
+    }
+    if control.kind != ControlKind::Action && control.danger.is_some() {
+        bail!("only action controls may declare danger: {}", control.id);
+    }
+    Ok(())
+}
+
+fn validate_contribution_page(manifest_id: &str, page: &ContributionPage) -> Result<()> {
+    if !valid_contribution_id(&page.id) {
+        bail!("invalid page id: {}", page.id);
+    }
+    if page.kind != "page" {
+        bail!("network contribution {} is not type=page", page.id);
+    }
+    if page.title.trim().is_empty() || page.title.len() > 120 {
+        bail!("page {} has an invalid title", page.id);
+    }
+    contribution_order(page.order, &page.id)?;
+    let expected = format!("scourge-packages/{manifest_id}/Page.qml");
+    if page.path != expected {
+        bail!("page {} path must be {expected}", page.id);
+    }
+    valid_lower_sha256(&page.sha256, "page sha256")?;
+    if page.generation.is_empty()
+        || page.generation.len() > 64
+        || !page
+            .generation
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
+    {
+        bail!("page {} has an invalid generation", page.id);
+    }
+    let mut imports = HashSet::new();
+    for import in &page.imports {
+        valid_contribution_path(&import.path, manifest_id, "import")?;
+        if !(import.path.ends_with(".qml") || import.path.ends_with(".js")) {
+            bail!("page {} import is not QML/JS: {}", page.id, import.path);
+        }
+        if import.path == page.path {
+            bail!("page {} may not import itself", page.id);
+        }
+        if !imports.insert(import.path.clone()) {
+            bail!("page {} has a duplicate import: {}", page.id, import.path);
+        }
+        valid_lower_sha256(&import.sha256, "page import sha256")?;
+    }
+    Ok(())
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
+        && !id.contains("..")
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
@@ -1019,6 +1685,188 @@ fn valid_lineage(lineage: &str) -> bool {
 
 fn valid_capability_name(name: &str) -> bool {
     valid_name(name, 128) && !name.split('.').any(|segment| segment.is_empty())
+}
+
+/// The two settings hosts named by docs/25 §6. Accept the bare capability
+/// name or the `name@1` spelling used in prose, but nothing else: a
+/// contribution for an unknown host is rejected instead of being forwarded.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeOp {
+    Eq,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    Caret,
+    Tilde,
+}
+
+#[derive(Debug, Clone)]
+struct Comparator {
+    op: RangeOp,
+    version: Vec<u64>,
+}
+
+fn parse_version(value: &str) -> Result<Vec<u64>> {
+    let core = value
+        .trim()
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if core.is_empty() {
+        bail!("empty version in range expression");
+    }
+    let mut parts = Vec::new();
+    for part in core.split('.') {
+        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+            bail!("invalid version component `{part}` in range expression");
+        }
+        parts.push(part.parse::<u64>().map_err(|_| {
+            anyhow::anyhow!("version component `{part}` is too large in range expression")
+        })?);
+    }
+    Ok(parts)
+}
+
+/// Parse a deliberately small, explicit range grammar. Unsupported syntax is
+/// an error: relations must never silently lose their range.
+fn parse_range(range: &str) -> Result<Vec<Comparator>> {
+    let range = range.trim();
+    if range.is_empty() {
+        bail!("empty version range");
+    }
+    let mut out = Vec::new();
+    for token in range.split([',', ' ']).filter(|t| !t.is_empty()) {
+        let (op, version) = if let Some(v) = token.strip_prefix(">=") {
+            (RangeOp::Ge, v)
+        } else if let Some(v) = token.strip_prefix("<=") {
+            (RangeOp::Le, v)
+        } else if let Some(v) = token.strip_prefix("==") {
+            (RangeOp::Eq, v)
+        } else if let Some(v) = token.strip_prefix('>') {
+            (RangeOp::Gt, v)
+        } else if let Some(v) = token.strip_prefix('<') {
+            (RangeOp::Lt, v)
+        } else if let Some(v) = token.strip_prefix('=') {
+            (RangeOp::Eq, v)
+        } else if let Some(v) = token.strip_prefix('^') {
+            (RangeOp::Caret, v)
+        } else if let Some(v) = token.strip_prefix('~') {
+            (RangeOp::Tilde, v)
+        } else if token.starts_with('*') || token.contains("||") || token.contains('-') {
+            bail!("unsupported version range syntax: {range}");
+        } else {
+            (RangeOp::Eq, token)
+        };
+        out.push(Comparator {
+            op,
+            version: parse_version(version)?,
+        });
+    }
+    if out.is_empty() {
+        bail!("empty version range");
+    }
+    Ok(out)
+}
+
+pub fn validate_version_range(range: &str) -> Result<()> {
+    parse_range(range).map(|_| ())
+}
+
+fn cmp_version(left: &[u64], right: &[u64]) -> std::cmp::Ordering {
+    let len = left.len().max(right.len());
+    for i in 0..len {
+        let a = left.get(i).copied().unwrap_or(0);
+        let b = right.get(i).copied().unwrap_or(0);
+        match a.cmp(&b) {
+            std::cmp::Ordering::Equal => {}
+            other => return other,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn bump_upper(version: &[u64], index: usize) -> Vec<u64> {
+    let mut upper = vec![0; index + 1];
+    upper[..index.min(version.len())]
+        .copy_from_slice(&version[..index.min(version.len())]);
+    upper[index] = upper[index].saturating_add(1);
+    upper
+}
+
+fn comparator_matches(comparator: &Comparator, version: &[u64]) -> bool {
+    let cmp = cmp_version(version, &comparator.version);
+    match comparator.op {
+        RangeOp::Eq => cmp == std::cmp::Ordering::Equal,
+        RangeOp::Gt => cmp == std::cmp::Ordering::Greater,
+        RangeOp::Ge => cmp != std::cmp::Ordering::Less,
+        RangeOp::Lt => cmp == std::cmp::Ordering::Less,
+        RangeOp::Le => cmp != std::cmp::Ordering::Greater,
+        RangeOp::Caret => {
+            if cmp == std::cmp::Ordering::Less {
+                return false;
+            }
+            let first_nonzero = comparator
+                .version
+                .iter()
+                .position(|part| *part != 0)
+                .unwrap_or(0);
+            cmp_version(version, &bump_upper(&comparator.version, first_nonzero))
+                == std::cmp::Ordering::Less
+        }
+        RangeOp::Tilde => {
+            if cmp == std::cmp::Ordering::Less {
+                return false;
+            }
+            let index = if comparator.version.len() > 1 { 1 } else { 0 };
+            cmp_version(version, &bump_upper(&comparator.version, index))
+                == std::cmp::Ordering::Less
+        }
+    }
+}
+
+fn version_matches(range: &str, version: &str) -> Result<bool> {
+    let comparators = parse_range(range)?;
+    let version = parse_version(version)?;
+    Ok(comparators
+        .iter()
+        .all(|comparator| comparator_matches(comparator, &version)))
+}
+
+pub fn version_matches_capability(range: &str, version: u32) -> Result<bool> {
+    version_matches(range, &version.to_string())
+}
+
+pub fn version_matches_package(range: &str, version: &str) -> Result<bool> {
+    version_matches(range, version)
+}
+
+/// Conservative overlap check used only to reject a manifest that both
+/// requires and conflicts with one capability. It samples comparator
+/// boundaries; a false negative only delays a planner-time conflict, never
+/// weakens a block.
+fn ranges_overlap(left: &str, right: &str) -> Result<bool> {
+    let mut candidates = vec![vec![0u64]];
+    for range in [left, right] {
+        for comparator in parse_range(range)? {
+            candidates.push(comparator.version.clone());
+            candidates.push(bump_upper(&comparator.version, comparator.version.len().saturating_sub(1)));
+            candidates.push(bump_upper(&comparator.version, 0));
+        }
+    }
+    for candidate in candidates {
+        let text = candidate
+            .iter()
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join(".");
+        if version_matches(left, &text)? && version_matches(right, &text)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn validate_capability(capability: &Capability) -> Result<()> {
@@ -1081,6 +1929,77 @@ fn validate_system_destination(path: &str) -> Result<()> {
     validate_destination(path)?;
     if util::is_protected_system_path(path) {
         bail!("{path} is platform-owned and cannot be a package system change");
+    }
+    Ok(())
+}
+
+/// A vendor-copy source is read-only vendor state (for example
+/// `/usr/bin/dbus-send`), not a package payload or owner data. The roots are
+/// deliberately narrow; the manifest's `sha256` gate pins the exact bytes the
+/// planner will read.
+fn validate_vendor_source(path: &str) -> Result<()> {
+    validate_destination(path)?;
+    if util::is_protected_system_path(path) {
+        bail!("{path} is platform-owned and cannot be a vendor-copy source");
+    }
+    for forbidden in [
+        "/rw_data/",
+        "/home/",
+        "/etc/",
+        "/var/",
+        "/opt/",
+        "/app/share/scourge/",
+    ] {
+        if path.starts_with(forbidden) {
+            bail!("vendor-copy source {path} is owner/package data, not a vendor root");
+        }
+    }
+    if path.contains("/scourge-packages/") {
+        bail!("vendor-copy source {path} is an adapter package path, not a vendor root");
+    }
+    const VENDOR_ROOTS: &[&str] = &[
+        "/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/app/bin/", "/app/share/",
+    ];
+    if !VENDOR_ROOTS.iter().any(|root| path.starts_with(root)) {
+        bail!("vendor-copy source {path} is outside the vendor roots");
+    }
+    Ok(())
+}
+
+pub(crate) fn system_change_name(change: &SystemChange) -> &'static str {
+    match change {
+        SystemChange::AccountEnsure { .. } => "account-ensure",
+        SystemChange::AccountRename { .. } => "account-rename",
+        SystemChange::DataMove { .. } => "data-move",
+        SystemChange::UnitReplace { .. } => "unit-replace",
+        SystemChange::VendorCopy { .. } => "vendor-copy",
+        SystemChange::PreserveAndReplace { .. } => "preserve-and-replace",
+        SystemChange::QmlReplace { .. } => "qml-replace",
+        SystemChange::FileRetire { .. } => "file-retire",
+        SystemChange::HomeUiRefresh => "home-ui-refresh",
+        SystemChange::WifiNamespaceMigrate { .. } => "wifi-namespace-migrate",
+    }
+}
+
+fn is_package_namespace_path(id: &str, path: &str) -> bool {
+    [
+        format!("/app/share/scourge/packages/{id}/"),
+        format!("/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/{id}/"),
+        format!("/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/{id}/"),
+        format!("/rw_data/{id}/"),
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix))
+}
+
+/// Vendor-copy may only write into a package-owned namespace. Copying a
+/// vendor file back over a vendor path is a different, future operation.
+fn validate_package_owned_system_destination(id: &str, path: &str) -> Result<()> {
+    validate_system_destination(path)?;
+    if !is_package_namespace_path(id, path) {
+        bail!(
+            "vendor-copy destination {path} must be inside the package-owned namespaces for {id}"
+        );
     }
     Ok(())
 }
@@ -1248,6 +2167,9 @@ fn reject_schema1_schema2_keys(value: &serde_json::Value) -> Result<()> {
 fn validate_payload_path(path: &str) -> Result<()> {
     if path.is_empty() || path.starts_with('/') {
         bail!("payload path must be relative: {path}");
+    }
+    if path.contains('%') || path.contains('?') || path.contains('#') {
+        bail!("payload path contains a URL escape/query/fragment: {path}");
     }
     let p = Path::new(path);
     for c in p.components() {
@@ -1453,7 +2375,7 @@ mod tests {
             ui: UiSpec::default(),
             relations: Relations::default(),
             system_changes: vec![],
-            adopt: None,
+            adopt: Vec::new(),
             validation: ValidationSpec::default(),
         }
     }
@@ -1592,10 +2514,10 @@ mod tests {
                 {"kind": "account-rename", "from": "wifi1b", "to": "wifi"},
                 {"kind": "data-move", "from": "/rw_data/wifi1b", "to": "/rw_data/wifi"},
                 {"kind": "unit-replace", "unit": "wifi-daemon.service", "source": "/etc/systemd/system/wifi-daemon.service", "enable": true, "start": "try"},
-                {"kind": "vendor-copy", "source": "/rw_data/wifi/legacy.bin", "destination": "/app/share/wifi/legacy.bin", "sha256": other.clone(), "mode": 420},
+                {"kind": "vendor-copy", "source": "/usr/bin/dbus-send", "destination": "/app/share/scourge/packages/wifi/legacy.bin", "sha256": other.clone(), "mode": 420},
                 {"kind": "preserve-and-replace", "source": "/rw_data/wifi/legacy.bin", "destination": "/app/bin/WifiVendor", "sha256": other.clone()},
-                {"kind": "qml-replace", "source": "/rw_data/wifi/Page.qml", "destination": "/app/share/wifi/Page.qml"},
-                {"kind": "file-retire", "path": "/app/share/wifi/old.qml", "reason": "superseded"},
+                {"kind": "qml-replace", "source": "/rw_data/wifi/Page.qml", "destination": "/app/share/wifi/Page.qml", "sha256": other.clone()},
+                {"kind": "file-retire", "path": "/app/share/wifi/old.qml", "reason": "superseded", "sha256": other.clone()},
                 {"kind": "home-ui-refresh"},
                 {"kind": "wifi-namespace-migrate", "version": 1}
             ],
@@ -1698,7 +2620,7 @@ mod tests {
         assert_eq!(manifest.ui.tiles.len(), 1);
         assert_eq!(manifest.relations.provides[0].name, "scourge.wifi");
         assert_eq!(manifest.system_changes.len(), 10);
-        assert_eq!(manifest.adopt.as_ref().unwrap().legacy_id, "wifi1b");
+        assert_eq!(manifest.adopt.first().unwrap().legacy_id, "wifi1b");
         assert_eq!(manifest.validation.facets.len(), 2);
         assert_eq!(manifest.services[0].start, Some(ServiceStart::Require));
         assert!(manifest.services[0].runtime_control);
@@ -1962,7 +2884,7 @@ mod tests {
     fn adoption_descriptor_is_validated() {
         let value = schema2_value();
         let manifest = parse(&value).unwrap();
-        assert_eq!(manifest.adopt.as_ref().unwrap().legacy_id, "wifi1b");
+        assert_eq!(manifest.adopt.first().unwrap().legacy_id, "wifi1b");
 
         let mut bad = value.clone();
         bad["adopt"]["inventory_path"] = serde_json::json!("/rw_data/../etc/passwd");
@@ -1971,6 +2893,136 @@ mod tests {
         let mut bad = value;
         bad["adopt"]["legacy_id"] = serde_json::json!("Bad ID");
         assert!(error(&bad).contains("invalid adoption legacy id"));
+    }
+
+    #[test]
+    fn adopt_accepts_empty_array_object_and_single_item_array() {
+        let mut absent = schema2_value();
+        absent.as_object_mut().unwrap().remove("adopt");
+        assert!(parse(&absent).unwrap().adopt.is_empty());
+
+        let mut empty = schema2_value();
+        empty["adopt"] = serde_json::json!([]);
+        assert!(parse(&empty).unwrap().adopt.is_empty());
+
+        let mut object = schema2_value();
+        object["adopt"] = serde_json::json!({
+            "legacy_id": "wifi1b",
+            "inventory_path": "/rw_data/wifi1b"
+        });
+        assert_eq!(parse(&object).unwrap().adopt.len(), 1);
+
+        let mut array = schema2_value();
+        array["adopt"] = serde_json::json!([{
+            "legacy_id": "wifi1b",
+            "inventory_path": "/rw_data/wifi1b"
+        }]);
+        assert_eq!(parse(&array).unwrap().adopt.len(), 1);
+
+        let mut too_many = schema2_value();
+        too_many["adopt"] = serde_json::json!([
+            {"legacy_id": "wifi1b", "inventory_path": "/rw_data/wifi1b"},
+            {"legacy_id": "wifi", "inventory_path": "/rw_data/wifi"}
+        ]);
+        assert!(error(&too_many).contains("at most one adoption descriptor"));
+    }
+
+    fn tweaks_descriptor() -> serde_json::Value {
+        serde_json::json!({
+            "contract": "ui.contributions@1",
+            "schema": 1,
+            "host": "tweaks",
+            "host_abi": "ui.host.tweaks@1",
+            "package": "wifi",
+            "type": "control",
+            "controls": [{
+                "id": "night-mode",
+                "kind": "toggle",
+                "title": "Night mode",
+                "order": 20,
+                "default": true,
+                "apply": {"kind": "http", "service": "wifi"}
+            }]
+        })
+    }
+
+    #[test]
+    fn ui_contributions_match_ts0_descriptor_shape() {
+        let mut value = schema2_value();
+        value["ui"]["contributions"] = serde_json::json!([tweaks_descriptor()]);
+        let manifest = parse(&value).unwrap();
+        assert_eq!(manifest.ui.contributions.len(), 1);
+        assert_eq!(
+            manifest.ui.contributions[0].controls[0].kind,
+            ControlKind::Toggle
+        );
+
+        let mut duplicate = value.clone();
+        let mut descriptor = tweaks_descriptor();
+        let first_control = descriptor["controls"][0].clone();
+        descriptor["controls"]
+            .as_array_mut()
+            .unwrap()
+            .push(first_control);
+        duplicate["ui"]["contributions"] = serde_json::json!([descriptor]);
+        assert!(error(&duplicate).contains("duplicate control"));
+
+        let mut host = value.clone();
+        host["ui"]["contributions"][0]["host"] = serde_json::json!("unknown");
+        assert!(error(&host).contains("unsupported ui contribution host/abi/type"));
+
+        let mut schema = value.clone();
+        schema["ui"]["contributions"][0]["schema"] = serde_json::json!(2);
+        assert!(error(&schema).contains("unsupported ui contribution schema"));
+
+        let mut package = value.clone();
+        package["ui"]["contributions"][0]["package"] = serde_json::json!("other");
+        assert!(error(&package).contains("claims package"));
+
+        let mut unknown = value;
+        unknown["ui"]["contributions"][0]["extra"] = serde_json::json!(true);
+        assert!(error(&unknown).contains("unknown field"));
+
+        let mut slider = tweaks_descriptor();
+        slider["controls"][0] = serde_json::json!({
+            "id": "brightness", "kind": "slider", "title": "Brightness",
+            "order": 30, "min": 0, "max": 10, "step": 1, "base": 0,
+            "unit": "steps", "default": 5,
+            "apply": {"kind": "http", "service": "wifi"}
+        });
+        let mut value = schema2_value();
+        value["ui"]["contributions"] = serde_json::json!([slider.clone()]);
+        assert!(parse(&value).is_ok());
+        slider["controls"][0]["default"] = serde_json::json!(11);
+        value["ui"]["contributions"] = serde_json::json!([slider]);
+        assert!(error(&value).contains("outside min..max"));
+
+        let mut action = tweaks_descriptor();
+        action["controls"][0] = serde_json::json!({
+            "id": "apply-now", "kind": "action", "title": "Apply",
+            "order": 40, "apply": {"kind": "http", "service": "wifi"}
+        });
+        let mut value = schema2_value();
+        value["ui"]["contributions"] = serde_json::json!([action]);
+        assert!(error(&value).contains("requires an explicit confirm flag"));
+
+        let page = serde_json::json!({
+            "contract": "ui.contributions@1",
+            "schema": 1,
+            "host": "network",
+            "host_abi": "ui.host.network@1",
+            "package": "wifi",
+            "type": "page",
+            "contributions": [{
+                "id": "wifi", "type": "page", "title": "WiFi", "order": 10,
+                "path": "scourge-packages/wifi/Page.qml",
+                "sha256": "a".repeat(64),
+                "generation": "2026-12-09T00:00:00Z"
+            }]
+        });
+        let mut value = schema2_value();
+        value["ui"]["contributions"] = serde_json::json!([page]);
+        assert!(parse(&value).is_ok());
     }
 
     #[test]
@@ -2015,6 +3067,18 @@ mod tests {
         let mut value = schema2_value();
         value["data"][0]["path"] = serde_json::json!("/etc/wifi");
         assert!(error(&value).contains("package data must live under"));
+
+        let mut value = schema2_value();
+        value["ui"]["tiles"][0]["tile_qml"] = serde_json::json!(
+            "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/%2e%2e/%2e%2e/secret/Tile.qml"
+        );
+        assert!(error(&value).contains("URL escape/query/fragment"));
+
+        let mut value = schema2_value();
+        value["ui"]["tiles"][0]["page_qml"] = serde_json::json!(
+            "scourge-packages/wifi/%2e%2e/Page.qml"
+        );
+        assert!(error(&value).contains("URL escape/query/fragment"));
     }
 
     fn tempfile_dir() -> PathBuf {
