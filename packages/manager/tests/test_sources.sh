@@ -296,4 +296,219 @@ case "$OUT" in
     *"Connection refused"*|*connect*) fail "offline reached the network: $OUT" ;;
 esac
 
-echo "PASS: scourge-pkg source add/list/check/switch/reset, CAS, approvals and offline"
+echo "== unknown id, wrong channel and unknown channel are distinct refusals"
+run 1 source check nosuch
+echo "$OUT" | grep -q 'index: `nosuch` is not indexed' ||
+    fail "an unknown id was not named as unindexed: $OUT"
+echo "PASS: an unknown id is refused as unindexed (exit 1)"
+run 1 source check media-asset --channel dev
+echo "$OUT" | grep -q 'has no dev source (indexed channels: stable)' ||
+    fail "a missing channel did not name the indexed channels: $OUT"
+echo "PASS: a missing channel is refused and names the indexed channels"
+run 1 source check wifi --channel beta
+echo "$OUT" | grep -q 'channel: unknown channel `beta`' ||
+    fail "an unknown channel value was not refused: $OUT"
+echo "PASS: an unknown channel value is refused"
+
+echo "== a refused git scheme is a hard failure, not an update"
+cat > "$WORK/gitproto.json" <<EOF
+{
+  "schema": "scourge-index@1",
+  "packages": [{
+    "id": "proto",
+    "repo": "git://127.0.0.1:1/scourge/wifi",
+    "channel": "stable",
+    "ref": {"kind": "tag", "name": "v1.2.1"}
+  }]
+}
+EOF
+run 0 source add "$WORK/gitproto.json"
+run 1 source check proto --timeout 5
+case "$OUT" in
+    *"fetch:"*"transport 'git' not allowed"*) ;;
+    *) fail "a git:// source was not refused by the protocol allowlist: $OUT" ;;
+esac
+if grep -q '"id": "proto"' "$STATE/state/sources.lock"; then
+    fail "a refused scheme was pinned"
+fi
+echo "PASS: git:// is refused by GIT_ALLOW_PROTOCOL (ssh:https) with no fallback transport"
+
+echo "== exit 10 (update available) is distinguishable from exit 1 (hard failure)"
+gitc "$REPO" commit -q --allow-empty -m "unrelated commit"
+set +e
+OUT=$("$BIN" source check wifi --channel dev 2>&1)
+code=$?
+set -e
+[ "$code" = 10 ] || fail "an update available should exit 10, got $code: $OUT"
+case "$OUT" in
+    *"update available"*) ;;
+    *) fail "exit 10 did not report an update: $OUT" ;;
+esac
+run 1 source check remote --timeout 5
+case "$OUT" in
+    *"fetch:"*) ;;
+    *) fail "a hard failure did not name fetch: $OUT" ;;
+esac
+case "$OUT" in
+    *"update available"*) fail "a hard failure read as an update: $OUT" ;;
+esac
+echo "PASS: exit 10 = update available, exit 1 = hard failure (fetch:), neither is the other"
+
+echo "== private SSH: the invocation is recorded and hardened"
+git clone -q --bare "$REPO" "$WORK/git-bare/wifi.git"
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/ssh" <<'SSHEOF'
+#!/bin/sh
+# Stand-in for ssh: record the command line git is about to run, then (when
+# asked) serve the git service from the local bare repository. No server, no
+# host key and no key material are involved.
+{
+    printf 'argv: %s\n' "$*"
+    printf 'env GIT_SSH_COMMAND=%s\n' "${GIT_SSH_COMMAND-<unset>}"
+    printf 'env GIT_ALLOW_PROTOCOL=%s\n' "${GIT_ALLOW_PROTOCOL-<unset>}"
+    printf 'env GIT_TERMINAL_PROMPT=%s\n' "${GIT_TERMINAL_PROMPT-<unset>}"
+    printf 'env GIT_ASKPASS=%s\n' "${GIT_ASKPASS-<unset>}"
+} >> "$SSH_LOG"
+[ "${SCOURGE_TEST_SSH_SERVE:-0}" = 1 ] || exit 255
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o|-p|-l|-i|-F) shift 2 ;;
+        -*) shift ;;
+        *) shift; break ;;
+    esac
+done
+exec sh -c "$*"
+SSHEOF
+chmod +x "$WORK/bin/ssh"
+SSH_LOG="$WORK/ssh.log"
+export SSH_LOG
+PATH="$WORK/bin:$PATH"
+export PATH
+# An ambient wrapper that would weaken host-key checking: the manager must
+# replace it rather than use it.
+GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=no'
+export GIT_SSH_COMMAND
+SCOURGE_TEST_SSH_SERVE=1
+export SCOURGE_TEST_SSH_SERVE
+cat > "$WORK/ssh.json" <<EOF
+{
+  "schema": "scourge-index@1",
+  "packages": [{
+    "id": "ssh-wifi",
+    "repo": "ssh://git@localhost$WORK/git-bare/wifi.git",
+    "channel": "stable",
+    "ref": {"kind": "tag", "name": "v1.2.1"}
+  }]
+}
+EOF
+run 0 source add "$WORK/ssh.json"
+run 10 source check ssh-wifi
+run 0 source switch ssh-wifi --ref tag:v1.2.1 --allow-unsigned
+[ -s "$SSH_LOG" ] || fail "the ssh invocation was not recorded"
+SSH_LOG_TEXT=$(cat "$SSH_LOG")
+case "$SSH_LOG_TEXT" in
+    *"argv: -o BatchMode=yes -o StrictHostKeyChecking=yes -o NumberOfPasswordPrompts=0"*) ;;
+    *) fail "the ssh command line is not the hardened one: $SSH_LOG_TEXT" ;;
+esac
+case "$SSH_LOG_TEXT" in
+    *"StrictHostKeyChecking=no"*) fail "host-key checking was disabled: $SSH_LOG_TEXT" ;;
+    *"StrictHostKeyChecking=accept-new"*) fail "host-key checking was relaxed: $SSH_LOG_TEXT" ;;
+    *"UserKnownHostsFile=/dev/null"*) fail "the known-hosts file was redirected: $SSH_LOG_TEXT" ;;
+esac
+case "$SSH_LOG_TEXT" in
+    *" -i "*|*"IdentityFile"*|*"PRIVATE KEY"*|*"sshpass"*) \
+        fail "an identity file or key material is on the command line: $SSH_LOG_TEXT" ;;
+esac
+case "$SSH_LOG_TEXT" in
+    *"ProxyCommand"*) fail "the ssh invocation was routed: $SSH_LOG_TEXT" ;;
+esac
+for expected in \
+    'env GIT_ALLOW_PROTOCOL=ssh:https' \
+    'env GIT_TERMINAL_PROMPT=0' \
+    'env GIT_ASKPASS=/bin/false' \
+    'env GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o NumberOfPasswordPrompts=0'
+do
+    case "$SSH_LOG_TEXT" in
+        *"$expected"*) ;;
+        *) fail "git was not given `$expected`: $SSH_LOG_TEXT" ;;
+    esac
+done
+SSH_PINNED=$(python3 -c 'import json,sys
+data = json.load(open(sys.argv[1]))
+print([p["resolved_commit"] for p in data["sources"] if p["id"] == "ssh-wifi"][0])' \
+    "$STATE/state/sources.lock")
+SSH_TAG=$(gitc "$WORK/git-bare/wifi.git" rev-parse 'v1.2.1^{commit}')
+[ "$SSH_PINNED" = "$SSH_TAG" ] ||
+    fail "the ssh pin is $SSH_PINNED, not the tag commit $SSH_TAG"
+if grep -Eqi 'password=|secret|PRIVATE KEY|IdentityFile' \
+    "$STATE/state/sources.lock" "$STATE/audit/sources.jsonl"; then
+    fail "a credential reached the pin or the provenance trail"
+fi
+echo "PASS: the private SSH fetch records the hardened invocation, pins the tag commit and stores no credential"
+
+echo "== an unreachable SSH endpoint fails hard and never falls back to https"
+SSH_LINES=$(wc -l < "$SSH_LOG")
+LOCK_BEFORE=$(sha256sum "$STATE/state/sources.lock")
+SCOURGE_TEST_SSH_SERVE=0
+export SCOURGE_TEST_SSH_SERVE
+set +e
+OUT=$("$BIN" source check ssh-wifi 2>&1)
+code=$?
+set -e
+[ "$code" = 1 ] || fail "an unreachable ssh source should exit 1, got $code: $OUT"
+case "$OUT" in
+    *"ssh://"*) ;;
+    *) fail "the failure did not name the ssh URL: $OUT" ;;
+esac
+case "$OUT" in
+    *"fetch:"*) ;;
+    *) fail "the failure is not a fetch failure: $OUT" ;;
+esac
+case "$OUT" in
+    *"https://"*) fail "an ssh failure fell back to https: $OUT" ;;
+esac
+[ "$(wc -l < "$SSH_LOG")" -gt "$SSH_LINES" ] ||
+    fail "the failure never invoked ssh"
+LOCK_AFTER=$(sha256sum "$STATE/state/sources.lock")
+[ "$LOCK_BEFORE" = "$LOCK_AFTER" ] || fail "a failed check wrote the lock"
+echo "PASS: an unreachable ssh:// source exits 1 with fetch:, no https fallback and nothing written"
+
+echo "== an ssh:// repository's release asset is refused before any transfer"
+cat > "$WORK/ssh-asset.json" <<EOF
+{
+  "schema": "scourge-index@1",
+  "packages": [{
+    "id": "ssh-asset",
+    "repo": "ssh://git@localhost$WORK/git-bare/wifi.git",
+    "channel": "stable",
+    "ref": {"kind": "asset", "name": "v1.2.1"},
+    "asset": {"name": "wifi-1.2.1.scpkg", "sha256": "$ASSET_SHA"}
+  }]
+}
+EOF
+run 0 source add "$WORK/ssh-asset.json"
+SSH_LINES=$(wc -l < "$SSH_LOG")
+run 1 source check ssh-asset
+echo "$OUT" | grep -q 'asset-scheme:' ||
+    fail "an ssh:// asset was not refused by scheme: $OUT"
+echo "$OUT" | grep -q 'no asset origin is allowlisted' ||
+    fail "the refusal did not say an origin is required: $OUT"
+case "$OUT" in
+    *"git@"*) fail "the refusal echoed the URL userinfo: $OUT" ;;
+esac
+[ "$(wc -l < "$SSH_LOG")" = "$SSH_LINES" ] ||
+    fail "the asset pre-check reached ssh"
+echo "PASS: an ssh:// asset with no --asset-origin is refused by scheme, before any transfer"
+
+echo "== --offline never reaches ssh and refuses a network source with no cache"
+mkdir -p "$WORK/offline-cache"
+SSH_LINES=$(wc -l < "$SSH_LOG")
+run 1 source check ssh-wifi --offline --cache "$WORK/offline-cache"
+echo "$OUT" | grep -q 'offline:' || fail "offline did not refuse the network source: $OUT"
+case "$OUT" in
+    *"fetch:"*) fail "offline ran a fetch: $OUT" ;;
+esac
+[ "$(wc -l < "$SSH_LOG")" = "$SSH_LINES" ] || fail "offline invoked ssh"
+echo "PASS: --offline refuses a network source with no cache and never invokes ssh"
+
+echo "PASS: scourge-pkg source add/list/check/switch/reset, CAS, approvals, offline, SSH and refusals"
