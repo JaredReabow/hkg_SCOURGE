@@ -70,13 +70,14 @@ import urllib.error
 import urllib.request
 
 port = sys.argv[1]
-try:
-    urllib.request.urlopen(urllib.request.Request(
-        f"http://127.0.0.1:{port}/restore", method="POST"), timeout=3)
-except urllib.error.HTTPError as error:
-    assert error.code == 423, error.code
-else:
-    raise SystemExit("driving /restore was not refused")
+for route in ("/restore", "/identify"):
+    try:
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{port}{route}", method="POST"), timeout=3)
+    except urllib.error.HTTPError as error:
+        assert error.code == 423, (route, error.code)
+    else:
+        raise SystemExit(f"driving {route} was not refused")
 PY
 printf '%s\n' '{"gear":"P","known":true,"age_ms":0}' > "$SCOURGE_VEHICLE"
 python3 -c "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:$PORT/control/night-mode.cluster?value=0&state_revision=$rev1', method='POST'), timeout=3)"

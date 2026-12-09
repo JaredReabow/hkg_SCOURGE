@@ -3538,7 +3538,8 @@ static void handle_http(int fd)
     if ((!strncmp(decoded, "/control/", 9) && !strcmp(method, "POST")) ||
         (!strcmp(decoded, "/set") && !strcmp(method, "POST")) ||
         (!strcmp(decoded, "/apply") && !strcmp(method, "POST")) ||
-        (!strcmp(decoded, "/restore") && !strcmp(method, "POST"))) {
+        (!strcmp(decoded, "/restore") && !strcmp(method, "POST")) ||
+        (!strncmp(decoded, "/identify", 9) && !strcmp(method, "POST"))) {
         if (!vehicle_parked()) {
             send_response(fd, 423,
                           "{\"ok\":false,\"error\":\"not parked\"}\n");

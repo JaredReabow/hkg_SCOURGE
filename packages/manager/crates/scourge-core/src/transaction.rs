@@ -1693,6 +1693,22 @@ pub fn build_plan_with(
             display_name: t.display_name.clone(),
         })
         .collect();
+    let replacing: HashSet<&str> = m
+        .relations
+        .replaces
+        .iter()
+        .map(|replace| replace.id())
+        .collect();
+    let layout_receipts: Vec<Installed> = known
+        .iter()
+        .filter(|receipt| receipt.id != m.id && !replacing.contains(receipt.id.as_str()))
+        .cloned()
+        .collect();
+    let new_tiles: Vec<(u32, String, String)> = tiles
+        .iter()
+        .map(|tile| (tile.order, m.id.clone(), tile.tile_id.clone()))
+        .collect();
+    crate::layout::preflight(paths, &layout_receipts, &new_tiles)?;
     let planned: HashSet<String> = mutations.iter().map(|m| m.destination.clone()).collect();
     let input = PlanBuildInput {
         manifest: m,
@@ -3269,6 +3285,57 @@ mod tests {
         let err = Engine::for_test(&paths).recover().unwrap_err();
         assert!(format!("{err:#}").contains("backup"), "{err:#}");
         assert!(!txn.join("rolled-back").exists());
+    }
+
+    #[test]
+    fn plan_blocks_overflow_when_all_apps_is_unavailable() {
+        let root = unique("layout-overflow");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let ui = paths.root.join("ui");
+        fs::create_dir_all(&ui).unwrap();
+        fs::write(
+            ui.join("oem_layout.json"),
+            r#"{"pages":1,"cells_per_page":1,"occupied":[],"all_apps":false}"#,
+        )
+        .unwrap();
+        installed_receipt(
+            "blocker",
+            "1.0.0",
+            "scourge.blocker",
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec!["tile-a"],
+        )
+        .save(&paths)
+        .unwrap();
+        let package = "/app/share/scourge/packages/new";
+        let bundle_dir = make_schema2_bundle(
+            &root,
+            "new",
+            &[
+                (&format!("{package}/Tile.qml"), b"tile"),
+                (&format!("{package}/Page.qml"), b"page"),
+                (&format!("{package}/icon.png"), b"icon"),
+            ],
+            |m| {
+                m["ui"] = json!({"tiles": [{
+                    "tile_id": "tile-b", "order": 2, "display_name": "B",
+                    "tile_qml": format!("{package}/Tile.qml"),
+                    "page_qml": format!("{package}/Page.qml"),
+                    "icon": format!("{package}/icon.png")
+                }]});
+            },
+        );
+        let bundle = Bundle::open(&bundle_dir).unwrap();
+        let err = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("All Apps host is unavailable"),
+            "{err:#}"
+        );
     }
 
     #[test]

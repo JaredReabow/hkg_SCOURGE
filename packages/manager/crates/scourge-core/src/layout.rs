@@ -71,6 +71,55 @@ fn oem_layout(paths: &Paths) -> Result<OemLayout> {
     Ok(value)
 }
 
+/// Reject a plan whose tiles would overflow while the captured OEM layout
+/// says All Apps is unavailable. A missing capture is activation-pending at
+/// apply time, not a reason to guess OEM cells.
+pub fn preflight(
+    paths: &Paths,
+    receipts: &[Installed],
+    new_tiles: &[(u32, String, String)],
+) -> Result<()> {
+    let path = paths.root.join("ui").join("oem_layout.json");
+    if !path.exists() {
+        return Ok(());
+    }
+    let oem = oem_layout(paths)?;
+    let mut occupied: HashSet<(u32, u32)> = oem
+        .occupied
+        .iter()
+        .map(|cell| (cell.page, cell.cell))
+        .collect();
+    let mut tiles: Vec<(u32, String, String)> = receipts
+        .iter()
+        .flat_map(|receipt| {
+            receipt
+                .ui_tiles
+                .iter()
+                .map(move |tile| (tile.order, receipt.id.clone(), tile.tile_id.clone()))
+        })
+        .chain(new_tiles.iter().cloned())
+        .collect();
+    tiles.sort();
+    for (_, _, tile_id) in tiles {
+        let mut slot = None;
+        'pages: for page in 1..=oem.pages {
+            for cell in 0..oem.cells_per_page {
+                if occupied.insert((page, cell)) {
+                    slot = Some((page, cell));
+                    break 'pages;
+                }
+            }
+        }
+        if slot.is_none() && !oem.all_apps {
+            bail!(
+                "tile {} overflows and the OEM All Apps host is unavailable",
+                tile_id
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn document(paths: &Paths, revision: u64) -> Result<LayoutDocument> {
     let oem = oem_layout(paths)?;
     let mut occupied: HashSet<(u32, u32)> = oem
