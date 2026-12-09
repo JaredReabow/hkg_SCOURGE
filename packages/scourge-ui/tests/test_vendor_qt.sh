@@ -12,6 +12,13 @@
 # A pass therefore means "the vendor engine loads, binds and paints this QML";
 # it is not AppHomeScreen host fidelity and not a car result.
 #
+# The version that authorizes a pass is read from the selected binary itself:
+# `--verbose --quit` on tests/vendor/version.qml, then -v/--version, then its
+# linked QtQuick library. qmake is logged for context only - it never authorizes
+# a pass, and a qmake/runtime disagreement is a SKIP - so a qmake reporting 5.4
+# beside a Qt 6 qmlscene cannot produce PASS (tests/test_vendor_qt_guard.sh is
+# the negative control for exactly that).
+#
 # The vendor runtime only exists inside the usable VM, so run this probe there
 # with SCOURGE_VM=1 (and the checkout on the harness share, e.g. /media/host):
 #   SCOURGE_VM=1 sh packages/scourge-ui/tests/test_vendor_qt.sh
@@ -37,6 +44,8 @@ MODE=host
 VENDOR_QML=${SCOURGE_VENDOR_QML_ROOT:-/app/share/AppHomeScreen/qml_eco3.0}
 TO=env
 command -v timeout >/dev/null 2>&1 && TO="timeout 60"
+VTO=env
+command -v timeout >/dev/null 2>&1 && VTO="timeout 8"
 PNG_W=""
 PNG_H=""
 PNG_SIZE=""
@@ -52,34 +61,59 @@ fail() {
     exit 1
 }
 
-# Qt version of a runtime binary: -v/--version, then qmake, then the linked
-# QtQuick library. Empty output means the version could not be established.
-detect_version() {
+# A version pulled out of runtime text: "Qt 6.12.1 ...", "Qml Runtime 6.12.1"
+# or a bare trailing version. Only used on output the selected binary produced.
+parse_version() {
+    v=$(sed -n 's/.*[Qq]t[ /]\([0-9][0-9]*\.[0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\).*/\1/p' | head -n 1)
+    if [ -z "$v" ]; then
+        v=$(sed -n 's/.*[[:space:]]\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)
+    fi
+    [ -z "$v" ] || printf '%s\n' "$v"
+}
+
+major_minor() {
+    case $1 in
+        *.*) printf '%s\n' "${1%%.*}.$(printf '%s\n' "${1#*.}" | cut -d. -f1)" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# The runtime's own report. `--verbose` prints "Qt <version> (...)" and the QML
+# file asks for Qt.application.version as well; some vendor builds ignore both
+# flags, so -v/--version is tried next.
+runtime_version() {
     bin=$1
-    # A windowed qmlscene may start its event loop instead of answering -v, so
-    # the version probes are only attempted when they can be bounded.
-    if [ "$TO" = "env" ]; then
-        VTO=''
-    else
-        VTO='timeout 5'
-    fi
-    if [ -n "$VTO" ]; then
-        for flag in -v --version; do
-            raw=$(QT_QPA_PLATFORM=offscreen $VTO "$bin" "$flag" </dev/null 2>&1 || true)
-            v=$(printf '%s\n' "$raw" | sed -n 's/.*[Qq]t[ /]\([0-9][0-9]*\.[0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\).*/\1/p' | head -n 1)
-            if [ -n "$v" ]; then printf '%s\n' "$v"; return 0; fi
-        done
-    fi
+    raw=$(QT_QPA_PLATFORM=offscreen $VTO "$bin" --verbose --quit "$HERE/vendor/version.qml" \
+        </dev/null 2>&1 || true)
+    v=$(printf '%s\n' "$raw" | parse_version)
+    [ -z "$v" ] || { printf '%s\n' "$v"; return 0; }
+    for flag in -v --version; do
+        raw=$(QT_QPA_PLATFORM=offscreen $VTO "$bin" "$flag" </dev/null 2>&1 || true)
+        v=$(printf '%s\n' "$raw" | parse_version)
+        [ -z "$v" ] || { printf '%s\n' "$v"; return 0; }
+    done
+}
+
+# Still the selected binary: the QtQuick library it is linked against. The
+# versioned file name (libQt5Quick.so.5.4.2) gives the minor that the soname
+# alone does not.
+linkage_version() {
+    bin=$1
+    lib=$(ldd "$bin" 2>/dev/null \
+        | sed -n 's/.*=> \(.*libQt[0-9]Quick\.so\.[0-9][0-9]*\).*/\1/p' | head -n 1 || true)
+    [ -n "$lib" ] || return 0
+    real=$(readlink -f "$lib" 2>/dev/null || true)
+    printf '%s\n' "$(basename "${real:-$lib}")" \
+        | sed -n 's/^libQt[0-9]Quick\.so\.\([0-9][0-9]*\.[0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\)$/\1/p'
+}
+
+# Build-time tool: annotation for the log, never an authorization.
+qmake_version() {
     for qmake in qmake6 qmake; do
         command -v "$qmake" >/dev/null 2>&1 || continue
         v=$("$qmake" -query QT_VERSION 2>/dev/null | head -n 1 || true)
         case $v in [0-9]*) printf '%s\n' "$v"; return 0 ;; esac
     done
-    lib=$(ldd "$bin" 2>/dev/null | sed -n 's/.*=> \(.*libQt[0-9]Quick\.so\.[0-9][0-9]*\).*/\1/p' | head -n 1 || true)
-    [ -n "$lib" ] || return 0
-    real=$(readlink -f "$lib" 2>/dev/null || true)
-    base=$(basename "${real:-$lib}")
-    printf '%s\n' "$base" | sed -n 's/^libQt[0-9]Quick\.so\.\([0-9][0-9]*\.[0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\)$/\1/p'
 }
 
 # Verdict helpers for the captured PNG: signature, exact page size, and a size
@@ -153,24 +187,31 @@ else
         'no qmlscene/qml on this host; the vendor Qt 5.4 runtime lives in the usable VM'
 fi
 
-VERSION=$(detect_version "$QMLSCENE")
-case ${VERSION%%.*} in
-    6)
-        skip "SKIP: vendor Qt 5.4 not available (found Qt $VERSION)" \
-            "$QMLSCENE is a Qt 6 runtime; it cannot measure vendor Qt 5.4"
-        ;;
+# ---- version gate: the selected binary only --------------------------------
+VERSION=$(runtime_version "$QMLSCENE")
+LINKED=$(linkage_version "$QMLSCENE")
+QMAKE=$(qmake_version)
+if [ -n "$VERSION" ]; then
+    SOURCE=runtime
+else
+    VERSION=$LINKED
+    SOURCE=linkage
+fi
+
+[ -n "$VERSION" ] || skip 'SKIP: vendor Qt 5.4 not available (found Qt unknown)' \
+    "neither --verbose/--version nor the linked QtQuick library of $QMLSCENE reports a version"
+case $(major_minor "$VERSION") in
+    5.4) : ;;
+    *) skip "SKIP: vendor Qt 5.4 not available (found Qt $VERSION)" \
+        "$QMLSCENE reports Qt $VERSION ($SOURCE); only the vendor 5.4 runtime may pass" ;;
 esac
-case $VERSION in
-    5.4|5.4.*) : ;;
-    5)
-        skip "SKIP: vendor Qt 5.4 not available (found Qt $VERSION)" \
-            "$QMLSCENE is not the vendor 5.4 runtime"
-        ;;
-    *)
-        skip "SKIP: vendor Qt 5.4 not available (found Qt ${VERSION:-unknown})" \
-            "could not confirm a 5.4 runtime from $QMLSCENE; refusing to guess"
-        ;;
-esac
+if [ -n "$LINKED" ] && [ "$(major_minor "$LINKED")" != "$(major_minor "$VERSION")" ]; then
+    fail "runtime reports Qt $VERSION but is linked against QtQuick $LINKED"
+fi
+if [ -n "$QMAKE" ] && [ "$(major_minor "$QMAKE")" != "$(major_minor "$VERSION")" ]; then
+    skip "SKIP: qmake/runtime disagreement (qmake $QMAKE, runtime $VERSION)" \
+        'qmake is a build-time tool and cannot authorize a vendor-Qt pass'
+fi
 
 [ -d "$PKG/tests/qt/stubs" ] || skip 'SKIP: needs the repository tree' \
     "vendor-singleton stubs are missing from $PKG/tests/qt; run from a checkout or the harness share"
@@ -185,7 +226,7 @@ fi
 # ---- work tree -------------------------------------------------------------
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/scourge-vendor-qt.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-mkdir -p "$WORK/component" "$WORK/HomeScreen"
+mkdir -p "$WORK/component" "$OUT"
 cp -R "$PKG/tests/qt/common" "$WORK/component/common"
 cp -R "$PKG/tests/qt/common" "$WORK/common"
 cp -R "$PKG/tests/qt/stubs" "$WORK/stubs"
@@ -238,7 +279,6 @@ sed -e "s|@WIDTH@|$WIDTH|g" -e "s|@HEIGHT@|$HEIGHT|g" \
     "$HERE/vendor/VendorProbe.qml" > "$WORK/VendorProbe.qml"
 
 # ---- run -------------------------------------------------------------------
-mkdir -p "$OUT"
 OUTFILE="$OUT/vendor-qt.png"
 SELECTED=""
 
@@ -289,7 +329,8 @@ SHA256=$(sha256_of "$OUTFILE") || skip 'SKIP: no sha256 tool' \
 {
     echo "runtime: $QMLSCENE"
     echo "mode: $MODE ($SELECTED)"
-    echo "qt-version: $VERSION"
+    echo "qt-version: $VERSION ($SOURCE)"
+    echo "qt-version-annotation: qmake ${QMAKE:-unknown}, linked QtQuick ${LINKED:-unknown}"
     echo "window: ${WIDTH}x${HEIGHT}"
     echo "page: ${PNG_W}x${PNG_H}"
     echo "screenshot: $OUTFILE"
@@ -297,6 +338,7 @@ SHA256=$(sha256_of "$OUTFILE") || skip 'SKIP: no sha256 tool' \
 } >"$OUT/vendor-qt-report.txt"
 
 echo "runtime: $QMLSCENE ($MODE)"
+echo "qt-version: $VERSION ($SOURCE)"
 echo "surface: $SELECTED"
 echo "screen: ${WIDTH}x${HEIGHT} page: ${PNG_W}x${PNG_H}"
 echo "screenshot: $OUTFILE ($PNG_SIZE bytes)"

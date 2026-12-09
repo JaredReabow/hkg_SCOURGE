@@ -52,7 +52,11 @@ vendor Qt 5.4 `qmlscene` inside the usable VM (docs/22), grabs a 1920x630 frame
 and records the runtime version, frame size and screenshot sha256; a runtime
 that is not 5.4 is refused, so a Qt 6 host prints
 `SKIP: vendor Qt 5.4 not available (found Qt 6.x)` and can never report PASS.
-Vendor singletons are stubbed exactly as in `tests/test_qt_runtime.sh`, so a
+The version is read from the selected binary (`--verbose`, `-v`/`--version`, or
+its linked QtQuick library), never from qmake, so a stray qmake claiming 5.4
+cannot authorize a pass; `tests/test_vendor_qt_guard.sh` is the negative
+control for that. Vendor singletons are stubbed exactly as in
+`tests/test_qt_runtime.sh`, so a
 PASS would mean vendor-engine construct compatibility, not AppHomeScreen host
 fidelity. **No vendor-Qt result exists yet**: the probe SKIPs on a Qt 6-only
 host (`found Qt 6.12.1` here) and needs the usable VM, so vendor Qt 5.4
