@@ -993,6 +993,158 @@ fn publish_registry(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+/// Does this receipt declare a `(host, id)` contribution?
+fn declares_contribution(receipt: &Installed, host: &str, id: &str) -> bool {
+    receipt.ui_contributions.iter().any(|descriptor| {
+        descriptor.host == host
+            && (descriptor.controls.iter().any(|control| control.id == id)
+                || descriptor
+                    .contributions
+                    .iter()
+                    .any(|page| page.id == id))
+    })
+}
+
+/// Remove `(host, id)` from a receipt and return it as a single-descriptor
+/// value. The rest of the descriptor stays with the source package, so a
+/// transfer moves exactly one registered id.
+fn take_contribution(
+    receipt: &mut Installed,
+    host: &str,
+    id: &str,
+) -> Result<crate::manifest::ContributionDescriptor> {
+    let mut moved: Option<crate::manifest::ContributionDescriptor> = None;
+    let mut kept = Vec::new();
+    for mut descriptor in std::mem::take(&mut receipt.ui_contributions) {
+        if descriptor.host != host {
+            kept.push(descriptor);
+            continue;
+        }
+        let controls: Vec<_> = descriptor
+            .controls
+            .iter()
+            .filter(|control| control.id == id)
+            .cloned()
+            .collect();
+        let pages: Vec<_> = descriptor
+            .contributions
+            .iter()
+            .filter(|page| page.id == id)
+            .cloned()
+            .collect();
+        if controls.is_empty() && pages.is_empty() {
+            kept.push(descriptor);
+            continue;
+        }
+        let mut single = descriptor.clone();
+        single.controls = controls;
+        single.contributions = pages;
+        descriptor.controls.retain(|control| control.id != id);
+        descriptor.contributions.retain(|page| page.id != id);
+        if moved.replace(single).is_some() {
+            bail!(
+                "package {} declares {host} contribution {id} more than once",
+                receipt.id
+            );
+        }
+        if !(descriptor.controls.is_empty() && descriptor.contributions.is_empty()) {
+            kept.push(descriptor);
+        }
+    }
+    receipt.ui_contributions = kept;
+    moved.ok_or_else(|| {
+        anyhow::anyhow!(
+            "package {} does not declare {host} contribution {id}",
+            receipt.id
+        )
+    })
+}
+
+/// Validate a moved descriptor against the target receipt and re-target it.
+///
+/// A moved network page must live under the target's adapter namespace and its
+/// bytes must be files the target actually installed, so the source path and
+/// hashes never survive the move. A moved control must name an apply service
+/// the target declares: the manager keeps no separate grant registry, so the
+/// receipt is the grant. Both refusals happen before any write.
+fn rebind_contribution(
+    mut moved: crate::manifest::ContributionDescriptor,
+    host: &str,
+    source: &str,
+    target: &Installed,
+) -> Result<crate::manifest::ContributionDescriptor> {
+    let source_prefix = format!("scourge-packages/{source}/");
+    let target_prefix = format!("scourge-packages/{}/", target.id);
+    for page in &mut moved.contributions {
+        let expected = format!("{source_prefix}Page.qml");
+        if page.path != expected {
+            bail!(
+                "{host} page {} path must be {expected}, not {}",
+                page.id,
+                page.path
+            );
+        }
+        let path = format!("{target_prefix}Page.qml");
+        let sha256 = adapter_file_hash(target, &path)?;
+        page.path = path;
+        page.sha256 = sha256;
+        for import in &mut page.imports {
+            let suffix = import.path.strip_prefix(&source_prefix).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{host} page {} import {} is outside {source_prefix}",
+                    page.id,
+                    import.path
+                )
+            })?;
+            let path = format!("{target_prefix}{suffix}");
+            import.sha256 = adapter_file_hash(target, &path)?;
+            import.path = path;
+        }
+    }
+    for control in &moved.controls {
+        if !target_declares_service(target, &control.apply.service) {
+            bail!(
+                "{host} control {} names apply service {}, which {} does not declare",
+                control.id,
+                control.apply.service,
+                target.id
+            );
+        }
+    }
+    Ok(moved)
+}
+
+/// The sha256 the target receipt recorded for one adapter-relative path.
+fn adapter_file_hash(receipt: &Installed, path: &str) -> Result<String> {
+    for prefix in [
+        "/app/share/AppHomeScreen/qml_eco3.0/component/",
+        "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/",
+    ] {
+        let destination = format!("{prefix}{path}");
+        if let Some(file) = receipt.file(&destination) {
+            return Ok(file.sha256.clone());
+        }
+    }
+    bail!(
+        "{} does not ship {path}; a transfer cannot invent the page bytes",
+        receipt.id
+    )
+}
+
+/// The target's grant: the service it installs as a unit or provides as a
+/// capability.
+fn target_declares_service(receipt: &Installed, service: &str) -> bool {
+    let unit = format!("{service}.service");
+    receipt
+        .services
+        .iter()
+        .any(|declared| declared == service || declared == &unit)
+        || receipt
+            .provides
+            .iter()
+            .any(|capability| capability.name == service)
+}
+
 const WIFI_OLD_ROOT: &str = "/rw_data/wifi1b";
 const WIFI_NEW_ROOT: &str = "/rw_data/wifi";
 const WIFI_MARKER: &str = "/rw_data/wifi/.scourge-wifi-package";
@@ -4006,6 +4158,237 @@ impl<'a> Engine<'a> {
         }
         Installed::remove_file(self.paths, id)?;
         let _ = fs::remove_dir_all(self.paths.backups().join(id));
+        Ok(receipt)
+    }
+
+    /// Move one contribution descriptor from the package that currently owns
+    /// it to another installed package, in one transaction over both receipts.
+    ///
+    /// `expected_generation` is a compare-and-swap on the committed registry
+    /// generation: a lower value is `stale-generation`, a higher one is
+    /// `future-generation`, and both abort before any write. The source
+    /// `(host, id)` is resolved from the committed registry, never from a
+    /// caller-supplied package, so a transfer cannot invent ownership. The
+    /// source keeps a tombstone in the new generation.
+    pub fn transfer(
+        &self,
+        host: &str,
+        id: &str,
+        to: &str,
+        expected_generation: u64,
+    ) -> Result<Receipt> {
+        if !crate::registry::HOSTS.iter().any(|(name, _)| *name == host) {
+            bail!("unknown contribution host {host}");
+        }
+        if id.is_empty() {
+            bail!("a contribution id is required");
+        }
+        if !Paths::id_is_safe(to) {
+            bail!("invalid package id: {to}");
+        }
+        // The guard comes first, as on every other mutating surface.
+        let owned_guard;
+        let _guard: &crate::guard::MutationGuard<'_> = match self.guard {
+            Some(guard) => guard,
+            None => {
+                owned_guard = crate::guard::MutationGuard::acquire(self.paths, "transfer")?;
+                &owned_guard
+            }
+        };
+        crate::vehicle::check_park(self.paths).map_err(anyhow::Error::new)?;
+        // The two counters are bound separately and never compared to each
+        // other: this is the registry generation only.
+        let generation = self.paths.registry_rev()?;
+        if expected_generation < generation {
+            bail!(
+                "stale-generation: transfer was planned against registry generation {expected_generation}, committed is {generation}"
+            );
+        }
+        if expected_generation > generation {
+            bail!(
+                "future-generation: transfer names registry generation {expected_generation}, committed is {generation}"
+            );
+        }
+
+        let installed = Installed::all(self.paths)?;
+        let source = crate::registry::live_entries(self.paths)?
+            .into_iter()
+            .find(|entry| entry.host == host && entry.id == id)
+            .map(|entry| entry.owner.package)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{host} contribution {id} is not registered to an installed package"
+                )
+            })?;
+        if source == to {
+            bail!("{host} contribution {id} is already registered to {to}");
+        }
+        let mut target = installed
+            .iter()
+            .find(|receipt| receipt.id == to)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("target package {to} is not installed"))?;
+        let mut owner = installed
+            .iter()
+            .find(|receipt| receipt.id == source)
+            .cloned()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "the registry names {source} as the owner of {host} {id}, but {source} is not installed"
+                )
+            })?;
+        if declares_contribution(&target, host, id) {
+            bail!("{to} already declares {host} contribution {id}; refusing a duplicate");
+        }
+        if let Some(other) = installed
+            .iter()
+            .find(|receipt| receipt.id != source && declares_contribution(receipt, host, id))
+        {
+            bail!(
+                "{host} contribution {id} is already declared by installed package {}",
+                other.id
+            );
+        }
+        let taken = take_contribution(&mut owner, host, id)?;
+        if !taken.contributions.is_empty()
+            && target
+                .ui_contributions
+                .iter()
+                .any(|descriptor| descriptor.host == host && !descriptor.contributions.is_empty())
+        {
+            bail!("{to} already contributes a {host} page; refusing a second page");
+        }
+        let mut moved = rebind_contribution(taken, host, &source, &target)?;
+        moved.package = to.to_string();
+        target.ui_contributions.push(moved);
+
+        self.paths.ensure_dirs()?;
+        let txn = new_transaction_id(&format!("transfer-{id}"));
+        let txn_dir = self.paths.transactions().join(&txn);
+        fs::create_dir_all(&txn_dir)?;
+        atomic_write(
+            &txn_dir.join("plan.json"),
+            &serde_json::to_vec_pretty(&serde_json::json!({
+                "action": "transfer",
+                "host": host,
+                "id": id,
+                "from": source,
+                "to": to,
+                "generation": generation,
+                "target_generation": generation + 1,
+            }))?,
+            0o644,
+            0,
+            0,
+            None,
+        )?;
+        snapshot_state(self.paths, &txn_dir.join("state-before"))?;
+        let plan_sha = sha256_bytes(&serde_json::to_vec(&serde_json::json!({
+            "action": "transfer",
+            "host": host,
+            "id": id,
+            "from": source,
+            "to": to,
+            "generation": generation,
+        }))?);
+        crate::guard::mark_pending(self.paths, &txn_dir, &txn, &plan_sha)?;
+        let mut journal = OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .open(txn_dir.join("journal.jsonl"))?;
+
+        // Both receipts, then the registry, then the commit receipt. A crash
+        // before the commit receipt leaves an uncommitted pending transaction,
+        // which recovery rolls back from `state-before`.
+        let effect = (|| -> Result<()> {
+            owner.save(self.paths)?;
+            target.save(self.paths)?;
+            let revision = self.paths.bump_registry_rev()?;
+            crate::registry::publish_with(
+                self.paths,
+                revision,
+                &crate::registry::PublishContext::transferred(host, id),
+            )?;
+            let _ = crate::layout::publish(self.paths, revision);
+            Ok(())
+        })();
+        if let Err(error) = effect {
+            let restore = restore_state(self.paths, &txn_dir.join("state-before"));
+            let publish = publish_registry(self.paths);
+            let mut note = format!("{error:#}");
+            for (label, failed) in [
+                ("receipt restore incomplete", restore.as_ref().err()),
+                ("registry republish incomplete", publish.as_ref().err()),
+            ] {
+                if let Some(failed) = failed {
+                    note.push_str(&format!("; {label}: {failed:#}"));
+                }
+            }
+            let failed = Receipt {
+                status: "failed".into(),
+                package: to.to_string(),
+                version: target.version.clone(),
+                transaction: txn.clone(),
+                action: "transfer".into(),
+                changed: Vec::new(),
+                unchanged: Vec::new(),
+                rolled_back: vec![format!("{host}/{id}")],
+                operations: Vec::new(),
+                requires_reboot: false,
+                plan_id: String::new(),
+                consent_fp: plan_sha.clone(),
+                trust: "manager".into(),
+                accepted_warning_ids: Vec::new(),
+                soft_warnings: Vec::new(),
+                note,
+                finished_at: util::now_epoch(),
+            };
+            let _ = failed.save(self.paths);
+            if restore.is_err() || publish.is_err() {
+                // Keep the pending marker: recovery retries the receipt
+                // restore and the registry republish before any mutation.
+                return Err(anyhow::anyhow!(
+                    "{error:#}; rollback incomplete, do not claim success"
+                ));
+            }
+            atomic_write(&txn_dir.join("rolled-back"), b"rolled-back\n", 0o644, 0, 0, None)?;
+            crate::guard::clear_pending(&txn_dir);
+            let _ = Self::write_journal(
+                &mut journal,
+                &JournalStep {
+                    seq: 1,
+                    destination: format!("{host}/{id}"),
+                    backup: None,
+                    prior_sha: None,
+                    installed_sha: None,
+                    created: false,
+                    status: "rolled-back".into(),
+                },
+            );
+            return Err(error);
+        }
+        let receipt = Receipt {
+            status: "ok".into(),
+            package: to.to_string(),
+            version: target.version.clone(),
+            transaction: txn.clone(),
+            action: "transfer".into(),
+            changed: vec![format!("{host}/{id}")],
+            unchanged: Vec::new(),
+            rolled_back: Vec::new(),
+            operations: Vec::new(),
+            requires_reboot: false,
+            plan_id: String::new(),
+            consent_fp: plan_sha,
+            trust: "manager".into(),
+            accepted_warning_ids: Vec::new(),
+            soft_warnings: Vec::new(),
+            note: format!("{host} contribution {id} moved from {source} to {to}"),
+            finished_at: util::now_epoch(),
+        };
+        receipt.save(self.paths)?;
+        atomic_write(&txn_dir.join("complete"), b"complete\n", 0o644, 0, 0, None)?;
+        crate::guard::clear_pending(&txn_dir);
         Ok(receipt)
     }
 

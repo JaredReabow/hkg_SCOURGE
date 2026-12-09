@@ -118,6 +118,12 @@ PAGE_FIELDS = {
     "imports",
 }
 IMPORT_FIELDS = {"path", "sha256"}
+OWNER_FIELDS = {"package", "manifest_sha256", "generation"}
+TOMBSTONE_FIELDS = {"host", "id", "prior_package", "prior_generation", "reason"}
+TOMBSTONE_REASONS = ("removed", "transferred")
+# A retired ownership is part of the generation it disappeared in and the one
+# after it; at the next generation the id is unknown again.
+TOMBSTONE_GENERATIONS = 2
 DESCRIPTOR_FIELDS = {
     "schema",
     "contract",
@@ -226,6 +232,138 @@ def sort_key(host: str, entry: Mapping[str, Any]) -> tuple[str, int, str, str]:
     if not _is_text(contribution_id):
         contribution_id = ""
     return (host, int(order), package, contribution_id)
+
+
+def _generation_of(state_revision: object) -> int | None:
+    """The numeric registry generation, when ``state_revision`` is one."""
+    if _is_text(state_revision) and state_revision.isdigit():
+        return int(state_revision)
+    return None
+
+
+def _validate_owner(
+    owner: object,
+    package: str | None,
+    generation: int | None,
+    errors: list[str],
+) -> None:
+    """Validate a manager-derived ``owner`` block (docs/26 §3.1).
+
+    ``owner`` is derived from the installed receipt, never from a manifest, and
+    the legacy lane may omit it. When it is present every field is checked, and
+    its generation must agree with the document's ``state_revision``.
+    """
+    where = "descriptor.owner"
+    if not isinstance(owner, dict):
+        _add(errors, where, "owner must be an object")
+        return
+    unknown = sorted(set(owner) - OWNER_FIELDS)
+    if unknown:
+        _add(errors, where, f"unknown field(s): {', '.join(unknown)}")
+    missing = sorted(OWNER_FIELDS - set(owner))
+    if missing:
+        _add(errors, where, f"missing field(s): {', '.join(missing)}")
+    owner_package = owner.get("package")
+    if not _valid_id(owner_package):
+        _add(errors, where, f"invalid package {owner_package!r}")
+    elif package is not None and owner_package != package:
+        _add(
+            errors,
+            where,
+            f"package {owner_package!r} is not the descriptor's package {package!r}",
+        )
+    manifest_sha256 = owner.get("manifest_sha256")
+    if not _is_text(manifest_sha256) or (
+        manifest_sha256 and not HASH_RE.match(manifest_sha256)
+    ):
+        _add(
+            errors,
+            where,
+            "manifest_sha256 must be a lowercase sha256 or empty for a legacy receipt",
+        )
+    owner_generation = owner.get("generation")
+    if not _is_int(owner_generation) or owner_generation < 0:
+        _add(errors, where, "generation must be a non-negative integer")
+    elif generation is not None and owner_generation != generation:
+        _add(
+            errors,
+            where,
+            f"generation {owner_generation} does not match state_revision {generation}",
+        )
+
+
+def _validate_tombstones(
+    tombstones: object,
+    *,
+    host: str,
+    state_revision: object,
+    live: set[tuple[str, str]],
+    errors: list[str],
+) -> None:
+    """Validate retired ownerships (docs/26 §3.2).
+
+    ``live`` is the set of ``(id, package)`` a descriptor in this document
+    currently owns. A live entry may be tombstoned for a *different* package (a
+    transfer) but never for the package that owns it now, and a tombstone past
+    its retention window is stale output, not history.
+    """
+    if not isinstance(tombstones, list):
+        _add(errors, "registry document", "tombstones must be a list")
+        return
+    generation = _generation_of(state_revision)
+    seen: set[tuple[str, str]] = set()
+    for index, tombstone in enumerate(tombstones):
+        where = f"tombstones[{index}]"
+        if not isinstance(tombstone, dict):
+            _add(errors, where, "tombstone must be an object")
+            continue
+        unknown = sorted(set(tombstone) - TOMBSTONE_FIELDS)
+        if unknown:
+            _add(errors, where, f"unknown field(s): {', '.join(unknown)}")
+        missing = sorted(TOMBSTONE_FIELDS - set(tombstone))
+        if missing:
+            _add(errors, where, f"missing field(s): {', '.join(missing)}")
+        if tombstone.get("host") != host:
+            _add(errors, where, "host does not match the requested host")
+        entry_id = tombstone.get("id")
+        if not _valid_id(entry_id):
+            _add(errors, where, f"invalid id {entry_id!r}")
+            entry_id = None
+        prior_package = tombstone.get("prior_package")
+        if not _valid_id(prior_package):
+            _add(errors, where, f"invalid prior_package {prior_package!r}")
+            prior_package = None
+        prior_generation = tombstone.get("prior_generation")
+        if not _is_int(prior_generation) or prior_generation < 0:
+            _add(errors, where, "prior_generation must be a non-negative integer")
+            prior_generation = None
+        if tombstone.get("reason") not in TOMBSTONE_REASONS:
+            _add(
+                errors,
+                where,
+                f"reason must be one of {', '.join(TOMBSTONE_REASONS)}",
+            )
+        if entry_id is not None and prior_package is not None:
+            if (entry_id, prior_package) in seen:
+                _add(
+                    errors,
+                    where,
+                    f"duplicate tombstone ({host}, {entry_id!r}) for {prior_package!r}",
+                )
+            seen.add((entry_id, prior_package))
+            if (entry_id, prior_package) in live:
+                _add(
+                    errors,
+                    where,
+                    f"({host}, {entry_id!r}) is live for {prior_package!r} and tombstoned",
+                )
+        if prior_generation is not None and generation is not None:
+            if prior_generation + TOMBSTONE_GENERATIONS < generation:
+                _add(
+                    errors,
+                    where,
+                    f"tombstone for {entry_id!r} expired at generation {generation}",
+                )
 
 
 def _validate_apply_mapping(
@@ -598,6 +736,8 @@ def validate_descriptor(
     timezone_catalog: Iterable[str] | None = None,
     installed_packages: Iterable[str] | None = None,
     available_hosts: Iterable[str] | None = None,
+    registry: bool = False,
+    generation: int | None = None,
 ) -> list[str]:
     """Return a list of contract violations; an empty list means valid.
 
@@ -611,6 +751,11 @@ def validate_descriptor(
 
     ``installed_packages`` and ``available_hosts`` are optional install-state
     checks for the manager/legacy host.
+
+    ``registry`` accepts the manager-derived ``owner`` block a published
+    registry entry carries and validates it (docs/26 §3.1); a package manifest
+    still rejects it. ``generation`` is the document's committed generation,
+    when it has a numeric one.
     """
     errors: list[str] = []
     if not isinstance(document, dict):
@@ -661,12 +806,16 @@ def validate_descriptor(
             f"host {host!r} accepts {accepted} contributions, not {doc_type!r}",
         )
 
-    expected_fields = (
+    expected_fields = set(
         CONTROL_DESCRIPTOR_FIELDS if doc_type == "control" else PAGE_DESCRIPTOR_FIELDS
     )
+    if registry:
+        expected_fields.add("owner")
     unknown = sorted(set(document) - expected_fields)
     if unknown:
         _add(errors, "descriptor", f"unknown field(s): {', '.join(unknown)}")
+    if registry and "owner" in document:
+        _validate_owner(document["owner"], package, generation, errors)
 
     _check_text(
         document.get("description", _MISSING), "descriptor", errors,
@@ -787,6 +936,8 @@ def validate_registry(
             timezone_catalog=timezone_catalog,
             installed_packages=installed_packages,
             available_hosts=available_hosts,
+            registry=True,
+            generation=_generation_of(state_revision),
         ):
             errors.append(f"{where}: {error}")
         if isinstance(document, dict) and document.get("host") == "network":
@@ -835,7 +986,14 @@ def validate_registry_document(
     errors: list[str] = []
     if not isinstance(document, dict):
         return ["registry document: must be a JSON object"]
-    allowed = {"contract", "schema", "host", "state_revision", "descriptors"}
+    allowed = {
+        "contract",
+        "schema",
+        "host",
+        "state_revision",
+        "descriptors",
+        "tombstones",
+    }
     unknown = sorted(set(document) - allowed)
     if unknown:
         _add(errors, "registry document", f"unknown field(s): {', '.join(unknown)}")
@@ -863,6 +1021,7 @@ def validate_registry_document(
         )
     )
     entries: list[tuple[tuple[str, int, str, str], str]] = []
+    live: set[tuple[str, str]] = set()
     for index, descriptor in enumerate(descriptors):
         if not isinstance(descriptor, dict):
             continue
@@ -875,9 +1034,20 @@ def validate_registry_document(
                 continue
             for item in items:
                 if isinstance(item, dict):
+                    contribution_id = item.get("id")
+                    if _is_text(contribution_id):
+                        live.add((contribution_id, package))
                     entries.append((sort_key(host, {**item, "package": package}), f"descriptors[{index}]"))
     if [key for key, _ in entries] != sorted(key for key, _ in entries):
         _add(errors, "registry document", "entries are not in canonical sort order")
+    if "tombstones" in document:
+        _validate_tombstones(
+            document["tombstones"],
+            host=host,
+            state_revision=document.get("state_revision", _MISSING),
+            live=live,
+            errors=errors,
+        )
     return errors
 
 
@@ -1136,6 +1306,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="JSON package -> {relative path: sha256} receipt map")
     parser.add_argument("--timezones", type=Path, default=None,
                         help="newline-delimited installed IANA catalog")
+    parser.add_argument("--registry", action="store_true",
+                        help="validate a published registry document, not a descriptor")
     args = parser.parse_args(argv)
     try:
         document = _load_json(args.descriptor)
@@ -1146,21 +1318,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
 
-    errors = validate_descriptor(
-        document,
-        expected_host=args.host,
-        package_ports=ports,
-        package_files=files,
-        timezone_catalog=timezones,
-    )
+    if args.registry:
+        host = args.host or document.get("host")
+        if host not in HOSTS:
+            print(f"ERROR: unknown registry host {host!r}", file=sys.stderr)
+            return 2
+        errors = validate_registry_document(
+            document,
+            host=host,
+            package_ports=ports,
+            package_files=files,
+            timezone_catalog=timezones,
+        )
+    else:
+        errors = validate_descriptor(
+            document,
+            expected_host=args.host,
+            package_ports=ports,
+            package_files=files,
+            timezone_catalog=timezones,
+        )
     if errors:
         for error in errors:
             print(error, file=sys.stderr)
         return 1
-    print(
-        f"OK {CONTRACT} host={document.get('host')} "
-        f"type={document.get('type')} package={document.get('package')}"
-    )
+    if args.registry:
+        print(
+            f"OK {CONTRACT} registry host={document.get('host')} "
+            f"state_revision={document.get('state_revision')} "
+            f"descriptors={len(document.get('descriptors', []))} "
+            f"tombstones={len(document.get('tombstones', []))}"
+        )
+    else:
+        print(
+            f"OK {CONTRACT} host={document.get('host')} "
+            f"type={document.get('type')} package={document.get('package')}"
+        )
     return 0
 
 

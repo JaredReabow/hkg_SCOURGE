@@ -70,8 +70,27 @@ same registry shape; it does not invent a second schema.
 ```
 
 The serialized registry document is `{contract, schema, host, state_revision,
-descriptors[]}`; `validate_registry_document` checks it, its canonical order
-and its revision.
+descriptors[], tombstones[]}`; `validate_registry_document` checks it, its
+canonical order and its revision.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `contract` | yes | Exactly `ui.contributions@1`. |
+| `schema` | yes | Document schema `1`. |
+| `host` | yes | `tweaks` or `network`. |
+| `state_revision` | yes | Opaque committed registry generation (§6). |
+| `descriptors` | yes | Live entries, in `(order, package, id)` order. |
+| `tombstones` | yes | Retired ownerships of this host, retained two generations. |
+
+**Scope: registration correctness, not authorization.** Every package daemon
+runs as root — the platform fixes the `car` account at UID 0 — so no token,
+key or file mode can stop one root package from impersonating another. Phase 1
+therefore guarantees only that a contribution is registered, current and
+revoked correctly: an entry exists while its package is installed and its
+receipt carries the descriptor, and removal or transfer revokes it. Caller
+identity is not claimed; a forged request from a root package is out of scope
+and is documented as such. Per-package UIDs are rejected: they contradict the
+account model.
 
 - The **manager lane** publishes one coherent registry generation atomically
   from installed receipts. A replacement/removal publishes a new generation;
@@ -95,10 +114,117 @@ The descriptor document has these top-level fields:
 | `description` | no | Human note, not a control title. |
 | `controls` | control host | Non-empty array of control objects. |
 | `contributions` | page host | Non-empty array of page objects. |
+| `owner` | yes (registry) | Manager-derived ownership (§3.1); never accepted from a manifest. |
 
 Unknown top-level fields are rejected. A package cannot claim another
 package's descriptor; the manager checks ownership from the installed receipt,
 and the legacy lane checks the descriptor path and package id.
+
+### 3.1 Ownership
+
+Each published entry carries an `owner` object derived from the installed
+receipt, never from the request and never echoed from a manifest:
+`ContributionDescriptor` denies unknown fields, so a manifest cannot plant one.
+
+| Field | Meaning |
+|---|---|
+| `package` | The receipt's package id. The publisher also refuses a descriptor whose own `package` differs from its receipt. |
+| `manifest_sha256` | The manifest hash the receipt recorded at install time. Empty only for a receipt old enough to have none; it is never invented. |
+| `generation` | The committed registry generation the entry is published in. |
+
+Owner data is derived, not stored, so a legacy receipt with no ownership
+fields needs no migration: the first publish after an upgrade derives the owner
+from the receipt itself, and a receipt that predates manifest hashing gets an
+empty hash instead of a fabricated one. The registry is for display and
+pre-checks; the writable-state check is §6.
+
+The validator checks what the manager emits. `owner` is a registry-document
+field only — a package manifest carrying one is still rejected as an unknown
+field. When a descriptor has an `owner`, `validate_registry_document` requires
+exactly these keys, an `owner.package` equal to the descriptor's `package`, a
+`manifest_sha256` that is a lowercase sha256 or empty, and a non-negative
+`generation`; on a document with a numeric `state_revision`,
+`owner.generation` must equal it. An entry without `owner` is accepted for a
+legacy-lane document, which is not what the manager publishes.
+
+### 3.2 Tombstones, retention and expiry
+
+Every committed generation also carries a `tombstones[]` array of retired
+ownerships:
+
+| Field | Meaning |
+|---|---|
+| `host`, `id` | The retired contribution. |
+| `prior_package` | The package that owned it in the previous generation. |
+| `prior_generation` | The generation it was last live in. |
+| `reason` | `removed` or `transferred`. |
+
+- A `(host, id)` that disappears from the previous committed generation, or
+  that stays live under a different package, retires the previous ownership.
+  An id that stays live under the same package keeps its entry and no
+  tombstone.
+- Entry and tombstone sets are disjoint: a live entry is never tombstoned for
+  the package that currently owns it, and a package that re-registers its own
+  id supersedes its own tombstone.
+- Two generations are retained. An ownership retired at generation `G` was
+  last live at `G - 1`, so its tombstone is part of generations `G` and
+  `G + 1` and expires at `G + 2`. After expiry the id is unknown again, and a
+  host denies it as `unregistered` rather than `revoked`.
+- Tombstones are persisted in `state/registry.tombstones.json` together with
+  the generation they belong to, and published in each host document.
+- A corrupt previous generation is a stop, not a repair: the publisher refuses
+  rather than publishing a diff it cannot verify.
+
+The validator enforces the document form of those rules. `tombstones` must be
+a list of objects with exactly `{host, id, prior_package, prior_generation,
+reason}`; `host` matches the document, `id` and `prior_package` are package
+ids, `prior_generation` is a non-negative integer, and `reason` is `removed` or
+`transferred`. `(host, id)` may not be tombstoned for the package that owns it
+in the same document (the sets stay disjoint), a `(id, prior_package)` pair may
+appear once, and with a numeric `state_revision` a tombstone whose
+`prior_generation + 2 < state_revision` is rejected as stale output. A document
+without `tombstones` is accepted for the legacy lane; the manager always
+publishes the array.
+
+### 3.3 Transfer
+
+A descriptor moves between installed packages in one transaction over both
+receipts:
+
+```text
+scourge-pkg registry [--host tweaks|network] [--json]
+scourge-pkg transfer <host> <id> --to <package> --generation N --approve
+```
+
+`--generation` is the committed generation `scourge-pkg registry` printed; it
+is a compare-and-swap, not a hint. The source is resolved from the committed
+registry, never from an argument, and the target must already be installed.
+Before any write the transaction refuses a stale generation
+(`stale-generation`), a future generation (`future-generation`), a missing
+target, an id the source does not hold, a target that already declares the id,
+and any other installed package declaring it.
+
+The moved descriptor is re-targeted, not copied, and it is refused when the
+target cannot back it:
+
+- a moved `network` page is rewritten to `scourge-packages/<target>/Page.qml`,
+  and every import path with it. Each rewritten path must be a file the target
+  receipt actually installed under its adapter namespace; the page and import
+  hashes come from those receipt records, so the source path and hash never
+  survive a move. A target that does not ship the page is refused;
+- a target that already contributes a page cannot take a second one;
+- a moved control keeps its `apply.service` only if the target receipt declares
+  it, as an installed unit (`<service>.service`) or a `provides` capability.
+  The manager has no separate grant registry, so the receipt is the grant: a
+  transfer never widens which package may call a service.
+
+On success both receipts are rewritten, the target owns the entry in the new
+generation, and the source keeps a `transferred` tombstone. A crash before the
+completion marker is rolled back by `scourge-pkg recover`, which restores the
+receipt snapshot and republishes the registry. A failed rollback keeps the
+pending marker (and the failed receipt) instead of claiming success, so the
+next mutation is refused with `transaction-pending` until `recover` verifies. A
+transfer changes no host ABI and adds no control kind.
 
 ## 4. Descriptor shape
 
@@ -217,8 +343,9 @@ flag. The contract resolves this without a sentinel:
 ## 6. State, apply and `state_revision`
 
 A host reads the serialized registry document
-`{contract, schema, host, state_revision, descriptors[]}` (validated by
-`validate_registry_document`), including an opaque `state_revision` string. The
+`{contract, schema, host, state_revision, descriptors[], tombstones[]}`
+(validated by `validate_registry_document`), including an opaque
+`state_revision` string. The
 revision covers **registration and authoritative writable state**: descriptor
 installation/removal, package replacement, backend restart, and any backend
 configuration change that affects the host. It is not just a file mtime.
@@ -301,7 +428,10 @@ Also blocked:
 - a package contributing to a host ABI it does not own;
 - a host that is not installed or does not provide the exact capability;
 - a package that is not installed;
-- a descriptor whose `package` does not match its installed receipt;
+- a descriptor whose `package` does not match its installed receipt, or whose
+  `owner.package` is not the receipt that carries it;
+- a transfer to a package that already declares the id, or while any other
+  installed package declares it (docs/26 §3.3);
 - a `control` descriptor on `network`, or a `page` descriptor on `tweaks`;
 - a page path outside `scourge-packages/<package>/Page.qml`;
 - more than one page per package, duplicate page ids, duplicate import paths
@@ -417,8 +547,15 @@ installed host ABI remain manager checks.
 python3 packages/common/ui_contributions.py path/to/ui/contributions.json
 python3 packages/common/ui_contributions.py descriptor.json \
     --ports ports.json --files files.json --timezones zones.txt
+python3 packages/common/ui_contributions.py --registry \
+    /rw_data/scourge/ui/registry/tweaks.json
 python3 packages/common/test_ui_contributions.py
 ```
+
+`--registry` validates a published document instead of a package descriptor:
+the document fields, the descriptor `owner` blocks and the `tombstones` array
+(§3.1, §3.2). `sh packages/manager/tests/test_contrib_ownership.sh` feeds
+manager-published generations through the same validator end to end.
 
 The JSON Schema is `packages/common/ui-contributions.schema.json`. The Python
 validator is authoritative for cross-field rules the schema cannot express
