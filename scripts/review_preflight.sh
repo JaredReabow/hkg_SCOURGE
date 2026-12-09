@@ -167,6 +167,13 @@ policy_range() {
     python3 scripts/policy_check.py all --range "$BASE"..HEAD
 }
 
+clean_image_tests() {
+    cd "$ROOT"
+    sh scripts/tests/test_preflight_strict.sh
+    sh scripts/tests/test_tools_image.sh
+    sh scripts/tests/test_sbom_coverage.sh
+}
+
 policy_tests() {
     cd "$ROOT"
     python3 scripts/policy_check.py tests
@@ -213,6 +220,7 @@ step "adapter gate" adapter_gate
 step "adapter real registry" adapter_real_registry
 step "scourge UI" ui_gate
 step "VM scenarios" vm_scenarios
+step "clean image tests" clean_image_tests
 step "policy tests" policy_tests
 
 printf '\n'
