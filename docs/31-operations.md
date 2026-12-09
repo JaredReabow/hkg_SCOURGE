@@ -263,8 +263,10 @@ nothing to recover
 ```
 
 `recover` clears `state/recovery.marker` only after it re-checks that nothing
-is still pending (`transaction.rs:3987`). If it exits non-zero, the marker is
-still there — go to 7.2.
+is still pending (`transaction.rs:3987`). If the **transaction repair** fails,
+`recover` exits non-zero with the marker still there — go to 7.2. A non-zero
+exit from the replay half is different: the marker has already been cleared and
+the fence is still held — go to 7.3.
 
 ### 7.2 A mutation is refused with exit 18 (`recovery-required`)
 
@@ -278,10 +280,12 @@ scourge-pkg recover
 
 Expected: the marker is JSON `{reason, txn_id, attempts, started_at, boot_id}`
 (`guard.rs:275`). A successful `recover` removes the file; `cat` then fails with
-"No such file or directory", which is the success signal. A failing `recover`
-rewrites the marker with `attempts` incremented — a rising count means the
-repair is not converging, and the reason names the failing check (a missing
-backup, a malformed journal line, a refused unit).
+"No such file or directory", which is the success signal. When the **transaction
+repair** fails, `recover` rewrites the marker with `attempts` incremented — a
+rising count means the repair is not converging, and the reason names the
+failing check (a missing backup, a malformed journal line, a refused unit). If
+the marker is already gone when `recover` fails, the failure came from the
+replay half, not the repair: go to 7.3.
 
 ### 7.3 A mutation is refused with exit 18 (`upgrade-fenced`)
 
@@ -300,9 +304,10 @@ Expected: `self status` shows `fence: true`, the journal step and any
 selector names a verifying tree — the probe does not consult the fence, so a
 `renamed` handoff awaiting its healthcheck still reports `"ready":true` and exit
 0. It exits 2 only when the probe's own checks fail: selector and journal
-disagree, the tree does not verify, or a degraded record names it
-(`upgrade.rs:542`). `recover` then resolves the handoff per docs/30 §3.3: a
-fence at `fence`/`drained`/unmoved `rename-intent` prints
+disagree (`upgrade.rs:595`), the tree does not verify, a degraded record names
+the tree being probed, or the factory tree is running after another
+generation's revert (`upgrade.rs:613`). `recover` then resolves the handoff per
+docs/30 §3.3: a fence at `fence`/`drained`/unmoved `rename-intent` prints
 `replay=previous generation=<id> step=<step>` and clears the fence; a renamed
 handoff with no matching healthy record prints
 `replay=candidate generation=<id> step=renamed attempts=1/3` and **leaves the

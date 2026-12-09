@@ -212,8 +212,9 @@ holds (`upgrade.rs:947`).
 degraded, reason }` (`upgrade.rs:181`), and `ready = verified &&
 reason.is_empty()` (`upgrade.rs:621`) where `verified` is a hash re-verification
 of the selected tree. It is not ready when the selector and the journal
-disagree, when the tree fails verification, or when a degraded record names the
-tree being probed (`upgrade.rs:560`).
+disagree, when the tree fails verification, when a degraded record names the
+tree being probed, or when the factory tree is running after another
+generation's revert (`upgrade.rs:613`).
 
 `self healthcheck` (`scourged/src/lib.rs:1124`) is the only writer of
 `state/manager/health.json` (`upgrade.rs:986`). It commits only when the probe
