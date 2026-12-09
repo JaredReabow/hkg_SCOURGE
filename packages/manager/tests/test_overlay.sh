@@ -11,8 +11,8 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/ui/qml_eco3.0/component" "$TMP/ui/qml_eco3.0/HomeScreen" "$TMP/ui/scourge"
 printf '// fixture\n' > "$TMP/ui/qml_eco3.0/component/ScourgeTile.qml"
 printf '// fixture\n' > "$TMP/ui/qml_eco3.0/HomeScreen/ScourgePage.qml"
-python3 "$ROOT/packages/scourge-ui/scripts/make_icons.py" >/dev/null
-cp "$ROOT/packages/scourge-ui/artifacts/assets/scourge/"*.png "$TMP/ui/scourge/"
+SCOURGE_ICON_OUT="$TMP/ui/scourge" \
+    python3 "$ROOT/packages/scourge-ui/scripts/make_icons.py" >/dev/null
 
 SCOURGE_UI_OVERLAY="$TMP/ui/qml_eco3.0" \
     sh "$HERE/scripts/stage_overlay.sh" toctou-v0.7 "$TMP/v07" >/dev/null

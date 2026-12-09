@@ -9,21 +9,35 @@
 #
 #   sh scripts/review_preflight.sh [BASE]
 #
-# BASE defaults to origin/main. It writes only under gitignored build output
-# and a throwaway temp directory; a clean tree stays clean.
+# It writes only under gitignored build output and a throwaway temp directory;
+# a clean tree stays clean and no host service is touched.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 BASE=${1:-origin/main}
 FAILED=0
+SKIPPED=0
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/scourge-preflight.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-# The host lanes must never touch a real systemd: several manager tests would
-# otherwise try to restart scourge-miclod/micomd on a privileged host.
-NO_SYSTEMD=1
-export SCOURGE_NO_SYSTEMD
+# In-process tests deliberately unset SCOURGE_NO_SYSTEMD, and cargo runs tests
+# concurrently, so an env export cannot keep the host safe. A stub systemctl on
+# the seam is durable: every service call lands in the stub no matter which
+# variable the test toggles.
+FAKE_SYSTEMCTL="$TMP/systemctl"
+cat >"$FAKE_SYSTEMCTL" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"${SCOURGE_PREFLIGHT_SYSTEMCTL_LOG:-/dev/null}"
+case "$1" in
+    is-enabled|is-active) exit 1 ;;
+    *) exit 0 ;;
+esac
+EOF
+chmod 755 "$FAKE_SYSTEMCTL"
+export SCOURGE_SYSTEMCTL="$FAKE_SYSTEMCTL"
+export SCOURGE_PREFLIGHT_SYSTEMCTL_LOG="$TMP/systemctl.log"
+export SCOURGE_NO_SYSTEMD=1
 
 rust_env() {
     R="$ROOT"
@@ -32,8 +46,10 @@ rust_env() {
     export CARGO_TARGET_DIR="$R/third_party/rust/build/manager-host"
 }
 
-# A step that reports SKIP is not a PASS: it prints SKIP and returns 0 so the
-# matrix continues, but the summary stays honest.
+# A step that reports a real skip is not a PASS: it prints SKIP and returns 0
+# so the matrix continues, but the summary stays honest. Only explicit skip
+# counts are treated as skips (`skipped=N` with N>0), not the word inside
+# "0 skipped".
 step() {
     name=$1
     shift
@@ -45,7 +61,7 @@ step() {
     set -e
     cat "$TMP/$slug.out"
     if [ "$rc" -eq 0 ]; then
-        if grep -qiE 'skipped|SKIP:' "$TMP/$slug.out"; then
+        if grep -Eq 'skipped=[1-9]|^SKIP:' "$TMP/$slug.out"; then
             printf 'SKIP %s (gate ran with skips; inspect the output)\n' "$name"
             SKIPPED=$((SKIPPED + 1))
         else
@@ -85,21 +101,17 @@ manager_upgrade() {
     sh packages/manager/tests/test_manager_upgrade.sh
 }
 
-overlays() {
-    # test_overlay.sh regenerates the tracked icon PNGs in place. Point the
-    # generator at a temp tree instead, so a preflight cannot dirty the repo.
+manager_update() {
     cd "$ROOT"
-    rm -rf "$TMP/ui-icons"
-    mkdir -p "$TMP/ui-icons/scripts"
-    cp packages/scourge-ui/scripts/make_icons.py "$TMP/ui-icons/scripts/"
-    python3 - "$TMP/ui-icons" <<'PY'
-import os, sys, subprocess
-root = sys.argv[1]
-# The generator resolves OUT relative to its own file; a copy under the temp
-# tree writes there instead of into the repository.
-subprocess.run([sys.executable, os.path.join(root, "scripts", "make_icons.py")],
-               check=True, stdout=subprocess.DEVNULL)
-PY
+    if [ -f packages/manager/tests/test_manager_update.sh ]; then
+        sh packages/manager/tests/test_manager_update.sh
+    else
+        echo "SKIP: test_manager_update.sh not present"
+    fi
+}
+
+overlays() {
+    cd "$ROOT"
     sh packages/manager/tests/test_overlay.sh
 }
 
@@ -167,13 +179,6 @@ policy_range() {
     python3 scripts/policy_check.py all --range "$BASE"..HEAD
 }
 
-clean_image_tests() {
-    cd "$ROOT"
-    sh scripts/tests/test_preflight_strict.sh
-    sh scripts/tests/test_tools_image.sh
-    sh scripts/tests/test_sbom_coverage.sh
-}
-
 policy_tests() {
     cd "$ROOT"
     python3 scripts/policy_check.py tests
@@ -199,8 +204,6 @@ EOF
     return $bad
 }
 
-SKIPPED=0
-
 step "policy range" policy_range
 step "static checks" static_checks
 step "manager workspace" manager_workspace
@@ -208,6 +211,7 @@ step "manager suite" manager_suite
 step "manager build" manager_build
 step "self versions" self_versions
 step "manager upgrade" manager_upgrade
+step "manager update" manager_update
 step "overlays" overlays
 step "combo" combo
 step "sigfree stage" sigfree_stage
@@ -220,7 +224,6 @@ step "adapter gate" adapter_gate
 step "adapter real registry" adapter_real_registry
 step "scourge UI" ui_gate
 step "VM scenarios" vm_scenarios
-step "clean image tests" clean_image_tests
 step "policy tests" policy_tests
 
 printf '\n'

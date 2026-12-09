@@ -13,7 +13,10 @@ from PIL import Image, ImageDraw
 
 SCALE = 4
 SIZE = 99 * SCALE
-OUT = os.path.join(os.path.dirname(__file__), "..", "artifacts", "assets", "scourge")
+OUT = os.environ.get(
+    "SCOURGE_ICON_OUT",
+    os.path.join(os.path.dirname(__file__), "..", "artifacts", "assets", "scourge"),
+)
 
 BODY = (61, 139, 253, 255)       # normal: blue
 SPIKE = (188, 220, 255, 255)     # normal: pale blue
