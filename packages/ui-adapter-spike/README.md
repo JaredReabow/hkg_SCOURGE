@@ -88,6 +88,10 @@ Rules:
 - `tile_qml`/`page_qml` are authoritative. They are absolute `docs/25` paths
   (or fixture-relative paths under the QML root), must stay contained, and
   must end in `Tile.qml`/`Page.qml`.
+- Percent escapes (`%`), query strings, and fragments are rejected in QML
+  paths. The adapter also verifies the resolved URL remains under
+  `Qt.resolvedUrl(qmlRoot)`; the manager-side manifest validator rejects `%`
+  in tile/page/icon paths independently.
 - The adapter sorts entries by `(order, package_id, tile_id)`; it does not
   rewrite or persist coordinates.
 - `qml_generation` is required for a verified reload. It is appended as a

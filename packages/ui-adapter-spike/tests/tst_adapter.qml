@@ -140,22 +140,50 @@ Item {
         }
 
         function test_00_manifest_paths_reject_encoded_traversal() {
+            waitForRegistry(1, 2)
             var registry = home.content.registry
             var root = "/app/share/AppHomeScreen/qml_eco3.0/"
             verify(registry.safeManifestPath(
                        root + "component/scourge-packages/demo/Tile.qml", "tile"))
             verify(registry.safeManifestPath(
                        root + "HomeScreen/scourge-packages/demo/Page.qml", "page"))
+            verify(registry.resolvedUnderQmlRoot(
+                       root + "component/scourge-packages/demo/Tile.qml"))
             var bad = [
                 root + "component/scourge-packages/demo/%2e%2e/%2e%2e/secret/Tile.qml",
                 root + "component/scourge-packages/demo/%2f/secret/Tile.qml",
                 root + "component/scourge-packages/demo/%5c/secret/Tile.qml",
+                root + "component/scourge-packages/demo/%2e%2e/%2e%2e/outside/Tile.qml",
                 root + "component/scourge-packages/demo/Tile.qml?x=1",
                 root + "component/scourge-packages/demo/Tile.qml#frag"
             ]
             for (var i = 0; i < bad.length; i++)
                 verify(!registry.safeManifestPath(bad[i], "tile"),
                        "encoded/query path accepted: " + bad[i])
+
+            // A malformed registry must be rejected before any delegate or
+            // Loader is instantiated. Keep the previous good snapshot.
+            var before = registry.manifests.length
+            var badDoc = {
+                schema: 1,
+                revision: 99,
+                manifests: [{
+                    id: "escape",
+                    display_name: "Escape",
+                    tile_qml: bad[0],
+                    page_qml: root + "HomeScreen/scourge-packages/escape/Page.qml",
+                    qml_generation: 1
+                }]
+            }
+            verify(!registry.applyText(JSON.stringify(badDoc)))
+            verify(registry.error.indexOf("non-conforming") >= 0)
+            // This is a synthetic rejection test; clear the parse error so the
+            // unchanged good snapshot remains usable for later cases.
+            registry.error = ""
+            compare(registry.revision, 1)
+            compare(registry.manifests.length, before)
+            waitForTile(0)
+            compare(home.content.delegateAt(0).entry.id, "adapter-demo")
         }
 
         function test_01_wide_advanced_contract_and_click() {

@@ -54,6 +54,14 @@ QtObject {
         return root.qmlRoot + root.manifestRelative(path)
     }
 
+    function resolvedUnderQmlRoot(path) {
+        var base = String(Qt.resolvedUrl(root.qmlRoot))
+        if (base.charAt(base.length - 1) !== "/")
+            base += "/"
+        var resolved = String(Qt.resolvedUrl(root.resolveManifestPath(path)))
+        return resolved.indexOf(base) === 0
+    }
+
     function generationUrl(path, generation) {
         var resolved = root.resolveManifestPath(path)
         if (generation > 0)
@@ -111,7 +119,7 @@ QtObject {
             return false
         if (kind === "page" && relative.indexOf("HomeScreen/scourge-packages/") !== 0)
             return false
-        return true
+        return root.resolvedUnderQmlRoot(path)
     }
 
     function applyText(text) {
