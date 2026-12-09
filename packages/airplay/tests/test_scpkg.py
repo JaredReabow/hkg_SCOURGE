@@ -84,6 +84,46 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def qml_code(text: str) -> str:
+    """Strip QML comments so static gates only see executable code.
+
+    String-aware: `//` inside a URL literal is code, not a comment. The page
+    has no regex literals, so quotes and backslash escapes are enough here.
+    """
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(text):
+        char = text[i]
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        if quote:
+            out.append(char)
+            if char == "\\" and nxt:
+                out.append(nxt)
+                i += 2
+                continue
+            if char == quote:
+                quote = ""
+            i += 1
+        elif char in "\"'":
+            quote = char
+            out.append(char)
+            i += 1
+        elif char == "/" and nxt == "/":
+            i += 2
+            while i < len(text) and text[i] != "\n":
+                i += 1
+        elif char == "/" and nxt == "*":
+            i += 2
+            while i + 1 < len(text) and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+        else:
+            out.append(char)
+            i += 1
+    return "".join(out)
+
+
 def repo_version() -> str:
     text = (ROOT / "app/Cargo.toml").read_text(encoding="utf-8")
     match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
@@ -405,6 +445,38 @@ class ScpkgTest(unittest.TestCase):
                          normal)
         self.assertNotIn('file:///rw_data/airplay-owner-override/status.json',
                          normal)
+
+    def test_page_service_control_is_configurable_and_honest(self) -> None:
+        # Comment-blind: a token in the header must not satisfy the gate.
+        page = qml_code(self.normal_members[
+            f"payload/{QML_PAGE}/Page.qml"].decode())
+        # The stub tests point these at a loopback server; the unit keeps the
+        # manager default and derives status from the package config.
+        self.assertIn('property string statusUrl: ""', page)
+        self.assertIn(
+            'property string serviceUrl: "http://127.0.0.1:8094/service"',
+            page)
+        self.assertIn('xhr.open("POST", root.serviceUrl)', page)
+        # The manager's /service route refuses a body without approval, so
+        # the consent field must be in the send() argument itself.
+        post = page.split("function postService", 1)[1]
+        post = post.split("function setPolicy", 1)[0]
+        send = post.split("xhr.send(", 1)[1]
+        send = send.split(")", 1)[0]
+        self.assertIn('"approve":true', send)
+        # No shell-out path at all, whatever the verb.
+        self.assertNotIn("systemctl", page)
+        # An unrecognised state is never mapped to On.
+        remote = page.split("function remotePhase()", 1)[1]
+        remote = remote.split("function applyStatus", 1)[0]
+        self.assertIn('remoteState === "idle"', remote)
+        self.assertRegex(remote, r'return "unknown"\s*\n\s*\}')
+        # A missing or unknown state is rejected before status goes online.
+        apply = page.split("function applyStatus", 1)[1]
+        apply = apply.split("function statusUnavailable", 1)[0]
+        self.assertIn('data.state === "unknown"', apply)
+        self.assertLess(apply.index('data.state === "unknown"'),
+                        apply.index("statusOnline = true"))
 
     def test_variant_configs_have_distinct_paths_and_policy(self) -> None:
         normal = json.loads(self.normal_members[

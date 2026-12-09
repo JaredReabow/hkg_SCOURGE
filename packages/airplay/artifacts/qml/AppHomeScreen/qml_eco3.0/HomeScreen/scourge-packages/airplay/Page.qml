@@ -4,15 +4,17 @@
 // TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware 260128 (EU).
 //
 // Control-plane dependency: Start and Stop POST
-//   {"id":"airplay","action":"start"|"stop"} to
-//   http://127.0.0.1:8094/service
-// The build script rewrites packageId for the owner-override bundle, which
-// also selects its own config and /rw_data status path. The page reads the
-// status port from that package config and never embeds it. The control
-// endpoint is a pending package-platform deliverable. This page never calls
-// systemctl. When the endpoint does not answer 200 it reports "Package
-// manager control unavailable" and stays in Error instead of pretending the
-// service changed state.
+//   {"id":"airplay","action":"start"|"stop","approve":true}
+// to serviceUrl (default http://127.0.0.1:8094/service, the package
+// manager's loopback route; it refuses a request without approve). The build
+// script rewrites packageId for the owner-override bundle, which also selects
+// its own config and /rw_data status path. The page reads the status port
+// from that package config and never embeds it: statusUrl is a test stub
+// override and stays empty on the unit, so status comes from
+// httpBase + "/status". This page never calls systemctl. When the endpoint
+// does not answer 200 it reports "Package manager control unavailable" and
+// stays in Error instead of pretending the service changed state. A missing
+// or unrecognised receiver state is never rendered as On.
 import QtQuick 2.2
 import "../../../component/common"
 import HMIEVENTS 1.0
@@ -44,6 +46,10 @@ Item {
     property string statusFile: "file:///rw_data/" + packageId + "/status.json"
     property string configFile: "file:///app/share/scourge/packages/" + packageId + "/airplay.json.example"
     property string httpBase: ""
+    // statusUrl is a test/stub override only; the unit derives status from
+    // the package config. serviceUrl is the manager's loopback /service.
+    property string statusUrl: ""
+    property string serviceUrl: "http://127.0.0.1:8094/service"
     property string configError: ""
 
     // ---- package-platform page contract ------------------------------
@@ -197,9 +203,12 @@ Item {
             return "starting"
         if (remoteState === "stopping")
             return "stopping"
-        // A status answer with confirmed discovery means the receiver is On;
-        // idle is the daemon's waiting-for-a-client state, not Off.
-        return "on"
+        // idle/ready/on are the daemon's confirmed waiting-for-client states.
+        if (remoteState === "idle" || remoteState === "ready"
+                || remoteState === "on")
+            return "on"
+        // No default On: an unrecognised value stays unconfirmed.
+        return "unknown"
     }
 
     function applyStatus(text, source) {
@@ -211,11 +220,15 @@ Item {
         }
         if (!data || typeof data !== "object")
             return false
+        // A status answer without a usable receiver state is not a
+        // confirmation: do not mark the surface online and do not invent On.
+        if (typeof data.state !== "string" || data.state === ""
+                || data.state === "unknown")
+            return false
 
         statusOnline = true
         statusSource = source
-        remoteState = (typeof data.state === "string" && data.state !== "")
-                      ? data.state : "unknown"
+        remoteState = data.state
         videoActive = data.video_active === true
         audioActive = data.audio_active === true
         videoFrames = (typeof data.video_frames === "number")
@@ -251,7 +264,7 @@ Item {
                 phase = "streaming"
             else if (next === "on")
                 phase = "on"
-            // off/starting/stopping: keep the local 20 s bound running.
+            // off/starting/stopping/unknown: keep the local 20 s bound.
             return true
         }
         if (phase === "stopping") {
@@ -279,8 +292,11 @@ Item {
             phaseStartedAt = Date.now()
         } else if (next === "streaming") {
             phase = "streaming"
-        } else {
+        } else if (next === "on") {
             phase = "on"
+        } else {
+            // An unrecognised state stays unconfirmed; never render it On.
+            phase = "unknown"
         }
         return true
     }
@@ -421,9 +437,10 @@ Item {
                 root.fail("Package manager control unavailable", "stop")
             }
         }
-        xhr.open("POST", "http://127.0.0.1:8094/service")
+        xhr.open("POST", root.serviceUrl)
         xhr.setRequestHeader("Content-Type", "application/json")
-        xhr.send('{"id":"' + root.packageId + '","action":"' + action + '"}')
+        xhr.send('{"id":"' + root.packageId + '","action":"' + action
+                 + '","approve":true}')
     }
 
     function setPolicy(value) {
@@ -451,7 +468,12 @@ Item {
     function refresh() {
         if (!requested || refreshBusy)
             return
-        if (httpBase.length === 0) {
+        // statusUrl is the test/stub override. The shipped page leaves it
+        // empty and reads the daemon on the config-owned http_bind.
+        var url = statusUrl
+        if (url.length === 0 && httpBase.length > 0)
+            url = httpBase + "/status"
+        if (url.length === 0) {
             statusUnavailable()
             return
         }
@@ -461,9 +483,13 @@ Item {
         xhr.onreadystatechange = function() {
             if (xhr.readyState !== XMLHttpRequest.DONE)
                 return
-            if (xhr.status === 200
-                    && root.applyStatus(xhr.responseText, "http")) {
+            // A live 200 is the only authority. A malformed answer (no
+            // usable receiver state) is unavailable; it must never be
+            // filled in from the one-poll-old status mirror.
+            if (xhr.status === 200) {
                 root.refreshBusy = false
+                if (!root.applyStatus(xhr.responseText, "http"))
+                    root.statusUnavailable()
                 return
             }
             // A refused connection during stopping is the confirmation that
@@ -502,7 +528,7 @@ Item {
             file.open("GET", root.statusFile)
             file.send()
         }
-        xhr.open("GET", root.httpBase + "/status")
+        xhr.open("GET", url)
         xhr.send()
     }
 
@@ -523,6 +549,7 @@ Item {
         if (phase === "streaming") return "Streaming"
         if (phase === "stopping") return "Stopping"
         if (phase === "error") return "Error"
+        if (phase === "unknown") return "Unknown"
         return "Off"
     }
 
@@ -532,7 +559,8 @@ Item {
                                 : "Receiver is not answering."
         if (phase === "starting") return "Waiting for the receiver to start."
         if (phase === "stopping") return "Waiting for the receiver to stop."
-        if (phase === "error") return "The receiver state is not confirmed."
+        if (phase === "error" || phase === "unknown")
+            return "The receiver state is not confirmed."
         return "Video " + (videoActive ? "active" : "idle")
                + "   \u00b7   Audio " + (audioActive ? "active" : "idle")
                + "   \u00b7   Frames " + videoFrames + " / " + audioFrames
