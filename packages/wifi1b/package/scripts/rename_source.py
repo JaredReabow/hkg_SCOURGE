@@ -120,7 +120,12 @@ def generate(legacy_root: Path, out: Path) -> dict[str, object]:
         if path.name in SKIP:
             continue
         rel = path.relative_to(src)
-        text = path.read_text(encoding="utf-8")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            # The source tree can contain ignored prebuilt binaries; only
+            # UTF-8 source files participate in the identity rename.
+            continue
         text, found = rewrite(text)
         for key, value in found.items():
             counts[key] = counts.get(key, 0) + value
