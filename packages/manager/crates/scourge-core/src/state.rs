@@ -360,6 +360,10 @@ pub struct Installed {
     /// replaced identity lost.
     #[serde(default)]
     pub replaced_receipts: Vec<Installed>,
+    /// Prior enabled/active state of services retired by a replacement, so
+    /// removing the replacing package can restore them exactly.
+    #[serde(default)]
+    pub replaced_service_states: Vec<crate::transaction::ServicePriorState>,
     /// Legacy service captured at adoption and its prior active state.
     #[serde(default)]
     pub legacy_service: Option<String>,

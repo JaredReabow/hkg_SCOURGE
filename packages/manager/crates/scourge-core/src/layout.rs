@@ -349,6 +349,7 @@ mod tests {
             legacy_id: String::new(),
             adoption_backup: None,
             replaced_receipts: Vec::new(),
+            replaced_service_states: Vec::new(),
             legacy_service: None,
             legacy_service_active: false,
         };

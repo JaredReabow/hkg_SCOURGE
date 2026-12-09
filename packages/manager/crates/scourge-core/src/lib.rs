@@ -20,3 +20,17 @@ pub use anyhow::{bail, Context, Result};
 
 /// Version reported by every platform binary.
 pub const PLATFORM_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Serializes tests that mutate process-wide environment variables
+/// (`SCOURGE_SYSTEMCTL`, `SCOURGE_NO_SYSTEMD`), so one module's fake cannot
+/// leak into another module's service handling.
+#[cfg(test)]
+pub(crate) mod test_env {
+    use std::sync::{Mutex, MutexGuard};
+
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn lock() -> MutexGuard<'static, ()> {
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
