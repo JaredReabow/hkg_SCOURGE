@@ -1,0 +1,1159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scourge.invalid/contract/manifest-v2.schema.json",
+  "title": "SCOURGE package manifest (schema 2)",
+  "description": "Contract for a bundle's manifest.json as parsed and validated by `scourge-core::manifest::Manifest::from_json`. The manager is authoritative: it additionally enforces cross-field rules JSON Schema cannot express (unique ids/destinations/operations, payload membership of every file spec, protected system paths, class/scope compatibility, relation consistency, and system-change argument rules). Schema 1 stays accepted by the manager under its own compatibility rules; this document is the schema-2 contract. The package manifest schema is unchanged by the adoption-catalog work: catalog hash pinning lives in migration plan/release/consent metadata, not here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "version",
+    "lineage",
+    "scope",
+    "firmware"
+  ],
+  "properties": {
+    "schema": {
+      "const": 2
+    },
+    "id": {
+      "$ref": "#/$defs/packageId"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "class": {
+      "type": "string",
+      "enum": [
+        "app",
+        "mod",
+        "runtime",
+        "task",
+        "platform"
+      ],
+      "default": "app"
+    },
+    "display_name": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "firmware": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    },
+    "arch": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      },
+      "default": [
+        "x86_64"
+      ]
+    },
+    "manager_min": {
+      "type": "string"
+    },
+    "protected": {
+      "type": "boolean",
+      "default": false
+    },
+    "removable": {
+      "type": "boolean",
+      "default": false
+    },
+    "requires_reboot": {
+      "type": "boolean",
+      "default": false
+    },
+    "default_install": {
+      "type": "boolean",
+      "default": false
+    },
+    "lineage": {
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)(?!.*\\.$)[a-z0-9][a-z0-9._-]{0,127}$",
+      "description": "Required and non-empty in schema 2: the maintained identity family, e.g. scourge.legacy.battery. Lowercase, digits, '.'/'_'/'-', no empty or '..' segments."
+    },
+    "scope": {
+      "type": "string",
+      "enum": [
+        "package",
+        "system"
+      ],
+      "description": "Required in schema 2. class app may use either; mod/platform must be system; runtime/task must be package."
+    },
+    "payload": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/payloadFile"
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/fileSpec"
+      }
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/operationSpec"
+      }
+    },
+    "services": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/serviceSpec"
+      }
+    },
+    "permissions": {
+      "$ref": "#/$defs/permissions"
+    },
+    "data": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/dataDir"
+      }
+    },
+    "ui": {
+      "$ref": "#/$defs/uiSpec"
+    },
+    "relations": {
+      "$ref": "#/$defs/relations"
+    },
+    "system_changes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/systemChange"
+      }
+    },
+    "adopt": {
+      "description": "Optional legacy adoption descriptor. One object or an array normalizes to the same zero-or-one list; [] means no adoption.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/adoptSpec"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/adoptSpec"
+          }
+        }
+      ]
+    },
+    "validation": {
+      "$ref": "#/$defs/validationSpec"
+    }
+  },
+  "$defs": {
+    "packageId": {
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)[a-z0-9][a-z0-9.-]{0,63}$",
+      "description": "Package/contribution id: lowercase, digits, '.' and '-', at most 64 characters, starting with a letter or digit, no '..'."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$"
+    },
+    "lowerSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase hex sha256 for UI contribution hashes (the parser's valid_lower_sha256); manifest byte and prior pins use the uppercase-tolerant `sha256` def."
+    },
+    "destination": {
+      "type": "string",
+      "pattern": "^(?!.*//)(?!.*(?:^|/)[.]{1,2}(?:/|$))(?!.*[%?#])/(app|etc|usr|rw_data|var|home|opt)/[^/](?:.*[^/])?$",
+      "description": "Absolute allowlisted destination. The manager rejects '.', '..' and empty components, URL escapes/query/fragment and protected platform paths."
+    },
+    "payloadPath": {
+      "type": "string",
+      "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)[.]{1,2}(?:/|$))(?!.*[%?#])[^/](?:.*[^/])?$",
+      "description": "Relative payload path: no leading '/', no '.' or '..' component, no empty component (leading, repeated or trailing '/'), no URL escape/query/fragment."
+    },
+    "tilePath": {
+      "description": "A tile path is either an absolute package-owned destination or a relative scourge-packages path. The parser additionally requires the destination to be installed by the package and the relative path to sit under scourge-packages/<id>/.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/destination"
+        },
+        {
+          "$ref": "#/$defs/tileRelativePath"
+        }
+      ]
+    },
+    "contributionPath": {
+      "type": "string",
+      "pattern": "^scourge-packages/(?!.*\\.\\.)(?!.*//)(?!.*(?:^|/)[.]{1,2}(?:/|$))(?!.*[%?#])[^/](?:.*[^/])?$",
+      "description": "Contribution path under scourge-packages/<package>/. The parser additionally pins the exact package and file name."
+    },
+    "mode": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4095,
+      "default": 420
+    },
+    "payloadFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "size"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/payloadPath"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        }
+      }
+    },
+    "priorState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "absent"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "sha256"
+            },
+            "value": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "values"
+          ],
+          "description": "Schema 2: the complete set of accepted known prior hashes for this one file.",
+          "properties": {
+            "kind": {
+              "const": "any_of"
+            },
+            "values": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/sha256"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "installed"
+            }
+          }
+        }
+      ]
+    },
+    "fileSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "payload",
+        "destination",
+        "sha256",
+        "size"
+      ],
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/payloadPath"
+        },
+        "destination": {
+          "$ref": "#/$defs/destination"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "uid": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "gid": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "prior": {
+          "$ref": "#/$defs/priorState"
+        },
+        "preserve_xattrs": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "operationSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        }
+      }
+    },
+    "serviceStart": {
+      "type": "string",
+      "enum": [
+        "try",
+        "require"
+      ]
+    },
+    "serviceSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unit"
+      ],
+      "description": "Schema 2 uses `enable` and the string `start`; schema 1 also accepts the `enabled`/`active` aliases (active:true maps to start:require).",
+      "properties": {
+        "unit": {
+          "type": "string",
+          "pattern": "^[^/\\s]+\\.service$"
+        },
+        "enable": {
+          "type": "boolean",
+          "default": false
+        },
+        "start": {
+          "$ref": "#/$defs/serviceStart"
+        },
+        "runtime_control": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "micomRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "binary",
+        "operations"
+      ],
+      "properties": {
+        "binary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "micom": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/micomRequest"
+          }
+        }
+      }
+    },
+    "dataPath": {
+      "type": "string",
+      "pattern": "^(?!.*//)(?!.*(?:^|/)[.]{1,2}(?:/|$))(?!.*[%?#])/(rw_data|home)/[^/](?:.*[^/])?$",
+      "description": "Package data path: absolute, under /rw_data or /home, no '.'/'..'/empty component."
+    },
+    "dataDir": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/dataPath"
+        },
+        "purge_on_remove": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "uiTile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tile_id",
+        "tile_qml",
+        "page_qml",
+        "icon"
+      ],
+      "properties": {
+        "tile_id": {
+          "$ref": "#/$defs/packageId"
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "display_name": {
+          "type": "string",
+          "default": ""
+        },
+        "tile_qml": {
+          "$ref": "#/$defs/tilePath"
+        },
+        "page_qml": {
+          "$ref": "#/$defs/tilePath"
+        },
+        "icon": {
+          "$ref": "#/$defs/tilePath"
+        },
+        "allow_driving": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "controlKind": {
+      "type": "string",
+      "enum": [
+        "toggle",
+        "slider",
+        "select",
+        "timezone",
+        "action"
+      ]
+    },
+    "contributionApply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "service"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      }
+    },
+    "contributionOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      }
+    },
+    "contributionImport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/contributionPath"
+        },
+        "sha256": {
+          "$ref": "#/$defs/lowerSha256"
+        }
+      }
+    },
+    "contributionControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "order",
+        "apply"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/packageId"
+        },
+        "kind": {
+          "$ref": "#/$defs/controlKind"
+        },
+        "title": {
+          "type": "string"
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "description": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "allow_driving": {
+          "type": "boolean"
+        },
+        "default": {},
+        "min": {
+          "type": "integer"
+        },
+        "max": {
+          "type": "integer"
+        },
+        "step": {
+          "type": "integer"
+        },
+        "base": {
+          "type": "integer"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/contributionOption"
+          }
+        },
+        "options_file": {
+          "type": "string"
+        },
+        "options_sha256": {
+          "$ref": "#/$defs/lowerSha256"
+        },
+        "confirm": {
+          "type": "string"
+        },
+        "danger": {
+          "type": "boolean"
+        },
+        "apply": {
+          "$ref": "#/$defs/contributionApply"
+        }
+      }
+    },
+    "contributionPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "title",
+        "order",
+        "path",
+        "sha256",
+        "generation"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/packageId"
+        },
+        "type": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "path": {
+          "$ref": "#/$defs/contributionPath"
+        },
+        "sha256": {
+          "$ref": "#/$defs/lowerSha256"
+        },
+        "generation": {
+          "type": "string"
+        },
+        "imports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/contributionImport"
+          }
+        }
+      }
+    },
+    "contributionDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "host",
+        "host_abi",
+        "package",
+        "type"
+      ],
+      "properties": {
+        "contract": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "host": {
+          "type": "string"
+        },
+        "host_abi": {
+          "type": "string"
+        },
+        "package": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "controls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/contributionControl"
+          }
+        },
+        "contributions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/contributionPage"
+          }
+        }
+      }
+    },
+    "uiSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uiTile"
+          }
+        },
+        "contributions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/contributionDescriptor"
+          }
+        }
+      }
+    },
+    "providedCapability": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A provided capability is an exact version; the parser rejects a range on a provider (that would be a silent schema widening).",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        }
+      }
+    },
+    "requiredCapability": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A required capability may add a version range instead of an exact version.",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "range": {
+          "type": "string"
+        }
+      }
+    },
+    "conflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "capability",
+            "package"
+          ],
+          "default": "capability"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "hard",
+            "soft"
+          ],
+          "default": "hard"
+        },
+        "range": {
+          "type": "string"
+        }
+      }
+    },
+    "replaceSpec": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "range": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "relations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provides": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/providedCapability"
+          }
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/requiredCapability"
+          }
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/conflict"
+          }
+        },
+        "replaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/replaceSpec"
+          }
+        }
+      }
+    },
+    "systemChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ],
+          "properties": {
+            "kind": {
+              "const": "account-ensure"
+            },
+            "name": {
+              "type": "string"
+            },
+            "uid": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "home": {
+              "type": "string"
+            },
+            "shell": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "from",
+            "to"
+          ],
+          "properties": {
+            "kind": {
+              "const": "account-rename"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "preserve_uid": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "from",
+            "to"
+          ],
+          "properties": {
+            "kind": {
+              "const": "data-move"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "preserve_owner": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "unit",
+            "source"
+          ],
+          "properties": {
+            "kind": {
+              "const": "unit-replace"
+            },
+            "unit": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "enable": {
+              "type": "boolean",
+              "default": false
+            },
+            "start": {
+              "$ref": "#/$defs/serviceStart"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "source",
+            "destination",
+            "sha256"
+          ],
+          "properties": {
+            "kind": {
+              "const": "vendor-copy"
+            },
+            "source": {
+              "type": "string"
+            },
+            "destination": {
+              "type": "string"
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "mode": {
+              "$ref": "#/$defs/mode"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "source",
+            "destination",
+            "sha256"
+          ],
+          "properties": {
+            "kind": {
+              "const": "preserve-and-replace"
+            },
+            "source": {
+              "type": "string"
+            },
+            "destination": {
+              "type": "string"
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "preserve_xattrs": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "source",
+            "destination"
+          ],
+          "properties": {
+            "kind": {
+              "const": "qml-replace"
+            },
+            "source": {
+              "type": "string"
+            },
+            "destination": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "const": "file-retire"
+            },
+            "path": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "home-ui-refresh"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "wifi-namespace-migrate"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          }
+        }
+      ]
+    },
+    "adoptSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "legacy_id",
+        "inventory_path"
+      ],
+      "properties": {
+        "legacy_id": {
+          "type": "string"
+        },
+        "inventory_path": {
+          "$ref": "#/$defs/destination",
+          "description": "Adoption inventory root: the same absolute allowlist and component rules as a destination."
+        }
+      }
+    },
+    "validationLevel": {
+      "type": "string",
+      "enum": [
+        "unvalidated",
+        "offline-validated",
+        "offline-only",
+        "offline",
+        "vm-validated",
+        "vm",
+        "car-validated",
+        "car",
+        "wip"
+      ],
+      "description": "Aliases are normalized by the manager; `unvalidated` is the default."
+    },
+    "validationFacet": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "level": {
+              "$ref": "#/$defs/validationLevel"
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "validationSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/validationLevel"
+        },
+        "facets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/validationFacet"
+          }
+        }
+      }
+    },
+    "tileRelativePath": {
+      "type": "string",
+      "pattern": "^scourge-packages/(?!.*//)(?!.*(?:^|/)[.]{1,2}(?:/|$))(?!.*[%?#])[^/](?:.*[^/])?$",
+      "description": "Relative tile path: under scourge-packages/, no '.'/'..'/empty component, no URL escape. The parser also requires the package's own scourge-packages/<id>/ prefix. Unlike a contribution path, a '..' substring inside a name is allowed (a..b.qml), because the parser validates tile paths with the payload rule."
+    }
+  }
+}

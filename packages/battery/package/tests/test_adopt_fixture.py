@@ -100,8 +100,8 @@ def main() -> int:
         (fs / "rw_data/battery/status.json").write_text("{}\n")
         (fs / "rw_data/battery/keep").write_text("owner data\n")
         catalog = json.loads((PACKAGE / "legacy_catalog.example.json").read_text())
-        # The example catalog uses the exact b16a prior and the build-local
-        # provisional d8ae prior; adoption accepts either complete variant.
+        # The schema-2 example catalog declares one complete captured set
+        # (`s2-b16a`) pinned to the released daemon; there is no any_of.
         (state / "legacy_catalog.json").write_text(json.dumps(catalog, indent=2) + "\n")
         systemctl_path = systemctl(root)
         env = dict(os.environ)
@@ -117,6 +117,10 @@ def main() -> int:
         dry_data = json.loads(dry.stdout)
         if dry_data["status"] != "verified" or not dry_data["service_active"]:
             die(f"unexpected dry-run: {dry_data}")
+        if dry_data.get("set_id") != "s2-b16a" or not dry_data.get("verified"):
+            die(f"unexpected dry-run set match: {dry_data}")
+        if dry_data.get("snapshot_bytes", 0) <= 0 or dry_data.get("snapshot_inodes", 0) <= 0:
+            die(f"dry-run did not report the snapshot need: {dry_data}")
         print(f"legacy_daemon_sha256={sha256(fs / 'rw_data/battery/battery_daemon')}")
         approved = run([PKG, "adopt", "battery.legacy", "--approve", "--json"], env)
         adopted = json.loads(approved.stdout)
@@ -131,6 +135,10 @@ def main() -> int:
         receipt = json.loads(listed.stdout)["installed"]
         if receipt.get("provenance") != "legacy-adopted":
             die(f"unexpected receipt: {receipt}")
+        if receipt.get("legacy_service_enabled") is not False:
+            die(f"prior enablement was not captured: {receipt}")
+        if receipt.get("legacy_service_active") is not True:
+            die(f"prior active state was not captured: {receipt}")
         print(f"adopted={adopted['legacy_id']} snapshot={snapshot}")
 
         removed = run([PKG, "remove", "battery", "--approve"], env, check=False)

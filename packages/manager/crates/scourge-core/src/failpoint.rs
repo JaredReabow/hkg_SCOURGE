@@ -93,21 +93,21 @@ mod armed_hook {
     /// tell a requested crash from any other failure.
     pub const MARKER: &str = "SCOURGE-TEST-CRASH";
 
-    struct Request {
-        point: String,
-        occurrence: u32,
+    pub(super) struct Request {
+        pub(super) point: String,
+        pub(super) occurrence: u32,
     }
 
     #[derive(Default)]
-    struct Selection {
-        requests: Vec<Request>,
+    pub(super) struct Selection {
+        pub(super) requests: Vec<Request>,
         counts: HashMap<String, u32>,
         /// The offending spec when the variable cannot be honoured.
-        invalid: Option<String>,
+        pub(super) invalid: Option<String>,
     }
 
     impl Selection {
-        fn parse(raw: &str) -> Selection {
+        pub(super) fn parse(raw: &str) -> Selection {
             let mut selection = Selection::default();
             for spec in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 let (point, occurrence) = match spec.rsplit_once(':') {
@@ -246,9 +246,16 @@ mod tests {
         assert_eq!(selection.requests[0].occurrence, 1);
         assert_eq!(selection.requests[1].occurrence, 2);
 
-        for bad in ["nope", "pre-backup:0", "pre-backup:x", "pre-backup,pre-backup"] {
+        // The reported spec is the one that could not be honoured: a duplicate
+        // request is rejected on its second occurrence.
+        for (bad, offending) in [
+            ("nope", "nope"),
+            ("pre-backup:0", "pre-backup:0"),
+            ("pre-backup:x", "pre-backup:x"),
+            ("pre-backup,pre-backup", "pre-backup"),
+        ] {
             let selection = Selection::parse(bad);
-            assert_eq!(selection.invalid.as_deref(), Some(bad), "{bad}");
+            assert_eq!(selection.invalid.as_deref(), Some(offending), "{bad}");
         }
     }
 

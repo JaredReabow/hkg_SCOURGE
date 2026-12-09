@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Wifi1b adoption inventory template.
 #
-# Columns are tab-separated: kind, path, spec, mode, note.
-#   managed    exact managed file; spec is one or more comma-separated sha256
-#              values, or @AUTO_<name>@ filled from the shipped Wifi1b source
-#              tree, or __PRIOR_<name>__ filled from the owner's capture.
+# Columns are tab-separated: kind, path, spec, mode, note[, size].
+#   managed    exact managed file; spec is exactly one sha256 value (schema 2
+#              has no any_of list), or @AUTO_<name>@ filled from the shipped
+#              Wifi1b source tree, or __PRIOR_<name>__ filled from the owner's
+#              capture. The optional sixth column is the file size in bytes:
+#              `scripts/generate_catalog.py` needs hash + size + mode to pin a
+#              file in the schema-2 adoption catalog, and reports the row as
+#              blocking until the capture supplies all three.
 #   generated  product-generated file; verified as a regular non-symlink file,
 #              not hash-gated (icon bytes vary with the first-party renderer).
 #   account    exact account line; verified in each existing templated file.
@@ -15,6 +19,12 @@
 # Unknown extra managed files are not silently accepted: the driver only
 # enumerates the rows below; everything else under /rw_data/wifi1b is owner
 # data and is moved with the directory.
+#
+# A1 adoption (the manager's `legacy_catalog.json`) can only pin rows under
+# /rw_data/wifi1b and the package's own /etc/systemd/system/wifi1b-daemon.service.
+# The /app host QML, the unit drop-ins and the account rows are A2 `migrate`
+# material: `scripts/generate_catalog.py` reports them as excluded, never as
+# part of the A1 set.
 managed	/rw_data/wifi1b/wifi1b_daemon	__PRIOR_WIFI1B_DAEMON__	755	built daemon; compiler/build-id variants require a capture
 managed	/rw_data/wifi1b/bin/wifi1b_qmlpatch	__PRIOR_WIFI1B_QMLPATCH__	755	legacy shared-QML patcher
 managed	/rw_data/wifi1b/bin/dropbearmulti	__PRIOR_WIFI1B_DROPBEAR__	755	owner-built static dropbear

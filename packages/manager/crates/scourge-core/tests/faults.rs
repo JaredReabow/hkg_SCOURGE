@@ -493,9 +493,15 @@ fn fixture(op: Op, base: &Path) -> Fixture {
             let inventory = paths.host("/rw_data/legacy").unwrap();
             fs::create_dir_all(inventory.join("config")).unwrap();
             fs::write(inventory.join("bin"), b"legacy-bytes\n").unwrap();
+            fs::set_permissions(
+                inventory.join("bin"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
             fs::write(inventory.join("config/keep"), b"owner-bytes\n").unwrap();
+            let data = fs::read(inventory.join("bin")).unwrap();
             let catalog = json!({
-                "schema": 1,
+                "schema": 2,
                 "packages": [{
                     "legacy_id": "legacy",
                     "package": "legacy-app",
@@ -503,9 +509,28 @@ fn fixture(op: Op, base: &Path) -> Fixture {
                     "lineage": "scourge.legacy-app",
                     "display_name": "Legacy",
                     "inventory_path": "/rw_data/legacy",
-                    "managed": [{"path": LEGACY_BIN, "any_of": [sha256_bytes(b"legacy-bytes\n")]}],
-                    "owner_data": ["/rw_data/legacy/config"],
-                    "service": LEGACY_UNIT
+                    "service": LEGACY_UNIT,
+                    "service_probe": Value::Null,
+                    "sets": [{
+                        "set_id": "s2-faults",
+                        "set_source": format!("legacy-installer:{}", "a".repeat(64)),
+                        "capture_status": "captured",
+                        // A complete captured set: exact hash, size and mode.
+                        "files": [{
+                            "path": LEGACY_BIN,
+                            "sha256": sha256_bytes(&data),
+                            "size": data.len(),
+                            "mode": 493
+                        }],
+                        "external_files": [],
+                        "owner_links": [],
+                        "owner_data": ["/rw_data/legacy/config"],
+                        "accounts": []
+                    }],
+                    "host_variants": [],
+                    "restore_source": "/rw_data/legacy/backup/latest",
+                    "migration": {},
+                    "provides": []
                 }]
             });
             fs::write(
@@ -546,7 +571,7 @@ fn run_operation(op: Op, root: &Path, fixture: &Fixture) -> anyhow::Result<()> {
     match op {
         Op::Apply | Op::Replace | Op::Bare => {
             let bundle = Bundle::open(&fixture.bundle)?;
-            let plan = build_plan_with(&bundle, &test_gates(), &paths, None, "unsigned")?;
+            let plan = build_plan_with(&bundle, &test_gates(), &paths, None, "unsigned", None)?;
             let consent = Consent {
                 plan_id: plan.plan_id.clone(),
                 consent_fp: plan.consent_fp.clone(),
@@ -560,7 +585,7 @@ fn run_operation(op: Op, root: &Path, fixture: &Fixture) -> anyhow::Result<()> {
         }
         Op::Dirs => {
             let bundle = Bundle::open(&fixture.bundle)?;
-            let mut plan = build_plan_with(&bundle, &test_gates(), &paths, None, "unsigned")?;
+            let mut plan = build_plan_with(&bundle, &test_gates(), &paths, None, "unsigned", None)?;
             // The only production source of `plan.directories` is the WiFi
             // namespace composite; adding one here exercises the same
             // apply/rollback/recovery path without inventing a migration.
@@ -711,7 +736,10 @@ fn walk(root: &Path, dir: &Path, snapshot: &mut Snapshot) {
                 .insert(canonical_backup_key(tail), value);
             continue;
         }
-        if relative.ends_with(".json") && relative.starts_with("rw_data/scourge/ui/") {
+        if relative.ends_with(".json")
+            && (relative.starts_with("rw_data/scourge/ui/")
+                || relative == "rw_data/scourge/state/registry.tombstones.json")
+        {
             let mut document: Value = serde_json::from_slice(&bytes).unwrap();
             normalize_document(&mut document, root);
             snapshot.documents.insert(
@@ -777,7 +805,7 @@ fn normalize_document(value: &mut Value, root: &Path) {
             for key in ["installed_at", "finished_at", "transaction"] {
                 map.remove(key);
             }
-            for key in ["state_revision", "revision"] {
+            for key in ["state_revision", "revision", "generation"] {
                 if let Some(field) = map.get_mut(key) {
                     *field = json!("<revision>");
                 }

@@ -128,6 +128,29 @@ pub fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).with_context(|| format!("cannot read {}", path.display()))
 }
 
+/// Reject raw `.`/`..`/empty path components. `Path::components()` normalizes
+/// interior `.` and repeated or trailing `/` away, so a contract path has to be
+/// checked on the raw string: a `.fixture`, `a/./b`, `a//b` or `a/` is a stop,
+/// never a silent normalization.
+pub fn reject_raw_path_components(value: &str, what: &str, absolute: bool) -> Result<()> {
+    let mut parts = value.split('/');
+    if absolute {
+        if parts.next() != Some("") {
+            bail!("{what} is not absolute: {value}");
+        }
+    } else if value.starts_with('/') {
+        bail!("{what} must be relative: {value}");
+    }
+    for component in parts {
+        match component {
+            "" => bail!("{what} contains an empty path component: {value}"),
+            "." | ".." => bail!("{what} contains a '.' or '..' path component: {value}"),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_destination(dest: &str) -> Result<()> {
     if dest.is_empty() || dest.contains('\0') {
         bail!("empty or NUL-containing destination");
@@ -137,6 +160,7 @@ pub fn validate_destination(dest: &str) -> Result<()> {
     if dest.contains('%') || dest.contains('?') || dest.contains('#') {
         bail!("destination contains a URL escape/query/fragment: {dest}");
     }
+    reject_raw_path_components(dest, "destination", true)?;
     let path = Path::new(dest);
     if !path.is_absolute() {
         bail!("destination is not absolute: {dest}");
@@ -509,6 +533,52 @@ pub fn copy_smack_xattrs(source: &Path, destination: &Path) -> Result<()> {
     for name in xattr_names(source)? {
         if let Some(value) = get_xattr(source, &name)? {
             set_xattr(destination, &name, &value)?;
+        }
+    }
+    Ok(())
+}
+
+/// Read one extended attribute by name. `None` means "absent or unsupported";
+/// a caller that *declares* an attribute must treat `None` as a failure.
+pub fn read_xattr(path: &Path, name: &str) -> Result<Option<Vec<u8>>> {
+    let name = CString::new(name)?;
+    get_xattr(path, &name)
+}
+
+/// Set one extended attribute and fail when the filesystem refuses it. This is
+/// the strict counterpart of `set_smack_label`: a dropped SMACK label is a
+/// policy change, never a best-effort copy.
+pub fn write_xattr(path: &Path, name: &str, value: &[u8]) -> Result<()> {
+    let name = CString::new(name)?;
+    let p = CString::new(path.as_os_str().as_bytes())?;
+    let rc = unsafe {
+        libc::setxattr(
+            p.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr() as *const c_void,
+            value.len(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| {
+            format!(
+                "cannot set declared xattr {} on {}",
+                name.to_string_lossy(),
+                path.display()
+            )
+        });
+    }
+    Ok(())
+}
+
+/// Copy every `security.SMACK64*` attribute from `source` to `destination`,
+/// failing closed instead of silently dropping one.
+pub fn copy_smack_xattrs_strict(source: &Path, destination: &Path) -> Result<()> {
+    for name in xattr_names(source)? {
+        if let Some(value) = get_xattr(source, &name)? {
+            let text = name.to_string_lossy().to_string();
+            write_xattr(destination, &text, &value)?;
         }
     }
     Ok(())

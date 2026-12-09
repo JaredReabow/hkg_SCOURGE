@@ -10,7 +10,7 @@ use crate::util::{
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct Paths {
@@ -308,6 +308,47 @@ impl Paths {
         resolve_in_root(&self.fs_root, destination)
     }
 
+    /// `backups/<id>` for a path this manager reads or deletes. A package id
+    /// becomes a directory name here, so it is checked as one path component on
+    /// top of [`Paths::id_is_safe`]: `.`/`..`, a separator or a second
+    /// component can never resolve outside `backups/`.
+    pub fn backup_dir(&self, id: &str) -> Result<PathBuf> {
+        if !Self::id_is_safe(id) || !single_component(id) {
+            bail!(
+                "refusing backup path for {id:?}: a package id is one path component, \
+                 never '.'/'..' and never a separator"
+            );
+        }
+        let path = self.backups().join(id);
+        if path.parent() != Some(self.backups().as_path()) {
+            bail!(
+                "refusing backup path {}: it is not a direct child of {}",
+                path.display(),
+                self.backups().display()
+            );
+        }
+        Ok(path)
+    }
+
+    /// `backups/<id>/<txn>`: the same rule for the transaction component, so a
+    /// crafted snapshot path can never name another package's tree or the
+    /// backups root itself.
+    pub fn backup_txn_dir(&self, id: &str, txn: &str) -> Result<PathBuf> {
+        let package = self.backup_dir(id)?;
+        if !single_component(txn) {
+            bail!("refusing backup path for {id:?}: {txn:?} is not one transaction component");
+        }
+        let path = package.join(txn);
+        if path.parent() != Some(package.as_path()) {
+            bail!(
+                "refusing backup path {}: it is not a direct child of {}",
+                path.display(),
+                package.display()
+            );
+        }
+        Ok(path)
+    }
+
     pub fn id_is_safe(id: &str) -> bool {
         !id.is_empty()
             && id.len() <= 64
@@ -322,6 +363,14 @@ impl Paths {
         }
         Ok(self.installed().join(format!("{id}.json")))
     }
+}
+
+/// One `Normal` path component and nothing else: `.`/`..` are `CurDir`/
+/// `ParentDir`, and a separator or a second component both fail the second
+/// `next()`.
+fn single_component(value: &str) -> bool {
+    let mut components = Path::new(value).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -417,6 +466,14 @@ pub struct OperationRecord {
     pub result: String,
 }
 
+/// A captured owner symlink. Adoption stores the link itself (path + relative
+/// target); the target bytes are never adopted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerLinkRecord {
+    pub path: String,
+    pub target: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledTile {
     pub tile_id: String,
@@ -499,6 +556,10 @@ pub struct Installed {
     /// removing the replacing package can restore them exactly.
     #[serde(default)]
     pub replaced_service_states: Vec<crate::transaction::ServicePriorState>,
+    /// Symlinks captured at adoption. `remove` recreates each one; a captured
+    /// link is never followed while the inventory is verified.
+    #[serde(default)]
+    pub owner_links: Vec<OwnerLinkRecord>,
     /// Legacy service captured at adoption and its prior active state.
     #[serde(default)]
     pub legacy_service: Option<String>,
@@ -510,6 +571,12 @@ pub struct Installed {
     /// and absent (not empty) on receipts written before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::source::SourceProvenance>,
+    /// Prior boot-time enablement, captured for the same restore. `None` is
+    /// "unknown": a receipt written before adoption captured enablement, or an
+    /// adoption that ran without a service probe. An unknown state is never
+    /// turned into an active enable/disable.
+    #[serde(default)]
+    pub legacy_service_enabled: Option<bool>,
 }
 
 impl Installed {

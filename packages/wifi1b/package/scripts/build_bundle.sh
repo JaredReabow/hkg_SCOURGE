@@ -194,6 +194,11 @@ if [ "$PROFILE" = migrate ]; then
     python3 "$PKG/scripts/generate_catalog.py" \
         --inventory "$PAYLOAD/inventory/wifi1b.inventory.tsv" \
         --out "$PAYLOAD/catalog/legacy_catalog.json" > "$BUILD/catalog-report.json"
+    if [ ! -f "$PAYLOAD/catalog/legacy_catalog.json" ]; then
+        echo "note: no A1 adoption catalog: the inventory does not pin a complete" >&2
+        echo "      /rw_data/wifi1b set (exact sha256 + size + mode). /app QML and the" >&2
+        echo "      unit drop-ins are A2 migrate and are never A1. See $BUILD/catalog-report.json." >&2
+    fi
 fi
 
 echo "== manifest =="

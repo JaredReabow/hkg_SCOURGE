@@ -575,8 +575,10 @@ mod tests {
             adoption_backup: None,
             replaced_receipts: Vec::new(),
             replaced_service_states: Vec::new(),
+            owner_links: Vec::new(),
             legacy_service: None,
             legacy_service_active: false,
+            legacy_service_enabled: None,
             source: None,
         };
         receipt.save(&paths).unwrap();

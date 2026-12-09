@@ -51,6 +51,45 @@ fn fixture(prefix: &str) -> (PathBuf, Paths) {
     (root, paths)
 }
 
+/// `SCOURGE_NO_SYSTEMD` is process-wide and this binary runs its tests in
+/// parallel: hold the lock for as long as the seam is set, and restore the
+/// previous values on drop so a neighbouring test can never reach the host's
+/// real `systemctl` and a later test never silently skips service work.
+struct NoSystemd {
+    systemctl: Option<std::ffi::OsString>,
+    no_systemd: Option<std::ffi::OsString>,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl NoSystemd {
+    fn set() -> NoSystemd {
+        use std::sync::Mutex;
+        static LOCK: Mutex<()> = Mutex::new(());
+        let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let seam = NoSystemd {
+            systemctl: std::env::var_os("SCOURGE_SYSTEMCTL"),
+            no_systemd: std::env::var_os("SCOURGE_NO_SYSTEMD"),
+            _guard: guard,
+        };
+        std::env::remove_var("SCOURGE_SYSTEMCTL");
+        std::env::set_var("SCOURGE_NO_SYSTEMD", "1");
+        seam
+    }
+}
+
+impl Drop for NoSystemd {
+    fn drop(&mut self) {
+        match self.systemctl.take() {
+            Some(value) => std::env::set_var("SCOURGE_SYSTEMCTL", value),
+            None => std::env::remove_var("SCOURGE_SYSTEMCTL"),
+        }
+        match self.no_systemd.take() {
+            Some(value) => std::env::set_var("SCOURGE_NO_SYSTEMD", value),
+            None => std::env::remove_var("SCOURGE_NO_SYSTEMD"),
+        }
+    }
+}
+
 fn descriptor(package: &str, id: &str, order: u32) -> ContributionDescriptor {
     serde_json::from_value(json!({
         "contract": "ui.contributions@1",
@@ -147,9 +186,11 @@ fn install_with(
         adoption_backup: None,
         replaced_receipts: Vec::new(),
         replaced_service_states: Vec::new(),
+        owner_links: Vec::new(),
         source: None,
         legacy_service: None,
         legacy_service_active: false,
+        legacy_service_enabled: None,
     };
     receipt.save(paths).unwrap();
 }
@@ -548,6 +589,8 @@ fn transfer_requires_the_target_to_declare_the_apply_service() {
 
 #[test]
 fn a_failed_transfer_keeps_pending_when_the_registry_cannot_be_republished() {
+    // The pending rollback reloads the broker; never let that reach the host.
+    let _seam = NoSystemd::set();
     let (_root, paths) = fixture("failed-transfer");
     install(&paths, "a", vec![descriptor("a", "x", 10)]);
     install_with(

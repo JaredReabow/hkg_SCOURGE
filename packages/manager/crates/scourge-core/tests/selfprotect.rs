@@ -56,6 +56,45 @@ fn fixture(prefix: &str, boot: &str) -> (PathBuf, Paths) {
     (root, paths)
 }
 
+/// `SCOURGE_NO_SYSTEMD` is process-wide and this binary runs its tests in
+/// parallel: hold the lock for as long as the seam is set, and restore the
+/// previous values on drop so a neighbouring test can never reach the host's
+/// real `systemctl` and a later test never silently skips service work.
+struct NoSystemd {
+    systemctl: Option<std::ffi::OsString>,
+    no_systemd: Option<std::ffi::OsString>,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl NoSystemd {
+    fn set() -> NoSystemd {
+        use std::sync::Mutex;
+        static LOCK: Mutex<()> = Mutex::new(());
+        let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let seam = NoSystemd {
+            systemctl: std::env::var_os("SCOURGE_SYSTEMCTL"),
+            no_systemd: std::env::var_os("SCOURGE_NO_SYSTEMD"),
+            _guard: guard,
+        };
+        std::env::remove_var("SCOURGE_SYSTEMCTL");
+        std::env::set_var("SCOURGE_NO_SYSTEMD", "1");
+        seam
+    }
+}
+
+impl Drop for NoSystemd {
+    fn drop(&mut self) {
+        match self.systemctl.take() {
+            Some(value) => std::env::set_var("SCOURGE_SYSTEMCTL", value),
+            None => std::env::remove_var("SCOURGE_SYSTEMCTL"),
+        }
+        match self.no_systemd.take() {
+            Some(value) => std::env::set_var("SCOURGE_NO_SYSTEMD", value),
+            None => std::env::remove_var("SCOURGE_NO_SYSTEMD"),
+        }
+    }
+}
+
 fn gates() -> Gates {
     Gates {
         schema: 1,
@@ -374,6 +413,8 @@ fn failed_recovery_blocks_every_mutator_and_keeps_its_reason() {
 
 #[test]
 fn verified_recovery_clears_the_marker_and_unblocks_mutations() {
+    // Recovery reloads the broker; never let that reach the host.
+    let _seam = NoSystemd::set();
     let (root, paths) = fixture("recovery-ok", "boot-a");
     let gates = gates();
     let v1 = bundle(&root, "demo", "1.0.0", b"v1", json!({"kind": "absent"}));

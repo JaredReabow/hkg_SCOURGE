@@ -1,26 +1,39 @@
 {
-  "schema": 1,
+  "schema": 2,
   "packages": [
     {
       "legacy_id": "battery.legacy",
       "package": "battery",
-      "version": "legacy",
       "lineage": "scourge.legacy.battery",
       "display_name": "Battery (legacy installer)",
       "inventory_path": "/rw_data/battery",
-      "managed": [
+      "service": "battery-daemon.service",
+      "service_probe": null,
+      "sets": [
         {
-          "path": "/rw_data/battery/battery_daemon",
-          "any_of": [
-            "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b",
-            "d8aeac69860dcdccc2c70879ad0b050bb4a59227428d79b45929652e25f561af"
-          ]
+          "set_id": "s2-b16a",
+          "set_source": "owner-asset:b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b",
+          "capture_status": "captured",
+          "files": [
+            {
+              "path": "/rw_data/battery/battery_daemon",
+              "sha256": "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b",
+              "size": 1165576,
+              "mode": 493
+            }
+          ],
+          "external_files": [],
+          "owner_links": [],
+          "owner_data": [
+            "/rw_data/battery"
+          ],
+          "accounts": []
         }
       ],
-      "owner_data": [
-        "/rw_data/battery"
-      ],
-      "service": "battery-daemon.service"
+      "host_variants": [],
+      "restore_source": "/rw_data/battery/backup/latest",
+      "migration": {},
+      "provides": []
     }
   ]
 }

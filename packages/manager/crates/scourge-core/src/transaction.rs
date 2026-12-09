@@ -1013,7 +1013,9 @@ pub fn pending_transaction(paths: &Paths) -> Result<Option<String>> {
 }
 
 fn prune_package_backups(paths: &Paths, id: &str, txn: &str, files: &[FileRecord]) {
-    let root = paths.backups().join(id);
+    let Ok(root) = paths.backup_dir(id) else {
+        return;
+    };
     let Ok(entries) = fs::read_dir(&root) else {
         return;
     };
@@ -3451,9 +3453,20 @@ impl<'a> Engine<'a> {
                     self.restore_services(&installed_now.replaced_service_states)?;
                     replaced_restored = installed_now.replaced_service_states.clone();
                 }
-                if installed_now.legacy_service_active {
+                // Restore the captured legacy state in both directions, inside
+                // the transaction: a unit captured inactive+disabled is
+                // stopped and disabled here too, not left as it is. Doing it
+                // before the receipt is dropped keeps a failed restore
+                // recoverable; `remove` re-verifies afterwards and keeps the
+                // receipt if the post-commit step fails.
+                if !installed_now.legacy_id.is_empty() {
                     if let Some(unit) = &installed_now.legacy_service {
-                        crate::adopt::restore_service(unit)?;
+                        crate::adopt::restore_service_state(
+                            unit,
+                            installed_now.legacy_service_active,
+                            installed_now.legacy_service_enabled,
+                        )
+                        .with_context(|| format!("legacy service {unit} was not restored"))?;
                     }
                 }
             } else {
@@ -3744,8 +3757,10 @@ impl<'a> Engine<'a> {
                 adoption_backup: None,
                 replaced_receipts: replaced_receipts.clone(),
                 replaced_service_states: retired_state,
+                owner_links: Vec::new(),
                 legacy_service: None,
                 legacy_service_active: false,
+                legacy_service_enabled: None,
                 source: plan.source.clone(),
             };
             installed.save(self.paths)?;
@@ -3789,7 +3804,9 @@ impl<'a> Engine<'a> {
                     },
                 );
         if !retain {
-            let _ = fs::remove_dir_all(self.paths.backups().join(&plan.id).join(&txn));
+            if let Ok(dir) = self.paths.backup_txn_dir(&plan.id, &txn) {
+                let _ = fs::remove_dir_all(dir);
+            }
         } else {
             prune_package_backups(self.paths, &plan.id, &txn, &retained_files);
         }
@@ -4035,11 +4052,13 @@ impl<'a> Engine<'a> {
                 // does not have.
                 if let Some(receipt) = commit_receipt.as_ref() {
                     if receipt.action == "remove" {
-                        let _ = fs::remove_dir_all(self.paths.backups().join(&receipt.package));
+                        if let Ok(dir) = self.paths.backup_dir(&receipt.package) {
+                            let _ = fs::remove_dir_all(dir);
+                        }
                     } else if !Self::plan_removable(&dir) {
-                        let _ = fs::remove_dir_all(
-                            self.paths.backups().join(&receipt.package).join(&txn),
-                        );
+                        if let Ok(txn_dir) = self.paths.backup_txn_dir(&receipt.package, &txn) {
+                            let _ = fs::remove_dir_all(txn_dir);
+                        }
                     }
                 }
                 // The receipt is the commit point; registry and layout are
@@ -4357,8 +4376,47 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+        // Post-commit adoption steps. The captured service state is reconciled
+        // in both directions, so an adopted receipt whose unit was
+        // inactive+disabled is still checked (and stopped/disabled if it
+        // changed after adoption); captured owner links and SMACK labels come
+        // back too. Both are hard errors - `apply` already dropped the
+        // installed record as part of the remove commit, so it is written back
+        // before returning and a retry still has the snapshot and the captured
+        // service state instead of losing them.
+        // A replaced package's receipts and service states are restored inside
+        // `apply_inner` (main), under the transaction, so `remove` no longer
+        // saves them here.
+        let restored = (|| -> Result<()> {
+            if !installed.legacy_id.is_empty() {
+                if let Some(unit) = &installed.legacy_service {
+                    crate::adopt::restore_service_state(
+                        unit,
+                        installed.legacy_service_active,
+                        installed.legacy_service_enabled,
+                    )
+                    .with_context(|| format!("legacy service {unit} was not restored"))?;
+                }
+            }
+            crate::adopt::restore_after_remove(self.paths, &installed)
+        })();
+        if let Err(error) = restored {
+            if !installed.legacy_id.is_empty() {
+                installed.save(self.paths).with_context(|| {
+                    format!(
+                        "cannot keep the adoption receipt for {} after: {error:#}",
+                        installed.id
+                    )
+                })?;
+            }
+            return Err(error);
+        }
         Installed::remove_file(self.paths, id)?;
-        let _ = fs::remove_dir_all(self.paths.backups().join(id));
+        // One guarded removal: the package id has to name a direct child of
+        // `backups/`, so a crafted receipt can never widen this delete.
+        if let Ok(dir) = self.paths.backup_dir(id) {
+            let _ = fs::remove_dir_all(dir);
+        }
         Ok(receipt)
     }
 
@@ -5013,6 +5071,7 @@ mod tests {
 
     #[test]
     fn failure_after_first_file_rolls_back() {
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("rollback");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -5036,6 +5095,7 @@ mod tests {
 
     #[test]
     fn recovery_restores_a_pending_transaction() {
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("recover");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -5127,6 +5187,7 @@ mod tests {
 
     #[test]
     fn recovery_rejects_malformed_services_json() {
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("recover-bad-services");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();
@@ -5145,6 +5206,7 @@ mod tests {
 
     #[test]
     fn recovery_rolls_back_a_pending_transaction_with_no_journal() {
+        let _env = crate::test_env::Env::no_systemd();
         // Crash window: the pending marker is durable before the journal file
         // is created, so recovery must treat a missing journal as empty.
         let root = unique("recover-no-journal");
@@ -5290,6 +5352,7 @@ mod tests {
 
     #[test]
     fn recovery_honours_a_committed_receipt_and_rolls_back_intent() {
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("recover-order");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();
@@ -5392,8 +5455,10 @@ mod tests {
             adoption_backup: None,
             replaced_receipts: Vec::new(),
             replaced_service_states: Vec::new(),
+            owner_links: Vec::new(),
             legacy_service: None,
             legacy_service_active: false,
+            legacy_service_enabled: None,
             source: None,
         }
     }
@@ -5647,6 +5712,7 @@ mod tests {
 
     #[test]
     fn system_change_host_files_and_prior_gates() {
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("host-gate");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -5903,6 +5969,7 @@ mod tests {
 
     #[test]
     fn replacing_and_removing_restores_the_replaced_receipt_and_file() {
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("replace-remove");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -6377,6 +6444,7 @@ mod tests {
 
     #[test]
     fn removing_a_replacement_restores_the_old_service_state() {
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("replace-service");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -6464,6 +6532,7 @@ mod tests {
 
     #[test]
     fn partial_replaced_service_restore_keeps_pending_and_retires_on_recovery() {
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("replace-partial");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -6570,15 +6639,6 @@ mod tests {
 
     #[test]
     fn rollback_reloads_the_broker_after_restoring_grants() {
-        struct EnvGuard(Option<std::ffi::OsString>);
-        impl Drop for EnvGuard {
-            fn drop(&mut self) {
-                std::env::remove_var("SCOURGE_SYSTEMCTL");
-                if let Some(value) = self.0.take() {
-                    std::env::set_var("SCOURGE_SYSTEMCTL", value);
-                }
-            }
-        }
         let root = unique("reload-broker");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -6595,13 +6655,9 @@ mod tests {
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        // The MICOM unit tests leave SCOURGE_NO_SYSTEMD set; the broker reload
-        // is only observable with the seam enabled. The shared test lock keeps
-        // this fake out of other modules' service handling.
-        let _env = crate::test_env::lock();
-        let _restore = EnvGuard(std::env::var_os("SCOURGE_SYSTEMCTL"));
-        std::env::remove_var("SCOURGE_NO_SYSTEMD");
-        std::env::set_var("SCOURGE_SYSTEMCTL", &script);
+        // The broker reload is only observable through the seam, and the guard
+        // keeps this fake out of other modules' service handling.
+        let _env = crate::test_env::Env::with_systemctl(&script);
 
         let mut policy = crate::micom::PolicyFile::default();
         policy.operations.insert(
@@ -6635,8 +6691,9 @@ mod tests {
             .contains_key("battery"));
 
         // v2 drops the MICOM request and adds a service that never becomes
-        // active: the transaction revokes the grant, fails, and the rollback
-        // must restore the grant and reload the broker.
+        // active. Activation fails before the drop-grant revoke runs, so the
+        // grant is still in place; the rollback restores state-before and has
+        // to reload the broker for the policy it put back.
         fs::remove_file(&log).unwrap();
         let v2 = make_schema2_bundle(
             &root,
@@ -6668,19 +6725,97 @@ mod tests {
         let policy = crate::micom::load(&paths).unwrap();
         assert!(
             policy.grants.contains_key("battery"),
-            "the rollback did not restore the grant"
+            "the failed apply dropped the grant"
         );
         assert!(paths.root.join("micom/tokens/battery.token").exists());
         let text = fs::read_to_string(&log).unwrap();
         let reloads = text.matches("try-restart scourge-micomd.service").count();
+        assert_eq!(
+            reloads, 1,
+            "expected the rollback reload and nothing else, got {reloads}: {text}"
+        );
+    }
+
+    /// The other half of the grant lifecycle: a package that drops its MICOM
+    /// requests on a *successful* upgrade is revoked and the broker reloads.
+    #[test]
+    fn dropping_micom_requests_revokes_and_reloads_the_broker() {
+        let root = unique("drop-grant");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let log = root.join("systemctl.log");
+        let script = root.join("drop-systemctl");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\necho \"$@\" >> \"{}\"\nexit 0\n", log.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let _env = crate::test_env::Env::with_systemctl(&script);
+
+        let mut policy = crate::micom::PolicyFile::default();
+        policy.operations.insert(
+            "battery.preheat".into(),
+            crate::micom::Operation {
+                argv: vec!["/bin/true".into()],
+                max_args: 0,
+                requires: vec!["park".into()],
+                description: "test".into(),
+            },
+        );
+        crate::micom::save(&paths, &policy).unwrap();
+        let destination = "/app/share/scourge/packages/battery/a";
+        let v1 = make_schema2_bundle(&root, "battery", &[(destination, b"v1")], |m| {
+            m["permissions"] = json!({"micom": [{
+                "binary": "/bin/true", "operations": ["battery.preheat"], "reason": "test"
+            }]});
+        });
+        let bundle = Bundle::open(&v1).unwrap();
+        let engine = Engine {
+            paths: &paths,
+            no_systemd: false,
+            systemctl: script.clone(),
+            guard: None,
+        };
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
+        assert!(crate::micom::load(&paths)
+            .unwrap()
+            .grants
+            .contains_key("battery"));
+
+        fs::remove_file(&log).unwrap();
+        let v2 = make_schema2_bundle(&root, "battery-v2", &[(destination, b"v2")], |m| {
+            m["id"] = json!("battery");
+            m["version"] = json!("1.1.0");
+            m["lineage"] = json!("scourge.battery");
+            m["files"][0]["prior"] =
+                json!({"kind": "sha256", "value": sha256_bytes(b"v1")});
+        });
+        let bundle = Bundle::open(&v2).unwrap();
+        let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+        engine.apply_consented(&plan, &accept_all_hard(&plan)).unwrap();
         assert!(
-            reloads >= 2,
-            "expected a revoke reload and a rollback reload, got {reloads}: {text}"
+            !crate::micom::load(&paths)
+                .unwrap()
+                .grants
+                .contains_key("battery"),
+            "the dropped grant is still in the policy"
+        );
+        assert!(!paths.root.join("micom/tokens/battery.token").exists());
+        let text = fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            text.matches("try-restart scourge-micomd.service").count(),
+            1,
+            "the drop-grant revoke did not reload the broker: {text}"
         );
     }
 
     #[test]
     fn service_require_failure_rolls_back_and_restores_prior_state() {
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("svc-require");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -6708,6 +6843,7 @@ mod tests {
 
     #[test]
     fn incomplete_service_restore_keeps_the_pending_marker() {
+        let _env = crate::test_env::Env::no_systemd();
         use std::os::unix::fs::PermissionsExt;
         let root = unique("svc-restore-fail");
         let paths = Paths::for_test(&root);
@@ -6879,8 +7015,10 @@ mod tests {
             adoption_backup: Some(adoption_backup.to_string_lossy().to_string()),
             replaced_receipts: Vec::new(),
             replaced_service_states: Vec::new(),
+            owner_links: Vec::new(),
             legacy_service: Some("wifi1b-daemon.service".into()),
             legacy_service_active: false,
+            legacy_service_enabled: None,
             source: None,
         };
         receipt.save(paths).unwrap();
@@ -6954,6 +7092,7 @@ mod tests {
 
     #[test]
     fn wifi_namespace_migrate_applies_replaces_and_reapplies() {
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("wifi-migrate");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -7020,6 +7159,7 @@ mod tests {
 
     #[test]
     fn wifi_namespace_migrate_rolls_back_on_late_failure() {
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("wifi-rollback");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -7156,6 +7296,7 @@ mod tests {
 
     #[test]
     fn wifi_retired_service_stop_failure_blocks_apply() {
+        let _env = crate::test_env::Env::no_systemd();
         use std::os::unix::fs::PermissionsExt;
         let root = unique("wifi-quiesce");
         let paths = Paths::for_test(&root);
@@ -7335,8 +7476,7 @@ mod micom_tests {
 
     #[test]
     fn apply_issues_and_remove_revokes() {
-        let _env = crate::test_env::lock();
-        std::env::set_var("SCOURGE_NO_SYSTEMD", "1");
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("grant");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);
@@ -7359,8 +7499,7 @@ mod micom_tests {
 
     #[test]
     fn missing_catalog_operation_rolls_back_files_and_grant() {
-        let _env = crate::test_env::lock();
-        std::env::set_var("SCOURGE_NO_SYSTEMD", "1");
+        let _env = crate::test_env::Env::no_systemd();
         let root = unique("missing");
         let paths = Paths::for_test(&root);
         parked_for_test(&paths);

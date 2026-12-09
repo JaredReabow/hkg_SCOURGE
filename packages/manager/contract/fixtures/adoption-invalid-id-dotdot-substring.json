@@ -1,0 +1,57 @@
+{
+  "schema": 2,
+  "packages": [
+    {
+      "legacy_id": "legacy",
+      "package": "a..b",
+      "lineage": "scourge.legacy-app",
+      "display_name": "Legacy (fixture)",
+      "inventory_path": "/rw_data/legacy",
+      "service": "",
+      "service_probe": null,
+      "sets": [
+        {
+          "set_id": "s2-legacy",
+          "set_source": "legacy-installer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "capture_status": "captured",
+          "files": [
+            {
+              "path": "/rw_data/legacy/bin",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "size": 1,
+              "mode": 493
+            }
+          ],
+          "external_files": [
+            {
+              "path": "/etc/systemd/system/legacy.service",
+              "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "size": 1,
+              "mode": 420
+            }
+          ],
+          "owner_links": [
+            {
+              "path": "/rw_data/legacy/backup/link0",
+              "target": "2026-01",
+              "kind": "symlink"
+            }
+          ],
+          "owner_data": [
+            "/rw_data/legacy/backup"
+          ],
+          "accounts": [
+            {
+              "path": "/etc/passwd",
+              "line": "legacy:x:0:0:legacy:/rw_data/legacy:/bin/sh"
+            }
+          ]
+        }
+      ],
+      "host_variants": [],
+      "restore_source": "/rw_data/legacy/backup/latest",
+      "migration": {},
+      "provides": []
+    }
+  ]
+}

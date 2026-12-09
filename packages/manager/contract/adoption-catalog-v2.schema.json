@@ -1,0 +1,382 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scourge.invalid/contract/adoption-catalog-v2.schema.json",
+  "title": "SCOURGE legacy adoption catalog (schema 2)",
+  "description": "Contract for /rw_data/scourge/legacy_catalog.json. Schema 1 (per-file `any_of` hashes) is rejected by the manager, not upgraded. A set is a complete captured file list: every declared file must match sha256/size/mode exactly, exactly one set may match, and files from different sets never combine. The manager also enforces cross-field rules that JSON Schema cannot express: every path is absolute and component-checked (no `.`/`..`/percent/query/fragment), `files` must live under `inventory_path`, `inventory_path` must be a directory under /rw_data (never /app and never the /rw_data root itself), `external_files` are exact /etc/systemd/system/<unit> paths outside it (never /app, /usr, /var, /home or /opt), every symlink in the inventory must be a declared owner link, no managed or external path may sit under a symlinked parent, every owner link target must be relative with no '.'/'..' component and resolve inside the inventory, `restore_source` must be under the inventory or /media, and one patched host hash maps to exactly one restore variant, `legacy_id`/`package` are one path component each (no '..', no trailing '.'/'-', no separator) because they name directories under backups/, and a declared `service` must name the same unit as any exact /etc/systemd/system external file in a set.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "packages"
+  ],
+  "properties": {
+    "schema": {
+      "const": 2,
+      "description": "Catalog generation. Exactly 2; schema 1 and unknown values are rejected."
+    },
+    "packages": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Legacy packages this manager may adopt. legacy_id and package ids are unique.",
+      "items": {
+        "$ref": "#/$defs/package"
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase hex sha256."
+    },
+    "mode": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4095,
+      "description": "Permission bits (0o7777)."
+    },
+    "destination": {
+      "type": "string",
+      "pattern": "^(?!.*//)(?!.*(?:^|/)[.]{1,2}(?:/|$))(?!.*[%?#])/(app|etc|usr|rw_data|var|home|opt)/[^/](?:.*[^/])?$",
+      "description": "Absolute path inside the managed allowlist (/app, /etc, /usr, /rw_data, /var, /home, /opt) with no '.'/'..'/empty component. An account file lives here (for example /etc/passwd); /srv and /media are not adoptable."
+    },
+    "captureStatus": {
+      "type": "string",
+      "enum": [
+        "captured",
+        "capture-pending"
+      ],
+      "description": "Only `captured` sets participate in matching; `capture-pending` sets are recorded but never adopted."
+    },
+    "serviceProbe": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "description": "Quiesce probe checked before the snapshot. `null` means nothing is declared. At least one of port/process must be present when the object is used. The port is probed on loopback; the process is matched against /proc/<pid>/comm (kernel-truncated to 15 bytes).",
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "process": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+        }
+      }
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "size",
+        "mode"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/rwDataPath"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "xattrs": {
+          "type": "object",
+          "description": "Declared SMACK labels. Only security.SMACK64* names are accepted. A declared label that is absent, or a snapshot filesystem that refuses it, fails closed; adoption never reimplements SMACK.",
+          "propertyNames": {
+            "pattern": "^security\\.SMACK64.*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "ownerLink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "target",
+        "kind"
+      ],
+      "description": "A captured owner symlink. The link is recorded in the receipt and recreated by `remove`; the target bytes are never adopted and the inventory scan never follows the link.",
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/rwDataPath"
+        },
+        "target": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)[.]{1,2}(?:/|$))[^/](?:.*[^/])?$",
+          "description": "Relative target with no '.' or '..' and no empty component. Absolute targets are rejected and the resolved path must stay inside inventory_path."
+        },
+        "kind": {
+          "const": "symlink"
+        }
+      }
+    },
+    "externalFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One exact systemd unit outside inventory_path. A1 adoption takes only /etc/systemd/system/<unit>; the generic managed allowlist is not an adoption surface.",
+      "required": [
+        "path",
+        "sha256",
+        "size",
+        "mode"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^/etc/systemd/system/(?!\\.\\.?$)[^/]+$",
+          "description": "Exact unit path. No subdirectory, no other tree, and the unit name is not '.' or '..' (a name like 'a..b.service' is fine)."
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "xattrs": {
+          "type": "object",
+          "description": "Declared SMACK labels. Only security.SMACK64* names are accepted. A declared label that is absent, or a snapshot filesystem that refuses it, fails closed; adoption never reimplements SMACK.",
+          "propertyNames": {
+            "pattern": "^security\\.SMACK64.*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "account": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/destination"
+        },
+        "line": {
+          "type": "string",
+          "minLength": 1
+        },
+        "optional": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "set": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "set_id",
+        "set_source",
+        "capture_status",
+        "files",
+        "external_files",
+        "owner_links",
+        "owner_data",
+        "accounts"
+      ],
+      "properties": {
+        "set_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9.-]{1,64}$",
+          "description": "Unique within the package. Reported by the adopt dry-run and stored as the adopted receipt version when the package declares no version."
+        },
+        "set_source": {
+          "type": "string",
+          "pattern": "^(legacy-installer|owner-asset):[0-9a-f]{64}$",
+          "description": "Provenance pin for the captured set: the legacy installer payload manifest or the owner-provided asset."
+        },
+        "capture_status": {
+          "$ref": "#/$defs/captureStatus"
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Complete managed file list inside inventory_path. No any_of, no hash cross-product.",
+          "items": {
+            "$ref": "#/$defs/file"
+          }
+        },
+        "external_files": {
+          "type": "array",
+          "description": "Exact /etc/systemd/system/<unit> paths outside inventory_path. Adopted by exact path/hash/size/mode; no directory scan. /app host QML is A2 `migrate`, never A1 adoption, and the generic managed allowlist (/usr, /var, /home, /opt) is not an adoption surface.",
+          "items": {
+            "$ref": "#/$defs/externalFile"
+          }
+        },
+        "owner_links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ownerLink"
+          }
+        },
+        "owner_data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rwDataPath"
+          },
+          "description": "Owner-owned directories inside the inventory. Listed, never hash-gated, never part of the set match."
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/account"
+          }
+        }
+      }
+    },
+    "hostVariant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "patched_sha256",
+        "restore_sha256",
+        "restore_source",
+        "size",
+        "mode"
+      ],
+      "description": "One patched host hash maps to exactly one restore hash and source. Duplicate patched_sha256 values are ambiguous and rejected. Consumed by A2 `migrate`; A1 adoption only parses and validates the shape.",
+      "properties": {
+        "patched_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "restore_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "restore_source": {
+          "$ref": "#/$defs/restoreSource"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mode": {
+          "$ref": "#/$defs/mode"
+        }
+      }
+    },
+    "package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "legacy_id",
+        "package",
+        "inventory_path",
+        "service_probe",
+        "sets",
+        "host_variants",
+        "restore_source",
+        "migration",
+        "provides"
+      ],
+      "properties": {
+        "legacy_id": {
+          "type": "string",
+          "pattern": "^(?!.*\\.\\.)[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$",
+          "description": "Package/contribution id shape, stricter than the receipt filename rule because it becomes a directory under backups/: lowercase, digits, '.' and '-', at most 64 characters, starting and ending with a letter or digit, no '..'."
+        },
+        "package": {
+          "type": "string",
+          "pattern": "^(?!.*\\.\\.)[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$",
+          "description": "Package id the adopted receipt is written for. Same rule as the manifest's packageId plus no trailing '.'/'-', because it names backups/<package>."
+        },
+        "version": {
+          "type": "string",
+          "description": "Optional receipt version. Empty or absent means the matched set_id is recorded."
+        },
+        "lineage": {
+          "type": "string"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "inventory_path": {
+          "$ref": "#/$defs/rwDataPath"
+        },
+        "service": {
+          "type": "string",
+          "pattern": "^(?!-)(?:[A-Za-z0-9:_.@-]+\\.service)?$",
+          "description": "Legacy systemd unit captured for quiesce/restore: <name>.service with no leading '-', no separator and no whitespace. Empty means no unit. When the matched set declares an exact /etc/systemd/system/<unit> external file, the unit name must be this one; the manager enforces that cross-check."
+        },
+        "service_probe": {
+          "$ref": "#/$defs/serviceProbe"
+        },
+        "sets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/set"
+          }
+        },
+        "host_variants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hostVariant"
+          }
+        },
+        "restore_source": {
+          "$ref": "#/$defs/restoreSource"
+        },
+        "migration": {
+          "type": "object",
+          "description": "A2 migration contract. Required key; `{}` when unused. A1 parses and validates only the object shape and invents no behavior from it."
+        },
+        "provides": {
+          "type": "array",
+          "description": "Capability declarations for A2 conflict planning (strings or objects). Unused by A1 adoption.",
+          "items": {
+            "type": [
+              "string",
+              "object"
+            ]
+          }
+        }
+      }
+    },
+    "rwDataPath": {
+      "type": "string",
+      "pattern": "^(?!.*//)(?!.*(?:^|/)[.]{1,2}(?:/|$))(?!.*[%?#])/rw_data/[^/](?:.*[^/])?$",
+      "description": "Path under /rw_data with no '.'/'..'/empty component and no URL escape. A1 adoption inventories only /rw_data; managed files, owner data, owner links and the inventory root live here, and /app host QML is A2 migrate."
+    },
+    "mediaPath": {
+      "type": "string",
+      "pattern": "^(?!.*//)(?!.*(?:^|/)[.]{1,2}(?:/|$))(?!.*[%?#])/media(?:/[^/](?:.*[^/])?)?$",
+      "description": "/media itself or a path under it, with no '.'/'..'/empty component and no URL escape. A legacy-installer restore source may be an owner-provided medium."
+    },
+    "restoreSource": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/rwDataPath"
+        },
+        {
+          "$ref": "#/$defs/mediaPath"
+        }
+      ],
+      "description": "Restore source for the patched host file: under the /rw_data inventory or on /media. The manager never searches for it."
+    }
+  }
+}

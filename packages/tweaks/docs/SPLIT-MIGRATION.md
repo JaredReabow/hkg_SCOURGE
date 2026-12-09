@@ -32,8 +32,10 @@ against the real manager with synthetic files only.
    files captured before install) and `backup/wrandr.orig` (the vendor
    `wrandr`). Keep the whole `backup/` tree; do not flatten `latest/`.
 3. `packages/manager/out/bin/scourge-pkg` built and installed for the target.
-4. A real `legacy_catalog.json` generated from the installed monolith; managed
-   files use exact `any_of` hashes.
+4. A real `legacy_catalog.json` generated from the installed monolith
+   (**schema 2**): one complete captured set with exact sha256, size and mode
+   per managed file. Schema 1 `any_of` lists are rejected by the manager, not
+   upgraded.
 5. The OEM Home layout capture at `/rw_data/scourge/ui/oem_layout.json`.
    Without it the manager refuses to publish a layout.
 6. Split bundles for `tweaks-core`, `tweaks`, the five modules and `reboot`.
@@ -42,11 +44,15 @@ against the real manager with synthetic files only.
 ## Catalog shape
 
 The manager adoption catalog is installed at
-`/rw_data/scourge/legacy_catalog.json`. See
-`legacy_catalog.fixture.json` for the shape. The `managed` files must live
-under the single runtime `inventory_path` (`/rw_data/tweaks`); the shared QML,
-unit and `/usr/bin/wrandr` are handled by the migration snapshot/retire list,
-not by the adoption inventory.
+`/rw_data/scourge/legacy_catalog.json` (contract:
+`packages/manager/contract/adoption-catalog-v2.schema.json`). See
+`legacy_catalog.fixture.json` for the **shape only**: its hashes and sizes are
+placeholders, and a catalog built from them is rejected — every file needs the
+real sha256, size and mode from the owner's installed monolith. The set's
+files must live under the single runtime `inventory_path` (`/rw_data/tweaks`)
+and the declared `service` must be the exact unit the set adopts (or empty);
+the shared QML, unit and `/usr/bin/wrandr` are handled by the migration
+snapshot/retire list, not by the adoption inventory.
 
 ## Migration spec
 

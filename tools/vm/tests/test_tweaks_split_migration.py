@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,9 @@ from harness.package_manager import Fixture, make_gates, sha256  # noqa: E402
 
 REAL_FIRMWARE = "NE_E.EUR.S5W_L.001.001.260128"
 MIGRATION = REPO / "packages/tweaks/migration/tweaks_split_migrate.py"
+# Prefer a tmpfs scratch root: the manager's adoption preflight reads
+# statvfs inodes and btrfs reports f_favail=0 (unlimited, not full).
+TMP_ROOT = Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else None
 
 
 def load_plan_helpers():
@@ -133,7 +137,7 @@ class TweaksSplitMigrationTest(unittest.TestCase):
     ]
 
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="tweaks-migrate."))
+        self.tmp = Path(tempfile.mkdtemp(prefix="tweaks-migrate.", dir=TMP_ROOT))
         self.systemctl = UnitSystemctl(self.tmp / "systemctl")
         self.fixture = Fixture(self.tmp / "fixture", systemctl=self.systemctl)
         self.systemctl.set_state("tweaks-daemon.service",
@@ -207,8 +211,18 @@ class TweaksSplitMigrationTest(unittest.TestCase):
         wrapper = write(fs, "usr/bin/wrandr", b"legacy-wrapper")
         real = write(fs, "usr/bin/wrandr.real", b"vendor-real")
         stock_wrandr = write(backup, "wrandr.orig", b"stock-wrandr")
+
+        def pinned(path: Path) -> dict:
+            """Exact schema-2 file pin: path, hash, size and real mode."""
+            return {
+                "path": "/" + path.relative_to(fs).as_posix(),
+                "sha256": sha256(path.read_bytes()),
+                "size": path.stat().st_size,
+                "mode": stat.S_IMODE(path.stat().st_mode),
+            }
+
         catalog = {
-            "schema": 1,
+            "schema": 2,
             "packages": [{
                 "legacy_id": "tweaks",
                 "package": "tweaks-legacy",
@@ -216,14 +230,23 @@ class TweaksSplitMigrationTest(unittest.TestCase):
                 "lineage": "scourge.tweaks",
                 "display_name": "Tweaks (legacy)",
                 "inventory_path": "/rw_data/tweaks",
-                "managed": [
-                    {"path": "/rw_data/tweaks/tweaks_daemon",
-                     "any_of": [sha256(b"legacy-daemon")]},
-                    {"path": "/rw_data/tweaks/tweaks_persist",
-                     "any_of": [sha256(b"legacy-persist")]},
-                ],
-                "owner_data": ["/rw_data/tweaks"],
                 "service": "tweaks-daemon.service",
+                "service_probe": None,
+                "sets": [{
+                    "set_id": "tweaks-0.1.0",
+                    "set_source": "owner-asset:"
+                                  + sha256(b"tweaks legacy owner asset"),
+                    "capture_status": "captured",
+                    "files": [pinned(daemon), pinned(persist)],
+                    "external_files": [],
+                    "owner_links": [],
+                    "owner_data": ["/rw_data/tweaks"],
+                    "accounts": [],
+                }],
+                "host_variants": [],
+                "restore_source": "/media/tweaks-restore.bin",
+                "migration": {},
+                "provides": [],
             }],
         }
         (self.fixture.state / "legacy_catalog.json").write_text(

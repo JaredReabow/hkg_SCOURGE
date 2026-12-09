@@ -1458,6 +1458,7 @@ fn valid_contribution_path(path: &str, package: &str, kind: &str) -> Result<()> 
     if path.contains('%') || path.contains('?') || path.contains('#') || path.contains("..") {
         bail!("contribution {kind} path contains a URL escape or traversal: {path}");
     }
+    util::reject_raw_path_components(path, &format!("contribution {kind} path"), false)?;
     let prefix = format!("scourge-packages/{package}/");
     if !path.starts_with(&prefix) {
         bail!("contribution {kind} path must be under {prefix}: {path}");
@@ -2344,6 +2345,7 @@ fn validate_payload_path(path: &str) -> Result<()> {
     if path.is_empty() || path.starts_with('/') {
         bail!("payload path must be relative: {path}");
     }
+    util::reject_raw_path_components(path, "payload path", false)?;
     if path.contains('%') || path.contains('?') || path.contains('#') {
         bail!("payload path contains a URL escape/query/fragment: {path}");
     }
@@ -3169,7 +3171,7 @@ mod tests {
 
         let mut bad = value.clone();
         bad["adopt"]["inventory_path"] = serde_json::json!("/rw_data/../etc/passwd");
-        assert!(error(&bad).contains("contains '..'"));
+        assert!(error(&bad).contains("'..' path component"), "{}", error(&bad));
 
         let mut bad = value;
         bad["adopt"]["legacy_id"] = serde_json::json!("Bad ID");
@@ -3331,6 +3333,66 @@ mod tests {
         let mut value = schema2_value();
         value["ui"]["contributions"] = serde_json::json!([page]);
         assert!(parse(&value).is_ok());
+    }
+
+    // H3: the contract schemas follow the parser. `account-ensure` has no
+    // preserve_uid, and only a requirement may carry a version range.
+    #[test]
+    fn account_ensure_and_capability_ranges_follow_the_parser() {
+        let mut value = schema2_value();
+        value["system_changes"][0]["preserve_uid"] = serde_json::json!(true);
+        assert!(error(&value).contains("unknown field"), "{}", error(&value));
+
+        // account-rename keeps preserve_uid.
+        let mut value = schema2_value();
+        value["system_changes"][1]["preserve_uid"] = serde_json::json!(false);
+        assert!(parse(&value).is_ok());
+
+        // A provider is an exact version; only `requires` may add a range.
+        let mut value = schema2_value();
+        value["relations"]["provides"][0]["range"] = serde_json::json!(">=1.0.0");
+        assert!(
+            error(&value).contains("may not declare a range"),
+            "{}",
+            error(&value)
+        );
+
+        let mut value = schema2_value();
+        value["relations"]["requires"][0]["range"] = serde_json::json!(">=1.0.0");
+        assert!(parse(&value).is_ok());
+    }
+
+    // Base compatibility: prior pins are 64 hex digits in either case, exactly
+    // as schema 1 always accepted them.
+    #[test]
+    fn prior_hashes_are_hex_in_either_case() {
+        let mut value = schema2_value();
+        value["files"][0]["prior"] =
+            serde_json::json!({"kind": "sha256", "value": "A".repeat(64)});
+        assert!(parse(&value).is_ok());
+
+        let mut value = schema2_value();
+        value["files"][4]["prior"] =
+            serde_json::json!({"kind": "any_of", "values": ["B".repeat(64)]});
+        assert!(parse(&value).is_ok());
+
+        let mut value = schema2_value();
+        value["files"][0]["prior"] =
+            serde_json::json!({"kind": "sha256", "value": "g".repeat(64)});
+        assert!(
+            error(&value).contains("invalid sha256 in prior"),
+            "{}",
+            error(&value)
+        );
+
+        let mut value = schema2_value();
+        value["files"][4]["prior"] =
+            serde_json::json!({"kind": "any_of", "values": ["g".repeat(64)]});
+        assert!(
+            error(&value).contains("invalid sha256 in prior any_of"),
+            "{}",
+            error(&value)
+        );
     }
 
     #[test]

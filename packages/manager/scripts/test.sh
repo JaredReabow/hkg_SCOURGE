@@ -14,6 +14,9 @@ export CARGO_HOME="$ROOT/third_party/rust/cargo-home"
 export CARGO_TARGET_DIR="$ROOT/third_party/rust/build/manager-host"
 cd "$HERE"
 "$CARGO" test --workspace --locked "$@"
+# The contract fixtures are shared with the Rust parser tests; this keeps the
+# two shipped schemas honest even when only the filtered Rust subset ran.
+python3 "$HERE/tests/test_contract_schema.py"
 if [ "$#" -eq 0 ]; then
     sh tests/test_gates_parity.sh
     # The source client is a CLI surface, so it gets a real-binary test too.

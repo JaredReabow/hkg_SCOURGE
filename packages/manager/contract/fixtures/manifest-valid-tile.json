@@ -1,0 +1,103 @@
+{
+  "schema": 2,
+  "id": "fixture",
+  "version": "1.0.0",
+  "class": "app",
+  "scope": "system",
+  "lineage": "scourge.fixture",
+  "display_name": "Contract fixture",
+  "description": "Minimal schema-2 manifest with one HomeScreen tile whose relative paths use the payload rule: a '..' substring inside a file name (a..b.qml) is legal, a raw '..' component is not.",
+  "firmware": [
+    "FW"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.8.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "payload": [
+    {
+      "path": "bin/daemon",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1
+    }
+  ],
+  "files": [
+    {
+      "payload": "bin/daemon",
+      "destination": "/rw_data/fixture/bin/daemon",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1,
+      "mode": 493,
+      "prior": {
+        "kind": "sha256",
+        "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "payload": "bin/daemon",
+      "destination": "/etc/systemd/system/fixture.service",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1,
+      "mode": 420,
+      "prior": {
+        "kind": "any_of",
+        "values": [
+          "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        ]
+      }
+    }
+  ],
+  "services": [
+    {
+      "unit": "fixture.service",
+      "enable": true,
+      "start": "try"
+    }
+  ],
+  "relations": {
+    "provides": [
+      {
+        "name": "scourge.fixture",
+        "version": 1
+      }
+    ],
+    "requires": [
+      {
+        "name": "scourge.core",
+        "version": 1,
+        "range": ">=1.0.0"
+      }
+    ]
+  },
+  "system_changes": [
+    {
+      "kind": "account-ensure",
+      "name": "fixture",
+      "home": "/rw_data/fixture"
+    }
+  ],
+  "adopt": {
+    "legacy_id": "fixture-legacy",
+    "inventory_path": "/rw_data/fixture-legacy"
+  },
+  "validation": {
+    "level": "unvalidated"
+  },
+  "ui": {
+    "tiles": [
+      {
+        "tile_id": "fixture",
+        "order": 10,
+        "display_name": "Fixture",
+        "tile_qml": "scourge-packages/fixture/a..b.qml",
+        "page_qml": "scourge-packages/fixture/Page.qml",
+        "icon": "scourge-packages/fixture/icon.png",
+        "allow_driving": false
+      }
+    ]
+  }
+}

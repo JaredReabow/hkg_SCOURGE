@@ -2655,6 +2655,45 @@ mod tests {
     use serde_json::Value;
     use std::collections::HashMap;
 
+    /// `SCOURGE_NO_SYSTEMD` is process-wide and this binary runs its tests in
+    /// parallel: hold the lock for as long as the seam is set, and restore the
+    /// previous values on drop so a neighbouring test can never reach the host's
+    /// real `systemctl` and a later test never silently skips service work.
+    struct NoSystemd {
+        systemctl: Option<std::ffi::OsString>,
+        no_systemd: Option<std::ffi::OsString>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl NoSystemd {
+        fn set() -> NoSystemd {
+            use std::sync::Mutex;
+            static LOCK: Mutex<()> = Mutex::new(());
+            let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let seam = NoSystemd {
+                systemctl: std::env::var_os("SCOURGE_SYSTEMCTL"),
+                no_systemd: std::env::var_os("SCOURGE_NO_SYSTEMD"),
+                _guard: guard,
+            };
+            std::env::remove_var("SCOURGE_SYSTEMCTL");
+            std::env::set_var("SCOURGE_NO_SYSTEMD", "1");
+            seam
+        }
+    }
+
+    impl Drop for NoSystemd {
+        fn drop(&mut self) {
+            match self.systemctl.take() {
+                Some(value) => std::env::set_var("SCOURGE_SYSTEMCTL", value),
+                None => std::env::remove_var("SCOURGE_SYSTEMCTL"),
+            }
+            match self.no_systemd.take() {
+                Some(value) => std::env::set_var("SCOURGE_NO_SYSTEMD", value),
+                None => std::env::remove_var("SCOURGE_NO_SYSTEMD"),
+            }
+        }
+    }
+
     fn test_root(prefix: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
             "scourge-jobs-{prefix}-{}-{}",
@@ -2789,6 +2828,8 @@ mod tests {
 
     #[test]
     fn root_mode_config_is_gated_by_approval_and_park() {
+        // Approving root mode reloads the broker; never let that reach the host.
+        let _seam = NoSystemd::set();
         let root = test_root("root-config");
         let paths = test_paths(&root);
         let gates = test_gates();
@@ -3381,9 +3422,11 @@ mod tests {
             adoption_backup: None,
             replaced_receipts: Vec::new(),
             replaced_service_states: Vec::new(),
+            owner_links: Vec::new(),
             source: None,
             legacy_service: None,
             legacy_service_active: false,
+            legacy_service_enabled: None,
         };
         receipt.save(paths).unwrap();
         let revision = paths.bump_registry_rev().unwrap();

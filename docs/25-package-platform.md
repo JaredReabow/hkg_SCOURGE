@@ -114,7 +114,10 @@ schema 2. Schema-2-only fields are ignored or rejected on schema-1 packages,
 never silently interpreted. Unknown safety-relevant fields are rejected.
 Registry publication, layout derivation, exact legacy adoption, atomic
 `replaces` restoration and the WiFi namespace composite are implemented and
-offline-tested; car validation remains pending.
+offline-tested; car validation remains pending. The documented contracts are
+`packages/manager/contract/manifest-v2.schema.json` (package manifest) and
+`packages/manager/contract/adoption-catalog-v2.schema.json` (legacy adoption
+catalog); the Rust validator stays authoritative.
 
 ```json
 {
@@ -527,27 +530,96 @@ Registry and placement:
 ## 4. Legacy adoption and replaces
 
 Legacy packages have no manager receipt. `scourge-pkg adopt` is a separate
-bookkeeping action:
+bookkeeping action against an owner-installed catalog
+(`legacy_catalog.json`, **schema 2**, contract:
+`packages/manager/contract/adoption-catalog-v2.schema.json`):
 
-1. Detect a platform-catalogued legacy ID.
-2. Verify every managed file against exact known hashes (`prior.any_of` for
-   known variants). Owner data is listed but not hash-gated.
-3. Require the legacy managed service to be inactive/quiesced. A read-only
-   inventory may be adopted without service activation; an active service must
-   be stopped and verified, with prior state captured. The legacy migrate flow
-   restarts Wifi1b at the end, so it is not an adoption handoff by itself.
-4. Stop on any modified managed file, missing required file, unknown variant,
-   active legacy service that was not quiesced, or insufficient space. No
-   writes.
-5. On approval, snapshot the managed files and owner data to a private
-   adoption backup, then write a receipt with `provenance: legacy-adopted`,
-   `legacy_id` and backup paths. The adoption snapshot is distinct from the
+1. Detect a platform-catalogued legacy ID. Schema 1 catalogs (per-file
+   `any_of` hashes) are rejected with a clear error; they are not upgraded.
+   `legacy_id` and `package` are one path component each —
+   `^[a-z0-9][a-z0-9.-]{0,63}$`, no `..`, no leading or trailing `.`/`-`,
+   never `.` or `..` — because `package` names `backups/<package>`; a
+   duplicate `(legacy_id, package)` pair is rejected like any other duplicate.
+   Removal re-checks the same rule independently before it deletes
+   `backups/<id>`: the path must be a direct child of `backups/`, so a crafted
+   receipt id can never widen the delete.
+2. Match one **complete captured set**. Every file the set declares must exist
+   with the exact sha256, size and mode; exactly one set may match. Zero
+   complete sets, two matching sets, or files mixed from different sets stop
+   adoption. There is no hash cross-product and no "any known hash" match.
+   Because external files live outside the inventory walk, a selected set is
+   also checked against every other set's `external_files`: one present means a
+   mixed inventory, not a match. Owner data is listed but not hash-gated and
+   never part of the set match.
+3. The inventory is a directory under `/rw_data`, never `/app` and never
+   `/rw_data` itself. Adopt `external_files` only by exact path/hash/size/mode,
+   and only as exact `/etc/systemd/system/<unit>` paths — the generic managed
+   allowlist (`/usr`, `/var`, `/home`, `/opt`) is not an adoption surface. The
+   `service` field and every external file must be a plain systemd unit name
+   (`^[A-Za-z0-9:_.@-]+\.service$`, no leading `-`, no separator, no
+   whitespace; empty `service` means no unit), and a set's external unit has to
+   be that same unit: one package adopts its own unit or none, never a
+   differently named one. No subdirectory is adoptable. An account entry's
+   `path` uses that same managed allowlist like every other destination, so
+   `/etc/passwd` is valid while `/srv/x` and `/media/x` are not. Managed
+   files, owner data, owner links and the inventory root are all under
+   `/rw_data`; only `restore_source` (package and host variant) may sit on
+   `/media`, and the manager never searches for it. The
+   manager never scans a tree, and `/app` host QML is A2 `migrate`, not A1
+   adoption. Every path in the catalog and in a manifest is checked on the raw
+   string: a `.` or `..` component and an empty component (leading, repeated or
+   trailing `/`) are rejected, never normalized away. Manager territory is
+   never adoptable, because a receipt that owned the daemon's binary or unit
+   could later "restore" it on removal: a catalog whose `service` names a
+   manager or recovery unit, or whose inventory root, managed files, external
+   files, owner data or owner links name a reserved manager path, is refused
+   before any file is verified or any unit is probed.
+4. Validate `owner_links` as symlinks (relative target with no `.`/`..` and no
+   empty component, resolves inside the inventory) and store the link itself —
+   `backup/latest` is the canonical case. Every symlink in the inventory must
+   be a declared owner link, even under `owner_data`, and no managed file,
+   external file or owner link may sit under a symlinked parent. The inventory
+   scan never follows a link out of the root. Duplicate owner-link paths are
+   ambiguous and rejected.
+5. Require the legacy managed service to be inactive/quiesced. On approval the
+   unit is stopped and the manager verifies it is inactive, the declared probe
+   port is closed and no declared process remains; a failure stops before any
+   write. Stop and quiesce are one path: if a post-stop check fails, the unit is
+   restarted and verified active again, then the error is returned. Prior active
+   **and enabled** state is captured in the receipt.
+6. Stop on any modified managed file, missing file, unknown variant, unknown
+   extra inventory file, active legacy writer that cannot be quiesced,
+   unsupported `security.SMACK64*` xattr, or insufficient space/inodes/log
+   headroom. No writes.
+7. On approval, snapshot the managed files, external files and owner data to a
+   private adoption backup (SMACK xattrs included), then write a receipt with
+   `provenance: legacy-adopted`, `legacy_id`, the matched `set_id`, captured
+   owner links and backup paths. The adoption snapshot is distinct from the
    original stock/prior-layer backup chain; keep both.
-6. `adopt` does not install, start services, request MICOM grants or change
+   **Owner-link object xattrs are out of scope for A1.** The catalog's
+   `owner_links` records only the link path and its relative target: a managed
+   or external *file* carries its `security.SMACK64*` labels into the snapshot
+   and back, but a symlink object's own xattrs are neither captured nor
+   restored, and no claim says otherwise. A catalog that needs symlink xattrs
+   must declare them in a separate field with its own fail-closed rule.
+8. `adopt` does not install, start services, request MICOM grants or change
    managed bytes. It is not install.
-7. Removing an adopted receipt restores the adoption snapshot and returns the
-   package to unmanaged status; it does not silently uninstall or claim the
-   original stock state. Owner data remains. A missing snapshot fails closed.
+9. Removing an adopted receipt restores the adoption snapshot, recreates the
+   captured owner links and SMACK labels, and returns the package to unmanaged
+   status; it does not silently uninstall or claim the original stock state.
+   Owner data remains. A missing or modified snapshot fails closed. The
+   captured service state is restored in both directions (a unit captured
+   inactive or disabled is stopped/disabled, not just left as it is); a remove
+   that cannot restore it is a hard error that keeps the receipt, the snapshot
+   and the captured flags so the removal can be retried. Generic
+   package-owned services keep their soft-warning behavior.
+10. **WIP — the A1 removal crash window is not closed.** `apply` drops the
+    installed record as part of the remove commit, before the post-commit
+    restore runs. A restore that *fails* writes the record back, so a retry
+    still has the snapshot and the captured service flags; a crash between the
+    commit and that write loses the receipt. A1 removal is therefore not
+    crash-safe: it is internal/test-only until P1.16 `remove_migrated` closes
+    the window.
 
 `replaces` is only for an installed/adopted receipt and is atomic: one plan,
 one journal, one active owner, destination overlap for the replaced package
@@ -588,7 +660,15 @@ installation paths exist:
 1. **Fresh install:** no old WiFi or Wifi1b. Install `wifi` directly; no
    namespace rename.
 2. **Wifi1b only:** adopt the exact Wifi1b inventory, then rename to `wifi`;
-   no old WiFi removal.
+   no old WiFi removal. **A1 adoption cannot represent the whole Wifi1b
+   install** (see §4): it takes `/rw_data/wifi1b` plus the exact
+   `wifi1b-daemon.service` unit, while `/app` host QML, the unit drop-ins and
+   the account rows are A2 `migrate`. The Wifi1b lane is therefore A2-only for
+   those surfaces: `packages/wifi1b/package/scripts/generate_catalog.py`
+   excludes them and says so in its report, writes no catalog at all when no
+   `/rw_data/wifi1b` row is pinnable, and marks a partially pinned set
+   `capture-pending` (which `adopt` refuses). Until the A2 migration command
+   lands, the legacy driver remains the only executable migration path.
 3. **Dual install:** remove old WiFi through the legacy migrate flow first
    (one-way archive), quiesce/verify Wifi1b, then adopt and rename.
 
@@ -660,6 +740,16 @@ Contract requirements:
 - The manager checks host installed, package ownership, descriptor generation,
   schema, value, parked gate and apply mapping. Pages cannot use the control
   write route implicitly.
+- Contribution `path` and `imports[].path` are relative `scourge-packages/<id>/`
+  paths with no URL escape, no empty component and **no `..` anywhere in the
+  string** — `a..b.qml` is rejected, not only a `..` path component. A network
+  page path is exactly `scourge-packages/<id>/Page.qml`.
+- A tile path is either an absolute destination the package installs or a
+  relative `scourge-packages/<id>/` path, and the relative form uses the
+  payload rule: a raw `.`/`..`/empty component is rejected, but a `..`
+  **substring** inside a file name (`scourge-packages/<id>/a..b.qml`) is
+  legal. Tile and contribution paths deliberately differ here; the schemas
+  follow the parser on both.
 - The Tweaks host renders only standard delegates; no arbitrary package QML.
   The Network page loader is a separate hash/import-gated spike; keep dynamic
   pages disabled until the vendor Qt 5.4 evidence passes, with a host-owned
@@ -800,7 +890,9 @@ accepted warnings. No OEM captures or absolute host paths in git.
   immediately after this spec. Its schema/validator must match this section.
 - Exact legacy inventories and stock backup chains for Battery, Tweaks and
   Wifi1b must be captured before car adoption; unknown variants stop.
-- The manager currently implements schema 1; schema 2 is being implemented.
+- The manager implements schema 2 for manifests and for the legacy adoption
+  catalog; schema 1 manifests are still accepted for compatibility and
+  schema 1 catalogs are rejected, not upgraded.
 - The vendor Qt 5.4 adapter spike must prove authenticated tile activation,
   page lifecycle, cache reload and All Apps; otherwise the adapter lane stays
   WIP.

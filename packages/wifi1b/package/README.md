@@ -121,12 +121,41 @@ only executable migration path in this worktree.
 
 ### Manager adoption lane
 
-A `--profile migrate` bundle also carries
-`catalog/legacy_catalog.json`. Copy it to
-`/rw_data/scourge/legacy_catalog.json`, run
-`scourge-pkg adopt wifi1b --approve`, then plan/apply the `wifi` bundle. The
-catalog contains the same captured managed hashes as the adoption inventory;
-it is omitted from a fresh bundle, which has no `adopt`/`replaces` fields.
+A `--profile migrate` bundle also carries `catalog/legacy_catalog.json`
+(**schema 2**, contract `packages/manager/contract/adoption-catalog-v2.schema.json`).
+
+The generator is honest about what A1 adoption can represent for Wifi1b:
+
+```sh
+python3 scripts/generate_catalog.py \
+  --inventory <captured wifi1b.inventory.tsv> \
+  --out catalog/legacy_catalog.json
+```
+
+`legacy_catalog.json` is written only when the captured inventory pins at
+least one A1 row, and a row is pinnable only with **one concrete sha256, a
+size and a mode** (`managed` rows carry the optional sixth inventory column
+for the size). Three outcomes are printed in the JSON report:
+
+| Report `capture_status` | Meaning |
+|---|---|
+| `captured` | every A1 row is pinned; `scourge-pkg adopt wifi1b --approve` can match the set |
+| `capture-pending` | some A1 rows are blocking; the catalog is written but `adopt` refuses it |
+| `not-representable` | no A1 row is pinnable, so **no catalog is written** (`"catalog": null`) |
+
+**The Wifi1b A1 lane does not cover the whole legacy install.** A1 adoption
+takes `/rw_data/wifi1b` plus the exact `/etc/systemd/system/wifi1b-daemon.service`
+file, nothing else. The `/app` host QML, the `carplay_mdnsd`/`connman` unit
+drop-ins and the account rows are **A2 `migrate`** material: the generator
+lists them under `excluded` with that reason and never emits them into the set.
+Until the A2 migration command lands, the legacy driver
+(`packages/migrate` → `migrate/wifi_migrate.sh`) remains the only executable
+migration path; a `capture-pending` catalog is not an adoption claim.
+
+Managed bytes are matched exactly, so a catalog that pins the released
+inventory is only valid for that inventory. A `--profile migrate` bundle
+built from the shipped template (unresolved `__PRIOR_*__` placeholders,
+no size column) carries no catalog, and the build says so on stderr.
 
 Directory metadata: the manager preserves mode/uid/gid for `/rw_data/wifi`
 directories when moving owner data. Directory xattrs (for example SMACK

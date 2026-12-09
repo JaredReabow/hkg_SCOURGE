@@ -1,0 +1,120 @@
+{
+  "schema": 2,
+  "id": "fixture",
+  "version": "1.0.0",
+  "class": "app",
+  "scope": "system",
+  "lineage": "scourge.fixture",
+  "display_name": "Contract fixture",
+  "description": "Same page with an import path containing '..'; the parser's contribution path rule rejects any '..' substring.",
+  "firmware": [
+    "FW"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.8.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "payload": [
+    {
+      "path": "bin/daemon",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1
+    }
+  ],
+  "files": [
+    {
+      "payload": "bin/daemon",
+      "destination": "/rw_data/fixture/bin/daemon",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1,
+      "mode": 493,
+      "prior": {
+        "kind": "sha256",
+        "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "payload": "bin/daemon",
+      "destination": "/etc/systemd/system/fixture.service",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1,
+      "mode": 420,
+      "prior": {
+        "kind": "any_of",
+        "values": [
+          "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        ]
+      }
+    }
+  ],
+  "services": [
+    {
+      "unit": "fixture.service",
+      "enable": true,
+      "start": "try"
+    }
+  ],
+  "relations": {
+    "provides": [
+      {
+        "name": "scourge.fixture",
+        "version": 1
+      }
+    ],
+    "requires": [
+      {
+        "name": "scourge.core",
+        "version": 1,
+        "range": ">=1.0.0"
+      }
+    ]
+  },
+  "system_changes": [
+    {
+      "kind": "account-ensure",
+      "name": "fixture",
+      "home": "/rw_data/fixture"
+    }
+  ],
+  "adopt": {
+    "legacy_id": "fixture-legacy",
+    "inventory_path": "/rw_data/fixture-legacy"
+  },
+  "validation": {
+    "level": "unvalidated"
+  },
+  "ui": {
+    "contributions": [
+      {
+        "contract": "ui.contributions@1",
+        "schema": 1,
+        "host": "network",
+        "host_abi": "ui.host.network@1",
+        "package": "fixture",
+        "type": "page",
+        "description": "Contribution page fixture.",
+        "contributions": [
+          {
+            "id": "fixture",
+            "type": "page",
+            "title": "Fixture",
+            "order": 10,
+            "path": "scourge-packages/fixture/Page.qml",
+            "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "generation": "2026-01-01T00:00:00Z",
+            "imports": [
+              {
+                "path": "scourge-packages/fixture/a..b.qml",
+                "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
