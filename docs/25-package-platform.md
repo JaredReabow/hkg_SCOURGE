@@ -105,10 +105,9 @@ Schema 2 is the target. The current WIP manager implements schema 2 and still
 accepts schema-1 fixtures for compatibility. New packages and features use
 schema 2. Schema-2-only fields are ignored or rejected on schema-1 packages,
 never silently interpreted. Unknown safety-relevant fields are rejected.
-Registry publication, layout derivation, exact legacy adoption and atomic
-`replaces` restoration are implemented and offline-tested; the WiFi namespace
-composite remains fail-closed until its dedicated phase. None of this is
-car-validated.
+Registry publication, layout derivation, exact legacy adoption, atomic
+`replaces` restoration and the WiFi namespace composite are implemented and
+offline-tested; car validation remains pending.
 
 ```json
 {
@@ -680,12 +679,12 @@ is WIP and not supported.
 
 | Package | Class/scope | UI | Backend | Status |
 |---|---|---|---|---|
-| `battery` | `app` / `package` | one tile | `battery-daemon.service` | WIP; legacy adoption/packaging pending |
-| `wifi` | `app` / `system` | one tile | `wifi-daemon.service` | WIP; old WiFi removal + Wifi1b adoption/rename pending |
-| `tweaks` | `app` / `package` | one tile | host only | WIP split |
-| `tweaks-core` | `runtime` / `system` | none | port 8091 | WIP split |
-| `tweaks.*` | `mod` / `system` | contributions | core | WIP split |
-| `reboot` | `app` / `package` | one tile | port 8092 | WIP split |
+| `battery` | `app` / `package` | one tile | `battery-daemon.service` | fresh install + runtime adoption implemented offline; stock QML/unit adoption pending |
+| `wifi` | `app` / `system` | one tile | `wifi-daemon.service` | Wifi1b adoption/rename implemented offline; car pending |
+| `tweaks` | `app` / `package` | one tile | host only | split implemented offline; car pending |
+| `tweaks-core` | `runtime` / `system` | none | port 8091 | split implemented offline; car pending |
+| `tweaks.*` | `mod` / `system` | contributions | core | split implemented offline; car pending |
+| `reboot` | `app` / `package` | one tile | port 8092 | schema-2 package implemented offline; car pending |
 | `scourge-ui` | `platform` / `system` | one tile | none | WIP |
 | `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
 | `airplay` | `app` / `package` | one tile (adapter) | receiver + helpers | Future; separate workstream |
@@ -724,7 +723,7 @@ Evidence matrix:
 | HomeScreen adapter | current page Qt offscreen only | authenticated vendor Qt tile activation, page lifecycle, cache reload, All Apps | car |
 | External authentic UI | docs/24 reference VM, `/app` read-only | test-image capture + sidecar | car |
 | Tweaks split | monolith tests | host/core/modules/reboot + legacy split/rollback | car |
-| WiFi rename | adoption/replaces implemented; `wifi-namespace-migrate` still fail-closed | fresh/Wifi1b-only/dual migration + rollback | car |
+| WiFi rename | adoption/replaces + `wifi-namespace-migrate` implemented; synthetic fresh/migrate/reapply/rollback evidence | real-car migration + rollback | car |
 | Network pages | no loader spike | vendor Qt 5.4 spike or fixed-map fallback | car |
 
 Qt offscreen and V0.7/V0.3 boots do not close the vendor-UI adapter or package
