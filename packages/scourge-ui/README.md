@@ -34,9 +34,14 @@ cannot supply a QML path; only the registry's contained paths load.
 Driving: a page whose manifest says `allow_driving: false` stays closed while
 `AppHomeModel.drivingRestriction` is true (warning pane). An allowed page shows
 an owner acknowledgement before it opens; the acknowledgement is reset when a
-different page is requested or the vehicle parks. Foreground loss, system popup, Back/Home/Star,
-page change and registry revision changes close the host; a late load after
-`close()` cannot reopen it.
+different page is requested or the vehicle parks. The host closes on foreground
+loss, system popup, Back, screen/page change, `requestHomeByPP`, and the
+page-specific driving policy; a registry generation change reloads through the
+generation-keyed URL, and a late load after `close()` cannot reopen the host.
+Home/Star is not a host-global hook: the steering-wheel key is a session-bus
+event QML never sees. It is a page/package-daemon concern — a page that
+receives its own daemon `home_seq`/`star_seq` can close the host via
+`closeRequested`.
 
 P1 limits, stated honestly: All Apps overflow is shown as a visible BLOCKED
 banner, not rendered (the OEM All Apps host integration is P1.5). Legacy

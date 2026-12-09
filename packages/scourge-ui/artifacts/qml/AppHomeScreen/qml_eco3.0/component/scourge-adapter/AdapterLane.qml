@@ -61,6 +61,14 @@ Item {
                         + registry.revision + " vs " + layout.revision + ")"
             return out
         }
+        // The home renders exactly three Advanced pages; a layout that
+        // publishes any other page count would place tiles on a page no lane
+        // draws. Fail closed instead of rendering a partial home.
+        if (layout.pages !== 3) {
+            out.error = "layout publishes " + layout.pages
+                        + " pages; the home renders 3"
+            return out
+        }
         var rows = Math.ceil(layout.cellsPerPage / columns)
         if (rows * cellHeight > bandHeight) {
             out.error = "layout needs " + rows + " rows at " + columns

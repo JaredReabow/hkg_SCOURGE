@@ -38,8 +38,6 @@ Item {
             home.allAppsHostAvailable = false
             home.pageHost.close()
             home.pageHost.drivingAcknowledged = false
-            home.pageHost.homeSeq = 0
-            home.pageHost.starSeq = 0
             AppHomeModel.drivingRestriction = false
             AppHomeModel.isAtOtherApp = false
             AppHomeModel.sysPopupShowing = false
@@ -223,15 +221,15 @@ Item {
             AppHomeModel.raiseBack()
             tryCompare(home.pageHost, "requested", false, 5000)
 
-            openTiled(home.lane1, 0)
-            home.pageHost.homeSeq = 1
+            // The adapter has no AppHomeModel Home/Star signal and polls no
+            // daemon, so it exposes no homeSeq/starSeq hook. A page that
+            // watches the session bus through its own daemon closes the host
+            // through closeRequested.
+            verify(home.pageHost.homeSeq === undefined)
+            verify(home.pageHost.starSeq === undefined)
+            var homePage = openTiled(home.lane1, 0)
+            homePage.closeRequested()
             tryCompare(home.pageHost, "requested", false, 5000)
-            home.pageHost.homeSeq = 0
-
-            openTiled(home.lane1, 0)
-            home.pageHost.starSeq = 1
-            tryCompare(home.pageHost, "requested", false, 5000)
-            home.pageHost.starSeq = 0
 
             // Late asynchronous load after close must not resurrect the page.
             home.pageHost.open(home.lane1.entries[1])
@@ -653,6 +651,43 @@ Item {
             compare(mismatchPage.closeCount, 0)
             home.pageHost.close()
             resetHome()
+        }
+
+        function test_11_layout_pages_mismatch_fails_closed() {
+            resetHome()
+            baseSources()
+            home.currentPage = 1
+
+            // AdapterLayout parses 1..10 pages, so a mismatched count reaches
+            // the lane; the home draws exactly three. The lane must fail
+            // closed rather than publish a tile on a page no lane renders.
+            home.layoutSource = env.fixtures + "/layout-pages2.json"
+            tryVerify(function() {
+                return home.lane1.blocked
+                       && home.lane1.error.indexOf("pages") >= 0
+                       && home.lane1.error.indexOf("2") >= 0
+            }, 5000)
+            compare(home.layout.pages, 2)
+            compare(home.lane1.entries.length, 0)
+            compare(home.lane2.blocked, true)
+            compare(home.lane3.blocked, true)
+            var banner = findChild(home.lane1, "adapterErrorBanner")
+            verify(banner !== null)
+            compare(banner.visible, true)
+            wait(120)
+            captureItem(home, env.outDir + "/layout-pages2.png")
+
+            // pages:4 publishes delta on page 4, which no lane owns.
+            home.layoutSource = env.fixtures + "/layout-pages4.json"
+            tryVerify(function() {
+                return home.lane1.blocked
+                       && home.lane1.error.indexOf("pages") >= 0
+                       && home.lane1.error.indexOf("4") >= 0
+            }, 5000)
+            compare(home.layout.pages, 4)
+            compare(home.lane1.entries.length, 0)
+            compare(home.lane2.entries.length, 0)
+            compare(home.lane3.entries.length, 0)
         }
     }
 }

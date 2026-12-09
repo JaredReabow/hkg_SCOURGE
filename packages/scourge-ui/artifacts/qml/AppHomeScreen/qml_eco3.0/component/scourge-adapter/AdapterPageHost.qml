@@ -31,8 +31,6 @@ Item {
     property string loadedPageUrl: ""
     property var pageItem: loader.item
     property bool pageShown: loader.visible
-    property int homeSeq: 0
-    property int starSeq: 0
     property int openTransitions: 0
     property int closeTransitions: 0
 
@@ -278,8 +276,6 @@ Item {
     }
 
     onAtOtherAppChanged: if (atOtherApp) close()
-    onHomeSeqChanged: if (homeSeq > 0) close()
-    onStarSeqChanged: if (starSeq > 0) close()
     onDrivingRestrictedChanged: {
         if (!drivingRestricted) {
             // A new moving session needs a fresh owner acknowledgement.
@@ -306,6 +302,9 @@ Item {
             holdPendingForDriving()
     }
 
+    // Home/Star is a session-bus event, not a QML signal: AppHomeModel does
+    // not expose it and the host owns no daemon poll. A page that watches its
+    // own daemon reports it through the optional closeRequested signal.
     Connections {
         target: root.homeModel
         ignoreUnknownSignals: true
