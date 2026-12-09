@@ -9,7 +9,7 @@
 # Expected layout (compose builds it):
 #   stage.sh
 #   manifest.md5
-#   payload/bin/{scourge-pkg,scourged,scourge-term}
+#   payload/bin/{scourge-pkg,scourged,scourge-term,scourge-launch}
 #   payload/update_gates.json
 #   payload/systemd/{scourged,scourge-term}.service
 set -eu
@@ -50,8 +50,12 @@ restore_ro() {
 trap restore_ro EXIT
 
 mkdir -p "$BIN_DIR" "$ETC_DIR" || fail install_dirs
+# WS1a: the fixed units exec scourge-launch <role>, so a stage without the
+# launcher would install units that cannot start. Check it before touching a
+# unit file, not after the enable.
+[ -f "$HERE/payload/bin/scourge-launch" ] || fail launcher_missing
 LABEL=$(cat /proc/self/attr/current 2>/dev/null | tr -d '\r\n')
-for bin in scourge-pkg scourged scourge-term; do
+for bin in scourge-pkg scourged scourge-term scourge-launch; do
     src="$HERE/payload/bin/$bin"
     [ -f "$src" ] || continue
     cp -f "$src" "$BIN_DIR/$bin" || fail "copy_$bin"
@@ -59,6 +63,14 @@ for bin in scourge-pkg scourged scourge-term; do
     [ -z "$LABEL" ] || chsmack -e "$LABEL" "$BIN_DIR/$bin" 2>/dev/null || true
 done
 [ -x "$BIN_DIR/scourge-pkg" ] || fail manager_not_installed
+[ -x "$BIN_DIR/scourge-launch" ] || fail launcher_not_installed
+# The units about to be installed resolve their binary through the selector;
+# re-read the staged unit so a launcher-less unit can never be enabled.
+for unit in scourged.service scourge-term.service; do
+    [ -f "$HERE/payload/systemd/$unit" ] || continue
+    grep -q '^ExecStart=/app/share/scourge/bin/scourge-launch ' \
+        "$HERE/payload/systemd/$unit" || fail "unit_${unit}_needs_launcher"
+done
 if [ -f "$HERE/payload/update_gates.json" ]; then
     cp -f "$HERE/payload/update_gates.json" "$BIN_DIR/../update_gates.json" || fail copy_update_gates
 fi
@@ -99,6 +111,7 @@ PKG_SHA=$(sha256sum "$BIN_DIR/scourge-pkg" 2>/dev/null | cut -d' ' -f1)
     printf 'package=sigfree\n'
     printf 'manager=%s\n' "$BIN_DIR/scourge-pkg"
     printf 'manager_sha256=%s\n' "$PKG_SHA"
+    printf 'launcher=%s\n' "$BIN_DIR/scourge-launch"
     printf 'services=%s\n' "$service_state"
     printf 'note=protected platform package; no uninstall\n'
 } > "$OUT"

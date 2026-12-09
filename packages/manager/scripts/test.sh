@@ -19,4 +19,8 @@ if [ "$#" -eq 0 ]; then
     # The source client is a CLI surface, so it gets a real-binary test too.
     "$CARGO" build -p scourged --bins --locked >/dev/null
     sh tests/test_sources.sh "$CARGO_TARGET_DIR/debug/scourge-pkg"
+    # The selector and the `self` lane are CLI surfaces, so they get a
+    # real-binary test too (WS1a).
+    sh tests/test_self_versions.sh "$CARGO_TARGET_DIR/debug/scourge-pkg" \
+        "$CARGO_TARGET_DIR/debug/scourge-launch"
 fi

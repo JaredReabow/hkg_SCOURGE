@@ -30,10 +30,56 @@ stage_units() {
     done
 }
 
+write_factory_record() {
+    # write_factory_record "BIN LIST" "UNIT LIST" — pin exactly what this
+    # overlay leaves in /app/share/scourge. scourge-launch verifies this record
+    # before it execs a factory binary, so a missing or stale record is a
+    # reported `pinned=false`, never silent trust. Pins are per-file, not a
+    # claim of completeness: the two release overlays stage different binaries
+    # into the same directory and either record verifies against the tree.
+    share="$OUT/app/share/scourge"
+    version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$HERE/Cargo.toml" | head -1)
+    [ -n "$version" ] || { echo "ERROR: cannot read the workspace version" >&2; exit 1; }
+    commit="${SCOURGE_BUILD_COMMIT:-}"
+    if [ -z "$commit" ]; then
+        commit=$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || true)
+    fi
+    [ -n "$commit" ] || commit=unknown
+    build_id="build-$(for bin in $1; do
+        printf '%s:%s\n' "$bin" "$(sha256sum "$share/bin/$bin" | cut -d' ' -f1)"
+    done | sha256sum | cut -c1-12)"
+    {
+        printf '{\n'
+        printf '  "schema": 1,\n'
+        printf '  "version": "%s",\n' "$version"
+        printf '  "commit": "%s",\n' "$commit"
+        printf '  "build_id": "%s",\n' "$build_id"
+        printf '  "signature": "none",\n'
+        printf '  "bins": {\n'
+        first=1
+        for bin in $1; do
+            [ "$first" = 1 ] && first=0 || printf ',\n'
+            printf '    "%s": "%s"' "$bin" "$(sha256sum "$share/bin/$bin" | cut -d' ' -f1)"
+        done
+        printf '\n  },\n'
+        printf '  "units": [\n'
+        first=1
+        for unit in $2; do
+            [ "$first" = 1 ] && first=0 || printf ',\n'
+            printf '    "%s"' "$unit"
+        done
+        printf '\n  ]\n'
+        printf '}\n'
+    } > "$share/manager.json"
+    python3 -m json.tool "$share/manager.json" >/dev/null
+}
+
 case "$RELEASE" in
 toctou-v0.7)
     mkdir -p "$OUT/app/share/scourge/bin"
-    for bin in scourged scourge-pkg scourge-term; do
+    # scourge-launch is the selector every fixed unit execs (WS1a §2); it is
+    # release-agnostic and never itself selected.
+    for bin in scourged scourge-pkg scourge-term scourge-launch; do
         cp -f "$BIN/$bin" "$OUT/app/share/scourge/bin/$bin"
         chmod 0755 "$OUT/app/share/scourge/bin/$bin"
     done
@@ -46,6 +92,16 @@ toctou-v0.7)
     cp -f "$HERE/release/systemd/netpolicy.conf.example" \
         "$OUT/app/share/scourge/netpolicy/netpolicy.conf.example"
     stage_units scourged.service scourge-term.service
+    # WS1a §1: the recovery and health units are factory-fixed files that run
+    # the factory binary directly. They are installed, not enabled: the enable
+    # line and the boot hand-off land with the WS1a loop, so no unit here gates
+    # multi-user.target and nothing starts a service at build time.
+    for unit in scourge-recover.service scourge-manager-healthcheck.service; do
+        mkdir -p "$OUT/etc/systemd/system"
+        cp -f "$HERE/release/systemd/$unit" "$OUT/etc/systemd/system/$unit"
+    done
+    write_factory_record "scourged scourge-pkg scourge-term scourge-launch" \
+        "scourged.service scourge-term.service"
     UI="${SCOURGE_UI_OVERLAY:-}"
     STOCK_TAR="${SCOURGE_STOCK_TAR:-$ROOT/work/stock-plain.tar.gz}"
     TMP_STOCK=""
@@ -82,12 +138,14 @@ toctou-v0.7)
     ;;
 unsigned-v0.3)
     mkdir -p "$OUT/app/share/scourge/bin"
-    for bin in scourge-micomd scourge-logd; do
+    for bin in scourge-micomd scourge-logd scourge-launch; do
         cp -f "$BIN/$bin" "$OUT/app/share/scourge/bin/$bin"
         chmod 0755 "$OUT/app/share/scourge/bin/$bin"
     done
     stage_units scourge-micomd.service scourge-logd.service
     cp -f "$HERE/release/micom.json.example" "$OUT/app/share/scourge/micom.json.example"
+    write_factory_record "scourge-micomd scourge-logd scourge-launch" \
+        "scourge-micomd.service scourge-logd.service"
     ;;
 *)
     echo "unknown release: $RELEASE" >&2

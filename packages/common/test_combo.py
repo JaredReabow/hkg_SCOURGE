@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="combo-regression-", dir="/tmp/opencode"
     # exercises (the sigfree payload itself is covered by sigfree/tests).
     manager_bin = packages / "manager/out/bin"
     manager_bin.mkdir(parents=True)
-    for name in ("scourge-pkg", "scourged", "scourge-term"):
+    for name in ("scourge-pkg", "scourged", "scourge-term", "scourge-launch"):
         tool = manager_bin / name
         tool.write_text("#!/bin/sh\nexit 0\n")
         tool.chmod(0o755)

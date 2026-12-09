@@ -3,13 +3,14 @@
 [Unit]
 Description=SCOURGE local root terminal
 After=local-fs.target
-ConditionPathExists=/app/share/scourge/bin/scourge-term
+# WS1a §2: exec through the selector, like every other fixed unit.
+ConditionPathExists=/app/share/scourge/bin/scourge-launch
 
 # docs/28: loopback-only. This is a local root terminal, never a remote
 # shell; a non-loopback --bind is refused at startup.
 [Service]
 Type=simple
-ExecStart=/app/share/scourge/bin/scourge-term --bind 127.0.0.1:8095 --state-root /rw_data/scourge
+ExecStart=/app/share/scourge/bin/scourge-launch scourge-term --bind 127.0.0.1:8095 --state-root /rw_data/scourge
 Restart=on-failure
 RestartSec=2
 RuntimeDirectory=scourge

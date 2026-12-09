@@ -115,6 +115,29 @@ impl Paths {
     pub fn recovery_marker(&self) -> PathBuf {
         self.state().join(crate::guard::RECOVERY_MARKER)
     }
+    /// Manager generations, one directory per `<version>+<build>` (WS1a §1).
+    pub fn manager_versions(&self) -> PathBuf {
+        self.state().join("versions")
+    }
+    /// The single selector: a symlink inside [`Paths::manager_versions`].
+    pub fn manager_current(&self) -> PathBuf {
+        self.manager_versions().join(crate::manager::CURRENT_LINK)
+    }
+    /// One generation's tree (`bin`, `systemd`, `share`, `manager.json`).
+    pub fn manager_generation(&self, id: &str) -> PathBuf {
+        self.manager_versions().join(id)
+    }
+    /// Selector bookkeeping that is not a generation: the switch history.
+    pub fn manager_dir(&self) -> PathBuf {
+        self.state().join("manager")
+    }
+    pub fn manager_history(&self) -> PathBuf {
+        self.manager_dir().join("history.json")
+    }
+    /// The image-baked `/app/share/scourge` (factory binaries live under it).
+    pub fn app_share(&self) -> PathBuf {
+        self.fs_root.join("app").join("share").join("scourge")
+    }
     /// Ownership token for durable locks. A PID is reused after a reboot, so
     /// the boot id decides whether a lock record describes *this* boot.
     /// Tests point `fs_root` at a fixture root, which takes precedence.
@@ -235,6 +258,8 @@ impl Paths {
             self.trust(),
             self.run(),
             self.control_dir(),
+            self.manager_versions(),
+            self.manager_dir(),
         ] {
             fs::create_dir_all(&dir)
                 .with_context(|| format!("cannot create {}", dir.display()))?;

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "version": "0.0.0",
+  "commit": "<short commit the image was built from>",
+  "build_id": "build-<12 hex of the sorted binary digests>",
+  "signature": "none",
+  "bins": {
+    "scourged": "<sha256 of the exact bytes>",
+    "scourge-pkg": "<sha256 of the exact bytes>"
+  },
+  "units": [
+    "scourged.service"
+  ]
+}

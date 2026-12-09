@@ -7,15 +7,21 @@ set -eu
 HERE=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
 PKG="$ROOT/packages/manager/out/bin/scourge-pkg"
+LAUNCH="$ROOT/packages/manager/out/bin/scourge-launch"
 [ -x "$PKG" ] || { echo "build the manager first" >&2; exit 1; }
+[ -x "$LAUNCH" ] || { echo "build the manager first (scourge-launch)" >&2; exit 1; }
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/scourge-stage.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 STAGE="$TMP/stage"
 mkdir -p "$STAGE/payload/bin" "$STAGE/payload/systemd" "$TMP/fs/app/bin" "$TMP/fs/etc"
 cp "$HERE/scripts/stage.sh" "$STAGE/stage.sh"
 cp "$PKG" "$STAGE/payload/bin/scourge-pkg"
+cp "$LAUNCH" "$STAGE/payload/bin/scourge-launch"
 cp "$ROOT/packages/manager/release/systemd/scourged.service" "$STAGE/payload/systemd/"
 cp "$ROOT/packages/manager/release/systemd/scourge-term.service" "$STAGE/payload/systemd/"
+# The sigfree apply is gated on a parked car; this fixture stands in for one.
+mkdir -p "$TMP/rw/scourge"
+printf '{"gear":"P","known":true,"age_ms":0}\n' > "$TMP/rw/scourge/vehicle.json"
 printf '0123456789ABCDEF' > "$TMP/fs/app/bin/AppLauncher"
 printf 'echo Privileged\n' > "$TMP/fs/etc/smack_setup.sh"
 
@@ -60,7 +66,13 @@ env -u SCOURGE_ROOT \
     /bin/sh "$STAGE/stage.sh"
 
 grep -qx 'status=OK' "$STAGE/run_stuff_result.txt"
+grep -qx "launcher=$TMP/app/share/scourge/bin/scourge-launch" "$STAGE/run_stuff_result.txt"
 [ -x "$TMP/app/share/scourge/bin/scourge-pkg" ]
+# WS1a: the installed units exec the selector, and the selector is installed.
+[ -x "$TMP/app/share/scourge/bin/scourge-launch" ]
+for unit in scourged.service scourge-term.service; do
+    grep -q '^ExecStart=/app/share/scourge/bin/scourge-launch ' "$TMP/etc/$unit"
+done
 [ -f "$TMP/app/share/scourge/update_gates.json" ]
 [ -f "$TMP/etc/scourged.service" ]
 [ -f "$TMP/etc/scourge-term.service" ]

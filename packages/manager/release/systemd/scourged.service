@@ -4,7 +4,10 @@
 Description=SCOURGE package manager
 After=local-fs.target
 Before=multi-user.target
-ConditionPathExists=/app/share/scourge/bin/scourged
+# WS1a §2: the unit execs the selector, never a generation path. scourge-launch
+# resolves state/versions/current and falls back to the factory tree, so a
+# generation change is one symlink rename and this file never changes.
+ConditionPathExists=/app/share/scourge/bin/scourge-launch
 
 # docs/28: loopback-only control plane. The daemon refuses any --bind that
 # is not a loopback address; the scourge_net nft table and the bind audit are
@@ -13,7 +16,7 @@ ConditionPathExists=/app/share/scourge/bin/scourged
 [Service]
 Type=simple
 Environment=SCOURGE_GATES=/app/share/scourge/update_gates.json
-ExecStart=/app/share/scourge/bin/scourged serve --bind 127.0.0.1:8094
+ExecStart=/app/share/scourge/bin/scourge-launch scourged serve --bind 127.0.0.1:8094
 Restart=on-failure
 RestartSec=2
 RuntimeDirectory=scourge
