@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=SCOURGE manager health check (factory binary, 45 s readiness clock)
+# WS1a §1/§4: the health check also runs the factory binary, so a candidate
+# generation cannot answer for itself. Readiness is proven by /ready naming
+# the selector's generation within the budget.
+ConditionPathExists=/app/share/scourge/factory/bin/scourge-recover
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/app/share/scourge/factory/bin/scourge-recover --healthcheck --budget 120
+TimeoutStartSec=120s
+Restart=no
+
+# Inventory only: no [Install] yet. The health loop, the rollback OnFailure=
+# link and the boot-attempt counter are the next WS1a slice, not this one.

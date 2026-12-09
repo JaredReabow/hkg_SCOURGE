@@ -358,6 +358,15 @@ impl<'a> MutationGuard<'a> {
         Self::take(paths, "recover")
     }
 
+    /// Acquire for the manager selector itself. `self rollback` must stay
+    /// reachable while a fence or a recovery marker exists (WS1a §6): the
+    /// manager cannot be repaired through a package transaction, so the
+    /// selector is serialised against every other mutator but skips the
+    /// mutatability check — exactly like `acquire_recovery`.
+    pub fn acquire_selector(paths: &'a Paths, operation: &str) -> Result<MutationGuard<'a>> {
+        Self::take(paths, operation)
+    }
+
     fn take(paths: &'a Paths, operation: &str) -> Result<MutationGuard<'a>> {
         paths.ensure_dirs()?;
         let path = paths.lock();

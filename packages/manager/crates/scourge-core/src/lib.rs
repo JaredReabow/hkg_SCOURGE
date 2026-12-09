@@ -12,6 +12,7 @@ pub mod guard;
 pub mod http;
 pub mod index;
 pub mod layout;
+pub mod manager;
 pub mod manifest;
 pub mod micom;
 pub mod netpolicy;

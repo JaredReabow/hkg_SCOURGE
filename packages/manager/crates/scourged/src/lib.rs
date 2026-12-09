@@ -9,6 +9,7 @@ use scourge_core::gates::Gates;
 use scourge_core::guard::{self, MutationGuard, RecoveryMarker};
 use scourge_core::index::{Channel, Index, IndexEntry, SourceRef};
 use scourge_core::http::{self, Request, Response};
+use scourge_core::manager;
 use scourge_core::manifest::{sign_bundle, Bundle};
 use scourge_core::source::{self, PinRequest, SourceLock, SourceProvenance};
 use scourge_core::state::{new_job_id, Config, Installed, Job, Paths, Receipt, UiSeen};
@@ -57,6 +58,9 @@ usage:
   scourge-pkg source reset <id> [--channel stable|dev] [--approve] [--allow-unsigned]
       [--offline] [--media DIR]
   scourge-pkg recover [--json]
+  scourge-pkg self status [--json]
+  scourge-pkg self install <generation-dir> --approve [--json]
+  scourge-pkg self rollback --approve [--json]
   scourge-pkg config [--json] [--set-package-mode permissioned|root --approve [--confirm-root]]
   scourge-pkg probe-smack [--json]
   scourge-pkg sign <bundle-dir> --key-id ID --seed-hex HEX
@@ -86,12 +90,24 @@ fetches stage a bare repository under the temporary directory.
 verified signature, which then carries the unsigned H1. It is not a signing
 requirement and needs no trust store: a missing trust directory is normal.
 
+`self` keeps the manager in one selected generation. `status` reports the
+selector, the current generation and the factory baseline. `install` verifies a
+hash-pinned candidate tree (bin/, systemd/, share/, manager.json) and publishes
+it as state/versions/<version>+<build>, then points the one `current` symlink
+at it. `rollback` returns that symlink to the previous verified generation.
+Release 1 keeps the unit set image-fixed: a candidate that adds, drops or
+renames a unit is refused, and no switch rewrites a unit file or restarts a
+service (nothing here calls systemctl). Signatures are recorded as none;
+pins are integrity evidence, never an authenticity claim.
+
 Every mutating command is refused while a transaction is pending or a
 recovery has not verified. There is no override flag:
 
   exit 17  transaction-pending  a transaction did not finish; run `scourge-pkg recover`
-  exit 18  recovery-required    a recovery attempt did not verify; read
-                                 state/recovery.marker, then `scourge-pkg recover`
+  exit 18  refused              a recovery attempt did not verify (read
+                                 state/recovery.marker), or a `self` request was
+                                 refused; the message names which
+  exit 64  usage                malformed `self` command line
 
 environment:
   SCOURGE_ROOT       state root (default /rw_data/scourge)
@@ -758,11 +774,200 @@ pub fn run(argv: Vec<String>) -> Result<i32> {
             Ok(0)
         }
         "source" => source_command(&paths, &args),
+        "self" => self_command(&paths, &args),
         "serve" => serve(&args, paths),
         other => {
             bail!("unknown command {other}; try --help");
         }
     }
+}
+
+/// Manager self-management: `self status|install|rollback` (WS1a, first
+/// slice).
+///
+/// `install` and `rollback` publish a generation and move the one selector;
+/// they never restart a service, rewrite a unit file or call `systemctl`.
+/// `status` and `rollback` skip the mutatability check so the manager stays
+/// repairable while a pending transaction or a recovery marker refuses every
+/// package mutation (WS1a §6); `install` takes the guard like any other
+/// mutator.
+fn self_command(paths: &Paths, args: &Args) -> Result<i32> {
+    let sub = args
+        .positional
+        .first()
+        .map(String::as_str)
+        .unwrap_or("status");
+    match sub {
+        "status" => {
+            let status = manager::status(paths);
+            if args.bool("json") {
+                print_json(&status)?;
+            } else {
+                println!("selection={}", status.selection);
+                match &status.current {
+                    Some(view) if view.verified => {
+                        println!(
+                            "current={} verified=true version={} commit={} build={} signature={}",
+                            view.id, view.version, view.commit, view.build_id, view.signature
+                        );
+                        println!("bins={} units={}", view.bins.len(), view.units.len());
+                    }
+                    Some(view) => {
+                        println!("current={} verified=false", view.id);
+                        println!(
+                            "current_error={}",
+                            view.error.clone().unwrap_or_default()
+                        );
+                    }
+                    None => println!("current=none"),
+                }
+                println!(
+                    "factory={} pinned={}",
+                    status.factory.dir, status.factory.pinned
+                );
+                if let Some(error) = &status.factory.error {
+                    println!("factory_error={error}");
+                }
+                println!(
+                    "generations={}",
+                    if status.generations.is_empty() {
+                        "none".to_string()
+                    } else {
+                        status.generations.join(",")
+                    }
+                );
+                if let Some(reason) = &status.fallback_reason {
+                    println!("fallback_reason={reason}");
+                }
+                println!("restart=pending");
+            }
+            Ok(0)
+        }
+        "install" => {
+            let dir = args
+                .positional
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| manager::usage("self install needs a generation directory"))?;
+            if !args.bool("approve") {
+                let status = manager::status(paths);
+                println!(
+                    "selection={} current={}",
+                    status.selection,
+                    status
+                        .current
+                        .as_ref()
+                        .map(|view| view.id.clone())
+                        .unwrap_or_else(|| "none".to_string())
+                );
+                return Err(manager::refused(
+                    "approval-required",
+                    "refusing to install a manager generation without --approve",
+                ));
+            }
+            let _guard = MutationGuard::acquire(paths, "self-install")?;
+            let outcome = manager::install(paths, Path::new(dir))?;
+            if args.bool("json") {
+                print_json(&json!({
+                    "status": "installed",
+                    "generation": outcome.generation,
+                    "previous": outcome.previous,
+                    "dir": outcome.dir.display().to_string(),
+                    "bins": outcome.bins,
+                    "units": outcome.units,
+                    "restart": "pending",
+                }))?;
+            } else {
+                println!(
+                    "status=installed generation={} previous={} dir={} bins={} restart=pending",
+                    outcome.generation,
+                    outcome
+                        .previous
+                        .clone()
+                        .unwrap_or_else(|| "none".to_string()),
+                    outcome.dir.display(),
+                    outcome.bins
+                );
+            }
+            Ok(0)
+        }
+        "rollback" => {
+            if !args.bool("approve") {
+                return Err(manager::refused(
+                    "approval-required",
+                    "refusing to switch the manager selector without --approve",
+                ));
+            }
+            let _guard = MutationGuard::acquire_selector(paths, "self-rollback")?;
+            let outcome = manager::rollback(paths)?;
+            if args.bool("json") {
+                print_json(&json!({
+                    "status": "rolled-back",
+                    "from": outcome.from,
+                    "to": outcome.to,
+                    "dir": outcome.dir.display().to_string(),
+                    "restart": "pending",
+                }))?;
+            } else {
+                println!(
+                    "status=rolled-back from={} to={} dir={} restart=pending",
+                    outcome.from,
+                    outcome.to,
+                    outcome.dir.display()
+                );
+            }
+            Ok(0)
+        }
+        other => Err(manager::usage(format!(
+            "unknown self subcommand {other}; try status, install or rollback"
+        ))),
+    }
+}
+
+/// `scourge-launch <role> [args...]`: the only path a unit execs. It resolves
+/// `state/versions/current` and falls back to the factory tree, so every
+/// generation change is one symlink rename and no unit file is ever rewritten.
+///
+/// `--resolve <role>` prints the chosen binary instead of exec'ing it, which is
+/// how a test proves the fallback without replacing its own process.
+fn launch_result(argv: Vec<String>) -> Result<i32> {
+    let mut args = argv;
+    if args.first().map(String::as_str) == Some("--resolve") {
+        let role = args
+            .get(1)
+            .ok_or_else(|| manager::usage("scourge-launch --resolve needs a role"))?;
+        let paths = paths_from_env();
+        let resolution = manager::resolve(&paths)?;
+        let target = manager::exec_target(&resolution, role)?;
+        println!("{}", target.display());
+        return Ok(0);
+    }
+    let role = match args.first() {
+        Some(role) => role.clone(),
+        None => {
+            return Err(manager::usage(
+                "scourge-launch needs a role: scourged, scourge-pkg, scourge-logd, \
+                 scourge-micomd, scourge-recover or scourge-term",
+            ))
+        }
+    };
+    if role == manager::LAUNCHER {
+        return Err(manager::refused(
+            "recursion",
+            "scourge-launch never execs itself",
+        ));
+    }
+    let paths = paths_from_env();
+    let resolution = manager::resolve(&paths)?;
+    let target = manager::exec_target(&resolution, &role)?;
+    let rest: Vec<String> = args.drain(1..).collect();
+    manager::exec_replace(&target, &rest)
+}
+
+/// Entry point for the `scourge-launch` binary. Uses the same stable exit
+/// codes as the rest of the platform surface.
+pub fn launch(argv: Vec<String>) -> i32 {
+    exit_code(launch_result(argv))
 }
 
 /// Package sources: `source add|list|check|switch|reset`.
@@ -2081,6 +2286,10 @@ pub fn exit_code(result: Result<i32>) -> i32 {
                 eprintln!("ERROR[{}]: {e:#}", refusal.code());
                 eprintln!("repair: {}", guard::REPAIR_COMMAND);
                 return refusal.exit_code();
+            }
+            if let Some(refusal) = manager::refusal_of(&e) {
+                eprintln!("ERROR[{}]: {e:#}", refusal.code);
+                return refusal.exit;
             }
             eprintln!("ERROR: {e:#}");
             1
