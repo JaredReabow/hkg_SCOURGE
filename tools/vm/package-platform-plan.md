@@ -159,11 +159,12 @@ with the build instruction when they are absent.
 | service `start: try` failure keeps files and records a Soft warning | implemented with a stateful fake `systemctl` |
 | service `start: require` failure rolls back files and prior enabled/active state | implemented with a stateful fake `systemctl` |
 | duplicate tile id across installed packages | implemented (planner refuses before writes) |
+| exact legacy adoption dry-run/approve, snapshot, removal restore, unknown-file refusal | implemented against a synthetic catalog/inventory; no real firmware hashes are shipped |
 | forward/reverse install order receipt projection | implemented for receipt metadata and sorted list; placement is not asserted |
-| HomeScreen placement sort and remove-middle compaction | **skipped**: no manager-derived layout allocator or registry document exists in this build |
-| corrupt layout-registry recovery | **skipped**: `registry.rev` is a consent counter, not a layout registry |
+| HomeScreen placement sort and remove-middle compaction | implemented: manager sorts `(order, package, tile_id)`, fills the first free OEM cell and compacts after removal |
+| corrupt layout-registry recovery | implemented: `scourge-pkg layout --rebuild` republishes a coherent registry generation and bumps the revision |
 | 1280x720 advanced/all-apps adapter contract | implemented by running the existing `packages/ui-adapter-spike/tests/test_adapter.sh` gate when Qt 6 `qmltestrunner` is available; not a manager registry test |
-| All Apps no-space fallback | implemented in the adapter gate (overflow blocked, routed when the host exists); the manager has no layout writer yet |
+| All Apps no-space fallback | implemented in both the manager layout (overflow listed in `all_apps`) and the adapter gate (blocked or routed) |
 
 These are host fixtures, not VM boots and not car/OEM validation. A guest
 scenario JSON is intentionally not added until the manager and layout probe

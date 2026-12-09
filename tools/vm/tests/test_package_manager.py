@@ -34,6 +34,11 @@ from harness.package_manager import (
 TMP_ROOT = Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else None
 TILE_QML = b"import QtQuick 2.0\nItem { }\n"
 TILE_ICON = b"\x89PNG\r\n\x1a\nscourge-fixture"
+OEM_OCCUPIED = [
+    (page, cell)
+    for page in (1, 2)
+    for cell in range(7)
+] + [(3, cell) for cell in range(4)]
 
 
 def write_file(path: Path, data: bytes, mode: int = 0o644) -> None:
@@ -552,18 +557,118 @@ class TileRegistryTests(PackageManagerTest):
                          reverse_plan["consent_fp"])
         self.assertEqual(forward_plan["files"], reverse_plan["files"])
 
-    def test_layout_placement_compaction_and_all_apps_are_unimplemented(self) -> None:
-        self.skipTest(
-            "docs/25 §3 manager-derived HomeScreen placement/registry writer "
-            "(sort (order, package_id, tile_id) and remove-middle compaction) "
-            "is not implemented in the Phase 1B manager; only per-receipt tile "
-            "metadata exists")
+    def test_layout_places_sorts_and_compacts(self) -> None:
+        fixture = self.fixture("layout")
+        fixture.parked()
+        fixture.write_oem_layout(OEM_OCCUPIED)
+        self.install_tile(fixture, self.tile_bundle(fixture, "order-b", "tile-b", 20))
+        self.install_tile(fixture, self.tile_bundle(fixture, "order-a", "tile-a", 10))
+        self.install_tile(fixture, self.tile_bundle(fixture, "order-c", "tile-c", 30))
 
-    def test_corrupt_layout_registry_recovery_is_unimplemented(self) -> None:
-        self.skipTest(
-            "there is no derived HomeScreen registry document in this "
-            "manager build to corrupt or rebuild; state/registry.rev is only "
-            "a plan-consent counter, not a layout registry")
+        first = fixture.layout()
+        self.assertEqual(first["schema"], 1)
+        self.assertEqual(first["pages"], 3)
+        self.assertTrue(first["fallback_available"])
+        self.assertEqual([tile["tile_id"] for tile in first["tiles"]],
+                         ["tile-a", "tile-b", "tile-c"])
+        self.assertEqual(
+            [(tile["page"], tile["cell"]) for tile in first["tiles"]],
+            [(1, 7), (1, 8), (1, 9)])
+
+        fixture.remove("order-b")
+        second = fixture.layout()
+        self.assertEqual([tile["tile_id"] for tile in second["tiles"]],
+                         ["tile-a", "tile-c"])
+        self.assertEqual(
+            [(tile["page"], tile["cell"]) for tile in second["tiles"]],
+            [(1, 7), (1, 8)])
+        self.assertGreater(int(second["revision"]), int(first["revision"]))
+
+    def test_layout_overflow_routes_to_all_apps_and_corrupt_registry_rebuilds(self) -> None:
+        fixture = self.fixture("layout-full")
+        fixture.parked()
+        fixture.write_oem_layout(OEM_OCCUPIED)
+        self.install_tile(fixture, self.tile_bundle(fixture, "base", "tile-00", 0))
+        receipt = fixture.installed("base")
+        installed_dir = fixture.state / "state" / "installed"
+        for index in range(1, 55):
+            value = dict(receipt)
+            value["id"] = f"overflow-{index:02d}"
+            value["ui_tiles"] = [{
+                "tile_id": f"tile-{index:02d}",
+                "order": index,
+                "display_name": f"tile-{index:02d}",
+            }]
+            value["files"] = []
+            value["ui_contributions"] = []
+            (installed_dir / f"overflow-{index:02d}.json").write_text(
+                json.dumps(value))
+
+        full = fixture.layout()
+        self.assertEqual(len(full["tiles"]), 18)
+        self.assertEqual(len(full["all_apps"]), 37)
+        self.assertEqual(full["all_apps"][0]["reason"], "no free cell")
+
+        layout_path = fixture.state / "ui" / "layout.json"
+        layout_path.write_text("{not json")
+        rebuilt = fixture.layout(rebuild=True)
+        self.assertGreater(int(rebuilt["revision"]), int(full["revision"]))
+        self.assertEqual(len(rebuilt["tiles"]) + len(rebuilt["all_apps"]), 55)
+        document = json.loads(layout_path.read_text())
+        self.assertEqual(document["schema"], 1)
+        registry = json.loads(
+            (fixture.state / "ui" / "registry" / "tweaks.json").read_text())
+        self.assertEqual(registry["contract"], "ui.contributions@1")
+
+    def test_adoption_verifies_snapshots_and_removal_returns_unmanaged(self) -> None:
+        fixture = self.fixture("adopt")
+        fixture.parked()
+        inventory = fixture.fs / "rw_data" / "legacy"
+        write_file(inventory / "bin", b"legacy")
+        write_file(inventory / "config" / "keep", b"owner")
+        catalog = {
+            "schema": 1,
+            "packages": [{
+                "legacy_id": "legacy",
+                "package": "legacy-app",
+                "version": "1.0.0",
+                "lineage": "scourge.legacy-app",
+                "display_name": "Legacy",
+                "inventory_path": "/rw_data/legacy",
+                "managed": [{
+                    "path": "/rw_data/legacy/bin",
+                    "any_of": [sha256(b"legacy")],
+                }],
+                "owner_data": ["/rw_data/legacy/config"],
+            }],
+        }
+        (fixture.state / "legacy_catalog.json").write_text(
+            json.dumps(catalog) + "\n")
+
+        dry = fixture.run("adopt", "legacy", "--json")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(json.loads(dry.stdout)["status"], "verified")
+        self.assertIsNone(fixture.installed("legacy-app"))
+
+        adopted = fixture.run("adopt", "legacy", "--approve", "--json")
+        self.assertEqual(adopted.returncode, 0, adopted.stderr)
+        result = json.loads(adopted.stdout)
+        self.assertEqual(result["status"], "adopted")
+        receipt = fixture.installed("legacy-app")
+        self.assertEqual(receipt["provenance"], "legacy-adopted")
+        self.assertTrue(Path(receipt["adoption_backup"]).is_dir())
+
+        removed = fixture.remove("legacy-app")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertIsNone(fixture.installed("legacy-app"))
+        self.assertEqual((inventory / "bin").read_bytes(), b"legacy")
+        self.assertEqual((inventory / "config" / "keep").read_bytes(), b"owner")
+
+        write_file(inventory / "unknown", b"extra")
+        refused = fixture.run("adopt", "legacy", "--approve", "--json")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("unknown file", refused.stderr)
+        self.assertIsNone(fixture.installed("legacy-app"))
 
     def test_adapter_gate_covers_1280_and_all_apps_fallback(self) -> None:
         """Run the existing first-party adapter gate as 1280/All Apps evidence.

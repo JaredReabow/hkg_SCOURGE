@@ -439,6 +439,25 @@ class Fixture:
             return None
         return json.loads(path.read_text())
 
+    def write_oem_layout(self, occupied: list[tuple[int, int]]) -> None:
+        path = self.state / "ui" / "oem_layout.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "pages": 3,
+            "cells_per_page": 12,
+            "occupied": [{"page": page, "cell": cell} for page, cell in occupied],
+            "all_apps": True,
+        }) + "\n")
+
+    def layout(self, *, rebuild: bool = False) -> dict:
+        args = ["layout", "--json"]
+        if rebuild:
+            args.append("--rebuild")
+        result = self.run(*args)
+        if result.returncode != 0:
+            raise AssertionError(f"layout failed: {result.stderr}")
+        return json.loads(result.stdout)
+
     def transactions(self) -> list[Path]:
         path = self.state / "state" / "transactions"
         return sorted(path.iterdir()) if path.is_dir() else []
