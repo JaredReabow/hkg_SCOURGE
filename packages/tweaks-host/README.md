@@ -20,15 +20,88 @@ calls the docs/26 control API. It never patches shared HomeScreen QML.
   remains parked-gated.
 - status: WIP, offline-only, not car-validated
 
+The page groups the registry by the descriptor `group` (one stock-looking
+header per group, package id at the right), renders the one-line
+`description` under each title and sizes the text column against the trailing
+control so the two never overlap. Colors come from `HomeThemeHelper`, chrome
+from `Q_ThemeImage`/`QHMI_ToggleButton` and sizes from `ConstantModel`, so
+day/night follows the head unit. The page paints its own 630-band surface from
+`GENERAL_COLOR_BRIGHT_GREY`/`GENERAL_COLOR_BLACK_HMC`; the adapter host owns the
+clipped viewport (y=90, height=630), focus and input shield and provides a
+fallback background. The page only requests close.
+
 Standard delegates: toggle, slider, select, timezone, action. The component
 directory ships a `qmldir` for the fixed `ControlRow` import; no arbitrary
 package QML is loaded.
+
+The page supplies its own day/night surface (`tweaksBackground`) from
+`ConstantModel.GENERAL_COLOR_BRIGHT_GREY` / `GENERAL_COLOR_BLACK_HMC`, selected
+by `AppHomeModel.dayLightSuffix`, so the adapter's dark band cannot put the day
+palette on a night background. No stock page-background key is confirmed in the
+UI reports; the token pair is the deliberate fallback. The adapter still owns
+the viewport, focus and input shield.
+
+Page chrome goes through the first-party `TweaksText.tr()` singleton: it calls
+`TranslationsModel.getDefineLocalize(label)` and falls back to English when the
+key is unknown. The singleton exposes `textTick` bound to
+`AppHomeModel.textUpdate`, so every calling binding re-evaluates on a language
+switch. Descriptor titles and descriptions stay package-provided; adding a new
+page string to the vendor catalog still requires edits to all 26 `ts` files.
+Count nouns use the English singular/plural forms as a fallback; true
+plural rules (pl/ru) are a vendor `ts` task. This is not a full 26-language
+claim.
+
+Long descriptor copy and long zone names are bounded: the confirm body is
+capped at seven lines (45 px line height) and to the 630 band, with `elide`; the
+selected timezone/select value and every picker row use a first-party elided
+`QText` over the stock 3-slice button.
+
+The interaction layer is stock-based; the slider's rail/thumb and drag
+surface are first-party and disclosed. Toggles derive from `QItem`
+and draw the `co_btn_check_*` icon pair; select, timezone, action, close and
+retry use the 3-slice `QHMI_ToggleButton`; the slider is a `QItem` with a real
+rail, a snapped thumb, ± hit areas and a seconds label (`2.0 s`). A timezone
+opens a region→zone picker, a select opens its option list, and an action opens
+a stock-style confirm card whose body is the descriptor `confirm` (OK left,
+Cancel right, outside tap cancels). Both overlays are page state: they are
+re-resolved by id across a registry refresh and close on foreground loss.
+
+Per-row pending/error state is page-level (`rowStates`). A failed bridge write
+rolls the optimistic value back, shows the row error and offers Retry in the
+page banner; a write is never a silent no-op. Two dependency hints are
+page-local: `auto-dst.zone` requires `auto-dst.enabled` and
+`disclaimer.timeout` requires `disclaimer.enabled`; the dependent row stays
+visible, dims and explains why. `ui.contributions@1` has no `depends_on`, so a
+third pair or a generic dependency needs a contract change (docs/26 §5).
 
 ```sh
 sh scripts/build_payload.sh
 sh tests/test_qml.sh
 python3 tests/test_options_hash.py
+sh tests/qt/test_page.sh
+python3 packages/common/test_ui_contributions.py
+python3 packages/common/test_manifest_conformance.py
+python3 packages/common/test_tweaks_platform_plan.py
+python3 scripts/policy_check.py all
 ```
+
+`tests/qt/test_page.sh` runs the shipped page offscreen on host Qt 6 at 1280
+and 1920 against first-party stubs and a loopback fixture serving these
+descriptors. It covers the grouped rows, default-on toggle, slider
+steps/seconds/drag, timezone and select pickers, confirm body/OK/Cancel,
+dependency gating, per-row errors with Retry, loading/empty/error/service
+states, the close handshake, the day/night page surface, one translated
+chrome string that re-evaluates on `textUpdate`, the seven-line confirm clamp,
+long-zone elision, touch targets/scrollbar and the unknown-kind fallback. The
+run fails on any `QWARN`, assignment, type or reference warning, and writes
+`page`, `page-night`, `localized`, `slider`, `picker`, `confirm`,
+`confirm-danger`, `confirm-long`, `timezone-long`, `dependency`, `row-error`,
+`unknown` and state screenshots under `/tmp/opencode/tweaks-redesign/`. It does
+not prove vendor Qt 5.4.1, the manager, the bridge, a VM or a car install.
+
+`tests/qt/ACCEPTANCE.md` maps all 25 findings to files, tests and screenshots
+and states the residual limits. `tests/vm-render/README.md` is the pending
+external stock-init VM render runbook; the VM pass has not been run.
 
 The manifest is `manifest.json`; the provider plan/apply path is exercised by
 `packages/common/test_tweaks_platform_plan.py`.

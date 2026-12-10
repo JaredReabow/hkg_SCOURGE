@@ -1,9 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 // SPDX-License-Identifier: AGPL-3.0-only
+// Stable-option control. Tapping opens the page picker; nothing is written
+// until an option is confirmed there. The button is the stock 3-slice
+// QHMI_ToggleButton; the selected label is an elided first-party QText so a
+// long option label cannot run under the caret.
 import QtQuick 2.0
+import "../../.."
 import "../../../common"
 
-Item {
+QHMI_ToggleButton {
     id: root
     width: 300
     height: 56
@@ -11,39 +16,45 @@ Item {
     property var control: null
     property string value: ""
 
+    label: ""
+    enabled: !(row && row.busy)
+
     function options() {
         return root.control && root.control.options ? root.control.options : []
     }
 
     function labelFor(id) {
-        var opts = options()
-        for (var i = 0; i < opts.length; i++)
-            if (opts[i].id === id) return opts[i].label || id
+        var entries = options()
+        for (var i = 0; i < entries.length; i++) {
+            var optionId = typeof entries[i] === "string"
+                           ? entries[i] : entries[i].id
+            if (optionId === id)
+                return typeof entries[i] === "string"
+                       ? entries[i] : (entries[i].label || entries[i].id)
+        }
         return id
     }
 
-    function cycle() {
-        var opts = options()
-        if (!opts.length) return
-        var idx = 0
-        for (var i = 0; i < opts.length; i++) if (opts[i].id === root.value) idx = i
-        var next = opts[(idx + 1) % opts.length].id
-        if (root.row) root.row.valueEdited(next)
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        radius: 8
-        color: area.pressed ? "#444444" : "#2A2A2A"
-        border.color: "#555555"
+    QText {
+        objectName: "tweaksSelectValue"
+        x: 16
+        width: parent.width - 60
+        height: parent.height
+        text: root.labelFor(root.value)
+        font.pixelSize: ConstantModel.FONT_SIZE_27
+        color: HomeThemeHelper.normalTextColor
+        elide: Text.ElideRight
+        verticalAlignment: Text.AlignVCenter
     }
 
     QText {
-        anchors.centerIn: parent
-        text: root.labelFor(root.value) + "  ▾"
-        font.pixelSize: 22
-        color: "#FFFFFF"
+        anchors.right: parent.right
+        anchors.rightMargin: 12
+        anchors.verticalCenter: parent.verticalCenter
+        text: "▾"
+        font.pixelSize: ConstantModel.FONT_SIZE_24
+        color: HomeThemeHelper.normalTextColor
     }
 
-    MouseArea { id: area; anchors.fill: parent; onClicked: root.cycle() }
+    onBtnRelease: if (root.row) root.row.requestPicker()
 }

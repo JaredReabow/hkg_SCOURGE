@@ -333,6 +333,13 @@ component map.
 `id` is exactly `^(?!.*\.\.)[a-z0-9][a-z0-9.-]{0,63}$` and is unique per
 host across controls and pages. `order` is an integer `0..10000`.
 
+There is no `depends_on` field in `ui.contributions@1`. The Tweaks host
+therefore hard-codes the two owner-approved pairs it needs
+(`auto-dst.zone` on `auto-dst.enabled`, `disclaimer.timeout` on
+`disclaimer.enabled`) and shows a hint instead of leaving a control that looks
+active but does nothing. A generic dependency expression would be a descriptor
+contract/schema revision, not a host-side convention.
+
 ### Disclaimer mismatch (resolved for the contract)
 
 The legacy sources disagree: `docs/07-packages.md` says 1–10 s,

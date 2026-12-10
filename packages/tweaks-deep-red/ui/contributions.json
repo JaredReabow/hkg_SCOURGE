@@ -10,6 +10,8 @@
       "id": "deep-red.enabled",
       "kind": "toggle",
       "title": "Deep red night mode",
+      "description": "Deep red tint while the Blue Light Filter is on.",
+      "group": "Display",
       "order": 10,
       "default": false,
       "allow_driving": true,

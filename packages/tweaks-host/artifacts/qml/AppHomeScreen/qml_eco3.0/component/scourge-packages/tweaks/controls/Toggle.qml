@@ -1,32 +1,44 @@
 // SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 // SPDX-License-Identifier: AGPL-3.0-only
+// Boolean control on the stock QItem touch base: press state, slide-off
+// cancel and beep come from the base; the visual is the stock check icon
+// (co_btn_check_{on,off}_{n,p,d}), not a hand-drawn pill. Day/night comes from
+// Q_ThemeImage and the theme palette from HomeThemeHelper.
 import QtQuick 2.0
+import "../../../common"
 
-Item {
+QItem {
     id: root
     width: 108
-    height: 52
+    height: 108
     property var row: null
+    property var control: null
     property bool value: false
+    property bool busy: false
 
-    Rectangle {
-        anchors.fill: parent
-        radius: 26
-        color: root.value ? "#2E7D32" : "#3A3A3A"
-        border.color: root.value ? "#4CAF50" : "#555555"
-        border.width: 1
+    usingBeepSound: true
+    enabled: !busy
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: control ? control.title : "Toggle"
+    Accessible.checked: value
+
+    Q_ThemeImage {
+        id: check
+        anchors.centerIn: parent
+        width: 56
+        height: 56
+        themeSource: root.value
+                     ? (root.busy || !root.enabled
+                        ? defineModel.co_btn_check_on_d
+                        : (root.mousePressed
+                           ? defineModel.co_btn_check_on_p
+                           : defineModel.co_btn_check_on_n))
+                     : (root.busy || !root.enabled
+                        ? defineModel.co_btn_check_off_d
+                        : (root.mousePressed
+                           ? defineModel.co_btn_check_off_p
+                           : defineModel.co_btn_check_off_n))
     }
 
-    Rectangle {
-        width: 40; height: 40; radius: 20
-        y: 6
-        x: root.value ? parent.width - 46 : 6
-        color: "#FFFFFF"
-        Behavior on x { NumberAnimation { duration: 120 } }
-    }
-
-    MouseArea {
-        anchors.fill: parent
-        onClicked: if (root.row) root.row.valueEdited(!root.value)
-    }
+    onReleased: if (root.row) root.row.commit(!root.value)
 }
