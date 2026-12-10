@@ -708,6 +708,25 @@ pub fn plan(paths: &Paths, gates: &Gates, request: &MigrationRequest) -> Result<
         &unmanaged,
     )?;
 
+    // The A2 inverse restores only this migration's own legacy adoption. A
+    // plan that also replaces another installed package would create an
+    // installation `remove` cannot invert (remove_migrated refuses it after
+    // the fact), so refuse the forward operation before any write.
+    let extra: Vec<&str> = plan
+        .replaces
+        .iter()
+        .filter(|id| id.as_str() != request.legacy_id)
+        .map(String::as_str)
+        .collect();
+    if !extra.is_empty() {
+        bail!(
+            "migration-additional-replaces: this migration would also replace {}; \
+             restoring an additional replaced package is not implemented, so the \
+             migration is refused before any write",
+            extra.join(", ")
+        );
+    }
+
     let mut legacy_files: Vec<LegacyFileFact> = Vec::new();
     for file in set.files.iter().chain(set.external_files.iter()) {
         legacy_files.push(LegacyFileFact {
@@ -3091,14 +3110,13 @@ mod tests {
         assert!(!fixture.marker().exists());
     }
 
-    /// Delta review finding 1: a migration bundle may declare `replaces` for
-    /// another installed package, and the migrated receipt merges that
-    /// package's receipt in. The inverse restores bytes only for the legacy
-    /// install, so restoring the other package is deferred (WIP, docs/25 §4.2):
-    /// the plan refuses and the migrated package stays installed instead of
-    /// being removed through a path that would lose the other receipt's files.
+    /// Delta review finding 1 / Sol gate: a migration bundle may declare
+    /// `replaces` for another installed package, but the A2 inverse restores
+    /// only the legacy adoption. The forward plan now refuses that bundle
+    /// before any write, so the manager cannot create an installation remove
+    /// cannot invert.
     #[test]
-    fn a_migration_that_replaces_another_package_is_refused_by_the_inverse() {
+    fn a_migration_that_replaces_another_package_is_refused_at_plan() {
         let fixture = Fixture::new("replaces");
         let _seams = fixture.install_seams();
         let mut other = bare_receipt("tweaks");
@@ -3121,52 +3139,28 @@ mod tests {
             manifest["relations"]["replaces"] = json!([{"id": "tweaks", "range": ">=1.0.0"}]);
         });
 
-        let planned = fixture.plan_dry();
-        assert!(planned.replaces.iter().any(|id| id == "tweaks"));
-        let receipt = fixture.apply(&planned).expect("the migration commits");
-        assert_eq!(receipt.status, "ok");
-
-        let installed = Installed::load(&fixture.paths, PACKAGE).unwrap().unwrap();
-        let ids: Vec<&str> = installed
-            .replaced_receipts
-            .iter()
-            .map(|replaced| replaced.id.as_str())
-            .collect();
-        assert!(ids.contains(&"tweaks"), "{ids:?}");
-        assert!(ids.contains(&LEGACY_ID), "{ids:?}");
-        assert!(Installed::load(&fixture.paths, "tweaks").unwrap().is_none());
-
-        // The inverse restores one legacy install, so the second retained
-        // receipt is refused before a plan exists: the migrated receipt, the
-        // snapshot and the marker all stay, and the other package's file and
-        // backup are untouched.
-        let request = crate::remove_migrated::RemoveRequest {
-            package: PACKAGE.into(),
-            allow_unsigned: true,
-            approve: true,
-        };
         let before = fixture.machine_tree();
-        let error = crate::remove_migrated::plan(&fixture.paths, &gates(), &request)
-            .expect_err("the inverse refuses a second replaced package");
+        let error = migrate_plan(&fixture.paths, &gates(), &fixture.request())
+            .expect_err("the plan refuses a second replaced package");
         let text = error_text(&error);
-        assert!(text.contains("not implemented"), "{text}");
+        assert!(text.contains("migration-additional-replaces"), "{text}");
         assert!(text.contains("tweaks"), "{text}");
-        assert!(text.contains("stays installed"), "{text}");
         assert_eq!(
             fixture.machine_tree(),
             before,
             "the refusal wrote something"
         );
-        assert!(fixture.marker().exists());
-        let installed = Installed::load(&fixture.paths, PACKAGE)
-            .unwrap()
-            .expect("the migrated receipt stays installed");
-        assert!(installed.migration.is_some());
+        assert!(!fixture.marker().exists(), "the refused plan wrote a marker");
+        assert!(Installed::load(&fixture.paths, PACKAGE).unwrap().is_none());
+        assert!(
+            Installed::load(&fixture.paths, "tweaks").unwrap().is_some(),
+            "the refused plan removed the other package"
+        );
         assert_eq!(
             fs::read(fixture.root.join("app/share/scourge/tweaks.conf")).unwrap(),
             b"tweaks\n"
         );
-        assert!(other_backup.is_file(), "the retained backup was pruned");
+        assert!(other_backup.is_file(), "the refused plan pruned the backup");
     }
 
     /// Finding 8: the snapshot copies the patched host file, not the restore

@@ -1432,72 +1432,73 @@ fn an_adopted_then_migrated_package_is_removable_and_keeps_its_own_snapshot() {
     assert_eq!(fs::read(&fixture.legacy_daemon).unwrap(), LEGACY_DAEMON_BYTES);
 }
 
-/// Delta review finding 1: a migration bundle may declare `replaces` for
-/// another installed package, and the migrated receipt merges that package's
-/// receipt into `replaced_receipts`. The inverse restores bytes only for the
-/// legacy install, so writing that receipt back would leave it pointing at
-/// files, a unit and a service state nothing put back. Restoring additional
-/// replaced packages is deferred (WIP, docs/25 §4.2): the plan refuses before
-/// anything is written and the package stays installed.
+/// Sol gate: a migration that would also replace another installed package
+/// is refused at plan time. The A2 inverse restores only the migration's own
+/// legacy adoption, so the forward operation may not create an installation
+/// remove cannot invert.
 #[test]
-fn a_second_replaced_package_is_refused_until_its_restore_is_implemented() {
+fn a_migration_that_replaces_a_second_package_is_refused_at_plan() {
     let (fixture, _guard) = fresh("replaces");
     fixture.install_tweaks();
     // The battery bundle now also replaces `tweaks`.
     fixture.write_bundle_with(DEFAULT_PAYLOAD, &[UNIT], &[TWEAKS]);
-    fixture.migrate();
-
-    let installed = fixture.receipt();
-    let ids: Vec<&str> = installed
-        .replaced_receipts
-        .iter()
-        .map(|receipt| receipt.id.as_str())
-        .collect();
-    assert!(ids.contains(&LEGACY_ID), "{ids:?}");
-    assert!(ids.contains(&TWEAKS), "{ids:?}");
-    assert!(
-        Installed::load(&fixture.paths, TWEAKS).unwrap().is_none(),
-        "the replacement left the replaced receipt live"
-    );
     let before = fixture.machine_tree();
-    fixture.reset_log();
+    let request = fixture.migration_request();
+    let error = migrate::plan(&fixture.paths, &gates(), &request)
+        .expect_err("the forward migration refuses a second replaced package");
+    let text = error_text(&error);
+    assert!(text.contains("migration-additional-replaces"), "{text}");
+    assert!(text.contains(TWEAKS), "{text}");
+    assert_eq!(
+        fixture.machine_tree(),
+        before,
+        "the refused plan wrote to the device"
+    );
+    assert!(!fixture.marker.exists(), "the refused plan wrote a marker");
+    assert!(Installed::load(&fixture.paths, PACKAGE).unwrap().is_none());
+    assert!(
+        Installed::load(&fixture.paths, TWEAKS).unwrap().is_some(),
+        "the refused plan removed the other package"
+    );
+}
 
-    // The plan refuses, naming the package whose restore is deferred.
+/// Defence in depth: a receipt written by an older manager may already carry
+/// a second replaced package. The forward gate cannot help that state, so the
+/// inverse still refuses before a plan exists.
+#[test]
+fn an_old_receipt_with_a_second_replaced_package_is_refused_by_the_inverse() {
+    let (fixture, _guard) = fresh("old-receipt");
+    fixture.install_tweaks();
+    fixture.migrate();
+    let mut installed = fixture.receipt();
+    let tweaks = Installed::load(&fixture.paths, TWEAKS)
+        .unwrap()
+        .expect("the tweaks receipt is installed");
+    let backups: Vec<PathBuf> = tweaks
+        .files
+        .iter()
+        .filter_map(|file| file.backup.as_ref().map(PathBuf::from))
+        .collect();
+    installed.replaced_receipts.push(tweaks);
+    installed.save(&fixture.paths).unwrap();
+    let before = fixture.machine_tree();
     let error = remove_migrated::plan(&fixture.paths, &gates(), &fixture.remove_request(true))
-        .expect_err("a second replaced package is refused");
+        .expect_err("the inverse refuses an old receipt with a second replaced package");
     let text = error_text(&error);
     assert!(text.contains("not implemented"), "{text}");
     assert!(text.contains(TWEAKS), "{text}");
     assert!(text.contains("stays installed"), "{text}");
-    // A capability limit, not a changed basis: the refusal writes nothing and
-    // leaves the receipt, the marker and every file exactly as the migration
-    // committed them.
-    assert!(
-        !scourge_core::transaction::is_stale_plan(&error),
-        "a deferred capability is not a stale plan: {text}"
-    );
     assert_eq!(
         fixture.machine_tree(),
         before,
-        "the refusal wrote to the device"
+        "the inverse refusal wrote to the device"
     );
-    assert_eq!(fixture.systemctl_log(), "", "the refusal talked to systemctl");
-    assert!(fixture.receipt().migration.is_some());
-    assert!(fixture.marker.exists());
-
-    // The no-consent dispatch reaches the same refusal instead of removing the
-    // package through the generic path.
-    let error = Engine::new(&fixture.paths)
-        .remove(PACKAGE)
-        .expect_err("the dispatch refuses the same receipt");
-    let text = error_text(&error);
-    assert!(text.contains("not implemented"), "{text}");
-    assert!(text.contains("nothing was written"), "{text}");
-    assert_eq!(
-        fixture.machine_tree(),
-        before,
-        "the dispatch wrote to the device"
-    );
+    for backup in backups {
+        assert!(backup.is_file(), "{} was pruned", backup.display());
+    }
+    let installed = fixture.receipt();
+    assert!(installed.migration.is_some());
+    assert_eq!(installed.replaced_receipts.len(), 2);
 }
 
 /// Finding 3: `verify_snapshot` only proves the entries it finds, so an entry

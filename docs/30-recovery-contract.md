@@ -299,6 +299,14 @@ These are target work, not implemented behavior:
   listening socket to be the selected generation's `scourged` (or the
   factory's), compared through `/proc/<pid>/exe`; `SCOURGE_NO_SYSTEMD=1`
   keeps the local-only probe for disposable roots.
+- **Adoption restore ordering (WIP).** A removal restores the captured owner
+  links and SMACK labels inside the remove transaction, before the legacy unit
+  can start and before the installed record is dropped, and fsyncs each
+  recreated link. The label/link changes are not themselves journaled as an
+  undo record: if a step after them fails, the transaction rollback restores
+  the receipts and managed files, but a partially or completely relabelled or
+  relinked host tree is not automatically reverted. The receipt stays in place so the owner
+  can retry rather than losing the restore point.
 - **No unit-set model.** Release 1 keeps the unit set image-fixed: a candidate
   that adds, drops or renames a unit is refused, and no switch rewrites a unit
   file (`scourged/src/lib.rs:104`). There is no dynamic or per-generation unit

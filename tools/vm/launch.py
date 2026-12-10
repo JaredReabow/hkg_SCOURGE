@@ -853,7 +853,7 @@ def vendor_completion(text: str) -> tuple[bool, int | None]:
     The line is the wrapper's completion signal; a nonzero rc is a failed
     run even when every check marker printed PASS before it.
     """
-    match = re.search(r'CLEAN_IMAGE_DONE rc=(\d+)', text)
+    match = re.search(r'CLEAN_IMAGE_DONE rc=(\d+)\r?\n', text)
     if not match:
         return False, None
     return True, int(match.group(1))

@@ -3706,6 +3706,13 @@ impl<'a> Engine<'a> {
                 // recoverable; `remove` re-verifies afterwards and keeps the
                 // receipt if the post-commit step fails.
                 if !installed_now.legacy_id.is_empty() {
+                    // Links and labels first: a captured unit that was active
+                    // must never start with the package's labels or before its
+                    // owner links exist.
+                    crate::adopt::restore_after_remove(self.paths, &installed_now)
+                        .with_context(|| format!(
+                            "captured links or SMACK labels for {} were not restored",
+                            installed_now.id))?;
                     if let Some(unit) = &installed_now.legacy_service {
                         crate::adopt::restore_service_state(
                             unit,
@@ -3714,15 +3721,6 @@ impl<'a> Engine<'a> {
                         )
                         .with_context(|| format!("legacy service {unit} was not restored"))?;
                     }
-                    // Restore the captured owner links and SMACK labels under
-                    // the same transaction, before the installed record is
-                    // dropped. A crash can then only leave the receipt (and a
-                    // retry re-runs the restore), never a dropped receipt with
-                    // the legacy state lost.
-                    crate::adopt::restore_after_remove(self.paths, &installed_now)
-                        .with_context(|| format!(
-                            "captured links or SMACK labels for {} were not restored",
-                            installed_now.id))?;
                 }
             } else {
                 for replaced in &plan.replaces {
@@ -4795,12 +4793,11 @@ impl<'a> Engine<'a> {
                 }
             }
             // 7b: the legacy unit is enabled and started here, after its bytes,
-            // the legacy files and its grant are back, never before.
+            // the legacy files, its grant, and its captured links and labels
+            // are back, never before.
             legacy_restored = !inverse.service.is_empty();
-            self.restore_unit_state(&inverse.service, inverse.service_active, inverse.service_enabled)?;
-            // Captured owner links and SMACK labels come back from the
-            // snapshot the legacy receipt names.
             crate::adopt::restore_after_remove(self.paths, &legacy)?;
+            self.restore_unit_state(&inverse.service, inverse.service_active, inverse.service_enabled)?;
             // The rest of the replacement's captured service state, recorded as
             // each unit goes back so a failure in a later one still retires the
             // earlier ones on rollback.

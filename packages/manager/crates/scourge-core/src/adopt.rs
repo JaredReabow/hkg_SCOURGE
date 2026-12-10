@@ -1408,6 +1408,8 @@ pub fn restore_after_remove(paths: &Paths, installed: &Installed) -> Result<()> 
                 ensure_parent(&host)?;
                 std::os::unix::fs::symlink(&link.target, &host)
                     .with_context(|| format!("cannot recreate owner link {}", link.path))?;
+                fsync_dir(host.parent().unwrap_or(&host))
+                    .with_context(|| format!("cannot sync owner link {}", link.path))?;
             }
             Err(error) => {
                 return Err(error).with_context(|| format!("cannot inspect {}", link.path))

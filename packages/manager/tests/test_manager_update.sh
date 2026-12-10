@@ -300,6 +300,9 @@ echo "== no-recursion"
 cat > "$WORK/systemctl" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "$SCOURGE_SYSTEMCTL_LOG"
+case "$*" in
+    *" cat "*) echo "UNIT FILE BODY FROM CAT";;
+esac
 exit 0
 SH
 chmod 0755 "$WORK/systemctl"
@@ -307,8 +310,12 @@ SCOURGE_SYSTEMCTL_LOG="$WORK/systemctl.log"
 export SCOURGE_SYSTEMCTL_LOG
 make_candidate "$WORK/cand-switch" 0.7.0 build-switch switch
 env -u SCOURGE_NO_SYSTEMD SCOURGE_SYSTEMCTL="$WORK/systemctl" \
-    "$BIN" self apply "$WORK/cand-switch" --approve > "$WORK/switch.out" 2>&1 \
-    || fail "the switch failed: $(cat "$WORK/switch.out")"
+    "$BIN" self apply "$WORK/cand-switch" --approve --json > "$WORK/switch.json" 2> "$WORK/switch.err" \
+    || fail "the switch failed: $(cat "$WORK/switch.err")"
+# The probe's `systemctl cat` prints a unit body; it must never reach the
+# manager's JSON on stdout.
+python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$WORK/switch.json" \
+    || fail "the apply --json output was corrupted: $(cat "$WORK/switch.json")"
 grep -q 'restart scourged.service scourge-logd.service scourge-micomd.service scourge-term.service' \
     "$WORK/systemctl.log" || fail "the fixed units were not restarted: $(cat "$WORK/systemctl.log")"
 grep -q 'start scourge-manager-healthcheck.service' "$WORK/systemctl.log" \
@@ -602,5 +609,44 @@ PY
         fail "systemd is running but neither the installed unit nor a transient user unit is available"
     fi
 fi
+
+
+# ---------------------------------------------------------------------------
+# absent-units: the image ships five manager units, not the full build set.
+# An absent unit is probed and skipped, and a present unit's restart failure
+# must still start the healthcheck probe (the selector has already moved).
+echo "== absent-units"
+SCOURGE_NO_SYSTEMD=1 "$BIN" self healthcheck --budget 0 > "$WORK/release.out" 2>&1 \
+    || fail "could not release the previous handoff: $(cat "$WORK/release.out")"
+cat > "$WORK/systemctl-absent" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$SCOURGE_SYSTEMCTL_LOG"
+case "$*" in
+    "--no-pager cat scourge-micomd.service") exit 1 ;;
+    restart\ *) exit 1 ;;
+esac
+case "$*" in
+    *" cat "*) echo "UNIT FILE BODY FROM CAT";;
+esac
+exit 0
+SH
+chmod 0755 "$WORK/systemctl-absent"
+SCOURGE_SYSTEMCTL_LOG="$WORK/systemctl-absent.log"
+export SCOURGE_SYSTEMCTL_LOG
+make_candidate "$WORK/cand-absent" 0.7.0 build-absent absent
+set +e
+env -u SCOURGE_NO_SYSTEMD SCOURGE_SYSTEMCTL="$WORK/systemctl-absent" \
+    "$BIN" self apply "$WORK/cand-absent" --approve > "$WORK/absent.out" 2>&1
+absent_rc=$?
+set -e
+[ "$absent_rc" != 0 ] || fail "a failed restart was reported as success"
+grep -q '^restart scourged.service scourge-logd.service scourge-term.service$' "$WORK/systemctl-absent.log" \
+    || fail "present units were not restarted: $(cat "$WORK/systemctl-absent.log")"
+if grep -q '^restart .*scourge-micomd' "$WORK/systemctl-absent.log"; then
+    fail "the absent micomd unit was restarted"
+fi
+grep -q '^start scourge-manager-healthcheck.service$' "$WORK/systemctl-absent.log" \
+    || fail "the probe was skipped after the restart failure"
+echo "PASS absent-units"
 
 echo "PASS: manager update, healthcheck and rollback wiring"

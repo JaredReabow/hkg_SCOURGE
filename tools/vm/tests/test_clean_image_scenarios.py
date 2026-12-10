@@ -276,6 +276,10 @@ class VendorCommandChannelTests(unittest.TestCase):
         self.assertEqual(launch.vendor_completion("CLEAN_IMAGE_DONE rc=77\r\n"),
                          (True, 77))
         self.assertEqual(launch.vendor_completion("nothing here"), (False, None))
+        # A stream cut mid-line is not a completion: the newline is part of
+        # the marker, so a truncated "rc=0" cannot pass.
+        self.assertEqual(launch.vendor_completion("CLEAN_IMAGE_DONE rc=0"),
+                         (False, None))
         # The launcher must not accept all-PASS markers with rc=77: the
         # force-FAIL branch is keyed on the code, not just the marker.
         source = (VM / "launch.py").read_text()

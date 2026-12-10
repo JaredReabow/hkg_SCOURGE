@@ -44,6 +44,26 @@ stage_factory_tree() {
     chmod 0755 "$OUT/app/share/scourge/factory/bin/"*
 }
 
+rewrite_tree_units() {
+    # rewrite_tree_units DIR UNIT... — the nested factory tree is copied from
+    # the complete build (all build units), but the image installs only the
+    # release's unit set. The record must name the units the image fixes, or
+    # the manager restarts units that do not exist.
+    dir=$1
+    shift
+    python3 - "$dir/manager.json" "$@" <<'TREE_RECORD'
+import json
+import sys
+path, *units = sys.argv[1:]
+with open(path) as handle:
+    document = json.load(handle)
+document["units"] = units
+with open(path, "w") as handle:
+    json.dump(document, handle, indent=2)
+    handle.write("\n")
+TREE_RECORD
+}
+
 write_factory_record() {
     # write_factory_record "BIN LIST" "UNIT LIST" — pin exactly what this
     # overlay leaves in /app/share/scourge. scourge-launch verifies this record
@@ -106,6 +126,10 @@ toctou-v0.7)
     cp -f "$HERE/release/systemd/netpolicy.conf.example" \
         "$OUT/app/share/scourge/netpolicy/netpolicy.conf.example"
     stage_factory_tree
+    rewrite_tree_units "$OUT/app/share/scourge/factory" \
+        scourged.service scourge-term.service \
+        scourge-manager-healthcheck.service scourge-recover.service \
+        scourge-manager-rollback.service
     stage_units scourged.service scourge-term.service scourge-manager-healthcheck.service
     # WS1a §1: the recovery and rollback units are factory-fixed files that run
     # the factory binary directly. They are installed, not enabled: the

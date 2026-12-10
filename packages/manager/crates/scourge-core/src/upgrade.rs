@@ -43,6 +43,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// Name of the durable fence inside `state/`.
@@ -1012,6 +1013,9 @@ pub fn restart(_paths: &Paths) -> Result<String> {
     let run = |args: &[&str]| -> Result<()> {
         let status = std::process::Command::new(&systemctl)
             .args(args)
+            // Keep the manager's own stdout clean: `self apply --json` must
+            // stay parseable even when systemctl warns or prints.
+            .stdout(Stdio::null())
             .status()
             .with_context(|| {
                 format!(
@@ -1029,21 +1033,50 @@ pub fn restart(_paths: &Paths) -> Result<String> {
         Ok(())
     };
     run(&["daemon-reload"])?;
-    let mut args = vec!["restart"];
-    args.extend_from_slice(RESTART_UNITS);
-    run(&args)?;
+    // Only restart units this image actually installs. The toctou image ships
+    // five manager units and no logd/micomd; `systemctl restart` on an absent
+    // unit fails *after* the selector has already moved. `systemctl cat` tells
+    // us whether a unit exists without starting it.
+    let installed = |unit: &str| -> Result<bool> {
+        // `systemctl cat` prints the unit file. Capture and discard it (and
+        // disable the pager): a live interactive apply would otherwise page
+        // after the selector moved, and `--json` output would be prefixed
+        // with unit text.
+        let status = std::process::Command::new(&systemctl)
+            .args(["--no-pager", "cat", unit])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .with_context(|| format!("cannot run {} cat {unit}", systemctl.display()))?;
+        Ok(status.success())
+    };
+    let mut present = Vec::new();
+    for unit in RESTART_UNITS {
+        if installed(unit)? {
+            present.push(*unit);
+        }
+    }
+    let restart_result = if present.is_empty() {
+        Ok(())
+    } else {
+        let mut args = vec!["restart"];
+        args.extend(present);
+        run(&args)
+    };
     // Start the probe once the units are back. It is never in RESTART_UNITS
     // (no recursion: the healthcheck must not be restarted by the switch that
     // it judges), and starting an already-active unit is a no-op, so a second
-    // apply inside one boot cannot stack probes. A failure here is reported and
-    // not fatal: the switch already happened, and the fence stays held so the
-    // next boot's probe retries it.
+    // apply inside one boot cannot stack probes. A restart failure must not
+    // skip the probe: the selector already moved, and the probe is what
+    // observes and eventually reverts the handoff. The error is still
+    // returned after the probe has been started.
     if let Err(error) = run(&["start", HEALTHCHECK_UNIT]) {
         eprintln!(
             "warning: {HEALTHCHECK_UNIT} was not started; the handoff stays fenced until the \
              next boot probe: {error:#}"
         );
     }
+    restart_result?;
     Ok("restarted".to_string())
 }
 
