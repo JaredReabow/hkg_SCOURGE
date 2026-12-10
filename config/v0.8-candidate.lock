@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# v0.8-candidate.lock — acceptance hashes for the Sol-fix candidate image.
+#
+# STATUS: VM-qualified on 2026-12-10 (boot, lifecycle, recovery, selfupdate
+# and one live systemd handoff on the fidelity VM), preflight-verified on the
+# documented 260128 EU package. NOT car-validated. This is not a build-5 or
+# V0.7 acceptance claim: those locks stay frozen.
+#
+# Manager: 0.8.0, commit cd12eb82fbcb49f5f724e08879d2ef9090d5c1f5.
+# Release family: toctou-v0.7 (the overlay name), candidate build v10.
+
+V0_8_CANDIDATE_FIRMWARE_ID="NE_E.EUR.S5W_L.001.001.260128"
+V0_8_CANDIDATE_BUILD_DATE="2026-12-10"
+V0_8_CANDIDATE_MANAGER_VERSION="0.8.0"
+V0_8_CANDIDATE_MANAGER_COMMIT="cd12eb82fbcb49f5f724e08879d2ef9090d5c1f5"
+
+V0_8_CANDIDATE_STAGE1_TE2_SHA256="092bed73ec7141261a2441c5bb07fe9361d0b1e99be61b6713139414d0fe8dc6"
+V0_8_CANDIDATE_STAGE1_TE2_SIZE=879126179
+V0_8_CANDIDATE_USB_IMG_SHA256="8d5c7f9b5e9900cf5cc29dd045020624d7fc8a2b2efe6c52aae9f652b4f89438"
+V0_8_CANDIDATE_USB_IMG_SIZE=28894603492
+V0_8_CANDIDATE_REGIONS_SHA256="2701aea68534d47710addc941d1217b5168793bc3559d197216f70c3b1c5869b"
+
+V0_8_CANDIDATE_WRAPPER_SHA256="9a0df0809a3f15c2d5f1d3e83c19ec0a27f336727e57e01bb2c5ae2e82783876"
+V0_8_CANDIDATE_WRAPPER_SIZE=10803676
+V0_8_CANDIDATE_PACKAGE_WRAPPER_VER_SHA256="fa6b7edc23587fad1fb012279ef81b966dcec54c7c4ee3e04e195a0b4b4b0b46"
+V0_8_CANDIDATE_PACKAGE_SECOND_VER_SHA256="74b3c1da3ef2987ef0a561a0db65272426994a97f350306812d69fd883b349d9"
+V0_8_CANDIDATE_PACKAGE_WRAPPER_MANIFEST_SHA256="60c11d90c8bc4167340c903b03c5684d00627735c1a2e34ee243d1f787adbff6"
+
+V0_8_CANDIDATE_MANAGER_MANIFEST_SHA256="41146968d014c5e7a61ac772ef693b7149e0bc553e0d5cf056d6804e0f1c5a49"
+V0_8_CANDIDATE_GATES_SHA256="f5eefbbc29dc82b5aa9d8d5888518bdb900eda267352e83d8c34de7a174354d5"
+
+# Evidence: out-sol-v10/toctou-v0.7/, 09_preflight OK (79 artifacts, SBOM 79);
+# VM fid8: boot 4/4, lifecycle 6/6, recovery 6/6, selfupdate 6/6 plus the live
+# handoff, dangling-selector negative rc=77. Not a car acceptance.

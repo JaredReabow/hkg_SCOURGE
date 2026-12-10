@@ -644,9 +644,11 @@ bookkeeping action against an owner-installed catalog
     partially or completely relabelled or relinked tree (docs/30). A crash
     after the restore but before the commit leaves the receipt, so a retry
     re-runs the restore. A1 removal is therefore not crash-safe in the
-    label/link layer and stays internal/test-only. The A2 inverse (§4.2) is the
-    supported removal for a migrated package, and it keeps the migrated receipt
-    until its own commit record is durable, so a failed attempt is retryable.
+    label/link layer and stays internal/test-only. The A2 inverse (§4.2)
+    shares that unjournaled window and is also WIP/internal, not a production
+    removal; it keeps the migrated receipt until its own commit record is
+    durable, so a failed attempt is retryable. Production support for both
+    paths returns only with the adoption undo journal.
 
 `replaces` is only for an installed/adopted receipt and is atomic: one plan,
 one journal, one active owner, destination overlap for the replaced package
@@ -762,7 +764,14 @@ the migration record — are gone afterwards. The snapshot that receipt names is
 kept by the backup pruning, so a later `remove` of the restored receipt still
 restores bytes from it.
 
-### 4.2 A2 `remove_migrated` (implemented, offline-validated, car-pending)
+### 4.2 A2 `remove_migrated` (WIP/internal, offline-validated, car-pending)
+
+**Not production-supported until the adoption undo journal lands.** The
+inverse restores owner links and SMACK labels before the legacy unit starts,
+but those label/link writes have no undo record, so a later failure can leave
+a partially or completely relabelled tree (docs/30). It stays internal and
+test-only, like the A1 path; the battery migration is install-only in the
+supported surface.
 
 Removing a package `migrate` installed is the migration's ordered inverse, not
 a generic removal plus a fix-up. It is one journaled plan and one commit:

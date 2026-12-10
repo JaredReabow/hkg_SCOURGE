@@ -16,8 +16,8 @@
     {
       "path": "docs/25-package-platform.md",
       "role": "platform-docs",
-      "sha256": "9a2ed19440446a18335d424e7a815b5bdc6595d2e00b1945c4e9899119617ff0",
-      "size": 61390
+      "sha256": "7b21bccb807afffb977f78b84b166e9bceba28d723696a125fe3d24a22d16e91",
+      "size": 62198
     },
     {
       "path": "packages/battery/README.md",
