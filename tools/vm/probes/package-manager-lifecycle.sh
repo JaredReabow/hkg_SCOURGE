@@ -275,6 +275,11 @@ RECEIPT=$SCOURGE_ROOT/state/receipts/last.json
 ID=
 TRUST=
 REMAINING="pm-plan pm-install pm-receipt pm-reboot pm-remove pm-restore pm-recover pm-adopt pm-migrate pm-inverse"
+# The sidecar records the run's mode/profile from the harness environment; the
+# defaults are the vendor/research values this scenario always used. The
+# scenario arm passes SCOURGE_LIFECYCLE_PROFILE from HARNESS_PROFILE.
+PROFILE=${SCOURGE_LIFECYCLE_PROFILE:-research}
+MODE=${SCOURGE_LIFECYCLE_MODE:-vendor}
 
 # Hard plan warnings are platform-classified and each one needs its own
 # --accept-warning value: the stable code when the warning carries one, else
@@ -435,13 +440,13 @@ mark pm-remove
 
 # pm-restore: the prior file is back byte-for-byte with its original mode.
 WANT=$(cat "$TESTS/pre.sha256" 2>/dev/null)
-MODE=$(cat "$TESTS/pre.mode" 2>/dev/null)
+RESTORE_MODE=$(cat "$TESTS/pre.mode" 2>/dev/null)
 GOT=$(sha256sum "$FIXTURE" 2>/dev/null | cut -d' ' -f1)
 NOW=$(stat -c %a "$FIXTURE" 2>/dev/null)
-if [ -n "$WANT" ] && [ "$GOT" = "$WANT" ] && [ "$NOW" = "$MODE" ]; then
+if [ -n "$WANT" ] && [ "$GOT" = "$WANT" ] && [ "$NOW" = "$RESTORE_MODE" ]; then
     mark pm-restore
 else
-    abort pm-restore "restore mismatch (want $WANT/$MODE, got $GOT/$NOW)"
+    abort pm-restore "restore mismatch (want $WANT/$RESTORE_MODE, got $GOT/$NOW)"
 fi
 
 # pm-recover: a clean state has nothing to roll back. The current
@@ -462,6 +467,341 @@ fi
 # / rw and recorded that. The synthetic legacy install follows
 # remove_migrated.rs: daemon + unit + owner data + a runtime-hashed host QML.
 a2() { ( unset SCOURGE_NO_REMOUNT; "$MANAGER" "$@" ); }
+
+# --- P5.8 package-run sidecars ----------------------------------------------
+# The guest has bash, sed, awk, sha256sum and base64 but no jq/python, so the
+# writer parses the manager's pretty JSON and validates every value it embeds
+# (digest, safe token, absolute guest path) before writing a document. A value
+# that cannot be read fails the run; nothing is defaulted or fabricated.
+# The managed-file digests and the post-migration host QML hash are captured at
+# pm-migrate, while those files exist; the legacy restore hashes are read from
+# the files the inverse actually restored and re-checked against the fixture
+# digests. The sidecars are emitted after the inverse, so every check has its
+# verdict before the documents claim PASS.
+SIDECAR_DIR=/rw_data/lifecycle-fixture/sidecars
+
+sidecar_field() { # <file> <key>: first string value for a top-level key
+    sed -n "s/^[[:space:]]*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" \
+        "$1" 2>/dev/null | head -1
+}
+
+sidecar_sha_ok() {
+    [ ${#1} -eq 64 ] || return 1
+    case "$1" in *[!0-9a-f]*) return 1 ;; esac
+    return 0
+}
+
+sidecar_token_ok() {
+    [ -n "$1" ] || return 1
+    case "$1" in *[!A-Za-z0-9._:-]*) return 1 ;; esac
+    return 0
+}
+
+sidecar_path_ok() {
+    case "$1" in
+        /?*) ;;
+        *) return 1 ;;
+    esac
+    case "$1" in *[!A-Za-z0-9._/-]*) return 1 ;; esac
+    return 0
+}
+
+sidecar_warnings_json() { # one accepted warning value per line
+    sidecar_first=1
+    # The plan/remove loops always create the accepted-value file, even when
+    # they accept nothing. A missing file means the writer is reading the wrong
+    # path or the step did not run: fail closed instead of recording [].
+    [ -f "$1" ] || return 1
+    while IFS= read -r sidecar_value; do
+        [ -n "$sidecar_value" ] || continue
+        sidecar_token_ok "$sidecar_value" || return 1
+        if [ "$sidecar_first" = 1 ]; then sidecar_first=0; else printf ', '; fi
+        printf '"%s"' "$sidecar_value"
+    done <"$1"
+}
+
+sidecar_hash_json() { # "<path> <sha256>" per line
+    sidecar_first=1
+    [ -f "$1" ] || return 1
+    while read -r sidecar_path sidecar_digest; do
+        sidecar_path_ok "$sidecar_path" || return 1
+        sidecar_sha_ok "$sidecar_digest" || return 1
+        if [ "$sidecar_first" = 1 ]; then sidecar_first=0; else printf ',\n'; fi
+        printf '      "%s": "%s"' "$sidecar_path" "$sidecar_digest"
+    done <"$1"
+}
+
+write_sidecars() {
+    MIGRATE_DRY=$SIDECAR_DIR/migrate-dry.json
+    INVERSE_DRY=$SIDECAR_DIR/inverse-dry.json
+    MIGRATE_RECEIPT=$SIDECAR_DIR/migrated-receipt.json
+    ADOPTION_RECEIPT=$SIDECAR_DIR/adoption-receipt.json
+    INVERSE_APPLY=$SIDECAR_DIR/inverse-apply.json
+
+    sidecar_token_ok "$MODE" || abort pm-inverse sidecar-mode
+    sidecar_token_ok "$PROFILE" || abort pm-inverse sidecar-profile
+
+    # The lifecycle bundle's id is not the migrated package: the sidecar names
+    # the package the A2 bundle installs (the migration receipt's own id), and
+    # the manifest hash is that bundle's, not the earlier lifecycle fixture's.
+    PKG_ID=$(sidecar_field "$MIGRATE_BUNDLE/manifest.json" id)
+    sidecar_token_ok "$PKG_ID" || abort pm-inverse sidecar-package-id
+    [ "$(sidecar_field "$MIGRATE_RECEIPT" id)" = "$PKG_ID" ] \
+        || abort pm-inverse sidecar-migrated-receipt-id
+    [ "$(sidecar_field "$ADOPTION_RECEIPT" id)" = "$PKG_ID" ] \
+        || abort pm-inverse sidecar-adoption-receipt-id
+    PKG_VERSION=$(sidecar_field "$MIGRATE_BUNDLE/manifest.json" version)
+    sidecar_token_ok "$PKG_VERSION" || abort pm-inverse sidecar-package-version
+    [ "$(sidecar_field "$MIGRATE_RECEIPT" version)" = "$PKG_VERSION" ] \
+        || abort pm-inverse sidecar-receipt-version-mismatch
+    MANIFEST_SHA=$(cat "$SIDECAR_DIR/manifest.sha256" 2>/dev/null)
+    sidecar_sha_ok "$MANIFEST_SHA" || abort pm-inverse sidecar-manifest-hash
+    RECEIPT_MANIFEST=$(sidecar_field "$MIGRATE_RECEIPT" manifest_sha256)
+    [ "$RECEIPT_MANIFEST" = "$MANIFEST_SHA" ] \
+        || abort pm-inverse "sidecar-manifest-mismatch:$RECEIPT_MANIFEST"
+
+    CATALOG_SET=$(sidecar_field "$MIGRATE_DRY" set_id)
+    sidecar_token_ok "$CATALOG_SET" || abort pm-inverse sidecar-set-id
+    [ "$(sidecar_field "$INVERSE_DRY" set_id)" = "$CATALOG_SET" ] \
+        || abort pm-inverse sidecar-set-id-mismatch
+    [ "$(sidecar_field "$MIGRATE_DRY" catalog_sha256)" = "$CATALOG_SHA" ] \
+        || abort pm-inverse sidecar-catalog-sha-mismatch
+    # The inverse view carries the set but not the catalog digest; the
+    # migrated receipt's migration record is the authority for that value.
+    [ "$(sidecar_field "$MIGRATE_RECEIPT" catalog_sha256)" = "$CATALOG_SHA" ] \
+        || abort pm-inverse sidecar-migration-catalog-sha-mismatch
+
+    MIGRATE_PLAN_ID=$(sidecar_field "$MIGRATE_DRY" plan_id)
+    sidecar_token_ok "$MIGRATE_PLAN_ID" || abort pm-inverse sidecar-migrate-plan-id
+    [ "$(sidecar_field "$MIGRATE_DRY" consent_fp)" = "$MIGRATE_FP" ] \
+        || abort pm-inverse sidecar-migrate-consent-mismatch
+    INVERSE_PLAN_ID=$(sidecar_field "$INVERSE_DRY" plan_id)
+    sidecar_token_ok "$INVERSE_PLAN_ID" || abort pm-inverse sidecar-inverse-plan-id
+    [ "$(sidecar_field "$INVERSE_DRY" consent_fp)" = "$INVERSE_FP" ] \
+        || abort pm-inverse sidecar-inverse-consent-mismatch
+
+    MIGRATE_PROVENANCE=$(sidecar_field "$MIGRATE_RECEIPT" provenance)
+    [ "$MIGRATE_PROVENANCE" = manager ] \
+        || abort pm-inverse "sidecar-migrate-provenance:$MIGRATE_PROVENANCE"
+    ADOPT_PROVENANCE=$(sidecar_field "$ADOPTION_RECEIPT" provenance)
+    [ "$ADOPT_PROVENANCE" = legacy-adopted ] \
+        || abort pm-inverse "sidecar-inverse-provenance:$ADOPT_PROVENANCE"
+    MIGRATE_TRUST=$(sidecar_field "$MIGRATE_RECEIPT" trust)
+    sidecar_token_ok "$MIGRATE_TRUST" || abort pm-inverse sidecar-migrate-trust
+    ADOPT_TRUST=$(sidecar_field "$ADOPTION_RECEIPT" trust)
+    sidecar_token_ok "$ADOPT_TRUST" || abort pm-inverse sidecar-inverse-trust
+    # The apply output is the transaction receipt; the inverse's own view is
+    # the document that names the migration it inverts. Both are real run
+    # output, and the view is the one that carries `migration_id`.
+    INVERSE_MIGRATION_ID=$(sidecar_field "$INVERSE_DRY" migration_id)
+    sidecar_token_ok "$INVERSE_MIGRATION_ID" \
+        || abort pm-inverse sidecar-migration-id
+    grep -q '"legacy_service_enabled"[[:space:]]*:[[:space:]]*true' \
+        "$ADOPTION_RECEIPT" || abort pm-inverse sidecar-restored-service-disabled
+
+    HOST_QML_POST=$(cat "$SIDECAR_DIR/host_qml.post.sha256" 2>/dev/null)
+    sidecar_sha_ok "$HOST_QML_POST" || abort pm-inverse sidecar-host-qml-post
+    HOST_QML_RESTORED=$(sha256sum "$HOST_QML" 2>/dev/null | cut -d' ' -f1)
+    sidecar_sha_ok "$HOST_QML_RESTORED" \
+        || abort pm-inverse sidecar-host-qml-restored
+    [ "$HOST_QML_RESTORED" = "$(cat "$TESTS/host_qml.sha256" 2>/dev/null)" ] \
+        || abort pm-inverse sidecar-host-qml-restore-mismatch
+
+    : >"$SIDECAR_DIR/legacy.hashes" || abort pm-inverse sidecar-legacy-hash-file
+    for sidecar_pair in \
+        "$LEGACY_DAEMON:$TESTS/legacy_daemon.sha256" \
+        "$LEGACY_UNIT:$TESTS/legacy_unit.sha256" \
+        "$LEGACY_OWNER:$TESTS/legacy_owner.sha256" \
+        "$HOST_QML:$TESTS/host_qml.sha256"; do
+        sidecar_path=${sidecar_pair%:*}
+        sidecar_want=$(cat "${sidecar_pair#*:}" 2>/dev/null)
+        sidecar_sha=$(sha256sum "$sidecar_path" 2>/dev/null | cut -d' ' -f1)
+        sidecar_sha_ok "$sidecar_sha" \
+            || abort pm-inverse "sidecar-restore-hash:$sidecar_path"
+        [ "$sidecar_sha" = "$sidecar_want" ] \
+            || abort pm-inverse "sidecar-restore-mismatch:$sidecar_path"
+        printf '%s %s\n' "$sidecar_path" "$sidecar_sha" \
+            >>"$SIDECAR_DIR/legacy.hashes" \
+            || abort pm-inverse sidecar-legacy-hash-write
+    done
+
+    if systemctl is-enabled --quiet "$LEGACY_SERVICE"; then
+        SERVICE_ENABLED=true
+    else
+        SERVICE_ENABLED=false
+    fi
+    if systemctl is-active --quiet "$LEGACY_SERVICE"; then
+        SERVICE_ACTIVE=true
+    else
+        SERVICE_ACTIVE=false
+    fi
+    [ "$SERVICE_ENABLED" = true ] && [ "$SERVICE_ACTIVE" = true ] \
+        || abort pm-inverse sidecar-service-state
+
+    # Derive port 8088 from the kernel's TCP tables (0x1F98 = 8088); the
+    # synthetic fixture should not be listening, but the sidecar must report
+    # what the guest observes rather than a hard-coded false.
+    PORT_8088=false
+    for sidecar_net in /proc/net/tcp /proc/net/tcp6; do
+        [ -r "$sidecar_net" ] || continue
+        if awk 'NR > 1 { split($2, field, ":"); if (toupper(field[2]) == "1F98" && $4 == "0A") { found = 1 } } END { exit(found ? 0 : 1) }' \
+            "$sidecar_net" 2>/dev/null; then
+            PORT_8088=true
+        fi
+    done
+
+    INSTALLED_JSON=$(sidecar_hash_json "$SIDECAR_DIR/managed.hashes") \
+        || abort pm-inverse sidecar-installed-hashes
+    LEGACY_JSON=$(sidecar_hash_json "$SIDECAR_DIR/legacy.hashes") \
+        || abort pm-inverse sidecar-legacy-hashes
+    MIGRATE_WARNINGS=$(sidecar_warnings_json /tmp/pm-migrate-accepted.txt) \
+        || abort pm-inverse sidecar-migrate-warnings
+    INVERSE_WARNINGS=$(sidecar_warnings_json /tmp/pm-inverse-accepted.txt) \
+        || abort pm-inverse sidecar-inverse-warnings
+
+    cat >"$SIDECAR_DIR/package-result-migrate.json" <<EOF || abort pm-inverse sidecar-write-migrate
+{
+  "schema": 1,
+  "case": "migrate-battery-synthetic",
+  "mode": "$MODE",
+  "profile": "$PROFILE",
+  "car_validated": false,
+  "package": {
+    "id": "$PKG_ID",
+    "version": "$PKG_VERSION",
+    "manifest_sha256": "$MANIFEST_SHA"
+  },
+  "catalog": {
+    "sha256": "$CATALOG_SHA",
+    "key_id": null,
+    "set_id": "$CATALOG_SET",
+    "signed": false
+  },
+  "plan": {
+    "plan_id": "$MIGRATE_PLAN_ID",
+    "consent_fp": "$MIGRATE_FP",
+    "warnings": [$MIGRATE_WARNINGS],
+    "remove": false
+  },
+  "receipt": {
+    "id": "$PKG_ID",
+    "provenance": "$MIGRATE_PROVENANCE",
+    "migration_id": null,
+    "trust": "$MIGRATE_TRUST"
+  },
+  "hashes": {
+    "installed": {
+$INSTALLED_JSON
+    },
+    "legacy_restored": {
+$LEGACY_JSON
+    }
+  },
+  "service": {
+    "unit": "$LEGACY_SERVICE",
+    "enabled": $SERVICE_ENABLED,
+    "active": $SERVICE_ACTIVE,
+    "port_8088": $PORT_8088
+  },
+  "host_qml": {
+    "path": "$HOST_QML",
+    "sha256": "$HOST_QML_POST",
+    "restore_sha256": "$HOST_QML_RESTORED"
+  },
+  "result": "PASS",
+  "checks": {
+    "pm-plan": "PASS",
+    "pm-install": "PASS",
+    "pm-receipt": "PASS",
+    "pm-reboot": "PASS",
+    "pm-remove": "PASS",
+    "pm-restore": "PASS",
+    "pm-recover": "PASS",
+    "pm-adopt": "PASS",
+    "pm-migrate": "PASS",
+    "pm-inverse": "PASS"
+  },
+  "errors": []
+}
+EOF
+
+    cat >"$SIDECAR_DIR/package-result-inverse.json" <<EOF || abort pm-inverse sidecar-write-inverse
+{
+  "schema": 1,
+  "case": "inverse-battery-synthetic",
+  "mode": "$MODE",
+  "profile": "$PROFILE",
+  "car_validated": false,
+  "package": {
+    "id": "$PKG_ID",
+    "version": "$PKG_VERSION",
+    "manifest_sha256": "$MANIFEST_SHA"
+  },
+  "catalog": {
+    "sha256": "$CATALOG_SHA",
+    "key_id": null,
+    "set_id": "$CATALOG_SET",
+    "signed": false
+  },
+  "plan": {
+    "plan_id": "$INVERSE_PLAN_ID",
+    "consent_fp": "$INVERSE_FP",
+    "warnings": [$INVERSE_WARNINGS],
+    "remove": true
+  },
+  "receipt": {
+    "id": "$PKG_ID",
+    "provenance": "$ADOPT_PROVENANCE",
+    "migration_id": "$INVERSE_MIGRATION_ID",
+    "trust": "$ADOPT_TRUST"
+  },
+  "hashes": {
+    "installed": {
+$INSTALLED_JSON
+    },
+    "legacy_restored": {
+$LEGACY_JSON
+    }
+  },
+  "service": {
+    "unit": "$LEGACY_SERVICE",
+    "enabled": $SERVICE_ENABLED,
+    "active": $SERVICE_ACTIVE,
+    "port_8088": $PORT_8088
+  },
+  "host_qml": {
+    "path": "$HOST_QML",
+    "sha256": "$HOST_QML_POST",
+    "restore_sha256": "$HOST_QML_RESTORED"
+  },
+  "result": "PASS",
+  "checks": {
+    "pm-plan": "PASS",
+    "pm-install": "PASS",
+    "pm-receipt": "PASS",
+    "pm-reboot": "PASS",
+    "pm-remove": "PASS",
+    "pm-restore": "PASS",
+    "pm-recover": "PASS",
+    "pm-adopt": "PASS",
+    "pm-migrate": "PASS",
+    "pm-inverse": "PASS"
+  },
+  "errors": []
+}
+EOF
+
+    # Encode both documents before emitting either line: a first sidecar must
+    # never be quoted from a run whose second document cannot be encoded.
+    MIGRATE_B64=$(base64 "$SIDECAR_DIR/package-result-migrate.json" 2>/dev/null \
+        | tr -d '\n') || abort pm-inverse sidecar-encode-migrate
+    [ -n "$MIGRATE_B64" ] || abort pm-inverse sidecar-encode-migrate
+    INVERSE_B64=$(base64 "$SIDECAR_DIR/package-result-inverse.json" 2>/dev/null \
+        | tr -d '\n') || abort pm-inverse sidecar-encode-inverse
+    [ -n "$INVERSE_B64" ] || abort pm-inverse sidecar-encode-inverse
+    echo "P32_SIDECAR_B64 migrate-battery-synthetic $MIGRATE_B64"
+    echo "P32_SIDECAR_B64 inverse-battery-synthetic $INVERSE_B64"
+}
 
 MIGRATE_BUNDLE=$TESTS/migrate-bundle
 LEGACY_SERVICE=battery-daemon.service
@@ -519,12 +859,15 @@ awk "$PLAN_WARNINGS_AWK" /tmp/pm-migrate-dry.json >/tmp/pm-migrate-warnings.txt 
     || abort pm-migrate migrate-warnings-parse-failed
 MIGRATE_WARN_ARGS=
 MIGRATE_H1=
+: >/tmp/pm-migrate-accepted.txt || abort pm-migrate migrate-accepted-file
 while read -r warning_value warning_h1; do
     case "$warning_value" in
         warn-?*|*.*) ;;
         *) abort pm-migrate "migrate-warning-value-unexpected:$warning_value" ;;
     esac
     MIGRATE_WARN_ARGS="$MIGRATE_WARN_ARGS --accept-warning $warning_value"
+    printf '%s\n' "$warning_value" >>/tmp/pm-migrate-accepted.txt \
+        || abort pm-migrate migrate-accepted-write
     [ "$warning_h1" = 1 ] && MIGRATE_H1=--confirm-h1
 done </tmp/pm-migrate-warnings.txt
 a2 migrate --legacy battery.legacy --bundle "$MIGRATE_BUNDLE" --catalog "$CATALOG" \
@@ -551,6 +894,32 @@ if [ "$(sha256sum "$HOST_QML" | cut -d' ' -f1)" != "$(sha256sum "$RESTORE_SOURCE
     abort pm-migrate host-qml-restore-mismatch
 fi
 echo "P31_NOTE migration-record=$(sed -n 's/^[[:space:]]*"snapshot"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$INSTALLED/battery.json" | head -1)"
+
+# The managed files exist only between migrate and the inverse: capture their
+# actual digests and the post-migration host QML hash now. The sidecar writer
+# uses these values after the inverse, when the managed files are gone.
+mkdir -p "$SIDECAR_DIR" || abort pm-migrate sidecar-directory
+: >"$SIDECAR_DIR/managed.hashes" || abort pm-migrate sidecar-hash-file
+for sidecar_path in "$PACKAGE_DAEMON" "$LEGACY_UNIT" "$TILE_QML" "$PAGE_QML" \
+    "$ICON"; do
+    sidecar_sha=$(sha256sum "$sidecar_path" 2>/dev/null | cut -d' ' -f1)
+    [ ${#sidecar_sha} -eq 64 ] \
+        || abort pm-migrate "sidecar-hash-missing:$sidecar_path"
+    printf '%s %s\n' "$sidecar_path" "$sidecar_sha" \
+        >>"$SIDECAR_DIR/managed.hashes" || abort pm-migrate sidecar-hash-write
+done
+# The host QML is a migration mutation, not a package destination: its
+# post-migration hash is recorded under host_qml, not hashes.installed.
+sha256sum "$HOST_QML" 2>/dev/null | cut -d' ' -f1 \
+    >"$SIDECAR_DIR/host_qml.post.sha256" || abort pm-migrate sidecar-host-qml-post
+sha256sum "$MIGRATE_BUNDLE/manifest.json" | cut -d' ' -f1 \
+    >"$SIDECAR_DIR/manifest.sha256" || abort pm-migrate sidecar-manifest-hash
+cp "$INSTALLED/battery.json" "$SIDECAR_DIR/migrated-receipt.json" \
+    || abort pm-migrate sidecar-receipt-copy
+cp /tmp/pm-migrate-dry.json "$SIDECAR_DIR/migrate-dry.json" \
+    || abort pm-migrate sidecar-dry-copy
+cp /tmp/pm-migrate.json "$SIDECAR_DIR/migrate-apply.json" \
+    || abort pm-migrate sidecar-apply-copy
 mark pm-migrate
 
 # pm-inverse: the migrated remove is one ordered plan. Its dry run is the
@@ -569,12 +938,15 @@ awk "$PLAN_WARNINGS_AWK" /tmp/pm-inverse-dry.json >/tmp/pm-inverse-warnings.txt 
     || abort pm-inverse inverse-warnings-parse-failed
 INVERSE_WARN_ARGS=
 INVERSE_H1=
+: >/tmp/pm-inverse-accepted.txt || abort pm-inverse inverse-accepted-file
 while read -r warning_value warning_h1; do
     case "$warning_value" in
         warn-?*|*.*) ;;
         *) abort pm-inverse "inverse-warning-value-unexpected:$warning_value" ;;
     esac
     INVERSE_WARN_ARGS="$INVERSE_WARN_ARGS --accept-warning $warning_value"
+    printf '%s\n' "$warning_value" >>/tmp/pm-inverse-accepted.txt \
+        || abort pm-inverse inverse-accepted-write
     [ "$warning_h1" = 1 ] && INVERSE_H1=--confirm-h1
 done </tmp/pm-inverse-warnings.txt
 a2 remove battery --approve --allow-unsigned --json \
@@ -615,6 +987,13 @@ if grep -q '"recovered"[[:space:]]*:[[:space:]]*\[[[:space:]]*\]' /tmp/pm-invers
 else
     abort pm-inverse "recover reported pending work"
 fi
+cp /tmp/pm-inverse-dry.json "$SIDECAR_DIR/inverse-dry.json" \
+    || abort pm-inverse sidecar-inverse-dry-copy
+cp /tmp/pm-inverse.json "$SIDECAR_DIR/inverse-apply.json" \
+    || abort pm-inverse sidecar-inverse-apply-copy
+cp "$INSTALLED/battery.json" "$SIDECAR_DIR/adoption-receipt.json" \
+    || abort pm-inverse sidecar-adoption-receipt-copy
+write_sidecars
 mark pm-inverse
 
 echo 'HARNESS_CHECK pm-lifecycle-done PASS'
@@ -636,6 +1015,8 @@ Type=oneshot
 # standard set and add it explicitly.
 CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID CAP_KILL CAP_SETGID CAP_SETUID CAP_SETPCAP CAP_LINUX_IMMUTABLE CAP_NET_BIND_SERVICE CAP_NET_BROADCAST CAP_NET_ADMIN CAP_NET_RAW CAP_IPC_LOCK CAP_IPC_OWNER CAP_SYS_MODULE CAP_SYS_RAWIO CAP_SYS_CHROOT CAP_SYS_PTRACE CAP_SYS_PACCT CAP_SYS_ADMIN CAP_SYS_BOOT CAP_SYS_NICE CAP_SYS_RESOURCE CAP_SYS_TIME CAP_SYS_TTY_CONFIG CAP_MKNOD CAP_LEASE CAP_AUDIT_WRITE CAP_AUDIT_CONTROL CAP_SETFCAP CAP_MAC_OVERRIDE CAP_MAC_ADMIN CAP_SYSLOG CAP_WAKE_ALARM CAP_BLOCK_SUSPEND CAP_AUDIT_READ
 Environment=SCOURGE_LIFECYCLE_KEEP_RUNNING=${SCOURGE_LIFECYCLE_KEEP_RUNNING:-0}
+Environment=SCOURGE_LIFECYCLE_PROFILE=${SCOURGE_LIFECYCLE_PROFILE:-research}
+Environment=SCOURGE_LIFECYCLE_MODE=${SCOURGE_LIFECYCLE_MODE:-vendor}
 ExecStart=/opt/scourge/tests/package-lifecycle.sh
 TimeoutStartSec=600
 StandardOutput=journal+console

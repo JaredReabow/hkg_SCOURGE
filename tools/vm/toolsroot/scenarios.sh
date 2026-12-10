@@ -558,7 +558,9 @@ EOF
             echo 'HARNESS_BLOCKED manager-lifecycle: payload stick with scourge-tests/prep.sh not found'
             exit 77
         fi
-        SCOURGE_LIFECYCLE_KEEP_RUNNING=1 /bin/bash /media/package/scourge-tests/prep.sh || exit 1
+        SCOURGE_LIFECYCLE_PROFILE=${HARNESS_PROFILE:-research} \
+            SCOURGE_LIFECYCLE_KEEP_RUNNING=1 \
+            /bin/bash /media/package/scourge-tests/prep.sh || exit 1
         systemctl daemon-reload || exit 1
         systemctl start scourge-package-test.service || exit 1
         ;;
