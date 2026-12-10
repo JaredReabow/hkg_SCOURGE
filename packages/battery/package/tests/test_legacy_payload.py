@@ -35,8 +35,6 @@ PRIORS = json.loads((PACKAGE / "legacy_priors.json").read_text())
 INTAKE = json.loads((PACKAGE / "legacy_assets.json").read_text())
 S1_COMMIT = "fec2db0fb11318a298d7ef8f8537ddca9d66cfcc"
 S2_COMMIT = "4ca7f8e3459897dddb432547bababb2d36fab0ad"
-S2_PAGE = "bb55832936fad7bc4f8cbdc719c6d41ee5b11b29f921100801b90072b41c0cc0"
-S2_PAGE_SIZE = 93386
 DAEMON_SHA = "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b"
 DAEMON_SIZE = 1165576
 BASE = Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else None
@@ -143,22 +141,36 @@ class LegacyPayloadTests(unittest.TestCase):
                         pair[0], {sha for sha, _ in recorded},
                         f"{component} {artifact_entry['sha256'][:8]} is now a "
                         f"recorded prior; update tests/legacy_payload_evidence.json")
+        for artifact_entry in EVIDENCE["current"]["artifacts"]:
+            component = artifact_entry["component"]
+            recorded = {
+                (item["sha256"], item["size"])
+                for item in PRIORS["files"].get(component) or []
+            }
+            pair = (artifact_entry["sha256"], artifact_entry["size"])
+            if artifact_entry["in_legacy_priors"]:
+                self.assertIn(
+                    pair, recorded,
+                    f"current {component} is missing from legacy_priors.json; "
+                    "refresh the priors")
+            else:
+                self.assertNotIn(
+                    pair[0], {sha for sha, _ in recorded},
+                    f"current {component} is now a recorded prior; update "
+                    "tests/legacy_payload_evidence.json")
 
-    # -- the current S2 page ------------------------------------------------
-    def test_current_page_matches_the_s2_prior(self) -> None:
-        page = (BATTERY / "artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/"
-                "BatteryPage.qml")
-        if not page.is_file():
-            self.skipTest(
-                "SKIP: packages/battery/artifacts/.../BatteryPage.qml is absent "
-                "in this tree; the S2 page prior is still checked below")
-        data = page.read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        self.assertEqual(digest, S2_PAGE)
-        self.assertEqual(len(data), S2_PAGE_SIZE)
-        expected = artifact(S2_COMMIT, "BatteryPage.qml")
-        self.assertEqual(digest, expected["sha256"])
-        self.assertEqual(len(data), expected["size"])
+    # -- the current redesign ------------------------------------------------
+    def test_current_artifacts_match_the_tracked_files(self) -> None:
+        for entry in EVIDENCE["current"]["artifacts"]:
+            with self.subTest(component=entry["component"]):
+                file = REPO / entry["path"]
+                self.assertTrue(file.is_file(), f"{entry['path']} is missing")
+                data = file.read_bytes()
+                self.assertEqual(hashlib.sha256(data).hexdigest(),
+                                 entry["sha256"])
+                self.assertEqual(len(data), entry["size"])
+                self.assertEqual(stat.S_IMODE(file.stat().st_mode),
+                                 int(entry["mode"][-3:], 8))
 
     # -- the released daemon ----------------------------------------------
     def test_released_daemon_is_not_reproducible_from_source(self) -> None:

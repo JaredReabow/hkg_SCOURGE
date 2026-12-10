@@ -26,6 +26,15 @@
           "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml",
           "evidence": "tests/legacy_payload_evidence.json"
         }
+      },
+      {
+        "sha256": "ccfdc89490f0cf33fb744869cc43b0064cd071dc2b4b860dc8608e51a150731d",
+        "size": 102354,
+        "mode": "0644",
+        "provenance": {
+          "kind": "first-party-artifact",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml"
+        }
       }
     ],
     "BatteryTile.qml": [
@@ -51,6 +60,15 @@
           "commit": "4ca7f8e3459897dddb432547bababb2d36fab0ad",
           "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/component/BatterySwitch.qml",
           "evidence": "tests/legacy_payload_evidence.json (identical in fec2db0 and 4ca7f8e)"
+        }
+      },
+      {
+        "sha256": "11bd401aa7cb221c76122bb2d5f42351874f4157b622113db3692b93ae04472f",
+        "size": 2704,
+        "mode": "0644",
+        "provenance": {
+          "kind": "first-party-artifact",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/component/BatterySwitch.qml"
         }
       }
     ],

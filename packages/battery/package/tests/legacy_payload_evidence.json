@@ -224,5 +224,27 @@
         "notes": "in-tree static build; provisional, never a production set_source."
       }
     ]
+  },
+  "current": {
+    "label": "current redesign — preheat decision page and switch",
+    "normalized_date": "2026-12-10",
+    "artifacts": [
+      {
+        "component": "BatteryPage.qml",
+        "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml",
+        "sha256": "ccfdc89490f0cf33fb744869cc43b0064cd071dc2b4b860dc8608e51a150731d",
+        "size": 102354,
+        "mode": "100644",
+        "in_legacy_priors": true
+      },
+      {
+        "component": "BatterySwitch.qml",
+        "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/component/BatterySwitch.qml",
+        "sha256": "11bd401aa7cb221c76122bb2d5f42351874f4157b622113db3692b93ae04472f",
+        "size": 2704,
+        "mode": "100644",
+        "in_legacy_priors": true
+      }
+    ]
   }
 }
