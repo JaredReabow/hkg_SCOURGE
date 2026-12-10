@@ -1,0 +1,372 @@
+{
+  "description": "First-party files the unsigned Battery release lane carries. Regenerate with publish_check.py --write; never hand-edit. The manifest itself is metadata and is not an entry.",
+  "entries": [
+    {
+      "path": "AGENTS.md",
+      "role": "agents",
+      "sha256": "15758bf3f88aacaa41680e806b12f596e84d685659df76ab66bf463788005e12",
+      "size": 13237
+    },
+    {
+      "path": "LICENSE",
+      "role": "license",
+      "sha256": "aec21d941b71a53b935f1c2be0687685f98131afe1e3c8a9496a31f5ee50cb96",
+      "size": 36361
+    },
+    {
+      "path": "docs/25-package-platform.md",
+      "role": "platform-docs",
+      "sha256": "9a2ed19440446a18335d424e7a815b5bdc6595d2e00b1945c4e9899119617ff0",
+      "size": 61390
+    },
+    {
+      "path": "packages/battery/README.md",
+      "role": "package-docs",
+      "sha256": "73f20e3ffd23816ef3d0781b1ca6a846d65291c37cf863d526b993aba0b668a2",
+      "size": 22323
+    },
+    {
+      "path": "packages/battery/SPEC.md",
+      "role": "package-docs",
+      "sha256": "56eb4f296e644d7259335741da77ff10e727df48cdd6557c5645689317065c39",
+      "size": 37605
+    },
+    {
+      "path": "packages/battery/artifacts/assets/battery/battery_icon_d.png",
+      "role": "assets",
+      "sha256": "dd0c527e43cec2319dacd23b5f288c1c550b99d68501688ece6ce1acc3b880ee",
+      "size": 522
+    },
+    {
+      "path": "packages/battery/artifacts/assets/battery/battery_icon_n.png",
+      "role": "assets",
+      "sha256": "f894b3b0a3effcec6082ac6e7756fc0fd6ff4fac842f13992c56fea8f88c0fd9",
+      "size": 529
+    },
+    {
+      "path": "packages/battery/package/.gitignore",
+      "role": "package-lane",
+      "sha256": "dfa187e2bab13d8dc699c5255d62f7961de0187e6745621a2120a2e5acfa485f",
+      "size": 42
+    },
+    {
+      "path": "packages/battery/package/HomeScreen/scourge-packages/battery/Page.qml",
+      "role": "adapter-qml",
+      "sha256": "dbd37ebc4ca019fd53eff4a59e028d984af966e7a2a9407ce6b2cd33a61827d2",
+      "size": 93835
+    },
+    {
+      "path": "packages/battery/package/NOTICE",
+      "role": "notice",
+      "sha256": "25f96447c42a19890015f00a17c3f51fbcc936ec2eeec4b16bb3721a72c377df",
+      "size": 745
+    },
+    {
+      "path": "packages/battery/package/PORTING.md",
+      "role": "package-lane",
+      "sha256": "30bf874e4de3d6316ad1bdc280731cbf2cd0269e88c23f297b78fd904abed2a1",
+      "size": 2246
+    },
+    {
+      "path": "packages/battery/package/README.md",
+      "role": "package-lane",
+      "sha256": "4b78a875747d28473458b5a9a7a2a366992a586c1ddfd08e1c4f54278240792e",
+      "size": 14708
+    },
+    {
+      "path": "packages/battery/package/adopt_inventory.json",
+      "role": "package-lane",
+      "sha256": "cc52f80b7bd67f6e1e5385946923e953967b57544e76896ba907f6b9c9f89c93",
+      "size": 11073
+    },
+    {
+      "path": "packages/battery/package/bin/micom-send",
+      "role": "package-lane",
+      "sha256": "99dcedaa7754c0aba4fef934814b3116c18c1874ec28b498c028dee1e6d32941",
+      "size": 1774
+    },
+    {
+      "path": "packages/battery/package/build_bundle.py",
+      "role": "package-lane",
+      "sha256": "5d522e23c5a76a9e4daa99eaaf68ab98367bd65c37bf5cb6cf075619d10c705b",
+      "size": 30719
+    },
+    {
+      "path": "packages/battery/package/build_legacy_catalog.py",
+      "role": "catalog-generator",
+      "sha256": "6dc868aa695b09701a49b8682cdd120de326bcc262166dc9fc3eb0d201dc5a93",
+      "size": 64520
+    },
+    {
+      "path": "packages/battery/package/component/scourge-packages/battery/BatterySwitch.qml",
+      "role": "adapter-qml",
+      "sha256": "51f575843063f732ea1f0c33ecf1113285dfb150e655493fa801999c709242e1",
+      "size": 1524
+    },
+    {
+      "path": "packages/battery/package/component/scourge-packages/battery/Tile.qml",
+      "role": "adapter-qml",
+      "sha256": "5b99fea653662c25e98c3c39189b06826aeb5e0d8573b00621173de671f260c8",
+      "size": 2125
+    },
+    {
+      "path": "packages/battery/package/generate_manifest.py",
+      "role": "package-lane",
+      "sha256": "57090b94e0dbac6fa1c801a28b158fb3cbf507eb3bac71eae8475970c4e77cd4",
+      "size": 666
+    },
+    {
+      "path": "packages/battery/package/legacy_assets.json",
+      "role": "priors",
+      "sha256": "d81fda85f1a877b34dfde4e367457f18350a174d62c2973e4c9b91c60d26ace9",
+      "size": 11354
+    },
+    {
+      "path": "packages/battery/package/legacy_assets.py",
+      "role": "package-lane",
+      "sha256": "ddff94089739e1a2825e5b4bac5217fd09ff85edd48df05da32864cc23871e67",
+      "size": 24908
+    },
+    {
+      "path": "packages/battery/package/legacy_catalog.example.json",
+      "role": "catalog",
+      "sha256": "c89cc5229f9c9673307f7ac146d3064f6b2c23c5369e3b2670f786bbfde99e66",
+      "size": 1100
+    },
+    {
+      "path": "packages/battery/package/legacy_catalog.json",
+      "role": "catalog",
+      "sha256": "d023f15af377422ec123eddfe51a4328d1501d6e95e422ebfcac62481f402932",
+      "size": 3176
+    },
+    {
+      "path": "packages/battery/package/legacy_priors.json",
+      "role": "priors",
+      "sha256": "27745bd488e898d8229f10d0f52063f1adc24b3c3d133bf23ad7c30e6e2e98fe",
+      "size": 7882
+    },
+    {
+      "path": "packages/battery/package/manifest.template.json",
+      "role": "package-lane",
+      "sha256": "8d431cd42ec2f4f96940be1060e4e993ce4541e2ca5f099912236fa2a017613c",
+      "size": 6736
+    },
+    {
+      "path": "packages/battery/package/manifest_lib.py",
+      "role": "package-lane",
+      "sha256": "cc390bdcd026773f8c17447fc3505618987c02c0af5b30494755b981bac13761",
+      "size": 21041
+    },
+    {
+      "path": "packages/battery/package/payload_sources.json",
+      "role": "package-lane",
+      "sha256": "265ecb3f31e8e5dff0034b0f20b0c2127538f77e271665925d75990cfc8f8ba7",
+      "size": 1103
+    },
+    {
+      "path": "packages/battery/package/refresh_legacy_priors.py",
+      "role": "catalog-generator",
+      "sha256": "7cc7bb111899cdd00665ab95608ae5316f856816c212e9a36fcb59909ab401ea",
+      "size": 5097
+    },
+    {
+      "path": "packages/battery/package/systemd/battery-daemon.service",
+      "role": "unit",
+      "sha256": "0e423cf3442b6afb35bd43b2657aaf2b8a387ac2bc2aee0d0a52c6a26fc08df6",
+      "size": 1375
+    },
+    {
+      "path": "packages/battery/package/tests/MANAGER_CHECK.md",
+      "role": "tests",
+      "sha256": "ae95976ae0e4debaf45fe80577c86bae38f19e6f9e09192a110c000cd9677021",
+      "size": 17640
+    },
+    {
+      "path": "packages/battery/package/tests/legacy_payload_evidence.json",
+      "role": "tests",
+      "sha256": "2444507593ea49fbc6d718e669a640f47cc3784b72f797b7669fb73062c41a12",
+      "size": 10414
+    },
+    {
+      "path": "packages/battery/package/tests/qt/tst_adapter.qml",
+      "role": "tests",
+      "sha256": "5a2894b486100f9e33018555729188f7a4b58fb1e39aa987712dcbccfbea438c",
+      "size": 2810
+    },
+    {
+      "path": "packages/battery/package/tests/run_all.sh",
+      "role": "tests",
+      "sha256": "43cb65bfd103a49600ec9b84a6854a722385ea87920e4b9aa37001c1fceb1dad",
+      "size": 1166
+    },
+    {
+      "path": "packages/battery/package/tests/test_adapter_qt.py",
+      "role": "tests",
+      "sha256": "d5deb1926a266a7311ddf99e2c061c1c3823252df919dbfe2d99e18af1ace62b",
+      "size": 3933
+    },
+    {
+      "path": "packages/battery/package/tests/test_adopt_fixture.py",
+      "role": "tests",
+      "sha256": "d1ef8e38f26cc03b81a3a14be22a265808f38376fe8ce550bca27a4c4b25cf16",
+      "size": 6678
+    },
+    {
+      "path": "packages/battery/package/tests/test_apply_fixture.py",
+      "role": "tests",
+      "sha256": "6158cbe5c1994960aff5a76e9d4c3cc8ed85efb53653ac7b556d575a54f8fe1e",
+      "size": 10032
+    },
+    {
+      "path": "packages/battery/package/tests/test_bundle.py",
+      "role": "tests",
+      "sha256": "730101afc38d21e34da0e74f0ee91f8d152cd2c230ef73a5b84559f96126184e",
+      "size": 4339
+    },
+    {
+      "path": "packages/battery/package/tests/test_legacy_assets.py",
+      "role": "tests",
+      "sha256": "00d20e505044cdc421789f3bebc2da7448fa8da0d8cef02c37f4a10d937dde9c",
+      "size": 15571
+    },
+    {
+      "path": "packages/battery/package/tests/test_legacy_catalog.py",
+      "role": "tests",
+      "sha256": "952a6bf50b6ab5dce819f3f43f04fecb0c4f64edf61038d466527eb9ad9327ee",
+      "size": 27208
+    },
+    {
+      "path": "packages/battery/package/tests/test_legacy_payload.py",
+      "role": "tests",
+      "sha256": "b5f8524e0362519700f1734b95b0b40b92a65208271445ca9ca5ea4e6546ca1d",
+      "size": 13613
+    },
+    {
+      "path": "packages/battery/package/tests/test_manifest.py",
+      "role": "tests",
+      "sha256": "cc2ac12af2b78c583eab6867786016656d0d6a885bf589b1f6cd6d3ca0e74f2c",
+      "size": 11530
+    },
+    {
+      "path": "packages/battery/package/vendor_pins.json",
+      "role": "vendor-pin",
+      "sha256": "b59e9951ef55c6e52a5d8b14781995bf7f09c1cbfcc223f4aa73c2467589c2d4",
+      "size": 527
+    },
+    {
+      "path": "packages/battery/src/Makefile",
+      "role": "source",
+      "sha256": "821ba25680f49327dbccf38d3382c9dd858cd5f096bf2f23c69bb461ee0874ba",
+      "size": 377
+    },
+    {
+      "path": "packages/battery/src/battery_daemon.c",
+      "role": "source",
+      "sha256": "015ae196aaa3c867fd7aebefa0b3b572b1c8a120d6854ff03ad0474ec5fe413c",
+      "size": 113559
+    },
+    {
+      "path": "packages/battery/src/battery_stats.c",
+      "role": "source",
+      "sha256": "62d7d182552ad56ee219affc2760f860766aa41ef3f13894107c5bc693c3ea57",
+      "size": 46724
+    },
+    {
+      "path": "packages/battery/src/battery_stats.h",
+      "role": "source",
+      "sha256": "42b62a14e57378d533f7031e68e7dddcd61d8a132fda0b0bfc5319c74eee9c36",
+      "size": 953
+    },
+    {
+      "path": "packages/manager/contract/adoption-catalog-v2.schema.json",
+      "role": "contract-schema",
+      "sha256": "d392f856c41f54138ddd90c7392a44d7096ff9b01693468e800b9288a9390154",
+      "size": 13995
+    },
+    {
+      "path": "packages/manager/contract/manifest-v2.schema.json",
+      "role": "contract-schema",
+      "sha256": "0096fce0c48c2ecf2f87ac9c69059504227233740bc081850920601764cbfcf5",
+      "size": 27255
+    },
+    {
+      "path": "tools/battery/README.md",
+      "role": "release-tool",
+      "sha256": "3560fc8b63557c5abb9144e9f975d7bba4d065a59f88f24b145d6a647df72951",
+      "size": 6886
+    },
+    {
+      "path": "tools/battery/build_release.py",
+      "role": "release-tool",
+      "sha256": "ea014d8f2d7590f18790f50386ae14a1c2f1d912712e1c3840d9c4e8a76b9c99",
+      "size": 18695
+    },
+    {
+      "path": "tools/battery/pack_bundle.py",
+      "role": "release-tool",
+      "sha256": "5ee05eac0ddbce99926b1c964ed9f6b1f6ae2bddab7de54c834072d33f81db5c",
+      "size": 18116
+    },
+    {
+      "path": "tools/battery/publish_check.py",
+      "role": "release-tool",
+      "sha256": "f29305bbf3b999a8cdbca193d35c26c7c900c7a76cf0d5127a72b48181824839",
+      "size": 17282
+    },
+    {
+      "path": "tools/battery/tests/test_release.py",
+      "role": "release-tool",
+      "sha256": "9357dda3b85ef3db4bddc6f443f86444ac2b24ea353d73093b7eb7c7fbde5c40",
+      "size": 28394
+    },
+    {
+      "path": "tools/battery/verify_release.py",
+      "role": "release-tool",
+      "sha256": "6b5eb89120b9866948acb1cedeee970e48b3c4c22f6e06b91a1d2e5001d55bda",
+      "size": 37553
+    }
+  ],
+  "extra_files": [
+    "AGENTS.md",
+    "LICENSE",
+    "docs/25-package-platform.md",
+    "packages/battery/README.md",
+    "packages/battery/SPEC.md",
+    "packages/manager/contract/adoption-catalog-v2.schema.json",
+    "packages/manager/contract/manifest-v2.schema.json"
+  ],
+  "notes": {
+    "absent_in_this_tree": [
+      "SECURITY.md"
+    ],
+    "never_carried": [
+      "input/",
+      "work/",
+      "out/",
+      "binroot/",
+      "third_party/",
+      "config/",
+      "packages/battery/backup/",
+      "packages/battery/artifacts/qml/",
+      "packages/battery/scripts/",
+      "tools/car-assets/captures/",
+      "tools/vm/runs/",
+      "any QHMI_HomeScreenMain_Advanced artifact, capture, log, key or seed"
+    ],
+    "release_tools": [
+      "tools/battery/pack_bundle.py",
+      "tools/battery/verify_release.py",
+      "tools/battery/build_release.py",
+      "tools/battery/publish_check.py",
+      "tools/battery/tests/test_release.py"
+    ]
+  },
+  "package": "battery",
+  "roots": [
+    "tools/battery",
+    "packages/battery/src",
+    "packages/battery/package",
+    "packages/battery/artifacts/assets/battery"
+  ],
+  "schema": 1
+}
