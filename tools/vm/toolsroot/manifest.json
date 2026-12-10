@@ -1,26 +1,6 @@
 {
-  "build_id": "00fd03afe304c248cabfa6f5911b2f9bed5ce372301a1e694d9d4b05872cdbc6",
+  "build_id": "25c151748c784e80e412406e9f10f2631c5cded1bbd65a4166cceca26a801de5",
   "files": {
-    "applauncher-stub": {
-      "sha256": "2d019a3cbfe3148c43c1990c2afc9f952ec90bf498f1bc6420751ca930115857",
-      "size": 1671648
-    },
-    "appmanager-stub": {
-      "sha256": "64374eb6518add3f2d55f71e3a49d0c65a519cfdb2c82e14d601504d48d5881c",
-      "size": 1671576
-    },
-    "automount-stub": {
-      "sha256": "6182da4f7374aabc06bd63b343c8ddc6c3dd9dfd045aef35c2ca2c8730fc1474",
-      "size": 1672440
-    },
-    "credman-stub": {
-      "sha256": "25af1de34f1a4fecac9dccda1e624b30f52141e8642a4b1308d1a2805f957da4",
-      "size": 1671552
-    },
-    "entropy-seed": {
-      "sha256": "59fd283cb52dde34ca6349453dfbcf523c6de30b1934c96d0336a10c6e543b7e",
-      "size": 896248
-    },
     "phase4.sh": {
       "sha256": "54634a7002ebaab0d476b07cc5fadc3ed59462eb16bc2778a3d2b4c9892aab9f",
       "size": 12150
@@ -54,8 +34,8 @@
       "size": 1378
     },
     "scenarios.sh": {
-      "sha256": "665de03b81c0f1a5d45b1f5fd0cf9b7218de9aaf51e3f3a2a68742c5d1da4178",
-      "size": 80098
+      "sha256": "4d8a4a12cea3643d6a776352070d04f1a22a2f08cd6976a7e5c4da82b7b538eb",
+      "size": 81371
     }
   },
   "schema": 1

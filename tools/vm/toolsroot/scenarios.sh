@@ -536,6 +536,32 @@ EOF
             echo 'HARNESS_CHECK manager-rollback FAIL'
         fi
         ;;
+    package-manager-lifecycle)
+        # Mode V lifecycle: the vendor systemd is already PID 1 (the launcher
+        # booted /init-esinit-spi.sh), so run the payload's prep in place and
+        # start its oneshot unit instead of handing off to systemd. The prep
+        # installs the manager tree, the synthetic bundle/gates/pre-image and
+        # the unit; the unit prints the HARNESS_CHECK pm-* lines the scenario
+        # boot markers judge. A missing payload is BLOCKED (77), never PASS.
+        mkdir -p /media/package
+        found=0
+        for dev in /dev/sd? /dev/sd?1; do
+            [ -b "$dev" ] || continue
+            mount -o ro "$dev" /media/package 2>/dev/null || continue
+            if [ -f /media/package/scourge-tests/prep.sh ]; then
+                found=1
+                break
+            fi
+            umount /media/package 2>/dev/null || true
+        done
+        if [ "$found" != 1 ]; then
+            echo 'HARNESS_BLOCKED manager-lifecycle: payload stick with scourge-tests/prep.sh not found'
+            exit 77
+        fi
+        SCOURGE_LIFECYCLE_KEEP_RUNNING=1 /bin/bash /media/package/scourge-tests/prep.sh || exit 1
+        systemctl daemon-reload || exit 1
+        systemctl start scourge-package-test.service || exit 1
+        ;;
     package-source)
         # docs/25 source client: add, first pin, trust gate, switch, CAS,
         # same-version update and offline, all against a local repository.

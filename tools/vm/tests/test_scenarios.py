@@ -230,25 +230,28 @@ class ScenarioContractTests(unittest.TestCase):
         self.assertEqual(
             scenario['checks'],
             ['pm-plan', 'pm-install', 'pm-receipt', 'pm-reboot',
-             'pm-remove', 'pm-restore', 'pm-recover'])
-        self.assertEqual(scenario['requires'], ['payload'])
+             'pm-remove', 'pm-restore', 'pm-recover', 'pm-adopt',
+             'pm-migrate', 'pm-inverse'])
+        self.assertEqual(scenario['requires'], ['payload', 'tools'])
         self.assertEqual(scenario['requires_mode'], 'vendor')
-        self.assertNotIn('init_override', scenario)
+        self.assertEqual(scenario['init_override'], '/init-esinit-spi.sh')
+        self.assertIs(scenario['vendor_command'], True)
+        self.assertEqual(scenario['boot_marker'],
+                         'Reached target Multi-User System')
         self.assertEqual(scenario['blockers'], {})
         self.assertEqual(validate_scenario('package-manager-lifecycle',
                                            scenario, VM), [])
-        transition = scenario['systemd_transition']
-        self.assertEqual(transition['exec'], '/lib/systemd/systemd')
-        self.assertEqual(transition['final_marker'], 'P31_RUNNER_DONE')
-        mapped = list(transition['required_markers'].values())
-        self.assertEqual(sorted(mapped), sorted(scenario['checks']))
-        for marker, check in transition['required_markers'].items():
-            self.assertEqual(marker, f'HARNESS_CHECK {check} PASS')
+        markers = scenario['boot_markers']
+        for check in scenario['checks']:
+            self.assertEqual(markers[f'HARNESS_CHECK {check} PASS'], check)
         command = scenario_command(scenario, load_profile('conformance'))
         probe = (VM / 'probes' / 'package-manager-lifecycle.sh').read_text()
         self.assertEqual(command, probe)
         for expected in ('P28_PREP_OK', 'P30_PREP_FAIL',
                          'manager-guest-fixture-missing',
+                         'migrate-bundle-missing',
+                         'host-qml-missing',
+                         'legacy-unit-not-active',
                          'scourge-package-test.service',
                          'echo "HARNESS_CHECK $1 PASS"'):
             self.assertIn(expected, command)
@@ -265,6 +268,26 @@ class ScenarioContractTests(unittest.TestCase):
         self.assertIn('[ -x "$MANAGER" ] || fail', probe)
         self.assertNotIn('scourged', probe.split('RUNNER')[0])
 
+    def test_package_manager_lifecycle_a2_fixture_fails_closed(self) -> None:
+        probe = (VM / 'probes' / 'package-manager-lifecycle.sh').read_text()
+        # A stale payload without the synthetic A2 fixture refuses before the
+        # prep writes the legacy install, and the legacy unit must be observed
+        # active before the systemd handoff.
+        prep_ok = probe.index("echo 'P28_PREP_OK'")
+        for marker in ('migrate-bundle-missing', 'migrate-catalog-missing',
+                       'migrate-legacy-daemon-missing',
+                       'migrate-legacy-unit-missing',
+                       'migrate-owner-data-missing',
+                       'migrate-restore-missing'):
+            self.assertLess(probe.index(marker), prep_ok)
+        fixture = probe.index('legacy-unit-not-active')
+        self.assertLess(fixture, prep_ok)
+        self.assertIn('P30_NOTE host-qml-sha256=', probe)
+        self.assertIn('P30_NOTE legacy-unit=active', probe)
+        # No vendor bytes or hashes are committed: the catalog template carries
+        # the runtime host hash placeholder and the prep substitutes it.
+        self.assertIn('@HOST_QML_SHA@', probe)
+
     def test_package_manager_probe_reads_plan_warnings(self) -> None:
         probe = (VM / 'probes' / 'package-manager-lifecycle.sh').read_text()
         runner = probe.split("<<'RUNNER'\n", 1)[1].split('\nRUNNER\n', 1)[0]
@@ -279,10 +302,19 @@ class ScenarioContractTests(unittest.TestCase):
         self.assertIn('plan-hard-warnings-missing', runner)
         self.assertIn('"$MANAGER" remove "$ID" --approve', runner)
         self.assertIn('remove-trust-unknown', runner)
-        # H1/consent/fingerprint for remove is P1.16 work; the probe must not
-        # invent those flags before that contract exists.
-        self.assertNotIn('--consent-fp', runner)
-        self.assertIn('P1.16', runner)
+        # The plain lifecycle remove contract is still --approve only. The A2
+        # migrated remove is the ordered inverse and needs the consent document:
+        # every Hard warning accepted plus --consent-fp.
+        self.assertIn('a2() { ( unset SCOURGE_NO_REMOUNT;', runner)
+        self.assertIn('adopt battery.legacy --approve', runner)
+        self.assertIn('migrate --legacy battery.legacy', runner)
+        self.assertIn('--catalog-sha256 "$CATALOG_SHA"', runner)
+        self.assertIn('--consent-fp "$MIGRATE_FP"', runner)
+        self.assertIn('remove battery --approve --allow-unsigned --json', runner)
+        self.assertIn('--consent-fp "$INVERSE_FP"', runner)
+        self.assertIn('systemctl is-active --quiet "$LEGACY_SERVICE"', runner)
+        self.assertIn('restored-receipt-still-migrated', runner)
+        self.assertNotIn('allow-stale-tools', runner)
 
     def test_plan_warning_parser_reads_pretty_plan_json(self) -> None:
         probe = (VM / 'probes' / 'package-manager-lifecycle.sh').read_text()
