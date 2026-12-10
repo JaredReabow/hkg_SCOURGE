@@ -348,7 +348,7 @@ multi-line message (git and ssh stderr). The codes this page can produce:
 | `commit:` | not a full/short-hex commit | `git resolved `…` to `…`, which is not a full commit` |
 | `sha256:` | not 64 lowercase hex | `… is not 64 lowercase hex characters` |
 | `asset:` | bad asset block / kind mismatch | `entry `wifi` uses ref kind asset without an asset name and sha256` |
-| `asset-digest:` | artifact bytes disagree with the pin | `wifi-1.2.1.scpkg has sha256 <actual>, index pins <expected>` |
+| `asset-digest:` | artifact bytes disagree with the pin, or an asset install carries no artifact digest | `wifi-1.2.1.scpkg has sha256 <actual>, index pins <expected>` |
 | `asset-scheme:` | non-`https` release origin | `repository `ssh://forge.example/scourge/wifi.git` for asset-ssh uses `ssh`; only https:// release assets are fetched, and no asset origin is allowlisted` |
 | `asset-origin:` | origin not allowlisted, ambiguous, or not an origin | `` `https://mirror.example/path` must be an origin (https://host[:port]), not a path `` |
 | `asset-url:` | URL that cannot carry an asset | `… carries a fragment; refusing it` |
@@ -366,7 +366,7 @@ multi-line message (git and ssh stderr). The codes this page can produce:
 | `pin-conflict:` | the lock moved under the caller | see above; nothing was written |
 | `pin-id:` | a hand-edited lock pin | `lock entry `wifi` records pin … but its content hashes to …` |
 | `pin-missing:` | `plan`/`apply --source` with no pin | `` `wifi` has no stable pin in …; run `source switch wifi` … `` |
-| `pin-mismatch:` | the bundle's manifest is not the pinned one | `the stable pin for `wifi` records manifest … at commit …, but this bundle's manifest is …` |
+| `pin-mismatch:` | the bundle's manifest is not the pinned one, or an asset bundle's artifact is not the pinned artifact | `the stable pin for `wifi` records manifest … at commit …, but this bundle's manifest is …` |
 | `provenance:` | a receipt/pin record that does not hash to itself | `pin id `…` does not name these fields` |
 | `approval-required:` | `tag-moved`, `branch-rewritten`, `manifest-rewritten` without `--approve` | `wifi stable: tag v1.2.1 force-moved 81ec0b3 -> b8abf36; requires fresh approval (--approve); nothing was pinned` |
 | `repo-trust (H1 warn-…):` (a family, not a `code:` prefix) | first pin from a repository the lock never recorded, without `--allow-unsigned` | `… Nothing was pinned; pass --allow-unsigned to accept this repository and commit.` |
@@ -741,9 +741,16 @@ H1 described above.
 
 An **asset** pin is exempt from that manifest-digest comparison: an asset is
 packed from the repository, so its manifest is not the commit's manifest blob.
-For an asset pin the binding digest is the artifact `sha256`, verified against
-the index when it was fetched and recorded as `bundle_sha256`; a pin without
-it is refused.
+It is not exempt from binding. For an asset pin the binding fact is the
+artifact digest, and it is checked at install: the manager computes the digest
+of the bundle it is installing (the manifest bytes, the signature envelope
+when present, and every declared payload digest after the payload was
+verified), requires it, and compares it with the pin's `bundle_sha256`. A
+missing digest is `asset-digest:`; different installed bytes are
+`pin-mismatch:`. `bundle_sha256` is the digest of the release archive, while
+`plan`/`apply` take an unpacked bundle directory, so an extracted archive does
+not hash to it and is refused until the manager can consume the archive
+itself (see Known gaps). A pin without `bundle_sha256` is refused.
 
 The bundle still carries no provenance of its own (manifest parsing rejects
 unknown fields), so a bundle cannot name a repository it did not come from.
@@ -773,9 +780,15 @@ unknown fields), so a bundle cannot name a repository it did not come from.
 3. **Provenance is opt-in per install.** Only `plan`/`apply --source <id>`
    record a pin; a plain bundle path is a local/USB install with no source,
    and the web/download planner does not pass `--source` yet.
-4. **A private SSH repository is proven by invocation, not by a server.** The
+4. **Asset installs from an archive are refused.** The manager installs an
+   unpacked bundle directory and computes its artifact digest from those
+   bytes; it cannot hash a `.scpkg` archive or prove that an extracted tree is
+   that archive, so an asset pin (whose `bundle_sha256` is the archive digest)
+   does not match and the install stops as `pin-mismatch:`. This is the safe
+   direction; archive intake is not implemented.
+5. **A private SSH repository is proven by invocation, not by a server.** The
    test records the exact `ssh` argv and environment git is given, and proves
    an unreachable endpoint fails instead of falling back; it does not
    authenticate to a real host.
-5. No catalog UI, no unattended updates, no repository creation — out of
+6. No catalog UI, no unattended updates, no repository creation — out of
    scope for phase 1.

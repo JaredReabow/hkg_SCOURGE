@@ -896,17 +896,30 @@ EOF
         work=/tmp/package-manager-selfupdate
         rm -rf "$work"
         mkdir -p "$work/state" "$work/fs/app/share/scourge/bin"
-        export SCOURGE_ROOT="$work/state" SCOURGE_FS_ROOT="$work/fs"
+        if [ "${SCOURGE_SELFUPDATE_REAL_ROOT:-0}" = 1 ]; then
+            # The clean-image alias qualifies the image's own state and record,
+            # not a disposable factory. The run's qcow2 is discarded after it.
+            export SCOURGE_ROOT=/rw_data/scourge SCOURGE_FS_ROOT=/
+        else
+            export SCOURGE_ROOT="$work/state" SCOURGE_FS_ROOT="$work/fs"
+        fi
         export SCOURGE_NO_SYSTEMD=1 SCOURGE_NO_REMOUNT=1
         versions="$SCOURGE_ROOT/state/versions"
+        mkdir -p "$versions"
         current="$versions/current"
-        factory="$SCOURGE_FS_ROOT/app/share/scourge"
+        factory="${SCOURGE_SELFUPDATE_FACTORY:-$SCOURGE_FS_ROOT/app/share/scourge}"
         # The factory tree carries no manager.json, so the selector trusts it
         # as image-baked and the fallback has a real tree to resolve to. It
         # holds real copies, not links: the launcher refuses a symlinked role.
-        cp "$SCOURGED" "$factory/bin/scourged"
-        cp "$TERM" "$factory/bin/scourge-term"
-        units='["scourged.service","scourge-logd.service","scourge-manager-healthcheck.service","scourge-micomd.service","scourge-manager-rollback.service","scourge-recover.service","scourge-term.service"]'
+        # On the real image the running daemon already executes this tree, so
+        # copying over a busy binary fails; identical bytes are the intent.
+        for pair in "$SCOURGED:$factory/bin/scourged" "$TERM:$factory/bin/scourge-term"; do
+            src=${pair%%:*}; dst=${pair#*:}
+            if [ ! -f "$dst" ] || ! cmp -s "$src" "$dst"; then
+                cp "$src" "$dst"
+            fi
+        done
+        units=${SCOURGE_SELFUPDATE_UNITS:-'["scourged.service","scourge-logd.service","scourge-manager-healthcheck.service","scourge-micomd.service","scourge-manager-rollback.service","scourge-recover.service","scourge-term.service"]'}
         make_generation() {
             # make_generation <dir> <version> <build> [scourged-pin-override]
             gen=$1 version=$2 build=$3 pin=${4:-}
@@ -1606,11 +1619,19 @@ EOF
         fi
         ;;
     clean-image-selfupdate)
-        # The manager self-update lifecycle on the release image: the same
-        # disposable-root arm, running under the release userland with only
-        # the image's own binaries. The clean-image gate keeps a host run
-        # BLOCKED, so no PASS is possible outside the booted release.
+        # The manager self-update lifecycle on the release image: the arm runs
+        # against the image's own /rw_data state and factory record, with only
+        # the image's binaries. The clean-image gate keeps a host run BLOCKED,
+        # so no PASS is possible outside the booted release.
         clean_image_gate clean-image-selfupdate || exit $?
+        release=$(clean_image_release_root)
+        # The candidate units must be the units the image's own factory record
+        # fixes; a hardcoded list is refused as units-changed on a real image.
+        units=$(sed -n '/"units": \[/,/\]/p' "$release/manager.json" \
+            | tr -d '\n' | sed 's/.*\[//; s/\].*//')
+        [ -n "$units" ] && export SCOURGE_SELFUPDATE_UNITS="[$units]"
+        export SCOURGE_SELFUPDATE_REAL_ROOT=1
+        export SCOURGE_SELFUPDATE_FACTORY="$release"
         exec /bin/bash "$0" package-manager-selfupdate
         ;;
     *) echo "HARNESS_FAIL unknown scenario $SCENARIO"; exit 1 ;;

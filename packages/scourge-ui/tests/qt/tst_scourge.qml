@@ -381,6 +381,10 @@ Item {
             verify(last.job.consent_fp === page.plan.consentFp)
             compare(last.job.accepted_warning_ids.length, 4)
             verify(last.job.confirm_h1 === false)
+            verify(last.job.allow_unsigned === false)
+            verify(last.plan.allow_unsigned === false)
+            // Every stub WiFi hard warning is uncoded legacy: IDs only.
+            compare(last.job.accept_warnings.length, 0)
 
             page.apiGet(page.baseUrl + "/test/reset", function(code, text) {})
             wait(120)
@@ -409,6 +413,68 @@ Item {
             tryVerify(function() { return last !== null }, 2000)
             verify(last.job.confirm_h1 === true)
             verify(last.job.accepted_warning_ids.indexOf("warn-h1-pairing") >= 0)
+            compare(last.job.accept_warnings.length, 0)
+
+            // Unsigned bundle: owner toggle, off by default, never inferred.
+            page.apiGet(page.baseUrl + "/test/reset", function(code, text) {})
+            wait(120)
+            page.bundleDialogOpen = false
+            page.openBundleDialog("detail", "unsigned test")
+            wait(120)
+            var bundleDialog = findChild(page, "bundleDialog")
+            verify(bundleDialog !== null)
+            var unsignedToggle = findChild(bundleDialog, "dialogToggle")
+            verify(unsignedToggle !== null)
+            verify(unsignedToggle.visible === true)
+            verify(page.allowUnsigned === false)
+            var unsignedDetail = findChild(bundleDialog, "dialogToggleDetail")
+            verify(unsignedDetail.text.indexOf("hard warning") >= 0)
+            verify(unsignedDetail.text.indexOf("local testing only") >= 0)
+            mouseClick(unsignedToggle, unsignedToggle.width / 2, unsignedToggle.height / 2)
+            wait(80)
+            verify(page.allowUnsigned === true)
+            page.bundleInput = "/fixtures/wifi"
+            page.confirmBundle()
+            tryVerify(function() {
+                return page.screen === "plan" && page.plan.unsigned === true
+            }, 3000)
+            compare(page.hardWarningCount, 5)
+            var unsignedCode = ""
+            for (var uw = 0; uw < page.plan.hardWarnings.length; uw++)
+                if (page.plan.hardWarnings[uw].id === "warn-unsigned-bundle")
+                    unsignedCode = page.plan.hardWarnings[uw].code
+            compare(unsignedCode, "bundle.unsigned")
+            var unsignedWarnings = page.plan.hardWarnings
+            for (var un = 0; un < unsignedWarnings.length; un++)
+                page.acceptWarning(unsignedWarnings[un].id)
+            wait(120)
+            verify(page.reauthOpen === true)
+            page.reauthInput = "owner"
+            page.confirmReauth()
+            wait(120)
+            page.reviewWarnings()
+            wait(120)
+            page.applyPlan()
+            tryVerify(function() { return page.screen === "job" }, 3000)
+            tryVerify(function() { return page.jobState === "success" }, 6000)
+            last = null
+            page.apiGet(page.baseUrl + "/test/last", function(code, text) {
+                if (code === 200) last = JSON.parse(text)
+            })
+            tryVerify(function() { return last !== null }, 2000)
+            verify(last.plan.allow_unsigned === true)
+            verify(last.job.allow_unsigned === true)
+            compare(last.job.accept_warnings.length, 1)
+            compare(last.job.accept_warnings[0], "bundle.unsigned")
+            compare(last.job.accepted_warning_ids.length, 5)
+            verify(last.job.accepted_warning_ids.indexOf("warn-unsigned-bundle") >= 0)
+            page.apiGet(page.baseUrl + "/test/reset", function(code, text) {})
+            wait(120)
+            // Re-opening the bundle dialog returns the permission to OFF.
+            page.openBundleDialog("detail", "default off")
+            wait(80)
+            verify(page.allowUnsigned === false)
+            page.bundleDialogOpen = false
 
             page.adoptionLegacyId = "battery"
             page.openAdoption()

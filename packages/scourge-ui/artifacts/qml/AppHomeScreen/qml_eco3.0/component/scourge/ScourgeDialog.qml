@@ -16,12 +16,20 @@ Item {
     property bool inputVisible: false
     property string inputPlaceholder: ""
     property string inputText: ""
+    property bool toggleVisible: false
+    property string toggleLabel: ""
+    property string toggleDetail: ""
+    property bool toggleChecked: false
     property string primaryLabel: "Close"
     property string secondaryLabel: ""
     property bool danger: false
     signal accepted()
     signal dismissed()
     signal inputEdited(string text)
+    // One-way: the owner's click asks the page to change its state; the
+    // checkbox itself only renders `toggleChecked`, so a stale dialog can
+    // never show a permission the page did not grant.
+    signal toggleClicked(bool checked)
 
     opacity: visible ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: 100; easing.type: Easing.InOutQuad } }
@@ -66,11 +74,13 @@ Item {
         }
 
         QText {
+            id: bodyText
             objectName: "dialogBody"
             x: 32
             y: 86
             width: parent.width - 64
-            height: root.inputVisible ? 170 : parent.height - 230
+            height: root.inputVisible ? (root.toggleVisible ? 140 : 170)
+                                      : parent.height - 230
             text: root.body
             color: theme.secondary
             font.pixelSize: theme.fontSmall
@@ -80,10 +90,75 @@ Item {
         }
 
         Rectangle {
+            id: toggleRow
+            objectName: "dialogToggle"
+            visible: root.toggleVisible
+            x: 32
+            y: bodyText.y + bodyText.height + 8
+            width: parent.width - 64
+            height: 96
+            radius: 6
+            color: theme.surfaceAlt
+            border.width: 1
+            border.color: root.toggleChecked ? theme.warning : theme.border
+
+            Rectangle {
+                id: checkBox
+                anchors.left: parent.left
+                anchors.leftMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                width: theme.checkboxSize - 12
+                height: theme.checkboxSize - 12
+                radius: 4
+                color: "transparent"
+                border.width: 2
+                border.color: root.toggleChecked ? theme.warning : theme.muted
+                Rectangle {
+                    visible: root.toggleChecked
+                    anchors.centerIn: parent
+                    width: 18
+                    height: 18
+                    radius: 2
+                    color: theme.warning
+                }
+            }
+
+            QText {
+                objectName: "dialogToggleLabel"
+                x: 16 + checkBox.width + 16
+                y: 12
+                width: parent.width - 48 - checkBox.width
+                text: root.toggleLabel
+                color: theme.text
+                font.pixelSize: theme.fontSmall
+                font.bold: true
+                elide: Text.ElideRight
+            }
+            QText {
+                objectName: "dialogToggleDetail"
+                x: 16 + checkBox.width + 16
+                y: 44
+                width: parent.width - 48 - checkBox.width
+                height: 44
+                text: root.toggleDetail
+                color: root.toggleChecked ? theme.warning : theme.muted
+                font.pixelSize: theme.fontMicro
+                wrapMode: Text.WordWrap
+                elide: Text.ElideRight
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: root.toggleClicked(!root.toggleChecked)
+            }
+        }
+
+        Rectangle {
             id: inputBox
             visible: root.inputVisible
             x: 32
-            y: parent.height - 178
+            y: root.toggleVisible ? toggleRow.y + toggleRow.height + 8
+                                  : parent.height - 178
             width: parent.width - 64
             height: theme.touchHeight
             color: theme.surfaceAlt

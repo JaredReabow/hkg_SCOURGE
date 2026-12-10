@@ -543,8 +543,8 @@ Every package repo carries:
 - `LICENSE` `AGPL-3.0-only` for first-party files and `NOTICE` for
   third-party components;
 - SPDX headers on every first-party file;
-- a schema-2 `manifest.json` (TS1 target; the manager currently
-  implements schema 1 while `docs/25` specifies schema 2), `ui/contributions.json` where
+- a schema-2 `manifest.json` (the manager implements schema 1 and 2;
+  `docs/25` specifies the current contract), `ui/contributions.json` where
   applicable, build/test scripts, policy checks, and fetch-not-vendor scripts
   for any third-party/OEM input;
 - no OEM/vendor binaries, firmware images, keys or personal data. Phase 1 is
@@ -654,8 +654,8 @@ Every dedicated repo carries:
 - `LICENSE` `AGPL-3.0-only` for first-party files and `NOTICE` for
   third-party components with their own licenses;
 - SPDX headers on first-party files;
-- schema-2 `manifest.json` (TS1 target; the manager remains schema 1 until
-  its schema-2 support lands) and the `ui/contributions.json` descriptor;
+- schema-2 `manifest.json` (the manager accepts schema 1 and 2; schema 2 is
+  the target) and the `ui/contributions.json` descriptor;
 - build/test scripts, policy checks, and fetch-not-vendor scripts for any
   third-party/OEM input;
 - a hash-pinned `.scpkg` produced by the build; the core manager consumes it

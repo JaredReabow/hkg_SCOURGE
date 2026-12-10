@@ -290,14 +290,15 @@ These are target work, not implemented behavior:
   `:151`). No image has executed that path. The binary honours
   `SCOURGE_SYSTEMCTL` for a shim, which is how the unit set is exercised.
 - **The recovery units are inventory.** `scourge-recover.service` and
-  `scourge-manager-healthcheck.service` ship with no `[Install]` section and are
-  never enabled (`packages/manager/release/systemd/scourge-recover.service:18`,
-  `packages/manager/release/systemd/scourge-manager-healthcheck.service:16`).
-  Their `ExecStart` names `/app/share/scourge/factory/bin/scourge-recover`, and
-  no such binary is built: `BINS` has no `scourge-recover`
-  (`packages/manager/scripts/build.sh:58`) and there is no bin target
-  (`packages/manager/crates/scourged/Cargo.toml:11`). The unit's comment about a
-  `/ready` probe names no route (§8).
+  `scourge-manager-rollback.service` ship with no `[Install]` section and are
+  started on demand; `scourge-manager-healthcheck.service` is enabled
+  (`WantedBy=multi-user.target`). All three exec the image-baked factory
+  `scourge-pkg` (`recover`, `self healthcheck`, `self revert`), never a
+  selected generation. The healthcheck probes the manager's loopback
+  `/health` (a 200 with `ok:true`) and then requires the process holding the
+  listening socket to be the selected generation's `scourged` (or the
+  factory's), compared through `/proc/<pid>/exe`; `SCOURGE_NO_SYSTEMD=1`
+  keeps the local-only probe for disposable roots.
 - **No unit-set model.** Release 1 keeps the unit set image-fixed: a candidate
   that adds, drops or renames a unit is refused, and no switch rewrites a unit
   file (`scourged/src/lib.rs:104`). There is no dynamic or per-generation unit

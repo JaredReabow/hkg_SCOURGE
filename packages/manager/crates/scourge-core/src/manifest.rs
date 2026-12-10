@@ -6,6 +6,7 @@ use crate::util::{self, sha256_bytes, validate_destination};
 use anyhow::{bail, Context, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -2372,6 +2373,19 @@ pub struct Bundle {
     pub manifest: Manifest,
     pub manifest_bytes: Vec<u8>,
     pub manifest_sha256: String,
+    /// Digest of the bundle's own bytes: the manifest, its signature envelope
+    /// when present, and every declared payload member. Computed here from
+    /// what was read and verified, never supplied by a caller, so an install
+    /// can be compared with a source pin's artifact digest.
+    pub artifact_sha256: String,
+}
+
+/// Append one framed member to a digest stream: `tag NUL length`. Framing
+/// keeps a concatenation from aliasing two different member sets.
+fn frame_digest(h: &mut Sha256, tag: &str, len: u64) {
+    h.update(tag.as_bytes());
+    h.update([0u8]);
+    h.update(len.to_le_bytes());
 }
 
 impl Bundle {
@@ -2385,14 +2399,45 @@ impl Bundle {
         let manifest = Manifest::from_json(&manifest_bytes)
             .with_context(|| format!("invalid manifest in {}", root.display()))?;
         let manifest_sha256 = sha256_bytes(&manifest_bytes);
-        let bundle = Bundle {
+        let mut bundle = Bundle {
             root,
             manifest,
             manifest_bytes,
             manifest_sha256,
+            artifact_sha256: String::new(),
         };
         bundle.verify_payload()?;
+        bundle.artifact_sha256 = bundle.compute_artifact_sha256()?;
         Ok(bundle)
+    }
+
+    /// Digest of the bytes this bundle is made of. The manifest and its
+    /// signature are hashed verbatim; each payload member contributes its
+    /// declared digest after [`Bundle::verify_payload`] proved the file
+    /// matches it. The signature is optional, so an unsigned bundle and the
+    /// same bundle signed are different artifacts.
+    fn compute_artifact_sha256(&self) -> Result<String> {
+        let mut h = Sha256::new();
+        h.update(b"scourge-bundle-artifact@1\0");
+        frame_digest(&mut h, "manifest.json", self.manifest_bytes.len() as u64);
+        h.update(&self.manifest_bytes);
+        let sig_path = self.root.join("manifest.sig");
+        match fs::read(&sig_path) {
+            Ok(bytes) => {
+                frame_digest(&mut h, "manifest.sig", bytes.len() as u64);
+                h.update(&bytes);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("cannot read {}", sig_path.display()))
+            }
+        }
+        for p in &self.manifest.payload {
+            frame_digest(&mut h, &format!("payload/{}", p.path), p.size);
+            h.update(p.sha256.as_bytes());
+        }
+        Ok(hex::encode(h.finalize()))
     }
 
     pub fn verify_payload(&self) -> Result<()> {

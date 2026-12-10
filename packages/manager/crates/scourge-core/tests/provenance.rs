@@ -199,6 +199,7 @@ fn a_source_managed_plan_carries_the_pin_in_its_view_and_consent_fingerprint() {
         "legacy",
         Channel::Stable,
         &bundle.manifest_sha256,
+        Some(&bundle.artifact_sha256),
     )
     .unwrap();
     assert_eq!(provenance.repo, repo.display().to_string());
@@ -269,6 +270,7 @@ fn a_source_managed_plan_carries_the_pin_in_its_view_and_consent_fingerprint() {
         "legacy",
         Channel::Dev,
         &bundle.manifest_sha256,
+        Some(&bundle.artifact_sha256),
     )
     .unwrap_err()
     .to_string();
@@ -278,6 +280,7 @@ fn a_source_managed_plan_carries_the_pin_in_its_view_and_consent_fingerprint() {
         "legacy",
         Channel::Stable,
         &"0".repeat(64),
+        Some(&bundle.artifact_sha256),
     )
     .unwrap_err()
     .to_string();
@@ -302,6 +305,7 @@ fn a_receipt_round_trips_provenance_and_old_receipts_default_cleanly() {
         "legacy",
         Channel::Stable,
         &bundle.manifest_sha256,
+        Some(&bundle.artifact_sha256),
     )
     .unwrap();
     let gates = test_gates();
@@ -377,6 +381,7 @@ fn the_repo_trust_h1_names_repo_commit_and_digest_and_needs_typed_confirmation()
         "legacy",
         Channel::Stable,
         &bundle.manifest_sha256,
+        Some(&bundle.artifact_sha256),
     )
     .unwrap();
     let gates = test_gates();
@@ -508,6 +513,7 @@ fn provenance_cannot_be_forged_by_manifest_fields() {
         "legacy",
         Channel::Stable,
         &bundle.manifest_sha256,
+        Some(&bundle.artifact_sha256),
     )
     .unwrap();
     let mut tampered = provenance.clone();
@@ -557,6 +563,7 @@ fn source_switch_writes_the_pin_and_only_apply_writes_the_receipt() {
         "legacy",
         Channel::Stable,
         &bundle1.manifest_sha256,
+        Some(&bundle1.artifact_sha256),
     )
     .unwrap();
     let gates = test_gates();
@@ -601,6 +608,7 @@ fn source_switch_writes_the_pin_and_only_apply_writes_the_receipt() {
         "legacy",
         Channel::Stable,
         &bundle2.manifest_sha256,
+        Some(&bundle2.artifact_sha256),
     )
     .unwrap();
     assert_ne!(provenance2.pin_id, provenance1.pin_id);
@@ -640,14 +648,10 @@ fn source_switch_writes_the_pin_and_only_apply_writes_the_receipt() {
     assert!(Installed::load(&paths, "legacy").unwrap().is_none());
 }
 
-#[test]
-fn an_asset_pin_keeps_the_artifact_digest_separate_from_the_manifest() {
-    let root = scratch("asset");
-    let paths = Paths::for_test(&root);
-    parked(&paths);
-    let commit = "0123456789abcdef0123456789abcdef01234567";
-    let artifact = "b".repeat(64);
-    let asset_entry = IndexEntry {
+/// The asset entry a pin is built from. `sha256` is the digest the pin
+/// records, so the fixture claims the pin names the bytes being installed.
+fn asset_entry(sha256: &str) -> IndexEntry {
+    IndexEntry {
         id: "wifi".into(),
         repo: "https://example.invalid/scourge/wifi".into(),
         path: ROOT.into(),
@@ -658,33 +662,125 @@ fn an_asset_pin_keeps_the_artifact_digest_separate_from_the_manifest() {
             release: String::new(),
             id: "4242".into(),
             name: "wifi-1.2.1.scpkg".into(),
-            sha256: artifact.clone(),
+            sha256: sha256.into(),
         }),
-    };
+    }
+}
+
+#[test]
+fn an_asset_pin_binds_the_artifact_digest_of_the_installed_bundle() {
+    let root = scratch("asset-bind");
+    let paths = Paths::for_test(&root);
+    parked(&paths);
+    let repo = init_repo(&root);
+    let commit = write_bundle(&repo, "1.2.1", b"wifi-v1", json!({"kind": "absent"}));
+    let bundle = Bundle::open(&repo).unwrap();
+    let asset_entry = asset_entry(&bundle.artifact_sha256);
+    let pinned_manifest = "a".repeat(64);
     let locked = lock_entry(
         &asset_entry,
         &ResolvedSource {
             requested: asset_entry.source_ref.clone(),
-            commit: commit.into(),
+            commit: commit.clone(),
         },
-        &"a".repeat(64),
-        Some(&artifact),
+        &pinned_manifest,
+        Some(&bundle.artifact_sha256),
     )
     .unwrap();
     let mut lock = SourceLock::default();
     lock.upsert(locked).unwrap();
     lock.save(&paths.sources_lock_path()).unwrap();
+
+    // An asset bundle's manifest is not the commit's manifest blob, so the
+    // manifest comparison does not apply; the artifact digest does.
+    assert_ne!(bundle.manifest_sha256, pinned_manifest);
     let provenance = provenance_for_bundle(
         &paths.sources_lock_path(),
         "wifi",
         Channel::Stable,
-        &"c".repeat(64),
+        &bundle.manifest_sha256,
+        Some(&bundle.artifact_sha256),
     )
     .unwrap();
-    assert_eq!(provenance.bundle_sha256, artifact);
-    assert_eq!(provenance.manifest_sha256, "a".repeat(64));
-    assert_eq!(provenance.artifact_sha256(), artifact);
+    assert_eq!(provenance.bundle_sha256, bundle.artifact_sha256);
+    assert_eq!(provenance.manifest_sha256, pinned_manifest);
+    assert_eq!(provenance.artifact_sha256(), bundle.artifact_sha256);
     assert_eq!(provenance.kind, RefKind::Asset);
     assert_eq!(provenance.requested_ref, "asset:v1.2.1");
+    assert_eq!(provenance.commit, commit);
     provenance.validate().unwrap();
+
+    // Different installed bytes are refused: the pin names the artifact, not
+    // just its manifest, so a bundle cannot borrow another asset's pin.
+    let other = scratch("asset-other");
+    let other_repo = init_repo(&other);
+    write_bundle(&other_repo, "1.2.1", b"wifi-v2", json!({"kind": "absent"}));
+    let other_bundle = Bundle::open(&other_repo).unwrap();
+    assert_ne!(other_bundle.artifact_sha256, bundle.artifact_sha256);
+    let error = provenance_for_bundle(
+        &paths.sources_lock_path(),
+        "wifi",
+        Channel::Stable,
+        &other_bundle.manifest_sha256,
+        Some(&other_bundle.artifact_sha256),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.starts_with("pin-mismatch:"), "{error}");
+    assert!(error.contains("artifact"), "{error}");
+
+    // No digest for an asset is a stop, never an attribution.
+    let error = provenance_for_bundle(
+        &paths.sources_lock_path(),
+        "wifi",
+        Channel::Stable,
+        &bundle.manifest_sha256,
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.starts_with("asset-digest:"), "{error}");
+}
+
+#[test]
+fn a_checkout_pin_compares_the_manifest_and_ignores_the_artifact_digest() {
+    let root = scratch("checkout-unchanged");
+    let paths = Paths::for_test(&root);
+    parked(&paths);
+    let repo = init_repo(&root);
+    let commit = write_bundle(&repo, "1.0.0", b"legacy-v1", json!({"kind": "absent"}));
+    let bundle = Bundle::open(&repo).unwrap();
+    let entry = entry(&repo);
+    let mut lock = SourceLock::default();
+    lock.upsert(pin(&entry, &commit, &bundle.manifest_sha256))
+        .unwrap();
+    lock.save(&paths.sources_lock_path()).unwrap();
+
+    // A plain checkout keeps the manifest digest as the binding fact: the
+    // artifact digest is not consulted, and a wrong one changes nothing.
+    let provenance = provenance_for_bundle(
+        &paths.sources_lock_path(),
+        "legacy",
+        Channel::Stable,
+        &bundle.manifest_sha256,
+        Some(&"f".repeat(64)),
+    )
+    .unwrap();
+    assert_eq!(provenance.manifest_sha256, bundle.manifest_sha256);
+    assert_eq!(provenance.artifact_sha256(), bundle.manifest_sha256);
+    assert_eq!(provenance.bundle_sha256, "");
+
+    // A manifest that is not the pinned one is still refused, even when the
+    // artifact digest is the true one.
+    let error = provenance_for_bundle(
+        &paths.sources_lock_path(),
+        "legacy",
+        Channel::Stable,
+        &"0".repeat(64),
+        Some(&bundle.artifact_sha256),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.starts_with("pin-mismatch:"), "{error}");
+    assert!(error.contains("manifest"), "{error}");
 }

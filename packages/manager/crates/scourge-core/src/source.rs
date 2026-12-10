@@ -1157,13 +1157,17 @@ impl fmt::Display for SourceProvenance {
 /// checkout that moved after the pin cannot be installed under the old
 /// provenance. A release asset is different by construction — the asset is
 /// packed from the repository and its manifest is not the commit's manifest
-/// blob — so only its artifact digest (verified when it was fetched) is
-/// binding.
+/// blob — so for one the binding digest is its artifact digest instead:
+/// `bundle_artifact_sha256` must name the bytes being installed, and the pin
+/// must record the same digest. Callers pass the digest they computed from
+/// the bundle itself ([`crate::manifest::Bundle::artifact_sha256`]), never a
+/// value they were handed.
 pub fn provenance_for_bundle(
     lock_path: &Path,
     id: &str,
     channel: Channel,
     bundle_manifest_sha256: &str,
+    bundle_artifact_sha256: Option<&str>,
 ) -> Result<SourceProvenance> {
     let lock = SourceLock::load(lock_path)?;
     let pin = lock.get(id, channel).ok_or_else(|| {
@@ -1174,7 +1178,25 @@ pub fn provenance_for_bundle(
         )
     })?;
     let provenance = SourceProvenance::from_pin(pin)?;
-    if provenance.kind != RefKind::Asset && provenance.manifest_sha256 != bundle_manifest_sha256 {
+    if provenance.kind == RefKind::Asset {
+        let artifact = bundle_artifact_sha256.ok_or_else(|| {
+            anyhow::anyhow!(
+                "asset-digest: the {channel} pin for `{id}` is a release asset, but the artifact \
+                 digest of this bundle was not supplied; refusing to attribute these bytes to \
+                 pin `{}`",
+                provenance.pin_id
+            )
+        })?;
+        if artifact != provenance.bundle_sha256 {
+            bail!(
+                "pin-mismatch: the {channel} pin for `{id}` records asset artifact {} at commit \
+                 {}, but this bundle's artifact is {artifact}; re-run `source switch {id}` for \
+                 the bytes you are installing",
+                provenance.bundle_sha256,
+                provenance.commit
+            );
+        }
+    } else if provenance.manifest_sha256 != bundle_manifest_sha256 {
         bail!(
             "pin-mismatch: the {channel} pin for `{id}` records manifest {} at commit {}, but this \
              bundle's manifest is {bundle_manifest_sha256}; re-run `source switch {id}` for the \

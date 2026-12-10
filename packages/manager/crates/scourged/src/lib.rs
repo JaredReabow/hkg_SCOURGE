@@ -320,9 +320,10 @@ fn trust_decision(bundle: &Bundle, trust_dir: &Path, allow_unsigned: bool) -> Re
 /// The source pin a source-managed install is consented under.
 ///
 /// `--source <id>` names the package whose pin in `sources.lock` these bytes
-/// came from; the pin must already describe this bundle's manifest, so
-/// provenance is never inferred from the bundle itself. No flag means a plain
-/// local/USB bundle with no source provenance.
+/// came from; the pin must already describe this bundle's manifest (or, for a
+/// release asset, its artifact digest), so provenance is never inferred from
+/// the bundle itself. No flag means a plain local/USB bundle with no source
+/// provenance.
 fn install_source(
     paths: &Paths,
     args: &Args,
@@ -344,6 +345,9 @@ fn install_source(
         &id,
         channel,
         &bundle.manifest_sha256,
+        // The digest of the bundle's own verified bytes; an asset pin is
+        // compared against it, never against a value the caller supplied.
+        Some(&bundle.artifact_sha256),
     )?))
 }
 
@@ -1387,6 +1391,7 @@ fn self_command(paths: &Paths, args: &Args) -> Result<i32> {
                 paths,
                 std::time::Duration::from_secs(budget),
                 std::time::Duration::from_millis(interval),
+                std::env::var_os("SCOURGE_NO_SYSTEMD").is_none(),
             )?;
             if args.bool("json") {
                 print_json(&outcome)?;

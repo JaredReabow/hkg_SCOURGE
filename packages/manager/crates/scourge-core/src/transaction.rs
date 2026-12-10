@@ -3714,6 +3714,15 @@ impl<'a> Engine<'a> {
                         )
                         .with_context(|| format!("legacy service {unit} was not restored"))?;
                     }
+                    // Restore the captured owner links and SMACK labels under
+                    // the same transaction, before the installed record is
+                    // dropped. A crash can then only leave the receipt (and a
+                    // retry re-runs the restore), never a dropped receipt with
+                    // the legacy state lost.
+                    crate::adopt::restore_after_remove(self.paths, &installed_now)
+                        .with_context(|| format!(
+                            "captured links or SMACK labels for {} were not restored",
+                            installed_now.id))?;
                 }
             } else {
                 for replaced in &plan.replaces {
@@ -5539,41 +5548,11 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        // Post-commit adoption steps. The captured service state is reconciled
-        // in both directions, so an adopted receipt whose unit was
-        // inactive+disabled is still checked (and stopped/disabled if it
-        // changed after adoption); captured owner links and SMACK labels come
-        // back too. Both are hard errors - `apply` already dropped the
-        // installed record as part of the remove commit, so it is written back
-        // before returning and a retry still has the snapshot and the captured
-        // service state instead of losing them.
-        // A replaced package's receipts and service states are restored inside
-        // `apply_inner` (main), under the transaction, so `remove` no longer
-        // saves them here.
-        let restored = (|| -> Result<()> {
-            if !installed.legacy_id.is_empty() {
-                if let Some(unit) = &installed.legacy_service {
-                    crate::adopt::restore_service_state(
-                        unit,
-                        installed.legacy_service_active,
-                        installed.legacy_service_enabled,
-                    )
-                    .with_context(|| format!("legacy service {unit} was not restored"))?;
-                }
-            }
-            crate::adopt::restore_after_remove(self.paths, &installed)
-        })();
-        if let Err(error) = restored {
-            if !installed.legacy_id.is_empty() {
-                installed.save(self.paths).with_context(|| {
-                    format!(
-                        "cannot keep the adoption receipt for {} after: {error:#}",
-                        installed.id
-                    )
-                })?;
-            }
-            return Err(error);
-        }
+        // The captured legacy service state, owner links and SMACK labels are
+        // restored inside `apply_inner`, under the remove transaction and
+        // before the installed record is dropped. A failure there rolls the
+        // transaction back; a crash can leave the receipt for a retry, never a
+        // dropped receipt with the legacy state lost.
         // A removal restores the receipts it replaced. One of them can carry
         // this package's own id — a migration replaces the adopted `battery`
         // receipt and keeps it — so the live file is the restored record, not

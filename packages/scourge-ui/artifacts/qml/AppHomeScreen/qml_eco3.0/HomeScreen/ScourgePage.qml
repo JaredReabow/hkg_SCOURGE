@@ -270,6 +270,10 @@ Item {
     property bool planStaleOverride: false
     property bool h1Confirmed: false
     property string planBundle: ""
+    // Owner permission for an unsigned bundle. Default OFF and reset by every
+    // bundle dialog; the manager still raises its own unsigned H1, which must
+    // be accepted separately. Never inferred from the bundle.
+    property bool allowUnsigned: false
     property string bundlePendingBack: "packages"
     property string pendingH1WarningId: ""
     property int warningPage: 0
@@ -311,6 +315,17 @@ Item {
         h1Confirmed = false
         pendingH1WarningId = ""
         warningPage = 0
+    }
+    // The manager accepts a coded hard warning by its stable code; a legacy
+    // warning without a code is accepted by its ID only (`acceptedWarningIds`).
+    function acceptedWarningCodes() {
+        var codes = []
+        for (var i = 0; i < hardWarnings.length; i++) {
+            var w = hardWarnings[i]
+            if (acceptedWarningIds.indexOf(w.id) >= 0 && (w.code || "").length > 0)
+                codes.push(w.code)
+        }
+        return codes
     }
     function openPlanForKey(key, backTo) {
         if (demoMode) {
@@ -354,6 +369,7 @@ Item {
         bundlePendingBack = origin || "packages"
         bundleReason = reason || "Choose a bundle path."
         bundleInput = bundlePath
+        allowUnsigned = false
         bundleDialogOpen = true
     }
     function confirmBundle() {
@@ -534,8 +550,10 @@ Item {
             plan_id: plan.planId,
             plan_sha256: plan.planSha256,
             consent_fp: plan.consentFp,
+            accept_warnings: acceptedWarningCodes(),
             accepted_warning_ids: acceptedWarningIds,
-            confirm_h1: h1Confirmed
+            confirm_h1: h1Confirmed,
+            allow_unsigned: allowUnsigned
         }, function(code, text) {
             if (code !== 202) {
                 if (code === 409) {
@@ -1131,7 +1149,8 @@ Item {
         for (var i = 0; i < warnings.length; i++) {
             var w = warnings[i]
             if (w.family === "multi-step") multi = true
-            var entry = {id: w.id, h1: w.h1 === true, title: w.title || "",
+            var entry = {id: w.id, code: w.code || "",
+                         h1: w.h1 === true, title: w.title || "",
                          body: w.body || "", rollback: w.rollback || "",
                          family: w.family || "", severity: w.severity || "hard"}
             if (w.accept_required === true || w.severity === "hard") hard.push(entry)
@@ -1170,7 +1189,7 @@ Item {
     }
     function requestPlan(bundle, origin) {
         planBundle = bundle
-        apiPost(baseUrl + "/plan", {bundle: bundle, allow_unsigned: false}, function(code, text) {
+        apiPost(baseUrl + "/plan", {bundle: bundle, allow_unsigned: allowUnsigned}, function(code, text) {
             if (code !== 200) {
                 root.showError(code === 409 ? "bundle_invalid" : "bundle_invalid")
                 return
@@ -1906,13 +1925,18 @@ Item {
         title: "Choose a bundle"
         body: root.bundleReason + "\n\nEnter the bundle directory on the unit (for example /media/usb/scourge-wifi). The manager re-opens and verifies it before planning; the UI never trusts a cached plan."
         cardWidth: 678
-        cardHeight: 470
+        cardHeight: 640
         inputVisible: true
         inputPlaceholder: "Bundle path"
         inputText: root.bundleInput
+        toggleVisible: true
+        toggleLabel: "Allow an unsigned bundle"
+        toggleDetail: "Unsigned is a hard warning, local testing only. The manager still raises its own H1 for the unsigned trust, and this permission is never sent unless you tick it."
+        toggleChecked: root.allowUnsigned
         primaryLabel: "Plan"
         secondaryLabel: "Cancel"
         onInputEdited: root.bundleInput = text
+        onToggleClicked: root.allowUnsigned = checked
         onAccepted: root.confirmBundle()
         onDismissed: root.bundleDialogOpen = false
     }

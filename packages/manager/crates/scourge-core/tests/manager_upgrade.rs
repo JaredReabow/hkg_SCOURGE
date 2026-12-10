@@ -403,7 +403,7 @@ fn a_reverted_generation_does_not_block_the_next_handoff() {
         "a new handoff supersedes the old reason"
     );
     let guard = MutationGuard::acquire_selector(&fixture.paths, "self-healthcheck").unwrap();
-    let health = upgrade::healthcheck(&guard).unwrap();
+    let health = upgrade::healthcheck(&guard, false).unwrap();
     drop(guard);
     assert!(health.committed, "{health:?}");
     assert_eq!(current(&fixture).as_deref(), Some("0.7.0+build-c"));
@@ -582,7 +582,7 @@ fn apply_journals_every_step_and_leaves_the_fence_held() {
 
     // The healthcheck is the only thing that releases it.
     let guard = MutationGuard::acquire_selector(&fixture.paths, "self-healthcheck").unwrap();
-    let health = upgrade::healthcheck(&guard).unwrap();
+    let health = upgrade::healthcheck(&guard, false).unwrap();
     drop(guard);
     assert!(health.committed, "{health:?}");
     assert_eq!(health.exit_code(), 0);
@@ -608,7 +608,7 @@ fn a_healthcheck_that_reports_another_generation_never_commits() {
     journal.generation = first.clone();
     upgrade::save_journal(&fixture.paths, &journal).unwrap();
     let guard = MutationGuard::acquire_selector(&fixture.paths, "self-healthcheck").unwrap();
-    let health = upgrade::healthcheck(&guard).unwrap();
+    let health = upgrade::healthcheck(&guard, false).unwrap();
     drop(guard);
     assert!(!health.committed, "{health:?}");
     assert_eq!(health.exit_code(), 2);
@@ -727,6 +727,7 @@ fn a_readiness_clock_waits_for_a_candidate_that_is_not_up_yet() {
         &fixture.paths,
         std::time::Duration::from_secs(5),
         std::time::Duration::from_millis(50),
+        false,
     )
     .unwrap();
     helper.join().unwrap();
@@ -752,6 +753,7 @@ fn a_readiness_clock_that_expires_reports_waiting_and_counts_one_boot() {
         &fixture.paths,
         std::time::Duration::from_millis(300),
         std::time::Duration::from_millis(25),
+        false,
     )
     .unwrap();
     assert!(!health.committed && !health.reverted, "{health:?}");
@@ -771,7 +773,7 @@ fn a_readiness_clock_that_expires_reports_waiting_and_counts_one_boot() {
 fn an_idle_boot_is_green_for_the_unit() {
     let fixture = fixture("idle-green");
     let guard = MutationGuard::acquire_selector(&fixture.paths, "self-healthcheck").unwrap();
-    let health = upgrade::healthcheck(&guard).unwrap();
+    let health = upgrade::healthcheck(&guard, false).unwrap();
     drop(guard);
     assert!(health.is_idle(), "{health:?}");
     assert_eq!(health.exit_code(), 2, "the plain exit code still says degraded");
@@ -862,6 +864,7 @@ fn an_idle_root_never_waits_out_the_budget() {
         &fixture.paths,
         std::time::Duration::from_secs(30),
         std::time::Duration::from_millis(200),
+        false,
     )
     .unwrap();
     assert!(health.is_idle(), "{health:?}");

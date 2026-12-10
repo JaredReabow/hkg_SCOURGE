@@ -270,6 +270,18 @@ class VendorCommandChannelTests(unittest.TestCase):
                 self.assertEqual(boot["verdict"], "FAIL")
                 self.assertNotEqual(boot["rc"], 0)
 
+    def test_vendor_completion_reads_the_guest_code(self) -> None:
+        self.assertEqual(launch.vendor_completion("CLEAN_IMAGE_DONE rc=0\r\n"),
+                         (True, 0))
+        self.assertEqual(launch.vendor_completion("CLEAN_IMAGE_DONE rc=77\r\n"),
+                         (True, 77))
+        self.assertEqual(launch.vendor_completion("nothing here"), (False, None))
+        # The launcher must not accept all-PASS markers with rc=77: the
+        # force-FAIL branch is keyed on the code, not just the marker.
+        source = (VM / "launch.py").read_text()
+        self.assertIn("done_rc != 0", source)
+        self.assertIn("the guest reported CLEAN_IMAGE_DONE rc=", source)
+
     def test_simulated_serial_without_the_done_line_fails_closed(self) -> None:
         scenario = load_scenario("clean-image-boot")
         boot = evaluate_boot_only(scenario, "Reached target Multi-User System\n")

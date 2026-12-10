@@ -40,7 +40,9 @@ use crate::util::{atomic_write, ensure_parent, fsync_dir, now_epoch};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Name of the durable fence inside `state/`.
@@ -1045,10 +1047,113 @@ pub fn restart(_paths: &Paths) -> Result<String> {
     Ok("restarted".to_string())
 }
 
+/// The selected generation's daemon binary, or the factory's when the
+/// selector falls back. `/proc/<pid>/exe` is compared by canonical path.
+fn generation_binary(paths: &Paths, generation: &str) -> PathBuf {
+    if generation == FACTORY {
+        manager::factory_root(paths).join("bin").join("scourged")
+    } else {
+        paths.manager_generation(generation).join("bin").join("scourged")
+    }
+}
+
+/// Ask the manager's loopback `/health` for a 200 with `ok: true`.
+fn daemon_health(bind: &str) -> Result<()> {
+    let address: SocketAddr = bind
+        .parse()
+        .with_context(|| format!("invalid healthcheck bind {bind:?}"))?;
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
+        .with_context(|| format!("the manager is not listening at {bind}"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    let (head, body) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| anyhow::anyhow!("malformed HTTP response from {bind}"))?;
+    let status = head.lines().next().unwrap_or("");
+    if !status.contains(" 200 ") {
+        anyhow::bail!("the manager /health at {bind} returned {status:?}");
+    }
+    let document: serde_json::Value = serde_json::from_str(body.trim())
+        .with_context(|| format!("the manager /health at {bind} is not JSON"))?;
+    if document.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+        anyhow::bail!("the manager /health at {bind} is not ok: {}", body.trim());
+    }
+    Ok(())
+}
+
+/// The pid holding a LISTEN socket on `port` (IPv4 loopback table).
+fn listener_pid(port: u16) -> Result<u32> {
+    let table = fs::read_to_string("/proc/net/tcp").context("cannot read /proc/net/tcp")?;
+    let suffix = format!(":{port:04X}");
+    let mut inode = None;
+    for line in table.lines().skip(1) {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        if columns.len() < 10 || columns[1].to_ascii_uppercase().ends_with(&suffix) {
+            if columns.len() >= 10 && columns[3] == "0A" {
+                inode = Some(columns[9].to_string());
+                break;
+            }
+        }
+    }
+    let inode = inode.ok_or_else(|| anyhow::anyhow!("no LISTEN socket on port {port}"))?;
+    let needle = format!("socket:[{inode}]");
+    for entry in fs::read_dir("/proc").context("cannot read /proc")? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let fds = match fs::read_dir(entry.path().join("fd")) {
+            Ok(fds) => fds,
+            Err(_) => continue,
+        };
+        for fd in fds.flatten() {
+            if let Ok(target) = fs::read_link(fd.path()) {
+                if target.to_string_lossy() == needle {
+                    return name.parse().context("listener pid is not numeric");
+                }
+            }
+        }
+    }
+    anyhow::bail!("inode {inode} on port {port} has no owning process")
+}
+
+/// The process serving `port` must be `expected`, not the factory or an old
+/// generation that never stopped.
+fn serving_process_is(port: u16, expected: &Path) -> Result<()> {
+    let expected = fs::canonicalize(expected)
+        .with_context(|| format!("cannot resolve {}", expected.display()))?;
+    let pid = listener_pid(port)?;
+    let exe = fs::read_link(format!("/proc/{pid}/exe"))
+        .with_context(|| format!("cannot read /proc/{pid}/exe"))?;
+    if exe != expected {
+        anyhow::bail!(
+            "the daemon serving port {port} is {} (pid {pid}), not {}",
+            exe.display(),
+            expected.display()
+        );
+    }
+    Ok(())
+}
+
+fn daemon_serving(paths: &Paths, generation: &str, bind: &str) -> Result<()> {
+    daemon_health(bind)?;
+    let port = bind
+        .parse::<SocketAddr>()
+        .with_context(|| format!("invalid healthcheck bind {bind:?}"))?
+        .port();
+    serving_process_is(port, &generation_binary(paths, generation))
+}
+
 /// The healthcheck: the only writer of a healthy record, and the only caller
 /// that releases a fence after a rename. A 200 counts only when the probe's
 /// generation is the selector's target and the journal's handoff.
-pub fn healthcheck(guard: &MutationGuard<'_>) -> Result<HealthOutcome> {
+pub fn healthcheck(guard: &MutationGuard<'_>,
+                   daemon_probe: bool) -> Result<HealthOutcome> {
     let paths = guard.paths();
     let probe = probe(paths)?;
     let Some(journal) = load_journal(paths)? else {
@@ -1075,7 +1180,7 @@ pub fn healthcheck(guard: &MutationGuard<'_>) -> Result<HealthOutcome> {
         });
     }
     let target = manager::read_current(paths)?;
-    let mismatch = if !probe.ready {
+    let mut mismatch = if !probe.ready {
         format!(
             "the readiness probe is not ready: {}",
             if probe.reason.is_empty() {
@@ -1098,6 +1203,17 @@ pub fn healthcheck(guard: &MutationGuard<'_>) -> Result<HealthOutcome> {
     } else {
         String::new()
     };
+    // A verified selector is not a working handoff: the daemon that serves the
+    // control port must be the candidate, or a hashed-but-dead tree could
+    // commit and then evade the three-strike rollback. The unit's boot probe
+    // turns this on; disposable roots (SCOURGE_NO_SYSTEMD) turn it off.
+    if mismatch.is_empty() && daemon_probe {
+        let bind = std::env::var("SCOURGE_HEALTHCHECK_BIND")
+            .unwrap_or_else(|_| "127.0.0.1:8094".to_string());
+        if let Err(error) = daemon_serving(paths, &journal.generation, &bind) {
+            mismatch = format!("the candidate daemon is not serving: {error:#}");
+        }
+    }
     if mismatch.is_empty() {
         save_health(
             paths,
@@ -1155,7 +1271,8 @@ pub fn healthcheck(guard: &MutationGuard<'_>) -> Result<HealthOutcome> {
 /// that held the lock for 120 s would block the very `recover`/`self status`
 /// calls the owner needs while it waits. `budget` of zero is one probe, which
 /// is what every caller that just wants today's answer passes.
-pub fn healthcheck_wait(paths: &Paths, budget: Duration, interval: Duration) -> Result<HealthOutcome> {
+pub fn healthcheck_wait(paths: &Paths, budget: Duration, interval: Duration,
+                        daemon_probe: bool) -> Result<HealthOutcome> {
     // A budget is a clock, not a lease: clamp it so an absurd value cannot
     // overflow the deadline, and so a unit can never outlive its own
     // `TimeoutStartSec` by an unbounded margin.
@@ -1165,7 +1282,7 @@ pub fn healthcheck_wait(paths: &Paths, budget: Duration, interval: Duration) -> 
     loop {
         let outcome = {
             let guard = MutationGuard::acquire_selector(paths, "self-healthcheck")?;
-            healthcheck(&guard)?
+            healthcheck(&guard, daemon_probe)?
         };
         // An idle boot has nothing to wait for: no journal, or a handoff that
         // is not awaiting health. Waiting out the budget there would make every
@@ -1276,4 +1393,65 @@ pub fn revert_to_factory(guard: &MutationGuard<'_>, reason: &str) -> Result<Reve
         step,
         attempts,
     })
+}
+
+#[cfg(test)]
+mod daemon_probe_tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn serve_once(listener: TcpListener, status: &'static str, body: &'static str) {
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0u8; 512];
+                let _ = stream.read(&mut request);
+                let response = format!(
+                    "HTTP/1.0 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+    }
+
+    #[test]
+    fn health_requires_a_200_and_ok_true() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        serve_once(listener, "200 OK", "{\"ok\":true}");
+        daemon_health(&address.to_string()).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        serve_once(listener, "200 OK", "{\"ok\":false}");
+        assert!(daemon_health(&address.to_string()).is_err());
+    }
+
+    #[test]
+    fn a_closed_port_is_not_serving() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        assert!(daemon_health(&address.to_string()).is_err());
+    }
+
+    #[test]
+    fn the_serving_process_must_be_the_generation_binary() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let tmp = std::env::temp_dir().join(format!(
+            "scourge-daemon-probe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let expected = tmp.join("scourged");
+        std::os::unix::fs::symlink("/proc/self/exe", &expected).unwrap();
+        // The listener belongs to this test process, so its exe is the
+        // test binary: the symlink resolves to it and a different binary
+        // is refused.
+        serving_process_is(port, &expected).unwrap();
+        assert!(serving_process_is(port, Path::new("/bin/true")).is_err());
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

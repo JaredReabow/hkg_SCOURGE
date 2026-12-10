@@ -847,6 +847,18 @@ def run(*args, **kwargs) -> int:
     return outcome['rc']
 
 
+def vendor_completion(text: str) -> tuple[bool, int | None]:
+    """Return (reported, rc) for the in-guest CLEAN_IMAGE_DONE line.
+
+    The line is the wrapper's completion signal; a nonzero rc is a failed
+    run even when every check marker printed PASS before it.
+    """
+    match = re.search(r'CLEAN_IMAGE_DONE rc=(\d+)', text)
+    if not match:
+        return False, None
+    return True, int(match.group(1))
+
+
 def _run_impl(cmd: str | None, interactive: bool, timeout: float,
         usb: Path | None = None, tools: Path | None = None,
         kernel_mode: str = "auto", payload: Path | None = None,
@@ -1202,15 +1214,17 @@ def _run_impl(cmd: str | None, interactive: bool, timeout: float,
             except (TimeoutError, EOFError):
                 text = bytes(ser.log).decode(errors='replace')
             boot = evaluate_boot_only(scenario, text)
-            done = (re.search(r'CLEAN_IMAGE_DONE rc=(\d+)', text)
-                    if vendor_command else None)
-            if vendor_command and not done:
+            done, done_rc = (vendor_completion(text) if vendor_command
+                             else (False, None))
+            if vendor_command and (not done or done_rc != 0):
                 # The markers cannot stand in for a wrapper that never
-                # reported completion: fail closed, never PASS.
+                # reported completion or reported a failure: fail closed,
+                # never PASS on a nonzero guest code.
                 boot['verdict'] = 'FAIL'
                 boot['rc'] = 1
                 boot['failures'] = list(boot.get('failures') or []) + [
-                    'CLEAN_IMAGE_DONE rc=<n> missing']
+                    ('CLEAN_IMAGE_DONE rc=<n> missing' if not done else
+                     f'the guest reported CLEAN_IMAGE_DONE rc={done_rc}')]
             failed_units = re.findall(r'Failed to start ([^\r\n]+)', text)
             result.update(
                 checks=boot['checks'],
@@ -1228,9 +1242,10 @@ def _run_impl(cmd: str | None, interactive: bool, timeout: float,
                   f"{boot['boot_marker']}", flush=True)
             if vendor_command:
                 print(f"[vm] vendor command "
-                      f"{'completed' if done else 'did not complete'}: "
-                      f"{done.group(0) if done else 'no CLEAN_IMAGE_DONE line'}",
-                      flush=True)
+                      f"{'completed' if done and done_rc == 0 else 'failed'}: "
+                      f"CLEAN_IMAGE_DONE rc={done_rc}" if done else
+                      "[vm] vendor command did not complete: "
+                      "no CLEAN_IMAGE_DONE line", flush=True)
             return result['rc']
         if interactive:
             written = 0

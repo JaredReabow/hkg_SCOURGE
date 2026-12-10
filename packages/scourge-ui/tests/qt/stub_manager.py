@@ -37,46 +37,56 @@ LAYOUT = {
 }
 
 
-def warning(wid, family, severity, h1, title, body, accept):
-    return {"id": wid, "family": family, "severity": severity, "h1": h1,
+def warning(wid, code, family, severity, h1, title, body, accept):
+    # `code` is the stable acceptance key of a coded warning; the empty string
+    # models a legacy warning that is accepted by its ID alone.
+    return {"id": wid, "code": code, "family": family, "severity": severity, "h1": h1,
             "title": title, "body": body, "changes": [], "rollback": "Manager rollback.",
             "accept_required": accept}
 
 
-def plan(bundle):
+def plan(bundle, allow_unsigned):
     wifi = bundle.rstrip("/").endswith("wifi")
     h1 = bundle.rstrip("/").endswith("h1")
     if h1:
-        warnings = [warning("warn-h1-pairing", "irreversible", "hard", True,
+        warnings = [warning("warn-h1-pairing", "", "irreversible", "hard", True,
                             "Resets existing pairing data",
                             "Pairing records cannot be restored.", True)]
         plan_id = "plan-h1-0123456789abcdef"
     elif wifi:
         warnings = [
-            warning("warn-multi-step", "multi-step", "hard", False,
+            warning("warn-multi-step", "", "multi-step", "hard", False,
                     "Fixed multi-step migration", "Three ordered steps.", True),
-            warning("warn-stop", "service-outage", "hard", False,
+            warning("warn-stop", "", "service-outage", "hard", False,
                     "Stops the WiFi daemon", "In-flight commands are not replayed.", True),
-            warning("warn-move", "namespace-move", "hard", False,
+            warning("warn-move", "", "namespace-move", "hard", False,
                     "Moves /rw_data/wifi1b", "Journaled move with rollback.", True),
-            warning("warn-account", "credential", "hard", False,
+            warning("warn-account", "", "credential", "hard", False,
                     "Renames the account", "UID 0 preserved.", True),
-            warning("warn-car", "car-evidence", "soft", False,
+            warning("warn-car", "", "car-evidence", "soft", False,
                     "No car validation", "Offline evidence only.", False),
-            warning("warn-ports", "manifest", "soft", False,
+            warning("warn-ports", "", "manifest", "soft", False,
                     "Ports are manifest-owned", "No hardcoded ports.", False),
         ]
         plan_id = "plan-wifi-0123456789abcdef"
     else:
         warnings = [
-            warning("warn-write", "system-scope", "hard", False,
+            warning("warn-write", "", "system-scope", "hard", False,
                     "Writes package files", "The transaction is journaled.", True),
-            warning("warn-unit", "service", "hard", False,
+            warning("warn-unit", "", "service", "hard", False,
                     "Starts a package service", "Prior state is captured.", True),
-            warning("warn-note", "car-evidence", "soft", False,
+            warning("warn-note", "", "car-evidence", "soft", False,
                     "Car validation pending", "Offline evidence only.", False),
         ]
         plan_id = "plan-install-0123456789abcdef"
+    trust = "signed:test-owner"
+    if allow_unsigned:
+        # The real manager turns an unsigned trust decision into its own H1
+        # with the stable code `bundle.unsigned`; the UI must forward that code.
+        trust = "unsigned"
+        warnings.insert(0, warning("warn-unsigned-bundle", "bundle.unsigned", "unsigned-bundle",
+                                   "hard", True, "Unsigned bundle",
+                                   "No signature was verified for this bundle.", True))
     return {
         "id": bundle.rstrip("/").split("/")[-1] or "wifi",
         "version": "0.9.0", "display_name": "WiFi" if wifi or h1 else "Demo",
@@ -84,7 +94,7 @@ def plan(bundle):
         "provenance": "manager", "operations": [], "notes": ["Manager plan generated from the bundle."],
         "micom": [], "schema": 2, "lineage": "scourge.demo", "scope": "package",
         "replaces": [], "system_steps": ["Quiesce", "Apply", "Commit"],
-        "warnings": warnings, "firmware": "test-firmware", "trust": "signed:test-owner",
+        "warnings": warnings, "firmware": "test-firmware", "trust": trust,
         "registry_rev": 7, "live_state": "parked:P", "plan_id": plan_id,
         "plan_sha256": "a" * 64, "consent_fp": "b" * 64, "contributions": [],
         "files": [
@@ -101,8 +111,10 @@ def job_for(body):
         "status": "pending", "created": 1, "updated": 1,
         "plan_id": body.get("plan_id", ""), "plan_sha256": body.get("plan_sha256", ""),
         "consent_fp": body.get("consent_fp", ""),
+        "accept_warnings": body.get("accept_warnings", []),
         "accepted_warning_ids": body.get("accepted_warning_ids", []),
-        "confirm_h1": body.get("confirm_h1", False), "trust_decision": "signed:test-owner",
+        "confirm_h1": body.get("confirm_h1", False),
+        "trust_decision": "unsigned" if body.get("allow_unsigned") else "signed:test-owner",
         "completion_seq": 0, "started_at": None, "finished_at": None, "receipt_id": None,
         "changed": [], "unchanged": [], "rolled_back": [], "soft_warnings": [],
         "reboot_required": False,
@@ -237,7 +249,8 @@ class Handler(BaseHTTPRequestHandler):
         body = self.body()
         if path == "/plan":
             STATE["last_plan_body"] = body
-            self.send_json(200, plan(body.get("bundle", "")))
+            self.send_json(200, plan(body.get("bundle", ""),
+                                     body.get("allow_unsigned") is True))
         elif path == "/jobs":
             STATE["last_job_body"] = body
             STATE["job"] = job_for(body)
