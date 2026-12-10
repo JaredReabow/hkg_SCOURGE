@@ -75,8 +75,8 @@ and its own data directory; the installed marker, not editable JSON, selects
 the variant. It never reads the normal `/rw_data/airplay` tree.
 
 The adapter tile has no fixed geometry and exposes `activated()`/`clicked()`
-plus `qmlGeneration` (effective manifest generation 1, because the current
-schema-2 `UiTile` model has no explicit `qml_generation` member). The page is
+plus `qmlGeneration`, matching the manifest `ui.tiles[].qml_generation` (1 in
+both bundles). The page is
 passive under the platform host (`qmlGeneration`, `entry`, `pageHost`,
 `closeRequested`) and keeps standalone `open()`/`close()` for the legacy
 bootstrap. It reads `http_bind` and `data_dir` from the installed

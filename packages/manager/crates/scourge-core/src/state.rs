@@ -543,6 +543,11 @@ pub struct InstalledTile {
     pub icon: String,
     #[serde(default)]
     pub allow_driving: bool,
+    /// Published to the adapter registry; the tile and page QML declare the
+    /// matching `qmlGeneration` marker. Receipts written before the field
+    /// existed default to the initial generation `1`.
+    #[serde(default = "crate::manifest::default_qml_generation")]
+    pub qml_generation: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

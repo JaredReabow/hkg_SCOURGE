@@ -277,11 +277,12 @@ class ScpkgTest(unittest.TestCase):
             self.assertTrue(tile["icon"].endswith(f"/scourge-packages/{root}/assets/airplay_icon_n.png"))
             self.assertNotIn("contributions", manifest["ui"])
             self.assertNotIn("tabs", manifest["ui"])
-            # The current schema-2 UiTile model has no qml_generation member;
-            # the adapter's effective generation is the default 1. If the
-            # field lands, this binds the QML marker to it.
-            generation = tile.get("qml_generation", 1)
-            self.assertEqual(generation, 1)
+            # The manifest owns the generation; the tile and page QML must
+            # declare a matching `qmlGeneration` marker, checked per bundle
+            # after this loop.
+            self.assertIn("qml_generation", tile)
+            self.assertEqual(tile["qml_generation"], 1)
+        generation = self.normal["ui"]["tiles"][0]["qml_generation"]
         tile_qml = self.normal_members[
             f"payload/{QML_COMPONENT}/Tile.qml"].decode()
         self.assertIn("signal activated()", tile_qml)
@@ -309,6 +310,14 @@ class ScpkgTest(unittest.TestCase):
                 f"payload/{self.paths(manifest)['config']}"])
             self.assertTrue(config["http_bind"].endswith(":8096"),
                             config["http_bind"])
+            declared = manifest["ui"]["tiles"][0]["qml_generation"]
+            for kind, shipped in (("component", "Tile.qml"),
+                                  ("page", "Page.qml")):
+                member = f"payload/{self.paths(manifest)[kind]}/{shipped}"
+                self.assertIn(f"property int qmlGeneration: {declared}",
+                              members[member].decode(),
+                              f"{manifest['id']}: {member} must declare the "
+                              f"manifest generation {declared}")
 
     def test_required_targets_and_binary_paths(self) -> None:
         for manifest in (self.normal, self.override):

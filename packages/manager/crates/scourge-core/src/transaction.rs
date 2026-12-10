@@ -112,6 +112,8 @@ pub struct PlanTile {
     pub icon: String,
     #[serde(default)]
     pub allow_driving: bool,
+    #[serde(default = "crate::manifest::default_qml_generation")]
+    pub qml_generation: u32,
 }
 
 /// A concrete, previewable plan. Apply consent is keyed by
@@ -2828,6 +2830,7 @@ pub fn build_plan_ignoring(
             page_qml: t.page_qml.clone(),
             icon: t.icon.clone(),
             allow_driving: t.allow_driving,
+            qml_generation: t.qml_generation,
         })
         .collect();
     let replacing: HashSet<&str> = m
@@ -4532,6 +4535,7 @@ impl<'a> Engine<'a> {
                         page_qml: t.page_qml.clone(),
                         icon: t.icon.clone(),
                         allow_driving: t.allow_driving,
+                        qml_generation: t.qml_generation,
                     })
                     .collect(),
                 ui_contributions: plan.contributions.clone(),
@@ -7090,6 +7094,7 @@ mod tests {
                     page_qml: String::new(),
                     icon: String::new(),
                     allow_driving: false,
+                    qml_generation: 1,
                 })
                 .collect(),
             ui_contributions: Vec::new(),

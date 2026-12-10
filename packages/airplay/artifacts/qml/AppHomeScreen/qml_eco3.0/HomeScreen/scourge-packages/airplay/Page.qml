@@ -22,9 +22,8 @@ import HMIEVENTS 1.0
 Item {
     id: root
 
-    // Adapter/page registry contract. The manifest has no explicit
-    // qml_generation member yet, so the effective generation is the adapter
-    // default (1); test_scpkg.py enforces the match.
+    // Adapter/page registry contract. The marker must equal the manifest's
+    // ui.tiles[].qml_generation (1); test_scpkg.py enforces the match.
     property int qmlGeneration: 1
     property string qmlBuild: "airplay-0.1.0"
     property var entry: null

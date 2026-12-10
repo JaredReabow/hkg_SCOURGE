@@ -95,9 +95,9 @@ vendor libraries or OEM binaries.
 
 The tile follows the adapter contract: `signal activated()`, `signal clicked()`,
 no fixed width/height or absolute position, and `qmlGeneration` equal to the
-effective manifest generation (1; the current schema-2 `UiTile` model has no
-explicit `qml_generation` member, so `test_scpkg.py` binds the marker to the
-schema default and will follow the field when it lands).
+manifest `ui.tiles[].qml_generation` (both bundles declare `1`, the schema
+default). `test_scpkg.py` checks each bundle's marker against its own manifest
+field, so bumping one without the other fails the gate.
 
 The page is passive under the platform host: it exposes `qmlGeneration`,
 `entry`, `pageHost` and `closeRequested`; the host owns `requested`, focus,
@@ -173,7 +173,7 @@ manager adoption path needs an exact inventory and is not in this draft.
 - `test_scpkg.py`: 23 checks pass (manifest shape, per-file prior, payload/file
   hashes/modes, distinct variant paths, service/unit, no legacy payload,
   deterministic build, Ed25519 envelope).
-- Manager tests: 335 core library, 31 scourged library and 24 Python manager
+- Manager tests: 337 core library, 31 scourged library and 24 Python manager
   harness checks pass.
 - `test_package_qml.sh`: 15 Qt 6 offscreen checks, including the 1280x630 and
   1920x630 page render, Start/Stop request bodies with `approve:true`, Stop
@@ -185,10 +185,10 @@ manager adoption path needs an exact inventory and is not in this draft.
   bundles, deterministically. The pinned evidence is the fixture-payload plan
   in `docs/plan-evidence.json` (fixed stand-in binaries;
   `tests/test_plan_evidence.py` recomputes it): normal `plan_id`
-  `plan-819a54a52086b761`, `plan_sha256`
-  `819a54a52086b7616c46fd3a4fe0ab78f3a7eb9c4249b97220f8899d66ee18cd`
-  writes 11 files; owner `plan_id` `plan-21f21104e8398df1`, `plan_sha256`
-  `21f21104e8398df1cf45e850cbcc64e4a612c1dd7693b99462d8765be4d1e86b`
+  `plan-6418c60fd17e55a5`, `plan_sha256`
+  `6418c60fd17e55a5fae65ff5c95858f009a2cf039c187c4a34cf873794dfbedf`
+  writes 11 files; owner `plan_id` `plan-d77f05a404300592`, `plan_sha256`
+  `d77f05a4043005922369ed1c3a148b0400b9a02c5a8a609f45e4eb99f2d56c00`
   writes 12 files. Both emit `package-ui` hard, `unsigned-bundle` hard/H1 (the
   smoke bundle is unsigned), `missing-car-evidence` soft and
   `validation-not-car` soft warnings. The owner plan also emits
