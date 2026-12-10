@@ -1028,7 +1028,7 @@ integration evidence, not a platform-owned package.
 
 | Package | Class/scope | UI | Backend | Status |
 |---|---|---|---|---|
-| `battery` | `app` / `package` | one tile | `battery-daemon.service` | fresh install + runtime adoption implemented offline; stock QML/unit adoption pending |
+| `battery` | `app` / `package` | one tile | `battery-daemon.service` | fresh install (host fixture) + manager A2 adopt/migrate/ordered inverse VM-validated on the fidelity image (synthetic fixtures, release manager); real battery package adoption and car pending |
 | `wifi` | `app` / `system` | one tile | `wifi-daemon.service` | Wifi1b adoption/rename implemented offline; car pending |
 | `tweaks` | `app` / `package` | one tile | host only | split implemented offline; car pending |
 | `tweaks-core` | `runtime` / `system` | none | port 8091 | split implemented offline; car pending |
@@ -1052,7 +1052,7 @@ No package-manager path is car-validated. Labels must say `offline-only`,
 | Rust unit/integration | schema, planner, warnings, activation, transactions, jobs, adoption, replaces, layout, API |
 | Python | layout allocator, policy, build scripts, migrate, accepted QML, contribution validator |
 | Qt offscreen | 1920/1280, tiles/pages, controls, driving/foreground, warning/error states |
-| `tools/vm` | manager transactions, rollback, dependency removal, registry, migration, daemon network policy (`package-netpolicy`) |
+| `tools/vm` | manager transactions, rollback, dependency removal, registry, migration, daemon network policy (`package-netpolicy`); Mode V lifecycle + A2 adopt/migrate/inverse PASS on the fidelity image with the release manager (run `1796897019189840935`); the vendor dispatch install arm PASS with the image-baked manager (run `1796897383635678034`); package-run sidecars extracted and validated with `extract-package-runs.py` and `check-package-run.py` |
 | External stock-init VM | authentic Home/All Apps and page rendering; `/app` is read-only, so use a test binding/rebuilt image |
 | Policy | `leaks`, `spdx`, `oem`, `refs`, `ignore` |
 
@@ -1073,8 +1073,9 @@ Evidence matrix:
 | Claim | Baseline observed | Target acceptance | Car pending |
 |---|---|---|---|
 | Manager schema/API | schema 2, registry/layout/adoption/replaces unit + host-fixture tests; the mutation guard, upgrade journal/replay and factory fallback now have named code paths and tests (docs/30 §8); audit, support bundle and health/readiness likewise (docs/31) — all host/VM, none car | power-loss, retry, stale-job, concurrent CLI/API cases; car | car |
+| Unsigned release transport | deterministic `.scpkg` archive, sidecar check, safe extractor, manager `plan` trust + `bundle.unsigned` H1 assertion, carry gate and two-build identity tests (`tools/battery`); the default build's plan is deferred without the owner's pinned vendor `dbus-send` | owner-run archive verification and a manager-asserted plan with the owner's vendor bytes; car | car |
 | Package transactions | WIP unit/integration tests; crash consistency is covered by the guard/journal refusals (exit 17/18) and replay states in docs/30, with the systemd-live rotation still unexecuted on a real image (docs/30 §7) | power-loss, retry, stale-job, concurrent CLI/API cases | car |
-| HomeScreen adapter | current page Qt offscreen only | authenticated vendor Qt tile activation, page lifecycle, cache reload, All Apps | car |
+| HomeScreen adapter | current page Qt 6 offscreen (1920/1280, day/night) and vendor Qt 5.4 `qmllint` syntax PASS; authenticated visible frame BLOCKED (compat kernel/initramfs, P5.1b adapter host and staged battery QML absent) | authenticated vendor Qt tile activation, page lifecycle, cache reload, All Apps | car |
 | External authentic UI | docs/24 reference VM, `/app` read-only | test-image capture + sidecar | car |
 | Tweaks split | monolith tests | host/core/modules/reboot + legacy split/rollback | car |
 | WiFi rename | adoption/replaces + `wifi-namespace-migrate` implemented; `packages/wifi1b/package/tests/test_migrate.py` (`DualMigrationTests`) executes the dual case offline — apply reaches the new namespace/marker, rollback restores Wifi1b files mode-exactly (owner data, generated icons, account lines, unit/drop-in/QML, effective unit state), removes the new namespace/marker, never restores old WiFi, a missing Wifi1b snapshot blocks rollback with `rollback-snapshot-missing` and leaves the migrated state intact, and reapply after rollback succeeds (wifi1b suite 52 tests, 1 skip, OK) | real-car migration + rollback | car |
@@ -1085,7 +1086,10 @@ Qt offscreen and V0.7/V0.3 boots do not close the vendor-UI adapter or package
 transaction gates. Screenshots and sidecars stay in `/tmp` until approved.
 Sidecars record commit, dirty state, firmware, panel, adapter/registry hashes,
 package versions, QML hashes, boot ID, service state, case, PNG hash and
-accepted warnings. No OEM captures or absolute host paths in git.
+accepted warnings. The A2 migration/inverse run also writes P5.8 package-run
+sidecars; `extract-package-runs.py` decodes them and `check-package-run.py`
+validates them, with `car_validated` false (run `1796897019189840935`). No OEM
+captures or absolute host paths in git.
 
 ---
 

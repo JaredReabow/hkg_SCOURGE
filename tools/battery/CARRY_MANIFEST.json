@@ -16,20 +16,20 @@
     {
       "path": "docs/25-package-platform.md",
       "role": "platform-docs",
-      "sha256": "7b21bccb807afffb977f78b84b166e9bceba28d723696a125fe3d24a22d16e91",
-      "size": 62198
+      "sha256": "753ae683f731ef182f1e57ad65c52b60557600523168bf39f95dcc5fe8951e2d",
+      "size": 63402
     },
     {
       "path": "packages/battery/README.md",
       "role": "package-docs",
-      "sha256": "73f20e3ffd23816ef3d0781b1ca6a846d65291c37cf863d526b993aba0b668a2",
-      "size": 22323
+      "sha256": "d9af1359663bb41e98973c7801ab782b4030044995c60a462b32f9b3a8f278e0",
+      "size": 23172
     },
     {
       "path": "packages/battery/SPEC.md",
       "role": "package-docs",
-      "sha256": "56eb4f296e644d7259335741da77ff10e727df48cdd6557c5645689317065c39",
-      "size": 37605
+      "sha256": "8e71404441ab2453212e66ecbaa5e798005373be40598d95f70f517e54ebce5b",
+      "size": 39298
     },
     {
       "path": "packages/battery/artifacts/assets/battery/battery_icon_d.png",
@@ -52,8 +52,8 @@
     {
       "path": "packages/battery/package/HomeScreen/scourge-packages/battery/Page.qml",
       "role": "adapter-qml",
-      "sha256": "dbd37ebc4ca019fd53eff4a59e028d984af966e7a2a9407ce6b2cd33a61827d2",
-      "size": 93835
+      "sha256": "34ecf16fa148f40284c488ae032c78538f158fc2069036d1390aa810825c7c99",
+      "size": 102459
     },
     {
       "path": "packages/battery/package/NOTICE",
@@ -70,8 +70,8 @@
     {
       "path": "packages/battery/package/README.md",
       "role": "package-lane",
-      "sha256": "4b78a875747d28473458b5a9a7a2a366992a586c1ddfd08e1c4f54278240792e",
-      "size": 14708
+      "sha256": "8703b897a70ecc5f09093ef59e596a530d369d3008efd2a4b03c7c454bc57b97",
+      "size": 14872
     },
     {
       "path": "packages/battery/package/adopt_inventory.json",
@@ -100,8 +100,8 @@
     {
       "path": "packages/battery/package/component/scourge-packages/battery/BatterySwitch.qml",
       "role": "adapter-qml",
-      "sha256": "51f575843063f732ea1f0c33ecf1113285dfb150e655493fa801999c709242e1",
-      "size": 1524
+      "sha256": "42534528742452012e8d6731d524f6c2dafe8079539dc428511cdc752b9ebf21",
+      "size": 2691
     },
     {
       "path": "packages/battery/package/component/scourge-packages/battery/Tile.qml",
@@ -142,8 +142,8 @@
     {
       "path": "packages/battery/package/legacy_priors.json",
       "role": "priors",
-      "sha256": "27745bd488e898d8229f10d0f52063f1adc24b3c3d133bf23ad7c30e6e2e98fe",
-      "size": 7882
+      "sha256": "c638be2319b91fa965ec6dccc237246e1c339d58e4db838625296112917c3b6e",
+      "size": 8549
     },
     {
       "path": "packages/battery/package/manifest.template.json",
@@ -184,14 +184,14 @@
     {
       "path": "packages/battery/package/tests/legacy_payload_evidence.json",
       "role": "tests",
-      "sha256": "2444507593ea49fbc6d718e669a640f47cc3784b72f797b7669fb73062c41a12",
-      "size": 10414
+      "sha256": "ac2bf411c6da73cc15126b97b42ffd0cc501f7501da92b86ad81a4a5f5adabd9",
+      "size": 11222
     },
     {
       "path": "packages/battery/package/tests/qt/tst_adapter.qml",
       "role": "tests",
-      "sha256": "5a2894b486100f9e33018555729188f7a4b58fb1e39aa987712dcbccfbea438c",
-      "size": 2810
+      "sha256": "5ef97d3269052055965e5d5fa389a876336e5198c218f375bc13513c06f1456b",
+      "size": 6770
     },
     {
       "path": "packages/battery/package/tests/run_all.sh",
@@ -202,8 +202,8 @@
     {
       "path": "packages/battery/package/tests/test_adapter_qt.py",
       "role": "tests",
-      "sha256": "d5deb1926a266a7311ddf99e2c061c1c3823252df919dbfe2d99e18af1ace62b",
-      "size": 3933
+      "sha256": "ff5df0068b08e1d38bfd47534df35297c11c61ccd1127fc1d574b0f2ce855125",
+      "size": 4450
     },
     {
       "path": "packages/battery/package/tests/test_adopt_fixture.py",
@@ -238,8 +238,8 @@
     {
       "path": "packages/battery/package/tests/test_legacy_payload.py",
       "role": "tests",
-      "sha256": "b5f8524e0362519700f1734b95b0b40b92a65208271445ca9ca5ea4e6546ca1d",
-      "size": 13613
+      "sha256": "1783c9f07b88827bc8d3e1279e2a73b51586f77d1ccdaebaef7a5dbb1c769355",
+      "size": 14263
     },
     {
       "path": "packages/battery/package/tests/test_manifest.py",

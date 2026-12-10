@@ -355,8 +355,8 @@ dbus-send --system --type=method_call --dest=com.lge.car.micom /Can \
   restore, Hello coexistence, and restore-after-Hello all pass.
 - The page compiles, loads and renders in the host Qt 6 Quick Test at 1920 and
   1280 in both themes, and the Details sheet in both themes at 1920.  The
-  vendor Qt 5.4 `qmllint` run for this layout is still pending; on-car
-  deployment is still pending.
+  vendor Qt 5.4 `qmllint` syntax pass is clean for this layout; the vendor
+  visible-frame adapter and on-car deployment are still pending.
 - The daemon runs on the vendor 4.1.27 kernel (`--help` verified in the VM).
 - A `dbus-monitor` capture confirms the micom call carries
   `04 a2 08 ff ff ff df ff ff ff ff`.

@@ -675,7 +675,7 @@ Environment overrides used by the offline test:
 | `tests/test_qt_preheat.py` (host Qt 6 offscreen) | pass (47 cases: preheat start/stop/READY/21 °C, optimistic/timeout affordances, factory watts, model markers and per-marker sources, ETA formatting and off-state visibility, stopping/unconfirmed-stop lockout, stopped-by-vehicle advisory, hidden-overlay heartbeat, stale-model clear, daemon-only door guardrail, stats export endpoint, layout budget at 1920/1280, header separation, honest charge-state copy when the service is down, block-reason priority over the READY gate, live heater power line, target-reached ETA copy, Details close) |
 | `tests/test_logdump.sh` | pass (bundle contents, reason, pruning to 5, no-USB failure) |
 | `tests/test_installer.sh` | pass (install, reinstall, restore, Hello, restore-after-Hello) |
-| `qmllint` (vendor Qt 5.4, 260128 VM) | pending for this page layout; host Qt 6 Quick Test compiles/loads it at 1920 and 1280 |
+| `qmllint` (vendor Qt 5.4, 260128 VM) | syntax pass for this page layout; the visible-frame adapter and on-car deployment remain pending; host Qt 6 Quick Test compiles/loads it at 1920 and 1280 |
 | daemon `--help` on vendor 4.1.27 kernel | pass |
 | `dbus-monitor` capture of the micom call | `04 a2 08 ff ff ff df ff ff ff ff` |
 
