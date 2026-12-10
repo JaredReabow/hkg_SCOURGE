@@ -24,6 +24,10 @@ Item {
     height: cellHeight
     z: 0
 
+    function nonEmptyString(value) {
+        return typeof value === "string" && value.length > 0
+    }
+
     function expectedGeneration() {
         return root.entry ? root.entry.qml_generation : -1
     }
@@ -45,11 +49,14 @@ Item {
                 root.loadError = "tile component is empty"
                 return
             }
-            if (item.title !== undefined)
+            // The manifest's title/subtitle/glyph are optional presentation
+            // overrides. Only a non-empty string replaces what the packaged
+            // tile declares; absent or empty fields leave the tile's own.
+            if (root.nonEmptyString(root.entry.title) && item.title !== undefined)
                 item.title = root.entry.title
-            if (item.subtitle !== undefined)
+            if (root.nonEmptyString(root.entry.subtitle) && item.subtitle !== undefined)
                 item.subtitle = root.entry.subtitle
-            if (item.glyph !== undefined)
+            if (root.nonEmptyString(root.entry.glyph) && item.glyph !== undefined)
                 item.glyph = root.entry.glyph
 
             var actual = item.qmlGeneration
