@@ -1158,6 +1158,46 @@ EOF
             sed -n '1,5p' "$work/healthcheck-named.err" >&2 || true
             sed -n '1,5p' "$work/healthcheck-commit.err" >&2 || true
         fi
+
+        # selfupdate-live-handoff: the real systemd path, not the disposable
+        # root. The switch moves the selector, restarts only the units the
+        # image installs, starts the healthcheck unit, and the daemon probe
+        # must commit the handoff only when the candidate scourged serves
+        # /health and its /proc/<pid>/exe is the generation binary.
+        if [ "${SCOURGE_SELFUPDATE_REAL_ROOT:-0}" = 1 ]; then
+            live_ok=0
+            printf '{"gear":"P","known":true,"age_ms":0}\n' \
+                > "$SCOURGE_ROOT/state/vehicle.json"
+            make_generation "$work/gen-live" 9.5.0 build-live
+            live_apply=0
+            env -u SCOURGE_NO_SYSTEMD "$PKG" self apply "$work/gen-live" --approve --json \
+                > "$work/live-apply.json" 2> "$work/live-apply.err" && live_apply=1
+            waited=0
+            while [ "$waited" -lt 120 ] && [ -e "$fence_file" ]; do
+                sleep 1
+                waited=$((waited + 1))
+            done
+            "$PKG" self status --json > "$work/live-status.json" 2>/dev/null || true
+            health="$SCOURGE_ROOT/state/manager/health.json"
+            if [ "$live_apply" = 1 ] \
+                && [ ! -e "$fence_file" ] \
+                && [ -f "$health" ] \
+                && grep -q '"verdict": "healthy"' "$health" \
+                && grep -q '"generation": "9.5.0+build-live"' "$health" \
+                && grep -q '"fence": false' "$work/live-status.json" \
+                && grep -q '"selection": "generation"' "$work/live-status.json" \
+                && grep -q '"id": "9.5.0+build-live"' "$work/live-status.json"; then
+                live_ok=1
+            fi
+            if [ "$live_ok" = 1 ]; then
+                echo 'HARNESS_CHECK selfupdate-live-handoff PASS'
+            else
+                echo 'HARNESS_CHECK selfupdate-live-handoff FAIL'
+                sed -n '1,8p' "$work/live-apply.err" >&2 || true
+                sed -n '1,20p' "$work/live-apply.json" >&2 || true
+                sed -n '1,20p' "$health" >&2 || true
+            fi
+        fi
         ;;
     package-manager-health)
         # WS1a slice 3: the manager's boot probe and rollback units. The

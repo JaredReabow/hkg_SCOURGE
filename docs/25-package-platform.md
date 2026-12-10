@@ -635,12 +635,16 @@ bookkeeping action against an owner-installed catalog
    that cannot restore it is a hard error that keeps the receipt, the snapshot
    and the captured flags so the removal can be retried. Generic
    package-owned services keep their soft-warning behavior.
-10. **WIP — the A1 removal crash window is not closed.** `apply` drops the
-    installed record as part of the remove commit, before the post-commit
-    restore runs. A restore that *fails* writes the record back, so a retry
-    still has the snapshot and the captured service flags; a crash between the
-    commit and that write loses the receipt. A1 removal is therefore not
-    crash-safe: it stays internal/test-only. The A2 inverse (§4.2) is the
+10. **WIP — the A1 removal restore is inside the transaction, but its
+    label/link writes are not journaled.** The captured service state, owner
+    links and SMACK labels are restored inside the remove transaction, before
+    the installed record is dropped; a failed restore rolls the transaction
+    back and the receipt stays for a retry. The label and link changes
+    themselves have no undo record, so a failure after them can leave a
+    partially or completely relabelled or relinked tree (docs/30). A crash
+    after the restore but before the commit leaves the receipt, so a retry
+    re-runs the restore. A1 removal is therefore not crash-safe in the
+    label/link layer and stays internal/test-only. The A2 inverse (§4.2) is the
     supported removal for a migrated package, and it keeps the migrated receipt
     until its own commit record is durable, so a failed attempt is retryable.
 
