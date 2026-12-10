@@ -117,7 +117,11 @@ currently renders any non-200 as "Package manager control unavailable"; its
 own 20 s bound says "Start/Stop timed out". Missing or
 unknown receiver state renders **Unknown**, never On, and a missing/refusing
 route reports "Package manager control unavailable"; the page never calls
-`systemctl`. The adapter host/registry is still pending. The legacy lane still uses
+`systemctl`. The adapter host/registry and package lifecycle are offline-proven
+by the P3a/P3b adapter suite (15 Qt 6 tests), the P3c real manager registry
+gate (1 test / 6 QML) and the 3 temp-FS lifecycle tests
+(apply/remove/default-Off/H1/rollback); the vendor Qt 5 host, real systemd and
+the car remain pending. The legacy lane still uses
 `AirPlayTile.qml`/`AirPlayPage.qml` and the install-time patcher for old
 builds; that path is not in the `.scpkg`.
 

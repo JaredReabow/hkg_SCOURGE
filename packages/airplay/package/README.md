@@ -1,17 +1,21 @@
 # AirPlay schema-2 package scaffolding (WIP, draft)
 
 **Status: offline-validated scaffolding. Manager 0.9.0 supports the schema-2
-plan/apply/remove path, but apply/rollback of these bundles is not exercised;
-both bundles produce a successful `plan` (package-UI and unsigned-smoke hard
-warnings; the owner bundle adds the `airplay-owner-override` hard/H1). Runtime
-service control is implemented:
+plan/apply/remove path. Both bundles produce a successful `plan` (package-UI
+and unsigned-smoke hard warnings; the owner bundle adds the
+`airplay-owner-override` hard/H1), and the temp-FS lifecycle tests exercise
+apply, default Off, the owner H1 gate, removal and rollback over the real
+bundles (`tools/vm/tests/test_airplay_package_lifecycle.py`, 3 tests, fake
+systemctl). Runtime service control is implemented:
 `POST /service` is receipt-authoritative, requires `approve:true`, gates Start
 on Park/verify, allows Stop with the receipt/guard/systemd, and bounds the
-action. The adapter host/registry is still missing, and nothing here is
+action. The adapter contract is covered offline by the 15-test Qt 6 fixture
+suite, and the P3c real manager-registry gate (1 test / 6 QML) runs over the
+packaged AirPlay QML; the vendor Qt 5 host is unproven. Nothing here is
 car-validated; do not deploy these bundles to a vehicle as a finished
-package.** The normal legacy USB lane
-remains `packages/airplay/scripts/build_payload.sh` until the package-platform
-workstream validates install/rollback/signing/UI hosting.
+package.** The normal legacy USB lane remains
+`packages/airplay/scripts/build_payload.sh` until the package-platform
+workstream validates car install/rollback, signing and UI hosting.
 
 This directory holds the source manifests, config examples, and variant-specific
 notices used by `scripts/build_scpkg.py`. The script produces
@@ -140,16 +144,18 @@ an ephemeral Ed25519 signature round trip.
 
 ## Known blockers
 
-- Manager 0.9.0 plans the package and provides receipt-authoritative
-  `/service` Start/Stop with `approve:true`, Start Park/verify, Stop
-  receipt/guard/systemd and a bounded deadline. Apply/rollback of these
-  bundles and trust-store key distribution remain deliverables.
-- The adapter spike is on main and the offline Qt 6 adapter-host test passes,
-  but the vendor Qt 5 adapter and car remain
-  unproven.
+- Manager 0.9.0 plans, applies and removes the package and provides
+  receipt-authoritative `/service` Start/Stop with `approve:true`, Start
+  Park/verify, Stop receipt/guard/systemd and a bounded deadline. Apply/remove,
+  default Off, the owner H1 gate and rollback are exercised offline in a temp
+  FS with fake systemctl; car apply/rollback, real systemd and trust-store key
+  distribution remain deliverables.
+- The adapter spike is on main; the offline Qt 6 adapter host (15 tests) and
+  real manager registry (1 test / 6 QML) pass, but the vendor Qt 5 adapter and
+  car remain unproven.
 - The owner override is platform-classified hard/H1 and needs `--confirm-h1`
-  at apply. It stays WIP for car evidence, adapter host/registry and
-  owner-override car classification; do not install it as a finished package.
+  at apply. It stays WIP for car evidence and owner-override car
+  classification; do not install it as a finished package.
 - The page reads the receiver HTTP bind from the package config
   (`http_bind`, 8096); the manager `/service` endpoint is 8094 and is not
   embedded in the page config.

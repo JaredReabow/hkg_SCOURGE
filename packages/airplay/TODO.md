@@ -9,7 +9,8 @@ car. Car-blocked items are the P0 list for the structured validation round.
 - [ ] Replay captured AAC-ELD frames through the vendor raw `appsrc` path to
       PCM (`--sink pcm`) and then through the exact ALSA route. If PCM is good
       and the tone is silent, investigate AudioManager/source focus before the
-      decoder. `fakesink` and AAC-LC success are not enough.
+      decoder. `fakesink` and AAC-LC success are not enough. **P5b is blocked on
+      an owned ELD capture and vendor VM audio.**
 - [ ] Always-fit video: confirm the `videoscale add-borders=true` path keeps the
       hardware buffer path and creates a 1920x720 surface 4020; measure CPU and
       rotation/reconfiguration behaviour.
@@ -28,9 +29,13 @@ car. Car-blocked items are the P0 list for the structured validation round.
 - [ ] Restore after a firmware update; `/rw_data` preservation.
 - [ ] Package tile/page Start/Stop, default Off after reboot, and Home-key
       behavior on the real QML base.
-- [ ] Schema-2 manager apply/rollback of these bundles; manager 0.9.0 already
-      provides plan/install/remove and receipt-authoritative `/service`
-      Start/Stop, offline-tested only.
+- [ ] Car: manager apply/rollback of these bundles. The offline temp-FS
+      lifecycle covers apply/remove, default Off, owner H1 and rollback
+      (3 tests, fake systemctl); manager 0.9.0 provides plan/install/remove and
+      receipt-authoritative `/service` Start/Stop. No car apply/rollback claim.
+- [ ] Owner-override car classification: the platform emits the offline hard/H1
+      warning, but the car-specific classification and consent path remain
+      unvalidated.
 
 ## P1 — offline / harness work
 
@@ -45,10 +50,22 @@ car. Car-blocked items are the P0 list for the structured validation round.
       Advanced variants and the AirPlay QML.
 - [x] Schema-2 package scaffold, two variants, build/sign and 23 offline checks.
 - [x] Manager 0.9.0 receipt-authoritative `/service` Start/Stop, removal
-      safety/wants/state (offline manager tests).
-- [x] Networking tab host prototype (10 Qt 6 offscreen checks).
+      safety/wants/state (offline manager tests: 337 core, 31 scourged,
+      24 harness).
+- [x] Networking registry consumer: 24 QML cases and 23 fixture documents
+      (offline Qt 6; not vendor Qt 5).
 - [x] Packaged AirPlay page/adapter/control Qt 6 offscreen suite (15 checks).
-- [ ] VM installer/restore scenario, including the schema-2 package apply/remove.
+- [x] Adapter host contract: subtitle/glyph preservation, manifest-owned
+      `qml_generation`, page host/close, adapter-owned tile geometry (15 checks).
+- [x] Real manager-registry adapter gate: 1 Python test / 6 QML cases, 3 tiles
+      including `airplay`, with subtitle, generation and driving-close checks
+      over the real packaged QML bytes (temp FS).
+- [x] Package lifecycle: real bundles apply/remove, default Off, owner H1 and
+      rollback in temp FS (3 tests, fake systemctl).
+- [x] Audio isolation parser (P5a): 15 host tests over synthetic dumps.
+- [ ] VM installer/restore scenario in a booted VM. (The schema-2 apply/remove
+      path is covered offline in temp FS by the 3 lifecycle tests; it is not a
+      VM-boot or car run.)
 - [ ] Vendor mdnsd registration test in the VM (if multicast is available).
 - [x] Package manifest/SPDX/OEM/refs/ignore gates.
 - [x] Restore manifest gate and writable-root ordering; tampered-manifest test.
@@ -60,7 +77,8 @@ car. Car-blocked items are the P0 list for the structured validation round.
 - [ ] Test sender (`tvpipe`) e2e harness; pin as test-only.
 - [ ] Independent DeepSeek V4.1 Flash-Max review at each checkpoint.
 - [x] Rename `docs/22-airplay.md` to `docs/27-airplay.md` and update links.
-- [ ] Rebase/cherry-pick onto `package-platform/exec` after Phase 1/3.
+- [x] Rebase/cherry-pick onto `package-platform/exec` after Phase 1/3
+      (rebased onto main; branch at `airplay/wip-m1-m3`).
 - [ ] Replace the draft `data.seed`/manifest field names with the final schema-2
       contract; do not ship a schema-1 bridge.
 
@@ -71,6 +89,47 @@ car. Car-blocked items are the P0 list for the structured validation round.
 - [x] Policy warning modal / always-while-driving status.
 - [ ] Tile/overlay runtime behavior on the real QML base (car).
 - [ ] Docs/status matrix updated with the car results.
+
+## P3 — adapter host (offline complete)
+
+- [x] Adapter preserves tile-authored subtitle/glyph when the entry is empty
+      (P3a; adapter gate 15).
+- [x] `qml_generation` is manifest-owned and published through the registry
+      (P3b; both bundles at 1, plan evidence regenerated).
+- [x] Real manager-registry gate over the packaged AirPlay QML (P3c; 1 test /
+      6 QML, 3 tiles, `allow_driving:false`, subtitle/generation/driving-close).
+- [ ] Vendor Qt 5.4 evidence on the real HomeScreen base; all adapter and
+      registry runs are Qt 6 offscreen only.
+- [ ] Car runtime: tile/page load, Start/Stop, default Off after reboot, Home.
+
+## P4 — package lifecycle (offline complete)
+
+- [x] Real AirPlay bundles apply/remove, default Off, owner H1 and rollback in
+      a throwaway FS with fake systemctl (3 tests).
+- [ ] Car apply/rollback and reboot behavior; no car claim from the temp-FS
+      exercise.
+
+## P5 — audio
+
+- [x] P5a host-side isolation parser: 15 tests over synthetic dumps; exact
+      marker handling, truncation/size rejects; decode/alsa hooks report
+      `blocked`, never `pass` from the host.
+- [ ] P5b decode/ALSA: blocked on an owned ELD capture and vendor VM audio.
+
+## P7 — Networking (offline complete)
+
+- [x] Networking consumes `/ui/contributions?host=network`; fixed package map
+      owns the Loader path; fail-closed states (24 QML / 23 fixtures).
+- [x] Networking docs updated to the registry host.
+- [ ] Vendor mDNS/registry behavior on the car (P0).
+
+## P8 — repository decision
+
+- [x] Keep the AirPlay lane in the monorepo for now; re-evaluate on
+      release-cadence, public-distribution, external-contributor, licensing,
+      CI or size triggers.
+- [ ] Owner license decision: AGPL-3.0-only vs AGPL-3.0-or-later for
+      first-party AirPlay code.
 
 ## Explicitly out of scope
 

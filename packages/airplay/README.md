@@ -66,11 +66,13 @@ Package outputs: `packages/airplay/out/scpkg/`. Legacy outputs:
 Build a draft schema-2 bundle with `scripts/build_scpkg.py`. The normal
 `airplay` package is park-only and default Off; the separate
 `airplay-owner-override` package is the explicit unsafe video-while-driving
-variant. Manager 0.9.0 supports schema-2 plan/apply/remove, but apply/rollback
-of these bundles is not exercised; it also provides the receipt-authoritative
-`/service` Start/Stop route (explicit `approve`, Start Park/verify, bounded
-deadline). The adapter host/registry is still pending, so the packaged page is
-offline-tested only. See `docs/PACKAGE.md`.
+variant. Manager 0.9.0 supports schema-2 plan/apply/remove; a temp-FS lifecycle
+test applies/removes both real variants, checks default Off and owner H1 and
+rolls back a failed apply (not the car). The manager also provides the
+receipt-authoritative `/service` Start/Stop route (explicit `approve`, Start
+Park/verify, bounded deadline). The adapter host and real-registry gate run
+offline Qt 6; vendor Qt 5.4 evidence and car runtime remain pending. See
+`docs/PACKAGE.md`.
 
 ### Legacy USB lane (old builds)
 
@@ -183,9 +185,10 @@ start for the child logs.
 - Volume changes from the phone apply to the next audio stream, not the live
   one; the car's amplifier volume remains the primary control.
 - HLS is non-DRM only; FairPlay Streaming content is refused.
-- The M3 tile/overlay is WIP and not car-validated. The packaged page now
-  controls the receiver through manager `/service`; the adapter host/registry
-  remains pending, and runtime control is offline-tested only.
+- The M3 tile/overlay is WIP and not car-validated. The packaged page controls
+  the receiver through manager `/service`; the adapter host and real-registry
+  gate are offline Qt 6 only, vendor Qt 5.4 evidence is pending, and runtime
+  control is offline-tested only.
 - Video-while-driving exists only in the separate, clearly labelled
   `airplay-owner-override` package. The normal package is park-only. Check
   local law and safety before enabling it.

@@ -97,7 +97,7 @@
       {
         "name": "manager-plan-apply",
         "level": "offline-validated",
-        "note": "scourge-pkg plan PASS on Phase 1B (manager 0.9.0); apply/rollback not run"
+        "note": "scourge-pkg plan PASS on Phase 1B (manager 0.9.0); apply/remove/rollback exercised by the temp-FS lifecycle tests; car apply/rollback pending"
       },
       {
         "name": "car",

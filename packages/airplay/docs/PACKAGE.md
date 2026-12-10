@@ -8,8 +8,12 @@ warning). Runtime control is implemented receipt-first: the page posts
 requires a matching `service_specs` grant plus a fresh Park/verify decision,
 Stop requires the receipt/guard/systemd but not Park, and each action is
 bounded to roughly 10 s. Removal refuses a running declared unit and sweeps
-stale `*.wants` links. The adapter host/registry is still pending, so this is
-offline-validated only; nothing here is car-validated.
+stale `*.wants` links. The adapter host and real manager-registry gate are now
+exercised offline (Qt 6, not vendor Qt 5), and a temp-FS lifecycle test applies
+and removes the real bundles, checks default Off and owner H1, and rolls back a
+failed apply. Car apply/rollback and all car behavior remain unvalidated. The
+Networking registry consumer is offline Qt 6 only, so this is offline-validated
+only; nothing here is car-validated.
 
 ## Variants
 
@@ -63,6 +67,31 @@ package does not self-certify or downgrade that warning.
   `/rw_data/airplay-owner-override/config.json` with `always`, its own helper
   paths and its own data directory; an existing owner config is preserved and
   the marker still owns the gate.
+
+## Lifecycle evidence (offline, not car)
+
+`tools/vm/tests/test_airplay_package_lifecycle.py` (3 tests) builds the real
+normal and owner bundles with the tracked builder and fake binaries, then runs
+the real `scourge-pkg` plan/apply/remove against a throwaway
+`SCOURGE_ROOT`/`SCOURGE_FS_ROOT` and a fake `systemctl`:
+
+- normal apply writes the manifest files, keeps the unit disabled and inactive,
+  records `runtime_control: true` and does not enable or start it;
+- remove drops files, unit, service state and installed receipt but preserves
+  `/rw_data/airplay`;
+- a reinstall stays Off (the disabled unit represents default Off; no reboot is
+  performed);
+- the owner bundle refuses without `--confirm-h1`, emits the
+  `airplay-owner-override` hard/H1 warning, and succeeds with consent;
+- an injected `daemon-reload` failure rolls the apply back with no partial
+  files.
+
+This is a temp-FS exercise, not a booted VM and not the car: no car
+apply/rollback, reboot or real systemd behavior is exercised. The manager does
+not create or record declared data directories in this build (`Installed.data`
+is empty); the test pre-creates the data dir to prove preservation, and the
+receiver creates `/rw_data/airplay/config.json` on first start. That remains a
+platform gap to decide, not a package behavior claim.
 
 ## Install layout
 
@@ -185,10 +214,10 @@ manager adoption path needs an exact inventory and is not in this draft.
   bundles, deterministically. The pinned evidence is the fixture-payload plan
   in `docs/plan-evidence.json` (fixed stand-in binaries;
   `tests/test_plan_evidence.py` recomputes it): normal `plan_id`
-  `plan-6418c60fd17e55a5`, `plan_sha256`
-  `6418c60fd17e55a5fae65ff5c95858f009a2cf039c187c4a34cf873794dfbedf`
-  writes 11 files; owner `plan_id` `plan-d77f05a404300592`, `plan_sha256`
-  `d77f05a4043005922369ed1c3a148b0400b9a02c5a8a609f45e4eb99f2d56c00`
+  `plan-876862680cb39a12`, `plan_sha256`
+  `876862680cb39a12422431219adf8792f5cb1b2ebdf0197b677d372f85dd322a`
+  writes 11 files; owner `plan_id` `plan-e8a7052407ac26b8`, `plan_sha256`
+  `e8a7052407ac26b8e008f2ccd852f60630b054257a2b43dc901e0969af904bcf`
   writes 12 files. Both emit `package-ui` hard, `unsigned-bundle` hard/H1 (the
   smoke bundle is unsigned), `missing-car-evidence` soft and
   `validation-not-car` soft warnings. The owner plan also emits
@@ -196,7 +225,8 @@ manager adoption path needs an exact inventory and is not in this draft.
   classification: accepting that plan needs `--confirm-h1` in addition to the
   per-warning IDs. Payload bytes are plan inputs, so a plan over the locally
   built receiver/helper/audio has different hashes and is not pinned. This is
-  plan evidence only; apply/rollback and car execution are not exercised.
+  plan evidence only; apply/remove/rollback is exercised separately in temp FS
+  (see the lifecycle section), and car execution is not exercised.
   `/service` Start/Stop, removal safety, wants sweep and the state record have
   separate offline manager tests.
 - `test_plan_evidence.py` (opt-in, not part of `test_scpkg.py`): rebuilds both
@@ -207,18 +237,39 @@ manager adoption path needs an exact inventory and is not in this draft.
   `python3 packages/airplay/tests/test_plan_evidence.py --build-manager`.
 - `test_scpkg.py` first-start/fixture checks include the owner config seed and
   owner `status.json` path; the Rust config tests cover first-start defaults.
+- Adapter host: `packages/ui-adapter-spike/tests/test_adapter.sh` runs 15 Qt 6
+  offscreen cases over a fixture registry (subtitle/glyph preservation,
+  manifest-owned `qml_generation`, page host/close, adapter-owned tile
+  geometry). The real-registry lane
+  (`tools/vm/tests/test_adapter_real_registry.py`) is 1 Python test plus 6 QML
+  cases over the real packaged AirPlay QML, with 3 tiles including `airplay`,
+  `allow_driving:false`, subtitle, generation and driving-close assertions.
+  Neither is vendor Qt 5 or the car.
+- Networking host: 24 QML cases (22 test functions plus init/cleanup) and 23
+  fixture documents validated by the shared `ui.contributions` validator; Qt 6
+  offscreen only.
+- Lifecycle: 3 temp-FS tests (apply/remove, default Off, owner H1, rollback);
+  see the lifecycle section. No car apply/rollback claim.
+- Audio parser (P5a): 15 host tests over the strict u32-LE dump walk and
+  synthetic fixtures; decode/ALSA (P5b) hooks report `blocked`, never `pass`
+  from the host.
+- Full `tools/vm` suite: 774 tests with the reviewed 4 failures + 2 errors
+  (environment-dependent, 88 skipped); not a clean pass and not a car run.
 
 ## Blockers
 
-- Package-platform Phase 3: adapter host/registry consumption of
-  `ui.contributions@1` (TS0 schema/validator landed) remains pending; the QML
-  page is offline-tested only.
+- Package-platform Phase 3: the Networking host consumes
+  `ui.contributions@1` (offline Qt 6 only), and the shared adapter host plus
+  the real manager-registry gate now run offline (Qt 6) over the packaged
+  AirPlay QML. Still pending: vendor Qt 5.4 evidence on the real HomeScreen
+  base and the car runtime. Dynamic package QML stays blocked until that vendor
+  evidence exists.
 - Owner-override acceptance, not classification: the platform emits the
   `airplay-owner-override` hard/H1 warning for this capability, so apply needs
   every hard-warning ID plus `--confirm-h1`. The classification gap is closed.
-  The remaining owner-override gaps are car evidence, adapter host/registry
-  and owner-override car classification. The package does not self-certify the
-  warning, and the owner bundle stays WIP.
+  The remaining owner-override gaps are car evidence (including owner-override
+  car classification) and vendor Qt 5.4 evidence. The package does not
+  self-certify the warning, and the owner bundle stays WIP.
 - Real vendor evidence: AAC-ELD to PCM and then to the exact ALSA route;
   aspect-correct fixed 1920x720 surface and rotation; CarPlay coexistence.
 - The manager `/service` endpoint is 8094. The receiver example config
@@ -226,9 +277,10 @@ manager adoption path needs an exact inventory and is not in this draft.
   does not embed the port.
 - Schema-2 manager tests cover plan, exact receipt authority, `/service`
   Start/Stop (`approve:true`, Start Park/verify, bounded deadline), removal
-  safety, wants sweep and service state. Still pending: schema-2
-  apply/rollback of these bundles, default-Off-after-reboot on the car, and
+  safety, wants sweep and service state. The temp-FS lifecycle covers
+  apply/remove/default Off/H1/rollback. Still pending: car apply/rollback,
+  default-Off-after-reboot on the car, real systemd behavior, and
   legacy-conflict cleanup. The static bundle tests cover
   manifest/service/path/prior and the Qt 6 page/adapter smoke only.
-- Do not install either bundle on a car as a finished package until the
-  adapter, apply/rollback and car gates pass.
+- Do not install either bundle on a car as a finished package until vendor
+  Qt 5.4 evidence, car apply/rollback and the car gates pass.

@@ -16,9 +16,18 @@ it ships adapter QML rather than patching the shared HomeScreen. Runtime
 Start/Stop uses the manager's receipt-authoritative `/service` with
 `approve:true`; Start is Park/verify-gated, Stop is receipt/guard/systemd
 gated, actions are bounded and unknown state is never rendered as On. The
-adapter host/registry remains pending. The legacy USB lane remains for old
-builds.
+adapter host and real manager-registry gate are now exercised offline (Qt 6,
+not vendor Qt 5); a temp-FS lifecycle test covers apply/remove, default Off,
+owner H1 and rollback, while car apply/rollback remains pending. The legacy USB
+lane remains for old builds.
 See `packages/airplay/docs/STATUS.md`, `CAR-VALIDATION.md` and `TODO.md`.
+
+Offline evidence at this checkpoint: manager 0.9.0 with 337 core, 31 scourged
+and 24 harness checks; 14 plan-evidence checks; 23 package checks; 15 packaged
+QML checks; 15 adapter-host checks; 1 real-registry test plus 6 QML cases;
+Networking 24 QML / 23 fixtures; 3 temp-FS lifecycle tests; 15 audio-parser
+tests (P5a). The full `tools/vm` suite is 774 tests with the reviewed 4F+2E
+(environment-dependent). None of this is a car result.
 
 ## Why this shape
 
@@ -79,8 +88,9 @@ The package lane is documented in `packages/airplay/docs/PACKAGE.md`. Manager
 0.9.0 produces a successful `plan` for both variants (package-UI and
 unsigned-smoke hard warnings, plus the owner bundle's
 `airplay-owner-override` hard/H1). `/service` Start/Stop, removal safety,
-wants sweep and service state have offline manager tests; apply/rollback of
-these bundles and car execution are not exercised, and the adapter host is
+wants sweep and service state have offline manager tests; apply/remove/rollback
+is exercised in temp FS (not the car), and the adapter host plus real-registry
+gate are offline Qt 6 only. Vendor Qt 5.4 evidence and car execution remain
 pending.
 
 The Cargo source is pinned in `config/third_party.lock` (`rust-airplay`
