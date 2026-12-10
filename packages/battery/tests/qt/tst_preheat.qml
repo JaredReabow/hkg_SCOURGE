@@ -311,7 +311,7 @@ Item {
             compare(page.preheatRequested, false)
         }
 
-        // ---- charge model / Sol-High layout ---------------------------
+        // ---- charge model / battery layout ----------------------------
         function test_model_markers_and_curve() {
             page.statsSessions = 4
             var m = {
@@ -336,7 +336,7 @@ Item {
             compare(page.warmEtaText(), "11 min")
             compare(page.warmEtaRangeText(), "9\u201314 min")
             compare(page.etaSourceText(), "Model from your preheat sessions")
-            compare(page.modelSourceText(), "Model \u00b7 4 DC sessions")
+            compare(page.modelSourceText(), "Estimate \u00b7 4 DC sessions")
         }
 
         function test_model_nearest_label() {
@@ -455,24 +455,78 @@ Item {
             compare(page.doorAllowed, false)
         }
 
-        function test_wide_and_narrow_columns() {
+        // The band, the two lower panels and the margins must fill the 630 px
+        // page exactly, at both panel widths.
+        function test_layout_budget_fits_content_band() {
             page.width = 1920
             compare(page.wide, true)
-            compare(page.leftW, 384)
-            compare(page.rightW, 504)
-            compare(page.centerW, 960)
+            compare(page.bandH, 228)
+            compare(page.bottomH, 302)
+            compare(page.bandTextShare, 0.58)
+            verify(page.packW < page.dcW)
+            verify(Math.abs(page.packW / (page.dcW + page.packW) - 0.38) < 0.001)
+            verify(Math.abs(page.dcW + page.gap + page.packW - page.contentW) < 0.001)
             page.width = 1280
             compare(page.wide, false)
-            compare(page.leftW, 720)
-            compare(page.rightW, 500)
-            compare(page.narrowStatusWidth, 720)
+            verify(Math.abs(page.packW / (page.dcW + page.packW) - 0.37) < 0.001)
+            verify(Math.abs(page.dcW + page.gap + page.packW - page.contentW) < 0.001)
+            compare(page.bodyTop + page.bandH + page.gap + page.bottomH,
+                    page.height - page.gap)
+            compare(page.bodyTop + page.bodyHeight, page.height - page.gap)
             page.width = 1920
         }
 
         function test_header_does_not_overlap_body() {
             compare(page.headerTop, 0)
+            compare(page.headerHeight, 64)
             verify(page.bodyTop >= page.headerTop + page.headerHeight)
             verify(page.bodyTop + page.bodyHeight <= page.height)
+        }
+
+        // A refused request names the daemon's reason before the READY gate.
+        function test_block_reason_beats_ready_gate() {
+            page.blockReason = "cable_plugged"
+            AppPHEVModel.setReady(false)
+            compare(page.preheatHintText(), "Blocked: Unplug the charging cable first")
+            compare(page.heaterChipText, "Off")
+            page.serviceOk = false
+            compare(page.heaterChipText, "Unknown")
+            page.serviceOk = true
+            page.blockReason = ""
+            AppPHEVModel.setReady(true)
+        }
+
+        // A pack at or above 21 C needs no warm-up: the ETA must not keep
+        // advertising a model estimate while Start is blocked.
+        function test_target_reached_hides_eta() {
+            page.battMin = 25
+            page.eta21S = 660
+            compare(page.warmEtaText(), "Target reached")
+            compare(page.warmEtaRangeText(), "")
+            compare(page.etaCaptionText, "No warm-up needed")
+            page.battMin = 7
+        }
+
+        // A missing daemon must never be reported as "Not charging"; the page
+        // says the charge state is unknown instead.
+        function test_charge_state_unknown_when_service_down() {
+            page.charging = true
+            page.serviceOk = false
+            compare(page.chargeChipActive, false)
+            compare(page.chargeChipText, "Charge state unknown")
+            compare(page.statusText, "Service unavailable")
+            page.charging = false
+            page.serviceOk = true
+        }
+
+        // While the heater runs, the line under the ETA carries the live
+        // battery-care power rather than the idle Start hint.
+        function test_preheat_hint_carries_live_heat_power() {
+            page.heaterState = "active"
+            page.preheatRequested = true
+            AppPHEVModel.setInstantPower(1240, 0)
+            verify(page.preheatHintLine.indexOf("Battery care 1.24 kW") >= 0)
+            AppPHEVModel.setInstantPower(-1, -1)
         }
 
         function test_close_closes_details_sheet() {

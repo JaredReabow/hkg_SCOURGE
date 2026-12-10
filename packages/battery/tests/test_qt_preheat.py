@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix="battery-qt-", dir="/tmp/opencode") as d
         "TARGET = preheat-test\n")
     for command in (["qmake6", "test.pro"], ["make", "-s", "-j2"]):
         result = subprocess.run(command, cwd=temporary,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, errors="replace")
         if result.returncode:
             raise SystemExit(result.stdout + result.stderr)
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen",

@@ -38,10 +38,11 @@ through `com.lge.car.micom` `/Can` `SetCANMicomRecv`.
    a sparse 1 °C x 5 % SoC grid of 5 kW histograms, and 1 °C preheat buckets
    up to 21 °C split by ambient band.  Keep a delta journal plus a compact
    aggregate, and compute the model on-device.
-9. Show the Sol-High layout: a wide 384/960/504 three-column page and a
-   narrow 720/500 two-column page.  The centre chart answers DC power now vs
-   21 °C at the same SoC with a solid red X (current temperature) and a red
-   ring (21 °C); the right preheat card owns the warm-up ETA and Start/Stop.
+9. Show one preheat-decision page: a full-width preheat band with the warm-up
+   ETA and Start/Stop, a DC panel answering DC power now vs 21 °C at the same
+   SoC with a text-coloured cross (current temperature) and a success ring
+   (21 °C), and a pack panel with temperature, SoC and the charge door.  The
+   same structure adapts to 1920 and 1280.
 10. Keep diagnostics and statistics separate: a Details sheet holds the live
     log, diagnostic dump and debug footer; a small explicit **Export stats**
     button writes only the local model data to a USB stick.
@@ -507,31 +508,51 @@ The top **90 px** are the system status bar. The Battery overlay starts at
 
 The `QListViewHomePage` model and page count are unchanged.
 
-**Sol-High page layout.**  The content band is 630 px high.  On wide (1920)
-screens the page uses three columns: 384 px status / 960 px chart / 504 px
-preheat, with 24 px outer margins and 12 px gaps.  On narrow (1280) screens
-the chart column is 720 px and the right column 500 px; the status cards
-collapse to a 120 px strip above the chart.  The centre chart plots DC power
-against battery temperature at the current SoC, with a solid red X at the
-current temperature and a red ring at 21 °C.  The curve and both markers come
-from one `/model` snapshot (the model temp, SoC validity and SoC are in that
-response), so the labels cannot describe different moments; if `/model` is
-unavailable the whole snapshot is cleared rather than mixed with `/status`.
-The heading keeps one decimal of SoC and shows `--` when SoC is invalid.
-Unsupported 1 °C bins break the line instead of drawing a false segment.  Each
-marker carries its own exact/nearest source and sample count beside the large
-readout, and a nearest marker is labelled low confidence.  The right preheat
-card owns the warm-up ETA, the battery-care watts and the Start/Stop button.
-The model ETA stays visible when preheat is off, labelled **If started now**;
-the live 2 °C rate is only used while the BMS reports an active warm-up and is
-cleared when the session ends.  The charge door is a compact row below it;
-warnings occupy the remaining 58 px and actionable failures sort first.  The
-main page has no console, countdown toggle or debug footer.
+**Page layout.**  The content band is 630 px high.  The page carries a 64 px
+app bar (title, live-service dot, notices count, Details and Home) and a 24 px
+outer margin.  One full-width preheat band (228 px) holds the state chip, the
+warm-up ETA (80 px for a number, 42 px for text such as **Target reached**), the
+range, the 78 px Start/Stop button, the live battery-care power while the
+heater runs, and a pack-temperature runway (−10…30 °C with the 21 °C target and
+the projected warm-up label).  The pack temperature is shown once, on the
+runway; the lower panel does not repeat it.  Below it the DC panel (62 %) shows **Predicted now** versus
+**At 21 °C** with the absolute gain and the curve; the pack panel (38 %) lists
+state of charge against the 20 % floor, the outside temperature and the
+charge-door switch.  At 1280 the same structure narrows
+(DC 63 % / pack 37 %); there is no separate narrow-column layout.  The centre
+chart plots DC power against battery temperature at the current SoC, with a
+text-coloured cross at the current temperature and a success ring at 21 °C.
+The curve and both markers come from one `/model` snapshot (the model temp, SoC
+validity and SoC are in that response), so the labels cannot describe different
+moments; if `/model` is unavailable the whole snapshot is cleared rather than
+mixed with `/status`, and the panel shows one unavailable state instead of
+placeholder numbers.  The pack panel keeps one decimal of SoC and shows `--` when
+SoC is invalid.  Unsupported 1 °C bins break the line instead of drawing a false
+segment.  The Details summary carries each marker's exact/nearest source and
+sample count, so a nearest-cell marker is labelled low confidence.  The
+preheat band owns the warm-up ETA, the battery-care watts and the Start/Stop
+button.  The model ETA stays visible when preheat is off, labelled **If started
+now**; a pack at or above 21 °C shows **Target reached** with **No warm-up
+needed** instead of advertising a stale model estimate.  The live 2 °C rate is
+only used while the BMS reports an active warm-up and is cleared when the
+session ends.  The charge door is a compact row in the
+pack panel; warnings are not a permanent card, the app bar shows a notice count
+and the Details sheet lists them (long notices wrap).  The main page has no
+console, countdown toggle or debug footer.
+
+**Theme.**  Text and accent roles come from `HomeThemeHelper`
+(`normalTextColor`, `normalContentTextColor`, `pressTextColor`) and the surfaces
+are the documented SCOURGE day/night pair keyed on
+`AppHomeModel.dayLightSuffix`; no literal card, border or status colour remains
+on the page.  The Canvas chart repaints when the theme flips.  The palette keeps
+green for charging/target states, amber for advisories and red for failures, so
+state is never carried by the accent alone.
 
 **Details sheet.**  A modal sheet inside the overlay (z 40) holds the
-Daemon/Install live log, the **Show preheat countdown** toggle, the
-**Export drive statistics** button, the **Save diagnostic logs** button, the
-statistics summary and the debug footer.  Stats export and log dump are
+Notices list (all warnings, wrapped in a scrollable column when long), the
+**Show preheat countdown** toggle, the **Export drive statistics** button, the
+**Save diagnostic logs** button, the Daemon/Install service log, the statistics
+summary and the debug footer.  Stats export and log dump are
 separate actions.  Closing the overlay closes the sheet.
 
 **Motion.**  The page does not add a driving lockout.  All controls stay
@@ -651,14 +672,14 @@ Environment overrides used by the offline test:
 |---|---|
 | `tests/test_daemon.py` on `vcan0` | pass (0x2FC b2/b4 + transient-zero hold, micom 0x0C7 at 40 ms, 0x4E8/0x4CC cluster display, 0x4ED nav override, conditioning-mode enable/settle, unconfirmed timeout, cleanup stop burst, factory door frames 0x4A2 (arm/open/close), door gates, optimistic feedback, door send-fail not masked by dash frames, BMS 0x00 stop exit, cluster display without preheat, unknown-cable door, 0x25D batt_cond, 0x036 raw gear, session-bus Home/Star monitor, `/logs` tail, manual USB dump, error dump + 10 min rate limit, sniff, `0x30E` / `/stats` / `/env` / trust heuristic / stats export) |
 | `tests/test_stats_model.py` (host) | pass (two DC sessions → supported model, exact and nearest cells, AC session excluded, two preheat sessions → model ETA, >21 °C cutoff, cooling-step buckets, checkpoint cadence, duplicate journal/in-progress sequence skipped, torn journal tail truncated without adding samples, corrupt cell key rejected, mid-charge restart stays one session, out-of-range pack data skipped, invalid battery/SoC samples skipped, idle BMS does not reuse the live rate, required-file export success/failure, aggregate/preheat restart persistence) |
-| `tests/test_qt_preheat.py` (host Qt 6 offscreen) | pass (43 cases: preheat start/stop/READY/21 °C, optimistic/timeout affordances, factory watts, model markers and per-marker sources, ETA formatting and off-state visibility, stopping/unconfirmed-stop lockout, stopped-by-vehicle advisory, hidden-overlay heartbeat, stale-model clear, daemon-only door guardrail, stats export endpoint, wide/narrow geometry and header separation, Details close) |
+| `tests/test_qt_preheat.py` (host Qt 6 offscreen) | pass (47 cases: preheat start/stop/READY/21 °C, optimistic/timeout affordances, factory watts, model markers and per-marker sources, ETA formatting and off-state visibility, stopping/unconfirmed-stop lockout, stopped-by-vehicle advisory, hidden-overlay heartbeat, stale-model clear, daemon-only door guardrail, stats export endpoint, layout budget at 1920/1280, header separation, honest charge-state copy when the service is down, block-reason priority over the READY gate, live heater power line, target-reached ETA copy, Details close) |
 | `tests/test_logdump.sh` | pass (bundle contents, reason, pruning to 5, no-USB failure) |
 | `tests/test_installer.sh` | pass (install, reinstall, restore, Hello, restore-after-Hello) |
-| `qmllint` (vendor Qt 5.4, 260128 VM) | pass for all seven QML files, including the rewritten page |
+| `qmllint` (vendor Qt 5.4, 260128 VM) | pending for this page layout; host Qt 6 Quick Test compiles/loads it at 1920 and 1280 |
 | daemon `--help` on vendor 4.1.27 kernel | pass |
 | `dbus-monitor` capture of the micom call | `04 a2 08 ff ff ff df ff ff ff ff` |
 
-The Sol-High page, the statistics/model layer and the 0x30E calibration are
+The page layout, the statistics/model layer and the 0x30E calibration are
 **offline-validated only**.  The 2026-12-08 preheat run remains the last
 car-validated battery behaviour; the new page and model have not yet been
 deployed to the car.

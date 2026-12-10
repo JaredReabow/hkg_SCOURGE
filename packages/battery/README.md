@@ -11,32 +11,39 @@ updater, bootloader and partitions are untouched.
 
 ## What it shows
 
-The main page uses the Sol-High layout: a wide 384 / 960 / 504 px three-column
-page, and a narrow 720 / 500 px two-column page.
+The main page is one preheat-decision dashboard: a 64 px app bar, a full-width
+preheat band (state, warm-up ETA, Start/Stop, and a pack-temperature runway
+with the 21 °C target), then a DC panel and a pack panel.  The same structure
+narrows from 1920 to 1280; there is no separate narrow layout.  Text and accent
+roles follow `HomeThemeHelper` and the surfaces follow the day/night theme, so
+the page is legible in both modes.
 
 - Minimum battery cell temperature from I-CAN `0x2FC`
 - Exterior temperature and state of charge
 - Battery heater state (Off / Preparing / Active / Requested) and battery-care
   instantaneous power (kW)
-- A DC charge chart at the current state of charge: the solid red **X** is the
-  predicted power at the current pack temperature, the red **ring** is the
-  prediction at 21 °C for the same SoC.  The curve is built on-device from the
-  owner's own DC sessions; it shows "learning" until two sessions support a
-  cell and labels a nearest-cell fallback as low confidence.
+- A DC charge chart at the current state of charge: the text-coloured **X** is
+  the predicted power at the current pack temperature, the success-green
+  **ring** is the prediction at 21 °C for the same SoC.  The curve is built
+  on-device from the owner's own DC sessions; it shows "learning" until two
+  sessions support a cell and labels a nearest-cell fallback as low confidence.
 - A **Start preheat / Stop preheat** button with the warm-up ETA to 21 °C
-  (model first, live 2 °C span as fallback) in the same card.  The model ETA
-  is shown even before preheat starts, labelled **If started now**; the live
+  (model first, live 2 °C span as fallback) in the preheat band.  The model ETA
+  is shown even before preheat starts, labelled **If started now**; while the
+  heater runs the same line carries the live battery-care power.  The live
   2 °C rate is cleared when a session ends.
 - An **Open/Close charge door** toggle.  The page adds no Park/gear gate; the
   daemon vetoes only an observed charging cable, and the VCU is the authority
   while driving.
-- A **Details** sheet with the Daemon/Install live log, the **Show preheat
-  countdown** toggle (off by default to avoid destination flicker), the
-  **Export drive statistics** button, the **Save diagnostic logs** button and
-  the debug footer.  Stats export and diagnostic logs are separate.
+- A **Details** sheet with the notices list, the Daemon/Install service log,
+  the **Show preheat countdown** toggle (off by default to avoid destination
+  flicker), the **Export drive statistics** button, the **Save diagnostic
+  logs** button and the debug footer.  Stats export and diagnostic logs are
+  separate.
 - Advisory notes for SoC < 20 %, utility mode, start timeout, and
-  vehicle-initiated stop.  Preheat is blocked when the minimum battery
-  temperature is above 21 °C.
+  vehicle-initiated stop: the app bar shows the count and the Details sheet
+  lists them; the blocking reason stays inline in the preheat band.  Preheat is
+  blocked when the minimum battery temperature is above 21 °C.
 - All controls stay available while the car is in motion; Start still requires
   READY because the BMS refuses preconditioning otherwise.
 
@@ -335,18 +342,21 @@ dbus-send --system --type=method_call --dest=com.lge.car.micom /Can \
   battery/SoC samples are skipped, an idle BMS does not reuse the live rate,
   export checks each required file, and the aggregate/preheat model survives a
   restart.
-- `python3 tests/test_qt_preheat.py`: 43 offscreen QML cases pass, including
+- `python3 tests/test_qt_preheat.py`: 47 offscreen QML cases pass, including
   the charge markers and per-marker sources, ETA formatting and off-state
   visibility, stopping/unconfirmed-stop lockout, stopped-by-vehicle advisory,
   hidden-overlay heartbeat, stale-model clear, daemon-only door guardrail,
-  separate stats export endpoint, wide/narrow geometry and header separation,
-  and Details close.
+  separate stats export endpoint, the 1920/1280 layout budget, header
+  separation, honest unavailable copy, block-reason priority, the live heater
+  line, and Details close.
 - `sh tests/test_logdump.sh`: bundle contents/reason, pruning to five, and
   the no-USB failure all pass.
 - `sh tests/test_installer.sh /tmp/battery_usb`: first install, reinstall,
   restore, Hello coexistence, and restore-after-Hello all pass.
-- The rewritten page passes the host Qt 6 Quick Test and the vendor Qt 5.4
-  `qmllint` inside the 260128 VM; on-car deployment is still pending.
+- The page compiles, loads and renders in the host Qt 6 Quick Test at 1920 and
+  1280 in both themes, and the Details sheet in both themes at 1920.  The
+  vendor Qt 5.4 `qmllint` run for this layout is still pending; on-car
+  deployment is still pending.
 - The daemon runs on the vendor 4.1.27 kernel (`--help` verified in the VM).
 - A `dbus-monitor` capture confirms the micom call carries
   `04 a2 08 ff ff ff df ff ff ff ff`.
@@ -355,7 +365,7 @@ dbus-send --system --type=method_call --dest=com.lge.car.micom /Can \
   whitelist itself is documented in `docs/MICOM_WHITELIST.md` and verified
   on-car with `battery_daemon --micom-check` / `--micom-test`.
 
-**Status:** the Sol-High page, the statistics/model layer and the `0x30E`
+**Status:** the page layout, the statistics/model layer and the `0x30E`
 decode are offline-validated only.  They have not yet been deployed to the
 car; the 2026-12-08 preheat run remains the last car-validated battery
 behaviour.
@@ -389,7 +399,8 @@ behaviour.
   colors (`HomeThemeHelper`, `ConstantModel`), `ConstantModel.FONT_SIZE_*`
   fonts, beep-on-release and slide-off-cancel on every control. Documented
   deviations: English-only strings (centralized in `strings` for a later
-  localization pass) and the custom switch graphic.
+  localization pass), the custom switch graphic, and the page's own day/night
+  surface palette (there are no stock 3-slice assets in this app).
 - The steering-wheel Home/Star key is a session-bus event, not a QML key
   event: the daemon tails `dbus-monitor` on `/tmp/session_appmgr` for
   `NotifyRequestHomeScreen` / `custom_key_value` and bumps `home_seq`, which

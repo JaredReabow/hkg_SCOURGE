@@ -12,7 +12,9 @@ installer. It defines:
 - `component/scourge-packages/battery/Tile.qml` and
   `HomeScreen/scourge-packages/battery/Page.qml` — adapter-path UI. The page is
   the current Battery page moved under the adapter contract; it does not patch
-  shared HomeScreen QML.
+  shared HomeScreen QML. The page carries its own day/night palette
+  (`HomeThemeHelper` roles plus the SCOURGE surface pair) and the preheat-band
+  layout described in `../SPEC.md` §6.2.
 - `systemd/battery-daemon.service` — the package-owned unit. It starts the
   daemon from `/app/share/scourge/packages/battery/bin/` and uses the vendor
   CANService copy at `/rw_data/battery/bin/CANService`. The legacy unit is

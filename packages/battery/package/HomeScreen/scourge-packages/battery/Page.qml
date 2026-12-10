@@ -3,6 +3,15 @@
 // Adapter-path Battery page. This is the same page content as the legacy
 // BatteryPage.qml, moved under the platform adapter contract: the adapter owns
 // the clipped y=90/h=630 viewport, the width, focus and the input shield.
+//
+// Keep in sync with artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/
+// BatteryPage.qml. The two copies differ only in imports, sizing, the input
+// shield, the icon path and the Home handling; the visual tree is identical.
+//
+// Design: one preheat decision band (state, warm-up ETA, Start/Stop, pack
+// temperature runway), then the DC payoff and the pack facts. Text and accent
+// roles come from HomeThemeHelper; surfaces are the day/night pair shared with
+// the SCOURGE manager overlay. No literal colours below this header.
 import QtQuick 2.0
 import "../../../component/scourge-packages/battery"
 import "../../../component/common"
@@ -26,20 +35,20 @@ Item {
     // pass can replace these strings with TranslationsModel lookups.
     readonly property var strings: ({
         title: "Battery",
-        subtitle: "Battery care, DC charge estimate and preheat",
         details: "Details",
-        home: "\u2039  Home",
-        batteryTemp: "Battery temperature",
-        minCell: "Minimum cell",
+        home: "\u2039 Home",
+        live: "Live",
         soc: "State of charge",
-        socHint: "Preheat needs at least 20%",
+        socHint: "Below 20% preheat may be refused",
         outside: "Outside temperature",
         outsideHint: "From the climate controller",
         chargeTitle: "DC charge power",
         predictedNow: "Predicted now",
         at21: "At 21 \u00b0C",
-        learningTitle: "Learning the DC charge curve",
+        learningTitle: "Learning your DC charge estimate",
         learningBody: "Two DC sessions at this state of charge are needed.",
+        modelUnavailable: "DC charge estimate unavailable",
+        retrying: "Retrying automatically.",
         preheatTitle: "Battery preheat",
         etaLabel: "Estimated warm-up to 21 \u00b0C",
         etaIfStarted: "If started now",
@@ -49,6 +58,10 @@ Item {
         sending: "Sending\u2026",
         startBlocked: "Start blocked",
         doorTitle: "Charge door",
+        pack: "Pack",
+        target: "21 \u00b0C",
+        charging: "Charging",
+        notCharging: "Not charging",
         options: "Options",
         countdown: "Show preheat countdown",
         countdownHint: "Off by default; it can make the destination display flicker.",
@@ -62,13 +75,14 @@ Item {
         dumpLogsHint: "Service logs and a CAN snapshot, separate from stats.",
         dumpIdle: "Save logs",
         dumping: "Saving\u2026",
-        liveLog: "Live log",
+        liveLog: "Service log",
         close: "Close",
         daemon: "Daemon",
         install: "Install",
         noLog: "(no log lines yet)",
+        notices: "Notices",
+        noNotices: "No active notices",
         statsModel: "Model",
-        statsSessions: "DC sessions",
         statsSamples: "samples",
         statsState: "storage"
     })
@@ -109,23 +123,122 @@ Item {
     onHomeSeqChanged: if (homeSeq > 0) close()
 
     // ---- palette / geometry -------------------------------------------
-    readonly property string cardBg: ConstantModel.GENERAL_COLOR_BUTTON_GREY
-    readonly property string cardBorder: ConstantModel.GENERAL_COLOR_FOCUS_GREY
-    readonly property string accentGreen: "#4CAF50"
-    readonly property string accentRed: "#E53935"
-    readonly property string warnColor: "#FFB300"
-    readonly property string dimText: HomeThemeHelper.disableTextColor
+    // Text and accent roles come from the vendor theme helper (styleguide
+    // §3.3); the surfaces are the documented SCOURGE day/night pair. The
+    // page must stay legible in both themes, so no card, border or status
+    // colour is written as a literal outside this block.
+    QtObject {
+        id: theme
+        readonly property bool night: {
+            if (typeof AppHomeModel === "undefined") return true
+            if (AppHomeModel.dayLightSuffix === undefined) return true
+            return AppHomeModel.dayLightSuffix !== "#GUI_DAY"
+        }
+        function role(name, fallback) {
+            if (typeof HomeThemeHelper === "undefined") return fallback
+            var value = HomeThemeHelper[name]
+            if (value === undefined || value === null || value === "") return fallback
+            return value
+        }
+        readonly property color surface: night ? "#101922" : "#FFFFFF"
+        readonly property color surfaceAlt: night ? "#16222D" : "#F1F6F8"
+        readonly property color surfacePressed: night ? "#1B2B38" : "#E2EDF3"
+        readonly property color border: night ? "#22313D" : "#C5D5DE"
+        readonly property color borderStrong: night ? "#3A4E5C" : "#A9BCC6"
+        readonly property color divider: night ? "#1A2731" : "#DCE6EB"
+        readonly property color text: role("normalTextColor", night ? "#B6C1C8" : "#62797F")
+        readonly property color secondary: role("normalContentTextColor", night ? "#8AA0AC" : "#4D626B")
+        readonly property color muted: night ? "#7E93A0" : "#5F747D"
+        readonly property color accent: role("pressTextColor", night ? "#17BEB0" : "#07A8DF")
+        readonly property color accentPressed: night ? "#12A597" : "#068FC0"
+        readonly property color accentInk: "#04151D"
+        readonly property color success: night ? "#3DDC97" : "#0A7D5A"
+        readonly property color successInk: night ? "#3DDC97" : "#06614A"
+        readonly property color warning: night ? "#F0B45A" : "#A86400"
+        readonly property color warningInk: night ? "#F0B45A" : "#7A4A00"
+        readonly property color danger: night ? "#FF6B6B" : "#C62828"
+        readonly property color disabledText: night ? "#7E93A0" : "#5F747D"
+        readonly property color scrim: "#B3000000"
+        readonly property color fillTrack: night ? "#1E2C37" : "#DCE7EC"
+        readonly property color accentWash: night ? "#14303A" : "#DCEEF5"
+        readonly property color successWash: night ? "#123528" : "#DDF1E7"
+        readonly property color warningWash: night ? "#3A2D14" : "#F7E9CE"
+    }
+
     readonly property bool wide: width >= 1700
-    readonly property real margin: 24
+    readonly property real pageMargin: 24
     readonly property real gap: 12
-    readonly property real leftW: wide ? 384 : 720
-    readonly property real rightW: wide ? 504 : 500
-    readonly property real centerW: wide ? width - margin * 2 - leftW - rightW - gap * 2 : 0
-    readonly property real headerTop: header.y
-    readonly property real headerHeight: header.height
-    readonly property real bodyTop: content.y
-    readonly property real bodyHeight: content.height
-    readonly property real narrowStatusWidth: narrowStatus.width
+    readonly property real headerH: 64
+    readonly property real bandH: 228
+    readonly property real contentW: width - pageMargin * 2
+    readonly property real bodyTop: headerH + gap
+    readonly property real bodyH: height - bodyTop - gap
+    readonly property real bottomH: bodyH - bandH - gap
+    // 62/38 wide, 63/37 narrow, measured on the area beside the gap.
+    readonly property real packW: (contentW - gap) * (wide ? 0.38 : 0.37)
+    readonly property real dcW: contentW - packW - gap
+    readonly property real bandTextShare: 0.58
+    readonly property real headerTop: 0
+    readonly property real headerHeight: headerH
+    readonly property real bodyHeight: bodyH
+
+    readonly property string statusText: serviceOk ? strings.live : "Service unavailable"
+    readonly property color statusTone: serviceOk ? theme.success : theme.danger
+    readonly property string outsideText: outsideTemp === "--" ? "--"
+                                                                 : outsideTemp + " \u00b0C"
+    readonly property bool etaNumeric: /[0-9]/.test(warmEtaText())
+    readonly property bool hasChargeModel: chargeCurve.length > 0
+        || chargeModelKw >= 0 || chargeModelKw21 >= 0
+    // Absolute gain only: percent alone can be read as a SoC gain.
+    readonly property string gainKwText: {
+        if (chargeModelKw <= 0 || chargeModelKw21 < 0) return ""
+        var gain = chargeModelKw21 - chargeModelKw
+        return gain > 0 ? "+" + gain + " kW" : ""
+    }
+    readonly property bool chargeChipActive: serviceOk && charging
+    readonly property string chargeChipText: {
+        if (!serviceOk) return "Charge state unknown"
+        if (!charging) return strings.notCharging
+        return strings.charging + " \u00b7 "
+               + (chargeKwValid ? chargeKw.toFixed(0) + " kW" : "active")
+    }
+    readonly property string heaterChipText: serviceOk ? heaterText() : "Unknown"
+    readonly property string etaCaptionText: {
+        if (tempHigh) return "No warm-up needed"
+        if (modelStale) return "No estimate \u2014 retrying"
+        if (eta21S < 0) return "No estimate yet \u2014 needs two preheats"
+        return etaLabelText()
+    }
+    // While the heater runs, the line under the ETA carries the live
+    // battery-care power (or the next check); otherwise it carries the
+    // Start gate and the stop advice.
+    readonly property string preheatHintLine: {
+        if (!root.serviceOk) return preheatHintText()
+        if (root.stopUnconfirmed) return preheatHintText()
+        // Timeout leaves the heater possibly running: name the action, not
+        // the live power, so the line cannot elide the tail at 1280.
+        if (root.heaterState === "timeout")
+            return "Not confirmed \u2014 tap Stop if it runs."
+        if (root.preheatPending || root.heaterState === "stopping")
+            return preheatHintText()
+        if (preheatOn) return heaterSubText()
+        return preheatHintText()
+    }
+    readonly property color preheatHintTone: {
+        if (!serviceOk || blockReason || tempHigh || stopUnconfirmed
+                || heaterState === "timeout" || (!ready && !preheatOn))
+            return theme.warning
+        if (preheatOn) return theme.success
+        return theme.muted
+    }
+    readonly property color heaterChipTone: {
+        if (heaterState === "timeout" || stopUnconfirmed) return theme.warning
+        if (preheatOn) return theme.success
+        return theme.muted
+    }
+    function kwText(kw) {
+        return kw >= 0 ? (kw + " kW") : "\u2014"
+    }
 
     // ---- daemon state (I-CAN) ----------------------------------------
     property bool serviceOk: false
@@ -344,9 +457,6 @@ Item {
         ? ("21\u00b0C \u00b7 " + chargeModelKw21 + " kW")
         : "21\u00b0C \u2014"
     readonly property bool chargeModelAvailable: chargeModelKw >= 0 || chargeModelKw21 >= 0
-    readonly property bool chargeModelLowConfidence: chargeModelSource === "nearest"
-                                                     || chargeModel21Source === "nearest"
-                                                     || (chargeModelN > 0 && chargeModelN < 40)
 
     function reasonText(reason) {
         if (!reason) return ""
@@ -355,10 +465,11 @@ Item {
         if (reason === "cooldown") return "Wait a moment and try again"
         if (reason === "no_response") return "Did not respond \u2014 check the door"
         if (reason === "send_failed") return "Command could not be sent"
-        return reason
+        return "Blocked by the vehicle \u2014 try again"
     }
 
     function warmEtaText() {
+        if (tempHigh) return strings.targetReached
         if (eta21S < 0) return "\u2014"
         if (eta21S === 0) return strings.targetReached
         if (eta21S < 60) return eta21S + " s"
@@ -370,6 +481,7 @@ Item {
     }
 
     function warmEtaRangeText() {
+        if (tempHigh) return ""
         if (eta21S < 0) return ""
         if (eta21S === 0) return ""
         if (eta21S < 120) {
@@ -398,9 +510,9 @@ Item {
     }
 
     function modelSourceText() {
-        if (modelStale) return "Model endpoint unavailable \u2014 retrying"
+        if (modelStale) return "Estimate unavailable \u2014 retrying"
         var base = chargeModelValid
-                   ? ("Model \u00b7 " + statsSessions + " DC sessions")
+                   ? ("Estimate \u00b7 " + statsSessions + " DC sessions")
                    : "Not enough data at this temperature and SoC"
         if (chargeModelSource === "nearest" || chargeModel21Source === "nearest")
             base += " \u00b7 nearest cell"
@@ -420,10 +532,15 @@ Item {
         if (heaterState === "stopping") return "Wait for the stop to complete"
         if (stopUnconfirmed) return "Tap Stop again \u2014 the heater may still be on"
         if (preheatOn) return "Tap to stop at any time"
-        if (!ready) return "Put the car in READY to start"
-        if (tempHigh) return "Battery is at or above 21\u00b0C"
+        // The daemon's refusal is the most specific reason; the READY gate
+        // and the SoC/utility advisories follow.
         if (blockReason) return "Blocked: " + reasonText(blockReason)
-        return "Warms the pack to 21\u00b0C"
+        if (tempHigh) return "Battery is at or above 21 \u00b0C"
+        if (!ready) return "Put the car in READY to start"
+        if (socLow) return "Below 20% \u2014 preheat may be refused"
+        if (utility) return "Utility mode \u2014 preheat may be refused"
+        if (charging) return "Charging \u2014 preheat may be refused"
+        return "Warms the pack to 21 \u00b0C"
     }
 
     function preheatButtonText() {
@@ -451,7 +568,7 @@ Item {
         if (heaterState === "timeout")
             w.push("Preheating did not start. Retry or check the vehicle.")
         if (stopUnconfirmed)
-            w.push("Stop was not confirmed \u2014 the heater may still be running. Tap Stop again.")
+            w.push("Stop not confirmed \u2014 the heater may still run. Tap Stop again.")
         if (heaterState === "stopped_by_vehicle"
                 || daemonMessage === "stopped_by_vehicle")
             w.push("Preheating stopped by the vehicle.")
@@ -462,25 +579,18 @@ Item {
         if (statsState === "error")
             w.push("Statistics storage error \u2014 model data may not persist.")
         if (!ready)
-            w.push("Put the car in READY (green light) before starting \u2014 the BMS refuses preconditioning otherwise.")
+            w.push("Put the car in READY (green light) to start.")
         if (utility)
             w.push("Utility mode is active.")
         if (socLow)
             w.push("Battery is below 20%.")
         if (tempHigh)
             w.push(preheatOn
-                   ? "Battery is at or above 21\u00b0C \u2014 stopping is still allowed."
-                   : "Start blocked: battery is at or above 21\u00b0C.")
+                   ? "Battery is at or above 21 \u00b0C \u2014 stopping is still allowed."
+                   : "Start blocked: battery is at or above 21 \u00b0C.")
         if (charging)
-            w.push("Charging \u2014 Battery Care may be active; manual preconditioning may be refused.")
+            w.push("Charging \u2014 manual preheat may be refused.")
         return w
-    }
-
-    readonly property var warningsShown: {
-        var w = warnings
-        if (w.length <= 3)
-            return w
-        return [w[0], w[1], "+" + (w.length - 2) + " more warnings"]
     }
 
     Component.onCompleted: {
@@ -842,7 +952,7 @@ Item {
     }
 
     function doorSubText() {
-        if (!serviceOk) return "Service unavailable"
+        if (!serviceOk) return "--"
         if (doorBlockText) return reasonText(doorBlockText)
         if (doorBusy) return doorMessage === "closing" ? "Closing\u2026" : "Opening\u2026"
         if (doorKnown) {
@@ -974,22 +1084,40 @@ Item {
                       ? defineModel.home_main_bg_01 : defineModel.home_main_bg_02
     }
 
-    // The adapter paints the input shield below/around this page; the page
-    // owns only its content and detail-sheet modality.
+    // App bar. The page lives inside the adapter's clipped 630 px band, so it
+    // carries its own 64 px header instead of the 90 px stock submenu bar.
+    Rectangle {
+        id: headerBar
+        z: 2
+        x: 0
+        y: 0
+        width: root.width
+        height: root.headerH
+        color: theme.surface
+    }
+    Rectangle {
+        z: 2
+        x: 0
+        y: root.headerH - 1
+        width: root.width
+        height: 1
+        color: theme.border
+    }
+
     Item {
         id: header
         z: 3
-        x: root.margin
+        x: root.pageMargin
         y: 0
-        width: root.width - root.margin * 2
-        height: 64
+        width: root.contentW
+        height: root.headerH
 
         Image {
             id: headerIcon
             x: 0
-            y: 2
-            width: 48
-            height: 48
+            y: (root.headerH - 44) / 2
+            width: 44
+            height: 44
             smooth: true
             source: Qt.resolvedUrl("../../../component/scourge-packages/battery/assets/battery_icon_n.png")
         }
@@ -997,98 +1125,147 @@ Item {
         QText {
             id: title
             x: 60
-            y: -2
+            y: 6
             text: root.strings.title
             font.pixelSize: ConstantModel.FONT_SIZE_42
             textBold: true
-            color: HomeThemeHelper.normalTextColor
+            color: theme.text
         }
 
-        QText {
-            id: subtitle
-            x: 62
-            y: 40
-            text: root.strings.subtitle
-                  + "   \u00b7   Service " + (root.serviceOk ? "connected" : "unavailable")
-            font.pixelSize: ConstantModel.FONT_SIZE_18
-            color: root.dimText
-        }
+        Row {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 12
+            height: 52
 
-        Rectangle {
-            id: detailsButton
-            property bool pressActive: false
-            anchors.right: homeButton.left
-            anchors.rightMargin: 12
-            y: 0
-            width: 150
-            height: 56
-            radius: 28
-            color: detailsMouse.pressed && pressActive
-                   ? ConstantModel.GENERAL_COLOR_FOCUS_GREY
-                   : ConstantModel.GENERAL_COLOR_BUTTON_GREY
-            border.color: ConstantModel.GENERAL_COLOR_FOCUS_GREY
-            border.width: 1
+            // Notices are progressive disclosure: a count in the bar, the
+            // full list in Details. No permanent warning card on the page.
+            Rectangle {
+                id: noticesButton
+                visible: root.warnings.length > 0
+                width: noticesLabel.implicitWidth + 32
+                height: 52
+                color: noticesMouse.pressed && noticesPress ? theme.warningWash
+                                                            : "transparent"
+                border.width: 1
+                border.color: theme.warning
+                radius: 2
+                property bool noticesPress: false
 
-            QText {
-                anchors.centerIn: parent
-                text: root.strings.details
-                font.pixelSize: ConstantModel.FONT_SIZE_21
-                color: HomeThemeHelper.normalTextColor
-            }
-
-            MouseArea {
-                id: detailsMouse
-                anchors.fill: parent
-                onPressed: detailsButton.pressActive = true
-                onPositionChanged:
-                    if (!containsMouse) detailsButton.pressActive = false
-                onReleased: {
-                    if (detailsButton.pressActive) {
-                        QML_Handler.qmlSendEvtKey(HMIEVENTS.EVT_HOME_SOUND_BEEP_PLAY)
-                        root.detailsOpen = true
-                        root.refreshConsole()
+                QText {
+                    id: noticesLabel
+                    anchors.centerIn: parent
+                    text: root.warnings.length === 1
+                          ? "1 notice" : root.warnings.length + " notices"
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.warning
+                }
+                MouseArea {
+                    id: noticesMouse
+                    anchors.fill: parent
+                    onPressed: noticesButton.noticesPress = true
+                    onPositionChanged:
+                        if (!containsMouse) noticesButton.noticesPress = false
+                    onReleased: {
+                        if (noticesButton.noticesPress) {
+                            QML_Handler.qmlSendEvtKey(HMIEVENTS.EVT_HOME_SOUND_BEEP_PLAY)
+                            root.detailsOpen = true
+                            root.refreshConsole()
+                        }
+                        noticesButton.noticesPress = false
                     }
-                    detailsButton.pressActive = false
                 }
             }
-        }
 
-        Rectangle {
-            id: homeButton
-            property bool pressActive: false
-            anchors.right: parent.right
-            y: 0
-            width: 130
-            height: 56
-            radius: 28
-            color: homeMouse.pressed && pressActive
-                   ? ConstantModel.GENERAL_COLOR_FOCUS_GREY
-                   : ConstantModel.GENERAL_COLOR_BUTTON_GREY
-            border.color: ConstantModel.GENERAL_COLOR_FOCUS_GREY
-            border.width: 1
-
-            QText {
-                anchors.centerIn: parent
-                text: root.strings.home
-                font.pixelSize: ConstantModel.FONT_SIZE_24
-                color: HomeThemeHelper.normalTextColor
+            Item {
+                width: statusRow.width
+                height: 52
+                Row {
+                    id: statusRow
+                    spacing: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    Rectangle {
+                        width: 8
+                        height: 8
+                        radius: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: root.statusTone
+                    }
+                    QText {
+                        text: root.statusText
+                        font.pixelSize: ConstantModel.FONT_SIZE_24
+                        color: root.serviceOk ? theme.secondary : theme.danger
+                    }
+                }
             }
 
-            MouseArea {
-                id: homeMouse
-                anchors.fill: parent
-                onPressed: homeButton.pressActive = true
-                onPositionChanged:
-                    if (!containsMouse) homeButton.pressActive = false
-                onReleased: {
-                    if (homeButton.pressActive) {
-                        QML_Handler.qmlSendEvtKey(HMIEVENTS.EVT_HOME_SOUND_BEEP_PLAY)
-                        // Keep the legacy signal for a bootstrap host, but
-                        // close the adapter page authoritatively.
-                        root.goHome()
-                        root.close()
+            Rectangle {
+                id: detailsButton
+                property bool pressActive: false
+                width: detailsLabel.implicitWidth + 40
+                height: 52
+                color: detailsMouse.pressed && pressActive
+                       ? theme.surfacePressed : "transparent"
+                border.width: 1
+                border.color: theme.border
+                radius: 2
+
+                QText {
+                    id: detailsLabel
+                    anchors.centerIn: parent
+                    text: root.strings.details
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.text
+                }
+                MouseArea {
+                    id: detailsMouse
+                    anchors.fill: parent
+                    onPressed: detailsButton.pressActive = true
+                    onPositionChanged:
+                        if (!containsMouse) detailsButton.pressActive = false
+                    onReleased: {
+                        if (detailsButton.pressActive) {
+                            QML_Handler.qmlSendEvtKey(HMIEVENTS.EVT_HOME_SOUND_BEEP_PLAY)
+                            root.detailsOpen = true
+                            root.refreshConsole()
+                        }
+                        detailsButton.pressActive = false
                     }
-                    homeButton.pressActive = false
+                }
+            }
+
+            Rectangle {
+                id: homeButton
+                property bool pressActive: false
+                width: homeLabel.implicitWidth + 40
+                height: 52
+                color: homeMouse.pressed && pressActive
+                       ? theme.surfacePressed : "transparent"
+                border.width: 1
+                border.color: theme.border
+                radius: 2
+
+                QText {
+                    id: homeLabel
+                    anchors.centerIn: parent
+                    text: root.strings.home
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.text
+                }
+                MouseArea {
+                    id: homeMouse
+                    anchors.fill: parent
+                    onPressed: homeButton.pressActive = true
+                    onPositionChanged:
+                        if (!containsMouse) homeButton.pressActive = false
+                    onReleased: {
+                        if (homeButton.pressActive) {
+                            QML_Handler.qmlSendEvtKey(HMIEVENTS.EVT_HOME_SOUND_BEEP_PLAY)
+                            root.goHome()
+                            root.close()
+                        }
+                        homeButton.pressActive = false
+                    }
                 }
             }
         }
@@ -1097,703 +1274,128 @@ Item {
     Item {
         id: content
         z: 2
-        x: root.margin
-        y: 76
-        width: root.width - root.margin * 2
-        height: 534
+        x: root.pageMargin
+        y: root.bodyTop
+        width: root.contentW
+        height: root.bodyH
 
-        // ---- wide left column ----------------------------------------
-        Column {
-            id: leftCol
-            visible: root.wide
-            width: root.leftW
-            spacing: root.gap
-
-            Rectangle {
-                width: parent.width
-                height: 170
-                radius: 14
-                color: root.cardBg
-                border.color: root.cardBorder
-                border.width: 1
-
-                QText {
-                    x: 20
-                    y: 14
-                    text: root.strings.batteryTemp
-                    font.pixelSize: ConstantModel.FONT_SIZE_27
-                    color: HomeThemeHelper.normalTextColor
-                }
-                QText {
-                    x: 20
-                    y: 48
-                    text: root.battValid ? (root.battMin + "\u00b0C") : "--"
-                    font.pixelSize: ConstantModel.FONT_SIZE_44
-                    textBold: true
-                    color: root.tempHigh ? root.warnColor : HomeThemeHelper.normalTextColor
-                }
-                Rectangle {
-                    x: 20
-                    y: 116
-                    width: parent.width - 40
-                    height: 8
-                    radius: 4
-                    color: "#2C2C2C"
-                    Rectangle {
-                        width: root.battValid
-                               ? Math.max(0, Math.min(1,
-                                   (root.battMin + 20) / 50)) * parent.width
-                               : 0
-                        height: parent.height
-                        radius: 4
-                        color: root.tempHigh ? root.warnColor : root.accentGreen
-                    }
-                }
-                QText {
-                    x: 20
-                    y: 136
-                    text: root.strings.minCell + " \u00b7 " + (root.tempSource || "0x2FC")
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.dimText
-                }
-            }
-
-            Rectangle {
-                width: parent.width
-                height: 170
-                radius: 14
-                color: root.cardBg
-                border.color: root.cardBorder
-                border.width: 1
-
-                QText {
-                    x: 20
-                    y: 14
-                    text: root.strings.soc
-                    font.pixelSize: ConstantModel.FONT_SIZE_27
-                    color: HomeThemeHelper.normalTextColor
-                }
-                QText {
-                    x: 20
-                    y: 46
-                    text: root.socValid ? root.socPct.toFixed(1) + "%" : "--"
-                    font.pixelSize: ConstantModel.FONT_SIZE_44
-                    textBold: true
-                    color: root.socLow ? root.warnColor : HomeThemeHelper.normalTextColor
-                }
-                Rectangle {
-                    x: 20
-                    y: 112
-                    width: parent.width - 40
-                    height: 14
-                    radius: 7
-                    color: "#2C2C2C"
-                    Rectangle {
-                        width: root.socValid
-                               ? Math.max(0, Math.min(1, root.socPct / 100)) * parent.width
-                               : 0
-                        height: parent.height
-                        radius: 7
-                        color: root.socLow ? root.accentRed : root.accentGreen
-                    }
-                }
-                QText {
-                    x: 20
-                    y: 138
-                    text: root.strings.socHint
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.dimText
-                }
-            }
-
-            Rectangle {
-                width: parent.width
-                height: 170
-                radius: 14
-                color: root.cardBg
-                border.color: root.cardBorder
-                border.width: 1
-
-                QText {
-                    x: 20
-                    y: 14
-                    text: root.strings.outside
-                    font.pixelSize: ConstantModel.FONT_SIZE_27
-                    color: HomeThemeHelper.normalTextColor
-                }
-                QText {
-                    x: 20
-                    y: 46
-                    text: root.outsideTemp
-                    font.pixelSize: ConstantModel.FONT_SIZE_44
-                    textBold: true
-                    color: HomeThemeHelper.normalTextColor
-                }
-                QText {
-                    x: 20
-                    y: 108
-                    text: root.strings.outsideHint
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.dimText
-                }
-                Rectangle {
-                    x: 20
-                    y: 134
-                    width: parent.width - 40
-                    height: 24
-                    radius: 12
-                    color: root.charging ? "#1E3A1E" : "#2A2A2A"
-                    QText {
-                        anchors.centerIn: parent
-                        text: root.charging
-                              ? ("Charging \u00b7 " + (root.chargeKwValid
-                                 ? root.chargeKw.toFixed(0) + " kW" : "active"))
-                              : "Not charging"
-                        font.pixelSize: ConstantModel.FONT_SIZE_15
-                        color: root.charging ? root.accentGreen : root.dimText
-                    }
-                }
-            }
-        }
-
-        // ---- narrow status strip -------------------------------------
-        Row {
-            id: narrowStatus
-            visible: !root.wide
-            width: root.leftW
-            height: 120
-            spacing: root.gap
-
-            Rectangle {
-                width: (parent.width - root.gap * 2) / 3
-                height: 120
-                radius: 14
-                color: root.cardBg
-                border.color: root.cardBorder
-                border.width: 1
-                QText {
-                    x: 16
-                    y: 10
-                    text: root.strings.batteryTemp
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.dimText
-                }
-                QText {
-                    x: 16
-                    y: 34
-                    text: root.battValid ? (root.battMin + "\u00b0C") : "--"
-                    font.pixelSize: ConstantModel.FONT_SIZE_42
-                    textBold: true
-                    color: root.tempHigh ? root.warnColor : HomeThemeHelper.normalTextColor
-                }
-                QText {
-                    x: 16
-                    y: 90
-                    text: root.strings.minCell
-                    font.pixelSize: ConstantModel.FONT_SIZE_15
-                    color: root.dimText
-                }
-            }
-
-            Rectangle {
-                width: (parent.width - root.gap * 2) / 3
-                height: 120
-                radius: 14
-                color: root.cardBg
-                border.color: root.cardBorder
-                border.width: 1
-                QText {
-                    x: 16
-                    y: 10
-                    text: root.strings.soc
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.dimText
-                }
-                QText {
-                    x: 16
-                    y: 34
-                    text: root.socValid ? root.socPct.toFixed(1) + "%" : "--"
-                    font.pixelSize: ConstantModel.FONT_SIZE_42
-                    textBold: true
-                    color: root.socLow ? root.warnColor : HomeThemeHelper.normalTextColor
-                }
-                Rectangle {
-                    x: 16
-                    y: 92
-                    width: parent.width - 32
-                    height: 10
-                    radius: 5
-                    color: "#2C2C2C"
-                    Rectangle {
-                        width: root.socValid
-                               ? Math.max(0, Math.min(1, root.socPct / 100)) * parent.width
-                               : 0
-                        height: parent.height
-                        radius: 5
-                        color: root.socLow ? root.accentRed : root.accentGreen
-                    }
-                }
-            }
-
-            Rectangle {
-                width: (parent.width - root.gap * 2) / 3
-                height: 120
-                radius: 14
-                color: root.cardBg
-                border.color: root.cardBorder
-                border.width: 1
-                QText {
-                    x: 16
-                    y: 10
-                    text: root.strings.outside
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.dimText
-                }
-                QText {
-                    x: 16
-                    y: 34
-                    text: root.outsideTemp
-                    font.pixelSize: ConstantModel.FONT_SIZE_42
-                    textBold: true
-                    color: HomeThemeHelper.normalTextColor
-                }
-                QText {
-                    x: 16
-                    y: 92
-                    text: root.charging
-                          ? ("Charging \u00b7 " + (root.chargeKwValid
-                             ? root.chargeKw.toFixed(0) + " kW" : "active"))
-                          : "Not charging"
-                    font.pixelSize: ConstantModel.FONT_SIZE_15
-                    color: root.charging ? root.accentGreen : root.dimText
-                }
-            }
-        }
-
-        // ---- centre: charge curve ------------------------------------
+        // ---- primary band: preheat decision + temperature runway --------
         Rectangle {
-            id: chartCard
-            x: root.wide ? root.leftW + root.gap : 0
-            y: root.wide ? 0 : 132
-            width: root.wide ? root.centerW : root.leftW
-            height: root.wide ? 534 : 402
-            radius: 14
-            color: root.cardBg
-            border.color: root.cardBorder
+            id: band
+            x: 0
+            y: 0
+            width: parent.width
+            height: root.bandH
+            color: theme.surface
             border.width: 1
-
-            QText {
-                x: 24
-                y: 14
-                text: root.strings.chargeTitle
-                font.pixelSize: ConstantModel.FONT_SIZE_27
-                color: HomeThemeHelper.normalTextColor
-            }
-            QText {
-                x: 24
-                y: 46
-                text: "At " + (root.curveSocValid ? root.curveSoc.toFixed(1) : "--")
-                      + "% SoC   \u00b7   " + root.modelSourceText()
-                font.pixelSize: ConstantModel.FONT_SIZE_18
-                color: root.dimText
-            }
-
-            Rectangle {
-                x: parent.width - 208
-                y: 16
-                width: 184
-                height: 34
-                radius: 17
-                color: root.charging ? "#1E3A1E" : "#2A2A2A"
-                border.color: root.charging ? root.accentGreen : root.cardBorder
-                border.width: 1
-                QText {
-                    anchors.centerIn: parent
-                    text: root.charging
-                          ? ("Charging \u00b7 " + (root.chargeKwValid
-                             ? root.chargeKw.toFixed(0) + " kW" : "active"))
-                          : "Not charging"
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.charging ? root.accentGreen : root.dimText
-                }
-            }
-
-            QText {
-                x: 24
-                y: 78
-                text: "\u2715"
-                font.pixelSize: ConstantModel.FONT_SIZE_18
-                color: root.accentRed
-            }
-            QText {
-                x: 42
-                y: 78
-                text: root.strings.predictedNow
-                      + (root.chargeModelKw >= 0
-                         ? " \u00b7 " + root.modelTempC + "\u00b0C" : "")
-                font.pixelSize: ConstantModel.FONT_SIZE_18
-                color: root.dimText
-            }
-            QText {
-                x: 42
-                y: 100
-                text: root.chargeModelKw >= 0 ? (root.chargeModelKw + " kW") : "\u2014"
-                font.pixelSize: ConstantModel.FONT_SIZE_42
-                textBold: true
-                color: root.chargeModelKw >= 0
-                       ? HomeThemeHelper.normalTextColor : root.dimText
-            }
-            QText {
-                x: 42
-                y: 152
-                text: root.markerSourceText(root.chargeModelSource, root.chargeModelN)
-                font.pixelSize: ConstantModel.FONT_SIZE_15
-                color: root.chargeModelSource === "nearest"
-                       ? root.warnColor : root.dimText
-            }
-            QText {
-                x: 300
-                y: 78
-                text: "\u25cb"
-                font.pixelSize: ConstantModel.FONT_SIZE_21
-                color: root.accentRed
-            }
-            QText {
-                x: 322
-                y: 78
-                text: root.strings.at21
-                font.pixelSize: ConstantModel.FONT_SIZE_18
-                color: root.dimText
-            }
-            QText {
-                x: 322
-                y: 100
-                text: root.chargeModelKw21 >= 0 ? (root.chargeModelKw21 + " kW") : "\u2014"
-                font.pixelSize: ConstantModel.FONT_SIZE_42
-                textBold: true
-                color: root.chargeModelKw21 >= 0 ? root.accentGreen : root.dimText
-            }
-            QText {
-                x: 322
-                y: 152
-                text: root.markerSourceText(root.chargeModel21Source, root.chargeModel21N)
-                font.pixelSize: ConstantModel.FONT_SIZE_15
-                color: root.chargeModel21Source === "nearest"
-                       ? root.warnColor : root.dimText
-            }
+            border.color: theme.border
+            radius: 2
 
             Item {
-                id: chartArea
-                x: 70
-                y: 174
-                width: parent.width - 94
-                height: parent.height - 214
-
-                Canvas {
-                    id: chart
-                    anchors.fill: parent
-
-                    onPaint: {
-                        var ctx = getContext("2d")
-                        var w = width
-                        var h = height
-                        ctx.clearRect(0, 0, w, h)
-                        if (w < 40 || h < 40) return
-
-                        var padL = 44
-                        var padR = 10
-                        var padT = 22
-                        var padB = 42
-                        var cw = w - padL - padR
-                        var ch = h - padT - padB
-                        if (cw < 20 || ch < 20) return
-
-                        var xMin = -10
-                        var xMax = 40
-                        var maxKw = 100
-                        var i
-                        var pts = []
-                        for (i = 0; i < root.chargeCurve.length; i++) {
-                            var p = root.chargeCurve[i]
-                            if (!p || p.length < 2) continue
-                            var pt = p[0]
-                            var pk = p[1]
-                            pts.push([pt, pk])
-                            if (pk > maxKw) maxKw = pk
-                            if (pt < xMin) xMin = Math.max(-20, pt)
-                            if (pt > xMax) xMax = Math.min(60, pt)
-                        }
-                        if (root.chargeModelKw > maxKw) maxKw = root.chargeModelKw
-                        if (root.chargeModelKw21 > maxKw) maxKw = root.chargeModelKw21
-                        maxKw = Math.ceil(maxKw * 1.15 / 50) * 50
-                        if (maxKw < 50) maxKw = 50
-                        if (maxKw > 250) maxKw = 250
-                        xMin = Math.floor(xMin / 10) * 10
-                        xMax = Math.ceil(xMax / 10) * 10
-                        if (xMax - xMin < 20) xMax = xMin + 20
-
-                        function xOf(t) {
-                            return padL + (t - xMin) / (xMax - xMin) * cw
-                        }
-                        function yOf(k) {
-                            return padT + ch - (k / maxKw) * ch
-                        }
-
-                        ctx.lineWidth = 1
-                        ctx.font = "16px sans-serif"
-                        ctx.textBaseline = "middle"
-                        ctx.textAlign = "right"
-                        var step = maxKw <= 100 ? 25 : 50
-                        for (var kw = 0; kw <= maxKw; kw += step) {
-                            var yy = yOf(kw)
-                            ctx.strokeStyle = "#343434"
-                            ctx.beginPath()
-                            ctx.moveTo(padL, yy)
-                            ctx.lineTo(padL + cw, yy)
-                            ctx.stroke()
-                            ctx.fillStyle = root.dimText
-                            ctx.fillText(String(kw), padL - 8, yy)
-                        }
-
-                        ctx.textAlign = "center"
-                        ctx.textBaseline = "top"
-                        for (var temp = xMin; temp <= xMax; temp += 10) {
-                            var xx = xOf(temp)
-                            ctx.strokeStyle = "#343434"
-                            ctx.beginPath()
-                            ctx.moveTo(xx, padT)
-                            ctx.lineTo(xx, padT + ch)
-                            ctx.stroke()
-                            ctx.fillStyle = root.dimText
-                            ctx.fillText(temp + "\u00b0", xx, padT + ch + 7)
-                        }
-                        ctx.textAlign = "left"
-                        ctx.textBaseline = "middle"
-                        ctx.fillText("kW", 4, 10)
-                        ctx.textAlign = "center"
-                        ctx.textBaseline = "bottom"
-                        ctx.fillText("Battery temperature (\u00b0C)", padL + cw / 2, h - 4)
-
-                        // 21 C target guide.
-                        var targetX = xOf(21)
-                        if (targetX >= padL && targetX <= padL + cw) {
-                            ctx.strokeStyle = "#2E5E32"
-                            ctx.lineWidth = 1
-                            ctx.beginPath()
-                            ctx.moveTo(targetX, padT)
-                            ctx.lineTo(targetX, padT + ch)
-                            ctx.stroke()
-                        }
-
-                        // Model curve.  Start a new segment when a 1 C bin
-                        // is missing instead of drawing a false straight line.
-                        if (pts.length > 0) {
-                            ctx.strokeStyle = root.accentGreen
-                            ctx.lineWidth = 3
-                            ctx.lineCap = "round"
-                            var segment = false
-                            ctx.beginPath()
-                            for (i = 0; i < pts.length; i++) {
-                                var px = xOf(pts[i][0])
-                                var py = yOf(pts[i][1])
-                                if (i > 0 && pts[i][0] - pts[i - 1][0] > 1.1) {
-                                    ctx.stroke()
-                                    ctx.beginPath()
-                                    segment = false
-                                }
-                                if (!segment) {
-                                    ctx.moveTo(px, py)
-                                    segment = true
-                                } else {
-                                    ctx.lineTo(px, py)
-                                }
-                            }
-                            ctx.stroke()
-                            ctx.fillStyle = root.accentGreen
-                            for (i = 0; i < pts.length; i++) {
-                                ctx.beginPath()
-                                ctx.arc(xOf(pts[i][0]), yOf(pts[i][1]), 3.5, 0,
-                                        2 * Math.PI, false)
-                                ctx.fill()
-                            }
-                        }
-
-                        // Solid red X: prediction at the current temperature.
-                        if (root.chargeModelKw >= 0) {
-                            var mx = xOf(root.modelTempC)
-                            var my = yOf(root.chargeModelKw)
-                            var r = 7
-                            ctx.strokeStyle = root.accentRed
-                            ctx.lineWidth = 4
-                            ctx.lineCap = "round"
-                            ctx.beginPath()
-                            ctx.moveTo(mx - r, my - r)
-                            ctx.lineTo(mx + r, my + r)
-                            ctx.moveTo(mx + r, my - r)
-                            ctx.lineTo(mx - r, my + r)
-                            ctx.stroke()
-                        }
-
-                        // Red ring: prediction at 21 C for the same SoC.
-                        if (root.chargeModelKw21 >= 0) {
-                            var rx = xOf(21)
-                            var ry = yOf(root.chargeModelKw21)
-                            ctx.strokeStyle = root.accentRed
-                            ctx.lineWidth = 4
-                            ctx.beginPath()
-                            ctx.arc(rx, ry, 9, 0, 2 * Math.PI, false)
-                            ctx.stroke()
-                        }
-                    }
-
-                    onWidthChanged: requestPaint()
-                    onHeightChanged: requestPaint()
-                }
-
-                Column {
-                    anchors.centerIn: parent
-                    spacing: 6
-                    visible: !root.chargeModelAvailable
-                    QText {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.modelStale ? "Model endpoint unavailable"
-                                              : root.strings.learningTitle
-                        font.pixelSize: ConstantModel.FONT_SIZE_24
-                        color: HomeThemeHelper.normalTextColor
-                    }
-                    QText {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.modelStale ? "Retrying \u2014 no estimate shown"
-                                              : root.strings.learningBody
-                        font.pixelSize: ConstantModel.FONT_SIZE_18
-                        color: root.dimText
-                    }
-                }
-            }
-        }
-
-        // ---- right column: preheat / door / warnings ------------------
-        Column {
-            id: rightCol
-            x: root.wide ? root.leftW + root.gap + root.centerW + root.gap
-                         : root.leftW + root.gap
-            y: 0
-            width: root.rightW
-            spacing: root.gap
-
-            Rectangle {
-                id: preheatCard
-                width: parent.width
-                height: 372
-                radius: 14
-                color: root.cardBg
-                border.color: root.preheatOn ? root.accentGreen : root.cardBorder
-                border.width: root.preheatOn ? 2 : 1
+                id: bandLeft
+                x: 24
+                y: 16
+                width: band.width * root.bandTextShare - 48
+                height: band.height - 32
 
                 QText {
-                    x: 20
-                    y: 14
+                    id: bandTitle
                     text: root.strings.preheatTitle
-                    font.pixelSize: ConstantModel.FONT_SIZE_27
-                    color: HomeThemeHelper.normalTextColor
+                    font.pixelSize: ConstantModel.FONT_SIZE_33
+                    color: theme.text
                 }
-                QText {
-                    x: 20
-                    y: 44
-                    text: root.heaterText()
-                    font.pixelSize: ConstantModel.FONT_SIZE_42
-                    textBold: true
-                    color: (root.heaterState === "timeout" || root.stopUnconfirmed)
-                         ? root.accentRed
-                         : (root.preheatOn ? root.accentGreen
-                                           : HomeThemeHelper.normalTextColor)
+
+                Rectangle {
+                    id: stateChip
+                    x: bandTitle.width + 16
+                    y: 0
+                    width: stateLabel.implicitWidth + 24
+                    height: 36
+                    radius: 2
+                    color: !root.serviceOk ? theme.surfaceAlt
+                         : (root.heaterState === "timeout" || root.stopUnconfirmed)
+                           ? theme.warningWash
+                           : (root.preheatOn ? theme.successWash : theme.surfaceAlt)
+                    border.width: 1
+                    border.color: root.heaterChipTone
+                    QText {
+                        id: stateLabel
+                        anchors.centerIn: parent
+                        text: root.heaterChipText
+                        font.pixelSize: ConstantModel.FONT_SIZE_21
+                        color: (root.heaterState === "timeout" || root.stopUnconfirmed)
+                               ? theme.warningInk
+                               : (root.preheatOn ? theme.successInk : theme.muted)
+                    }
                 }
 
                 QText {
-                    x: 20
-                    y: 98
-                    text: root.etaLabelText()
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.dimText
-                }
-                QText {
-                    x: 20
-                    y: 120
+                    id: etaValue
+                    y: 36
                     text: root.warmEtaText()
-                    font.pixelSize: ConstantModel.FONT_SIZE_44
+                    font.pixelSize: root.etaNumeric ? ConstantModel.FONT_SIZE_80
+                                                    : ConstantModel.FONT_SIZE_42
                     textBold: true
-                    color: root.eta21S < 0 ? root.dimText
-                         : (root.preheatOn ? root.accentGreen
-                                           : HomeThemeHelper.normalTextColor)
+                    color: root.eta21S < 0 ? theme.muted
+                         : (root.preheatOn ? theme.success : theme.text)
                 }
+
                 QText {
-                    x: 180
-                    y: 142
+                    id: etaRange
+                    x: etaValue.x + etaValue.width + 14
+                    y: root.etaNumeric ? 74 : 52
                     text: root.warmEtaRangeText()
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.dimText
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.muted
                 }
+
                 QText {
-                    x: 20
-                    y: 174
-                    width: parent.width - 40
-                    text: root.etaSourceText()
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.dimText
+                    id: etaCaption
+                    y: 136
+                    width: parent.width
+                    text: root.etaCaptionText
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.secondary
                     elide: Text.ElideRight
                 }
+
                 QText {
-                    x: 20
-                    y: 202
-                    text: root.daemonHeatValid && root.heatTrusted
-                          ? ("Battery care " + root.daemonHeatText)
-                          : (root.heatInstantW >= 0
-                             ? ("Battery care " + root.heatInstantText)
-                             : "Battery care \u2014")
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.heatTrusted ? root.accentGreen : root.dimText
-                }
-                QText {
-                    x: 20
-                    y: 228
-                    width: parent.width - 40
-                    height: 48
-                    text: root.preheatHintText()
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: (!root.ready && !root.preheatOn) || root.tempHigh
-                           || root.blockReason ? root.warnColor : root.dimText
-                    wrapMode: Text.WordWrap
-                    clip: true
+                    id: preheatHint
+                    y: 164
+                    width: parent.width
+                    text: root.preheatHintLine
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: root.preheatHintTone
+                    elide: Text.ElideRight
                 }
 
                 Rectangle {
                     id: preheatButton
                     property bool pressActive: false
                     property bool buttonEnabled: root.preheatButtonEnabled()
-                    x: 20
-                    y: parent.height - 92
-                    width: parent.width - 40
-                    height: 76
-                    radius: 38
-                    color: !buttonEnabled
-                           ? ConstantModel.GENERAL_COLOR_BUTTON_GREY
-                           : (root.preheatOn ? "#2E7D32"
-                                             : (preheatMouse.pressed && pressActive
-                                                ? ConstantModel.GENERAL_COLOR_FOCUS_GREY
-                                                : ConstantModel.GENERAL_COLOR_BUTTON_GREY))
-                    border.color: root.preheatOn ? root.accentGreen
-                                : (buttonEnabled ? root.accentGreen : root.cardBorder)
-                    border.width: 2
-                    opacity: buttonEnabled ? 1.0 : 0.4
+                    x: parent.width - 220
+                    y: 44
+                    width: 220
+                    height: 78
+                    radius: 2
+                    color: {
+                        if (!buttonEnabled) return theme.surfaceAlt
+                        if (root.preheatOn)
+                            return preheatMouse.pressed && pressActive
+                                   ? theme.surfacePressed : theme.text
+                        return preheatMouse.pressed && pressActive
+                               ? theme.accentPressed : theme.accent
+                    }
+                    border.width: buttonEnabled ? 0 : 1
+                    border.color: theme.border
 
                     QText {
                         anchors.centerIn: parent
                         text: root.preheatButtonText()
                         font.pixelSize: ConstantModel.FONT_SIZE_27
                         textBold: true
-                        color: root.preheatOn ? "#FFFFFF"
-                             : (root.preheatButtonEnabled()
-                                ? root.accentGreen : root.dimText)
+                        color: !preheatButton.buttonEnabled ? theme.disabledText
+                             : (root.preheatOn ? theme.surface : theme.accentInk)
                     }
 
                     MouseArea {
@@ -1814,88 +1416,588 @@ Item {
                 }
             }
 
-            Rectangle {
-                id: doorCard
-                width: parent.width
-                height: 80
-                radius: 14
-                color: root.cardBg
-                border.color: (root.doorOpen && root.doorConfirmed)
-                              ? root.accentGreen : root.cardBorder
-                border.width: (root.doorOpen && root.doorConfirmed) ? 2 : 1
+            // Pack-temperature runway: where the pack is, where 21 °C is,
+            // and how long the warm-up is projected to take. One diagram,
+            // not a second card.
+            Item {
+                id: runway
+                x: band.width * root.bandTextShare + 12
+                y: 16
+                width: band.width * (1 - root.bandTextShare) - 36
+                height: band.height - 32
+
+                readonly property real xMin: -10
+                readonly property real xMax: 30
+                readonly property real axisY: 86
+                readonly property bool valid: root.battValid
+                readonly property real tempC: valid
+                    ? Math.max(xMin, Math.min(xMax, root.battMin)) : 0
+                readonly property real curX: (tempC - xMin) / (xMax - xMin) * width
+                readonly property real targetX: (21 - xMin) / (xMax - xMin) * width
+
+                function xOf(t) {
+                    return (t - xMin) / (xMax - xMin) * width
+                }
+
+                Rectangle {
+                    x: 0
+                    y: runway.axisY
+                    width: runway.width
+                    height: 2
+                    color: theme.border
+                }
+
+                Repeater {
+                    model: 5
+                    Rectangle {
+                        x: runway.xOf(-10 + index * 10)
+                        y: runway.axisY - 5
+                        width: 1
+                        height: 12
+                        color: theme.borderStrong
+                    }
+                }
+
+                // The gap the heater still has to close.
+                Rectangle {
+                    visible: runway.valid && runway.tempC < 21
+                    x: Math.min(runway.curX, runway.targetX)
+                    y: runway.axisY - 2
+                    width: Math.abs(runway.targetX - runway.curX)
+                    height: 6
+                    color: theme.accentWash
+                }
+
+                Rectangle {
+                    visible: runway.valid
+                    x: Math.min(runway.curX, runway.targetX)
+                    y: runway.axisY - 2
+                    width: Math.abs(runway.targetX - runway.curX)
+                    height: 2
+                    color: theme.accent
+                    opacity: 0.5
+                }
+
+                Rectangle {
+                    visible: runway.valid
+                    x: runway.curX - 5
+                    y: runway.axisY - 5
+                    width: 10
+                    height: 10
+                    radius: 5
+                    color: theme.accent
+                }
+                Rectangle {
+                    visible: runway.valid
+                    x: runway.curX - 1
+                    y: runway.axisY - 22
+                    width: 2
+                    height: 18
+                    color: theme.accent
+                }
+
+                Rectangle {
+                    x: runway.targetX - 1
+                    y: runway.axisY - 52
+                    width: 2
+                    height: 52
+                    color: theme.success
+                }
 
                 QText {
-                    x: 20
-                    y: 8
-                    text: root.strings.doorTitle
+                    x: Math.max(0, Math.min(runway.width - 80, runway.targetX - 40))
+                    y: 4
+                    width: 80
+                    text: root.strings.target
                     font.pixelSize: ConstantModel.FONT_SIZE_24
-                    color: root.doorAllowed ? HomeThemeHelper.normalTextColor
-                                            : root.dimText
-                }
-                QText {
-                    x: 20
-                    y: 40
-                    width: parent.width - 170
-                    text: root.doorSubText()
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.doorBlockText ? root.warnColor
-                         : (root.doorAllowed ? HomeThemeHelper.normalTextColor
-                                             : root.dimText)
-                    elide: Text.ElideRight
+                    color: theme.success
+                    horizontalAlignment: Text.AlignHCenter
                 }
 
-                BatterySwitch {
-                    anchors.right: parent.right
-                    anchors.rightMargin: 20
-                    anchors.verticalCenter: parent.verticalCenter
-                    checked: root.doorOpen
-                    switchEnabled: root.doorAllowed && !root.doorBusy
-                    onToggled: root.toggleDoor()
+                QText {
+                    x: Math.max(0, Math.min(runway.width - 150, runway.curX - 75))
+                    y: 102
+                    width: 150
+                    text: runway.valid ? (root.battMin + " \u00b0C") : "--"
+                    font.pixelSize: ConstantModel.FONT_SIZE_42
+                    textBold: true
+                    color: root.tempHigh ? theme.warning : theme.text
+                    horizontalAlignment: Text.AlignHCenter
+                }
+                QText {
+                    x: Math.max(0, Math.min(runway.width - 150, runway.curX - 75))
+                    y: 152
+                    width: 150
+                    visible: !root.serviceOk && runway.valid
+                    text: "Last known"
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.muted
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                QText {
+                    y: 92
+                    visible: !runway.valid || runway.tempC > runway.xMin + 3
+                    text: runway.xMin + "\u00b0"
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.muted
+                }
+                QText {
+                    x: runway.width - width
+                    y: 92
+                    visible: !runway.valid || runway.tempC < runway.xMax - 3
+                    text: runway.xMax + "\u00b0"
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.muted
+                }
+
+                QText {
+                    x: Math.max(0, Math.min(runway.width - 180,
+                                            (runway.curX + runway.targetX) / 2 - 90))
+                    y: 54
+                    width: 180
+                    visible: runway.valid && root.etaNumeric && root.eta21S > 0
+                             && runway.targetX - runway.curX > 96
+                    text: root.warmEtaText()
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.secondary
+                    horizontalAlignment: Text.AlignHCenter
+                }
+            }
+        }
+
+        // ---- DC charge power: now vs the 21 °C target -------------------
+        Rectangle {
+            id: dcPanel
+            x: 0
+            y: root.bandH + root.gap
+            width: root.dcW
+            height: root.bottomH
+            color: theme.surface
+            border.width: 1
+            border.color: theme.border
+            radius: 2
+
+            QText {
+                x: 20
+                y: 16
+                text: root.strings.chargeTitle
+                font.pixelSize: ConstantModel.FONT_SIZE_33
+                color: theme.text
+            }
+
+            Rectangle {
+                anchors.right: parent.right
+                anchors.rightMargin: 20
+                y: 16
+                width: chargeChipLabel.implicitWidth + 24
+                height: 36
+                radius: 2
+                color: root.chargeChipActive ? theme.successWash : "transparent"
+                border.width: 1
+                border.color: root.chargeChipActive ? theme.success : theme.border
+                QText {
+                    id: chargeChipLabel
+                    anchors.centerIn: parent
+                    text: root.chargeChipText
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: root.chargeChipActive ? theme.successInk : theme.muted
+                }
+            }
+
+            Item {
+                id: nowBlock
+                visible: root.hasChargeModel
+                x: 20
+                y: 52
+                width: dcPanel.width * 0.40 - 24
+                height: 74
+                QText {
+                    y: 0
+                    text: root.strings.predictedNow
+                          + (root.chargeModelKw >= 0
+                             ? " \u00b7 " + root.modelTempC + " \u00b0C" : "")
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.secondary
+                }
+                QText {
+                    y: 22
+                    text: root.kwText(root.chargeModelKw)
+                    font.pixelSize: ConstantModel.FONT_SIZE_60
+                    textBold: true
+                    color: root.chargeModelKw >= 0 ? theme.text : theme.muted
                 }
             }
 
             Rectangle {
-                id: warningsCard
-                width: parent.width
-                height: 58
-                radius: 14
-                color: root.warnings.length > 0 ? "#2A2118" : root.cardBg
-                border.color: root.warnings.length > 0 ? "#7A5A00" : root.cardBorder
-                border.width: 1
+                visible: root.hasChargeModel
+                x: dcPanel.width * 0.40
+                y: 56
+                width: 1
+                height: 64
+                color: theme.divider
+            }
 
+            Item {
+                id: targetBlock
+                visible: root.hasChargeModel
+                x: dcPanel.width * 0.40 + 20
+                y: 52
+                width: dcPanel.width * 0.36 - 24
+                height: 74
                 QText {
-                    x: 16
-                    y: 8
-                    visible: root.warnings.length === 0
-                    text: "No active warnings"
-                    font.pixelSize: ConstantModel.FONT_SIZE_15
-                    color: root.dimText
+                    y: 0
+                    text: root.strings.at21
+                          + (root.gainKwText !== ""
+                             ? " \u00b7 " + root.gainKwText : "")
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.secondary
+                }
+                QText {
+                    y: 22
+                    text: root.kwText(root.chargeModelKw21)
+                    font.pixelSize: ConstantModel.FONT_SIZE_60
+                    textBold: true
+                    color: root.chargeModelKw21 >= 0 ? theme.success : theme.muted
+                }
+            }
+
+            Item {
+                id: chartArea
+                // The Canvas paints colours, so it must be told when the
+                // theme flips; the QML trees rebind on their own.
+                property bool night: theme.night
+                onNightChanged: chart.requestPaint()
+                x: 20
+                y: root.hasChargeModel ? 152 : 90
+                width: parent.width - 40
+                height: parent.height - y - 20
+
+                Canvas {
+                    id: chart
+                    anchors.fill: parent
+                    visible: root.hasChargeModel
+
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        var w = width
+                        var h = height
+                        ctx.clearRect(0, 0, w, h)
+                        if (w < 80 || h < 50) return
+
+                        var padL = 46
+                        var padR = 22
+                        var padT = 18
+                        var padB = 30
+                        var cw = w - padL - padR
+                        var ch = h - padT - padB
+                        if (cw < 40 || ch < 20) return
+
+                        var xMin = -10
+                        var xMax = 40
+                        var maxKw = 100
+                        var i
+                        var pts = []
+                        for (i = 0; i < root.chargeCurve.length; i++) {
+                            var p = root.chargeCurve[i]
+                            if (!p || p.length < 2) continue
+                            var pt = p[0]
+                            var pk = p[1]
+                            pts.push([pt, pk])
+                            if (pk > maxKw) maxKw = pk
+                            if (pt < xMin) xMin = Math.max(-20, pt)
+                            if (pt > xMax) xMax = Math.min(60, pt)
+                        }
+                        if (root.chargeModelKw > maxKw) maxKw = root.chargeModelKw
+                        if (root.chargeModelKw21 > maxKw) maxKw = root.chargeModelKw21
+                        maxKw = Math.ceil(maxKw * 1.15 / 50) * 50
+                        if (maxKw < 100) maxKw = 100
+                        if (maxKw > 250) maxKw = 250
+                        xMin = Math.floor(xMin / 10) * 10
+                        xMax = Math.ceil(xMax / 10) * 10
+                        if (xMax - xMin < 20) xMax = xMin + 20
+
+                        function xOf(t) {
+                            return padL + (t - xMin) / (xMax - xMin) * cw
+                        }
+                        function yOf(k) {
+                            return padT + ch - (k / maxKw) * ch
+                        }
+
+                        ctx.lineWidth = 1
+                        // Use the page's own face: HKMC_FONT_R on the car,
+                        // the host default in the offscreen test.
+                        var chartFamily = title.font.family
+                        if (!chartFamily) chartFamily = "sans-serif"
+                        ctx.font = "21px '" + chartFamily + "'"
+                        ctx.textBaseline = "middle"
+                        ctx.textAlign = "right"
+                        var step = maxKw <= 100 ? 50 : 100
+                        for (var kw = 0; kw <= maxKw; kw += step) {
+                            var yy = yOf(kw)
+                            ctx.strokeStyle = theme.divider
+                            ctx.beginPath()
+                            ctx.moveTo(padL, yy)
+                            ctx.lineTo(padL + cw, yy)
+                            ctx.stroke()
+                            ctx.fillStyle = theme.muted
+                            ctx.fillText(String(kw), padL - 8, yy)
+                        }
+                        ctx.textAlign = "center"
+                        ctx.textBaseline = "top"
+                        for (var temp = xMin; temp <= xMax; temp += 10) {
+                            var xx = xOf(temp)
+                            ctx.strokeStyle = theme.divider
+                            ctx.beginPath()
+                            ctx.moveTo(xx, padT)
+                            ctx.lineTo(xx, padT + ch)
+                            ctx.stroke()
+                            ctx.fillStyle = theme.muted
+                            ctx.fillText(temp + "\u00b0", xx, padT + ch + 7)
+                        }
+
+                        // 21 C target guide.
+                        var targetX = xOf(21)
+                        if (targetX >= padL && targetX <= padL + cw) {
+                            ctx.strokeStyle = theme.success
+                            ctx.globalAlpha = 0.5
+                            ctx.beginPath()
+                            ctx.moveTo(targetX, padT)
+                            ctx.lineTo(targetX, padT + ch)
+                            ctx.stroke()
+                            ctx.globalAlpha = 1
+                            ctx.fillStyle = theme.success
+                            ctx.textAlign = "center"
+                            ctx.textBaseline = "top"
+                            ctx.fillText("21\u00b0", targetX, 0)
+                        }
+
+                        // Curve. Start a new segment when a 1 C bin is
+                        // missing instead of drawing a false straight line.
+                        if (pts.length > 0) {
+                            ctx.strokeStyle = theme.accent
+                            ctx.lineWidth = 3
+                            ctx.lineCap = "round"
+                            var segment = false
+                            ctx.beginPath()
+                            for (i = 0; i < pts.length; i++) {
+                                var px = xOf(pts[i][0])
+                                var py = yOf(pts[i][1])
+                                if (i > 0 && pts[i][0] - pts[i - 1][0] > 1.1) {
+                                    ctx.stroke()
+                                    ctx.beginPath()
+                                    segment = false
+                                }
+                                if (!segment) {
+                                    ctx.moveTo(px, py)
+                                    segment = true
+                                } else {
+                                    ctx.lineTo(px, py)
+                                }
+                            }
+                            ctx.stroke()
+                            ctx.fillStyle = theme.accent
+                            for (i = 0; i < pts.length; i++) {
+                                ctx.beginPath()
+                                ctx.arc(xOf(pts[i][0]), yOf(pts[i][1]), 4, 0,
+                                        2 * Math.PI, false)
+                                ctx.fill()
+                            }
+                        }
+
+                        // Cross: prediction at the current temperature.
+                        if (root.chargeModelKw >= 0) {
+                            var mx = xOf(root.modelTempC)
+                            var my = yOf(root.chargeModelKw)
+                            var r = 8
+                            ctx.strokeStyle = theme.text
+                            ctx.lineWidth = 3
+                            ctx.lineCap = "round"
+                            ctx.beginPath()
+                            ctx.moveTo(mx - r, my - r)
+                            ctx.lineTo(mx + r, my + r)
+                            ctx.moveTo(mx + r, my - r)
+                            ctx.lineTo(mx - r, my + r)
+                            ctx.stroke()
+                        }
+
+                        // Ring: prediction at 21 C for the same SoC.
+                        if (root.chargeModelKw21 >= 0) {
+                            var rx = xOf(21)
+                            var ry = yOf(root.chargeModelKw21)
+                            ctx.strokeStyle = theme.success
+                            ctx.lineWidth = 3
+                            ctx.beginPath()
+                            ctx.arc(rx, ry, 10, 0, 2 * Math.PI, false)
+                            ctx.stroke()
+                        }
+                    }
+
+                    onWidthChanged: requestPaint()
+                    onHeightChanged: requestPaint()
                 }
 
                 Column {
-                    x: 16
-                    y: 6
-                    width: parent.width - 32
-                    spacing: 1
-                    Repeater {
-                        model: root.warningsShown
-                        QText {
-                            width: parent.width
-                            text: "\u26a0  " + modelData
-                            font.pixelSize: ConstantModel.FONT_SIZE_15
-                            color: root.warnColor
-                            elide: Text.ElideRight
-                        }
+                    anchors.centerIn: parent
+                    spacing: 6
+                    visible: !root.hasChargeModel
+                    QText {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: root.modelStale ? root.strings.modelUnavailable
+                                              : root.strings.learningTitle
+                        font.pixelSize: ConstantModel.FONT_SIZE_27
+                        color: theme.text
+                    }
+                    QText {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: root.modelStale ? root.strings.retrying
+                                              : root.strings.learningBody
+                        font.pixelSize: ConstantModel.FONT_SIZE_21
+                        color: theme.muted
                     }
                 }
+            }
+        }
 
-                MouseArea {
-                    anchors.fill: parent
-                    enabled: root.warnings.length > 0
-                    onClicked: {
-                        root.detailsOpen = true
-                        root.refreshConsole()
+        // ---- pack facts + charge door -----------------------------------
+        Rectangle {
+            id: packPanel
+            x: root.dcW + root.gap
+            y: root.bandH + root.gap
+            width: root.packW
+            height: root.bottomH
+            color: theme.surface
+            border.width: 1
+            border.color: theme.border
+            radius: 2
+
+            QText {
+                x: 20
+                y: 16
+                text: root.strings.pack
+                font.pixelSize: ConstantModel.FONT_SIZE_33
+                color: theme.text
+            }
+
+            Item {
+                id: socRow
+                x: 20
+                y: 60
+                width: parent.width - 40
+                height: 88
+                QText {
+                    y: 0
+                    text: root.strings.soc
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.secondary
+                }
+                QText {
+                    anchors.right: parent.right
+                    y: -12
+                    text: root.socValid ? root.socPct.toFixed(1) + "%" : "--"
+                    font.pixelSize: ConstantModel.FONT_SIZE_42
+                    textBold: true
+                    color: root.socLow ? theme.warning : theme.text
+                }
+                Rectangle {
+                    y: 50
+                    width: parent.width
+                    height: 4
+                    color: theme.fillTrack
+                    Rectangle {
+                        width: root.socValid
+                               ? Math.max(0, Math.min(1, root.socPct / 100)) * parent.width
+                               : 0
+                        height: parent.height
+                        color: root.socLow ? theme.warning : theme.accent
                     }
+                    Rectangle {
+                        x: parent.width * 0.20
+                        y: -3
+                        width: 2
+                        height: 10
+                        color: theme.borderStrong
+                    }
+                }
+                QText {
+                    y: 58
+                    text: root.strings.socHint
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.muted
+                }
+            }
+
+            Rectangle {
+                x: 20
+                y: 152
+                width: parent.width - 40
+                height: 1
+                color: theme.divider
+            }
+
+            Item {
+                id: outsideRow
+                x: 20
+                y: 160
+                width: parent.width - 40
+                height: 64
+                QText {
+                    y: 0
+                    text: root.strings.outside
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.secondary
+                }
+                QText {
+                    anchors.right: parent.right
+                    y: -8
+                    text: root.outsideText
+                    font.pixelSize: ConstantModel.FONT_SIZE_42
+                    textBold: true
+                    color: theme.text
+                }
+                QText {
+                    y: 32
+                    text: root.strings.outsideHint
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.muted
+                }
+            }
+
+            Rectangle {
+                x: 20
+                y: 228
+                width: parent.width - 40
+                height: 1
+                color: theme.divider
+            }
+
+            Item {
+                id: doorRow
+                x: 20
+                y: 234
+                width: parent.width - 40
+                height: 56
+                QText {
+                    y: 0
+                    text: root.strings.doorTitle
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: root.doorAllowed ? theme.secondary : theme.muted
+                }
+                QText {
+                    y: 30
+                    width: parent.width - 120
+                    text: root.doorSubText()
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: root.doorBlockText ? theme.warning
+                         : (root.doorAllowed ? theme.text : theme.muted)
+                    elide: Text.ElideRight
+                }
+                BatterySwitch {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    checked: root.serviceOk && root.doorOpen
+                    switchEnabled: root.doorAllowed && !root.doorBusy
+                    onToggled: root.toggleDoor()
                 }
             }
         }
@@ -1910,8 +2012,7 @@ Item {
 
         Rectangle {
             anchors.fill: parent
-            color: "#000000"
-            opacity: 0.72
+            color: theme.scrim
         }
         MouseArea {
             anchors.fill: parent
@@ -1925,11 +2026,11 @@ Item {
             id: detailsCard
             x: (parent.width - width) / 2
             y: 14
-            width: Math.min(parent.width - 80, 1180)
+            width: Math.min(parent.width - 80, 1160)
             height: 602
-            radius: 16
-            color: "#1B1B1B"
-            border.color: "#3A3A3A"
+            radius: 2
+            color: theme.surface
+            border.color: theme.border
             border.width: 1
 
             MouseArea {
@@ -1942,11 +2043,11 @@ Item {
 
             QText {
                 x: 24
-                y: 14
+                y: 16
                 text: root.strings.title + " " + root.strings.details
                 font.pixelSize: ConstantModel.FONT_SIZE_42
                 textBold: true
-                color: HomeThemeHelper.normalTextColor
+                color: theme.text
             }
 
             Rectangle {
@@ -1954,21 +2055,21 @@ Item {
                 property bool pressActive: false
                 anchors.right: parent.right
                 anchors.rightMargin: 24
-                y: 14
-                width: 130
-                height: 56
-                radius: 28
+                y: 18
+                width: closeLabel.implicitWidth + 40
+                height: 52
                 color: closeMouse.pressed && pressActive
-                       ? ConstantModel.GENERAL_COLOR_FOCUS_GREY
-                       : ConstantModel.GENERAL_COLOR_BUTTON_GREY
-                border.color: ConstantModel.GENERAL_COLOR_FOCUS_GREY
+                       ? theme.surfacePressed : "transparent"
+                border.color: theme.border
                 border.width: 1
+                radius: 2
 
                 QText {
+                    id: closeLabel
                     anchors.centerIn: parent
                     text: root.strings.close
-                    font.pixelSize: ConstantModel.FONT_SIZE_21
-                    color: HomeThemeHelper.normalTextColor
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.text
                 }
                 MouseArea {
                     id: closeMouse
@@ -1986,95 +2087,78 @@ Item {
                 }
             }
 
-            // Left pane: options, stats and diagnostics.
-            Rectangle {
+            // Left pane: options, the two exports and the model summary.
+            Item {
                 x: 24
-                y: 76
-                width: 540
+                y: 88
+                width: 584
                 height: 430
-                radius: 12
-                color: root.cardBg
-                border.color: root.cardBorder
-                border.width: 1
 
                 QText {
-                    x: 20
-                    y: 10
                     text: root.strings.options
                     font.pixelSize: ConstantModel.FONT_SIZE_24
-                    color: HomeThemeHelper.normalTextColor
+                    color: theme.muted
                 }
-
                 QText {
-                    x: 20
-                    y: 44
+                    y: 34
+                    width: 360
                     text: root.strings.countdown
                     font.pixelSize: ConstantModel.FONT_SIZE_24
-                    color: HomeThemeHelper.normalTextColor
+                    color: theme.text
                 }
                 QText {
-                    x: 20
-                    y: 72
+                    y: 62
                     width: 380
+                    height: 44
                     text: root.strings.countdownHint
-                    font.pixelSize: ConstantModel.FONT_SIZE_15
-                    color: root.dimText
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.muted
                     wrapMode: Text.WordWrap
                 }
                 BatterySwitch {
                     anchors.right: parent.right
-                    anchors.rightMargin: 20
-                    y: 44
+                    y: 30
                     checked: root.dashOn
                     switchEnabled: root.serviceOk
                     onToggled: root.toggleDash()
                 }
 
                 Rectangle {
-                    x: 20
                     y: 112
-                    width: parent.width - 40
+                    width: parent.width
                     height: 1
-                    color: root.cardBorder
+                    color: theme.divider
                 }
 
                 QText {
-                    x: 20
-                    y: 126
+                    y: 128
                     text: root.strings.exportStats
                     font.pixelSize: ConstantModel.FONT_SIZE_24
-                    color: HomeThemeHelper.normalTextColor
+                    color: theme.text
                 }
                 QText {
-                    x: 20
-                    y: 154
-                    width: 320
-                    height: 38
+                    y: 192
+                    width: parent.width
                     text: root.statsExportMessage !== ""
                           ? root.statsExportMessage : root.strings.exportStatsHint
-                    font.pixelSize: ConstantModel.FONT_SIZE_15
-                    color: root.statsExportState === "error"
-                           ? root.warnColor : root.dimText
-                    wrapMode: Text.WordWrap
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: root.statsExportState === "error" ? theme.warning : theme.muted
                     elide: Text.ElideRight
-                    clip: true
                 }
                 Rectangle {
                     id: exportButton
                     property bool pressActive: false
                     property bool buttonEnabled: root.serviceOk && !root.exportBusy
                     anchors.right: parent.right
-                    anchors.rightMargin: 20
+                    anchors.rightMargin: 0
                     y: 128
-                    width: 160
+                    width: 140
                     height: 56
-                    radius: 28
+                    radius: 2
                     color: exportMouse.pressed && pressActive
-                           ? ConstantModel.GENERAL_COLOR_FOCUS_GREY
-                           : ConstantModel.GENERAL_COLOR_BUTTON_GREY
-                    border.color: root.cardBorder
+                           ? theme.surfacePressed : "transparent"
+                    border.color: theme.border
                     border.width: 1
-                    opacity: buttonEnabled ? 1.0 : 0.45
                     QText {
                         anchors.centerIn: parent
                         text: root.statsExportState === "saving"
@@ -2084,8 +2168,8 @@ Item {
                                  : (root.statsExportState === "error"
                                     ? root.strings.exportFailed
                                     : root.strings.exportIdle))
-                        font.pixelSize: ConstantModel.FONT_SIZE_18
-                        color: HomeThemeHelper.normalTextColor
+                        font.pixelSize: ConstantModel.FONT_SIZE_21
+                        color: exportButton.buttonEnabled ? theme.text : theme.disabledText
                     }
                     MouseArea {
                         id: exportMouse
@@ -2105,30 +2189,27 @@ Item {
                 }
 
                 Rectangle {
-                    x: 20
-                    y: 196
-                    width: parent.width - 40
+                    y: 216
+                    width: parent.width
                     height: 1
-                    color: root.cardBorder
+                    color: theme.divider
                 }
 
                 QText {
-                    x: 20
-                    y: 210
+                    y: 232
                     text: root.strings.dumpLogs
                     font.pixelSize: ConstantModel.FONT_SIZE_24
-                    color: HomeThemeHelper.normalTextColor
+                    color: theme.text
                 }
                 QText {
-                    x: 20
-                    y: 238
-                    width: 320
+                    y: 296
+                    width: parent.width
                     text: root.dumpState === "error" && root.dumpMessage !== ""
                           ? root.dumpMessage
                           : (root.dumpDir !== ""
                              ? root.dumpDir : root.strings.dumpLogsHint)
-                    font.pixelSize: ConstantModel.FONT_SIZE_15
-                    color: root.dumpState === "error" ? root.warnColor : root.dimText
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: root.dumpState === "error" ? theme.warning : theme.muted
                     elide: Text.ElideRight
                 }
                 Rectangle {
@@ -2136,22 +2217,19 @@ Item {
                     property bool pressActive: false
                     property bool buttonEnabled: root.serviceOk && !root.dumpBusy
                     anchors.right: parent.right
-                    anchors.rightMargin: 20
-                    y: 212
-                    width: 160
+                    y: 232
+                    width: 140
                     height: 56
-                    radius: 28
+                    radius: 2
                     color: dumpMouse.pressed && pressActive
-                           ? ConstantModel.GENERAL_COLOR_FOCUS_GREY
-                           : ConstantModel.GENERAL_COLOR_BUTTON_GREY
-                    border.color: root.cardBorder
+                           ? theme.surfacePressed : "transparent"
+                    border.color: theme.border
                     border.width: 1
-                    opacity: buttonEnabled ? 1.0 : 0.45
                     QText {
                         anchors.centerIn: parent
                         text: root.dumpBusy ? root.strings.dumping : root.strings.dumpIdle
-                        font.pixelSize: ConstantModel.FONT_SIZE_18
-                        color: HomeThemeHelper.normalTextColor
+                        font.pixelSize: ConstantModel.FONT_SIZE_21
+                        color: dumpButton.buttonEnabled ? theme.text : theme.disabledText
                     }
                     MouseArea {
                         id: dumpMouse
@@ -2171,125 +2249,205 @@ Item {
                 }
 
                 Rectangle {
-                    x: 20
-                    y: 280
-                    width: parent.width - 40
+                    y: 320
+                    width: parent.width
                     height: 1
-                    color: root.cardBorder
+                    color: theme.divider
                 }
 
                 QText {
-                    x: 20
-                    y: 294
-                    width: parent.width - 40
+                    y: 332
+                    width: parent.width
                     text: root.strings.statsModel + " v" + root.modelVersion
-                          + "   \u00b7   " + root.statsSessions + " " + root.strings.statsSessions
+                          + "   \u00b7   " + root.statsSessions + " sessions"
                           + "   \u00b7   " + root.statsSamples + " " + root.strings.statsSamples
                           + "   \u00b7   " + root.strings.statsState + " " + root.statsState
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.statsState === "error" ? root.warnColor
-                                                       : HomeThemeHelper.normalTextColor
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: root.statsState === "error" ? theme.warning : theme.text
                     elide: Text.ElideRight
                 }
                 QText {
-                    x: 20
-                    y: 322
-                    width: parent.width - 40
+                    y: 358
+                    width: parent.width
                     text: "Ambient "
-                          + (root.ambientValid ? root.ambientC.toFixed(1) + "\u00b0C" : "\u2014")
+                          + (root.ambientValid ? root.ambientC.toFixed(1) + " \u00b0C" : "\u2014")
                           + "   \u00b7   Battery care "
                           + (root.daemonHeatValid ? root.daemonHeatText : "\u2014")
                           + (root.heatTrusted ? " (trusted)" : " (not trusted)")
-                    font.pixelSize: ConstantModel.FONT_SIZE_18
-                    color: root.dimText
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.muted
                     elide: Text.ElideRight
                 }
                 QText {
-                    x: 20
-                    y: 350
-                    width: parent.width - 40
-                    text: "Charge model " + (root.chargeModelValid ? "ready" : "learning")
-                          + "   \u00b7   " + root.modelSourceText()
-                    font.pixelSize: ConstantModel.FONT_SIZE_15
-                    color: root.dimText
+                    y: 384
+                    width: parent.width
+                    text: "Now " + root.markerSourceText(root.chargeModelSource,
+                                                        root.chargeModelN)
+                          + "   \u00b7   21 \u00b0C "
+                          + root.markerSourceText(root.chargeModel21Source,
+                                                  root.chargeModel21N)
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: (root.chargeModelSource === "nearest"
+                            || root.chargeModel21Source === "nearest")
+                           ? theme.warning : theme.muted
                     elide: Text.ElideRight
                 }
                 QText {
-                    x: 20
-                    y: 376
-                    width: parent.width - 40
-                    text: "ETA " + (root.eta21S >= 0 ? root.warmEtaText() : "\u2014")
-                          + "   \u00b7   " + root.etaSourceText()
-                    font.pixelSize: ConstantModel.FONT_SIZE_15
-                    color: root.dimText
+                    y: 410
+                    width: parent.width
+                    text: "Warm-up estimate \u00b7 " + root.etaSourceText()
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.muted
                     elide: Text.ElideRight
                 }
             }
 
-            // Right pane: live log.
+            // Right pane: notices first, then the live log.
+            QText {
+                x: 632
+                y: 88
+                text: root.strings.notices
+                font.pixelSize: ConstantModel.FONT_SIZE_24
+                color: theme.muted
+            }
+
+            Flickable {
+                id: noticesFlick
+                x: 632
+                y: 120
+                width: 504
+                height: Math.min(noticesColumn.height, 168)
+                contentWidth: width
+                contentHeight: noticesColumn.height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+
+                Column {
+                    id: noticesColumn
+                    width: parent.width
+                    spacing: 2
+                    Repeater {
+                        model: root.warnings.length > 0 ? root.warnings
+                                                         : [root.strings.noNotices]
+                        QText {
+                            width: noticesColumn.width
+                            text: modelData
+                            font.pixelSize: ConstantModel.FONT_SIZE_24
+                            color: root.warnings.length > 0 ? theme.warning : theme.muted
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: noticesFlick.contentHeight > noticesFlick.height
+                    x: noticesFlick.width - 3
+                    width: 2
+                    height: Math.max(24, noticesFlick.height * noticesFlick.height
+                                     / Math.max(1, noticesFlick.contentHeight))
+                    y: (noticesFlick.height - height)
+                       * (noticesFlick.contentY
+                          / Math.max(1, noticesFlick.contentHeight - noticesFlick.height))
+                    color: theme.borderStrong
+                }
+            }
+
             Rectangle {
-                x: 588
-                y: 76
-                width: detailsCard.width - 612
-                height: 430
-                radius: 12
-                color: "#0B0B0B"
-                border.color: "#333333"
+                id: logPanel
+                x: 632
+                width: 504
+                y: noticesFlick.y + noticesFlick.height + 16
+                height: 520 - y
+                color: theme.surfaceAlt
                 border.width: 1
+                border.color: theme.border
+                radius: 2
 
                 QText {
                     x: 16
-                    y: 12
+                    y: 10
                     text: root.strings.liveLog
-                    font.pixelSize: ConstantModel.FONT_SIZE_21
-                    color: "#9A9A9A"
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.secondary
                 }
 
                 Row {
                     x: 16
-                    y: 40
+                    y: 42
                     spacing: 8
 
                     Rectangle {
-                        width: 110
-                        height: 48
-                        radius: 24
-                        color: root.consoleSource === "daemon" ? "#3A3A3A" : "#1E1E1E"
-                        border.color: root.consoleSource === "daemon" ? "#777777" : "#333333"
+                        id: daemonTab
+                        property bool pressActive: false
+                        width: 108
+                        height: 52
+                        radius: 2
+                        color: root.consoleSource === "daemon" ? theme.accentWash
+                                                               : (daemonMouse.pressed
+                                                                  && pressActive
+                                                                  ? theme.surfacePressed
+                                                                  : "transparent")
                         border.width: 1
+                        border.color: root.consoleSource === "daemon" ? theme.accent
+                                                                      : theme.border
                         QText {
                             anchors.centerIn: parent
                             text: root.strings.daemon
-                            font.pixelSize: ConstantModel.FONT_SIZE_18
-                            color: "#DDDDDD"
+                            font.pixelSize: ConstantModel.FONT_SIZE_21
+                            color: root.consoleSource === "daemon" ? theme.secondary
+                                                                   : theme.muted
                         }
                         MouseArea {
+                            id: daemonMouse
                             anchors.fill: parent
-                            onClicked: {
-                                root.consoleSource = "daemon"
-                                root.refreshConsole()
+                            onPressed: daemonTab.pressActive = true
+                            onPositionChanged:
+                                if (!containsMouse) daemonTab.pressActive = false
+                            onReleased: {
+                                if (daemonTab.pressActive) {
+                                    QML_Handler.qmlSendEvtKey(HMIEVENTS.EVT_HOME_SOUND_BEEP_PLAY)
+                                    root.consoleSource = "daemon"
+                                    root.refreshConsole()
+                                }
+                                daemonTab.pressActive = false
                             }
                         }
                     }
 
                     Rectangle {
-                        width: 110
-                        height: 48
-                        radius: 24
-                        color: root.consoleSource === "install" ? "#3A3A3A" : "#1E1E1E"
-                        border.color: root.consoleSource === "install" ? "#777777" : "#333333"
+                        id: installTab
+                        property bool pressActive: false
+                        width: 108
+                        height: 44
+                        radius: 2
+                        color: root.consoleSource === "install" ? theme.accentWash
+                                                                : (installMouse.pressed
+                                                                   && pressActive
+                                                                   ? theme.surfacePressed
+                                                                   : "transparent")
                         border.width: 1
+                        border.color: root.consoleSource === "install" ? theme.accent
+                                                                       : theme.border
                         QText {
                             anchors.centerIn: parent
                             text: root.strings.install
-                            font.pixelSize: ConstantModel.FONT_SIZE_18
-                            color: "#DDDDDD"
+                            font.pixelSize: ConstantModel.FONT_SIZE_21
+                            color: root.consoleSource === "install" ? theme.secondary
+                                                                    : theme.muted
                         }
                         MouseArea {
+                            id: installMouse
                             anchors.fill: parent
-                            onClicked: {
-                                root.consoleSource = "install"
-                                root.refreshConsole()
+                            onPressed: installTab.pressActive = true
+                            onPositionChanged:
+                                if (!containsMouse) installTab.pressActive = false
+                            onReleased: {
+                                if (installTab.pressActive) {
+                                    QML_Handler.qmlSendEvtKey(HMIEVENTS.EVT_HOME_SOUND_BEEP_PLAY)
+                                    root.consoleSource = "install"
+                                    root.refreshConsole()
+                                }
+                                installTab.pressActive = false
                             }
                         }
                     }
@@ -2297,12 +2455,11 @@ Item {
 
                 Rectangle {
                     x: 12
-                    y: 90
+                    y: 96
                     width: parent.width - 24
-                    height: 328
-                    radius: 8
-                    color: "#050505"
-                    border.color: "#222222"
+                    height: parent.height - 130
+                    color: theme.surface
+                    border.color: theme.divider
                     border.width: 1
                     clip: true
 
@@ -2315,8 +2472,8 @@ Item {
                         delegate: QText {
                             width: consoleView.width
                             text: line
-                            font.pixelSize: 13
-                            color: "#8FD18F"
+                            font.pixelSize: ConstantModel.FONT_SIZE_21
+                            color: theme.secondary
                             wrapMode: Text.WrapAnywhere
                         }
                         onCountChanged: positionViewAtEnd()
@@ -2327,29 +2484,29 @@ Item {
                         anchors.centerIn: parent
                         visible: consoleModel.count === 0
                         text: root.strings.noLog
-                        font.pixelSize: ConstantModel.FONT_SIZE_18
-                        color: "#555555"
+                        font.pixelSize: ConstantModel.FONT_SIZE_21
+                        color: theme.muted
                     }
                 }
 
                 QText {
                     x: 16
-                    y: 424
+                    y: parent.height - 28
                     text: "Last 40 lines \u00b7 refresh every 2 s"
-                    font.pixelSize: ConstantModel.FONT_SIZE_15
-                    color: "#666666"
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.muted
                 }
             }
 
             QText {
                 x: 24
-                y: 516
+                y: 536
                 width: detailsCard.width - 48
-                height: 76
+                height: 52
                 text: root.debugText()
-                font.pixelSize: ConstantModel.FONT_SIZE_15
+                font.pixelSize: ConstantModel.FONT_SIZE_21
                 color: (root.smackOk && root.dumpState !== "error")
-                       ? "#777777" : root.warnColor
+                       ? theme.muted : theme.warning
                 wrapMode: Text.Wrap
                 elide: Text.ElideRight
                 clip: true

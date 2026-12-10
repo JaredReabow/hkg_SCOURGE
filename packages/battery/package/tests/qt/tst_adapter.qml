@@ -13,6 +13,49 @@ Item {
     Component { id: pageComponent; Page {} }
     Component { id: tileComponent; Tile {} }
 
+    function statusFixture() {
+        return {
+            state: "idle", precond_raw: 0, batt_min_c: 7, batt_valid: true,
+            batt_raw: "", temp_source: "0x2FC b2", soc_pct: 78.5,
+            soc_valid: true, ready: true, utility: false, dash: false,
+            factory_nav: false, retries: 0, eta_s: 0, message: "",
+            park: true, park_known: true, gear: 0, cable: false,
+            cable_known: true, charging: false, door_state: 2, door_known: true,
+            door_source: "can", door_warn: 0, door_opt: 0, door_busy: false,
+            door_message: "", last_tx: "", ver: "test", send_ok: 0, send_fail: 0,
+            batt_cond: 0, batt_cond_known: true, gear_raw: "", gear_b3: -1,
+            gear_b4: -1, smack: "", smack_expected: "", smack_ok: true,
+            smack_send: "", smack_monitor: "", batt_b2: 7, batt_b4: 0,
+            batt_age_ms: 0, temp_byte: 2, micom_name: "", micom_path: "",
+            dump_state: "idle", dump_message: "", dump_dir: "", home_seq: 0,
+            home_source: "none", last_app_key: -1, home_monitor: false,
+            stats: {charge_kw: 0, charge_kw_valid: false, ambient_c: 14,
+                    ambient_valid: true, heat_w: 1240, heat_w_valid: true,
+                    heat_trusted: true, model_version: 4, stats_sessions: 4,
+                    stats_samples: 120, stats_state: "ok"}
+        }
+    }
+
+    function modelFixture() {
+        var curve = []
+        for (var t = -5; t <= 30; t++) {
+            var kw = 60 + (t + 5) * 2.6
+            if (t > 21) kw = 122 - (t - 21) * 2.2
+            if (t === 7) kw = 92
+            if (t === 21) kw = 120
+            curve.push([t, Math.round(kw)])
+        }
+        return {
+            soc_pct: 78.5, model_soc_valid: true, model_temp_c: 7,
+            charge_model_kw: 97, charge_model_kw_21: 120,
+            charge_model_n: 80, charge_model_source: "model",
+            charge_model_21_n: 80, charge_model_21_source: "model",
+            charge_model_valid: true, model_version: 4, charge_curve: curve,
+            eta_21c_s: 660, eta_low_s: 528, eta_high_s: 825,
+            eta_source: "model"
+        }
+    }
+
     TestCase {
         name: "BatteryAdapterContract"
         when: windowShown
@@ -54,19 +97,69 @@ Item {
             tile.destroy()
         }
 
-        function test_page_renders() {
+        function snap(page, name) {
+            var done = false
+            page.grabToImage(function(result) {
+                done = result.saveToFile("/tmp/opencode/" + name)
+            })
+            return function() { return done }
+        }
+
+        // Renders the page at both widths in both themes and the details
+        // sheet in both themes. The harness checks the files for content.
+        function test_page_renders_states() {
             var page = pageComponent.createObject(scene, {
                 "x": 0, "y": 0, "width": 1920, "height": 630
             })
             verify(page !== null)
-            page.open()
-            wait(120)
+            // Stills only: stop the polling timers so no XHR can replace the
+            // fixture with the host's real (unavailable) daemon state.
+            for (var i = 0; i < page.data.length; i++) {
+                var child = page.data[i]
+                if (child && child.interval !== undefined
+                        && child.running !== undefined)
+                    child.running = false
+            }
+            page.requested = true
+            page.serviceOk = true
+            page.applyStatus(statusFixture())
+            page.applyModel(modelFixture())
+            wait(150)
             verify(page.visible)
-            var done = false
-            page.grabToImage(function(result) {
-                done = result.saveToFile("/tmp/opencode/battery-adapter-page.png")
-            })
-            tryVerify(function() { return done }, 3000)
+
+            var check = snap(page, "battery-adapter-page.png")
+            tryVerify(check, 4000)
+
+            AppHomeModel.setDay(true)
+            HomeThemeHelper.setDay(true)
+            wait(100)
+            check = snap(page, "battery-adapter-page-day.png")
+            tryVerify(check, 4000)
+
+            page.width = 1280
+            wait(100)
+            check = snap(page, "battery-adapter-page-narrow.png")
+            tryVerify(check, 4000)
+
+            AppHomeModel.setDay(false)
+            HomeThemeHelper.setDay(false)
+            wait(100)
+            check = snap(page, "battery-adapter-page-narrow-night.png")
+            tryVerify(check, 4000)
+
+            page.width = 1920
+            page.detailsOpen = true
+            wait(100)
+            check = snap(page, "battery-adapter-details.png")
+            tryVerify(check, 4000)
+
+            AppHomeModel.setDay(true)
+            HomeThemeHelper.setDay(true)
+            wait(100)
+            check = snap(page, "battery-adapter-details-day.png")
+            tryVerify(check, 4000)
+
+            page.detailsOpen = false
             page.close()
             page.destroy()
         }

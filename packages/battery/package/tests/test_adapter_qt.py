@@ -29,7 +29,7 @@ def _write(path: Path, text: str) -> None:
 
 
 def _run(command: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
-    result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
+    result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, errors="replace")
     if result.returncode != 0:
         raise SystemExit(
             f"command failed: {' '.join(command)}\n{result.stdout}\n{result.stderr}"
@@ -47,7 +47,13 @@ def main() -> int:
         _write(root / "component/common/QText.qml",
                'import QtQuick 2.0\nText { property bool textBold: false }\n')
         _write(root / "component/common/Q_ThemeImage.qml",
-               'import QtQuick 2.0\nRectangle { property string themeSource: ""; color: "#1d2731" }\n')
+               'import QtQuick 2.0\n'
+               'Rectangle {\n'
+               '    property string themeSource: ""\n'
+               '    color: (typeof AppHomeModel !== "undefined"\n'
+               '            && AppHomeModel.dayLightSuffix === "#GUI_DAY")\n'
+               '           ? "#EDF2F5" : "#1d2731"\n'
+               '}\n')
         (root / "component/scourge-packages/battery/assets").mkdir(parents=True)
         for name in ("battery_icon_n.png", "battery_icon_d.png"):
             shutil.copyfile(BATTERY / "artifacts/assets/battery" / name,
@@ -82,7 +88,11 @@ def main() -> int:
                    QSG_RHI_BACKEND="software",
                    QT_QUICK_BACKEND="software")
         _run([str(root / "battery-adapter-test"), "-input", str(root)], root, env)
-        for name in ("battery-adapter-page.png", "battery-adapter-tile.png"):
+        for name in ("battery-adapter-page.png", "battery-adapter-page-day.png",
+                     "battery-adapter-page-narrow.png",
+                     "battery-adapter-page-narrow-night.png",
+                     "battery-adapter-details.png", "battery-adapter-details-day.png",
+                     "battery-adapter-tile.png"):
             path = QT_OUT / name
             if not path.is_file() or path.stat().st_size < 1000:
                 raise SystemExit(f"missing/too-small render: {path}")
