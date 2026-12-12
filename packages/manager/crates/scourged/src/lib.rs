@@ -2780,6 +2780,9 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
                 &json!({"receipt": receipt, "state_revision": state_revision(paths)}),
             ))
         }
+        // TODO(#10): populate the platform vehicle state from the native
+        // MICOM/CAN gear source here. Until then vehicle.rs returns the
+        // temporary SCOURGE_ASSUME_PARKED placeholder.
         ("GET", "/vehicle") => {
             let vehicle = vehicle::read(paths);
             let mut value = vehicle.to_json();

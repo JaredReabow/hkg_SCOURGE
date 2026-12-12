@@ -16,6 +16,28 @@ use std::fs;
 pub const PARK_MAX_AGE_MS: u64 = 30_000;
 pub const DEFAULT_VEHICLE_FILE: &str = "vehicle.json";
 
+/// TODO(#10): temporary unblock. The native MICOM/CAN gear source is not
+/// wired yet, so the car's `scourged.service.d` sets this environment
+/// variable and the manager reports a synthetic PARKED state. This is a
+/// development override, never a safety control: remove it with issue #10
+/// before shipping or driving with package work in flight.
+pub const ASSUME_PARKED_ENV: &str = "SCOURGE_ASSUME_PARKED";
+
+fn assume_parked() -> bool {
+    std::env::var(ASSUME_PARKED_ENV)
+        .map(|value| value == "1")
+        .unwrap_or(false)
+}
+
+fn placeholder_parked() -> VehicleStatus {
+    VehicleStatus {
+        gear: "P".into(),
+        known: true,
+        age_ms: 0,
+        parked: true,
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct VehicleState {
     pub gear: String,
@@ -69,6 +91,10 @@ pub fn parse(text: &str) -> VehicleStatus {
 }
 
 pub fn read(paths: &Paths) -> VehicleStatus {
+    // TODO(#10): replace this synthetic state with the native gear/IGN source.
+    if assume_parked() {
+        return placeholder_parked();
+    }
     match fs::read_to_string(vehicle_path(paths)) {
         Ok(text) => parse(&text),
         Err(_) => VehicleStatus::unknown(),
@@ -95,6 +121,11 @@ pub fn is_park_refusal(error: &anyhow::Error) -> bool {
 /// Fresh, trusted parked state required at the mutation boundary. Missing,
 /// malformed, unknown, stale and non-P states all fail closed.
 pub fn check_park(paths: &Paths) -> std::result::Result<VehicleStatus, ParkRefusal> {
+    // TODO(#10): temporary unblock; the real native gear source must replace
+    // this before the override is removed.
+    if assume_parked() {
+        return Ok(placeholder_parked());
+    }
     let path = vehicle_path(paths);
     let text = fs::read_to_string(&path).map_err(|_| {
         ParkRefusal(format!(
