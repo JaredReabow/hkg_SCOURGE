@@ -3,13 +3,14 @@
 TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
 
 **Status: WIP specification and implementation target. No package-manager path is
-car-validated.** The supported car-validated install remains the stage-1 build 5
-runbook in `docs/03`–`docs/05`. The stage-1 build-5 eleven-stub unsigned
-normal-USB update path is car-validated (`docs/17`); the package-manager
-apply/repair path, `sigfree`, TOCTOU V0.7 and Unsigned V0.3 are not
-car-validated. TOCTOU V0.7 and Unsigned V0.3 are experimental, VM-booted and
-not car-validated. Everything in this document is the target design unless it
-explicitly says it is implemented and tested.
+generally car-validated; the one-package `scourge-shot` install is recorded
+below as single-package evidence.** The supported car-validated install remains
+the stage-1 build 5 runbook in `docs/03`–`docs/05`. The stage-1 build-5
+eleven-stub unsigned normal-USB update path is car-validated (`docs/17`); the
+package-manager apply/repair path, `sigfree`, TOCTOU V0.7 and Unsigned V0.3 are
+not car-validated as a path. TOCTOU V0.7 and Unsigned V0.3 are experimental,
+VM-booted and not car-validated. Everything in this document is the target
+design unless it explicitly says it is implemented and tested.
 
 This document supersedes the former V0.7-focused `docs/25` text. The release
 shapes are summarized here; detailed build evidence remains in the release
@@ -28,15 +29,26 @@ are not.
 - **Build 5** — the supported car-validated reference; it remains the default
   install runbook.
 
-This commit is intended to land independently of the WIP implementation branch;
-it changes only `AGENTS.md` and `docs/25-package-platform.md`. If the branch is
-merged as a whole, the WIP implementation lands with it. The shared
+Historical note: that commit was intended to land independently of the WIP
+implementation branch and changed only `AGENTS.md` and
+`docs/25-package-platform.md`. If the branch is merged as a whole, the WIP
+implementation lands with it. The shared
 UI-contribution contract **will be defined in `docs/26-ui-contributions.md`**
 (workstream TS0; not yet written at the time of this landing); the summary in
 §6 is provisional until that file lands. Schema/API, adapter/layout and TS0
 each have one owner.
 
 ---
+
+**2026-12-12 evidence.** The one-file `task` package `scourge-shot`
+(`packages/scourge-shot`, v0.1.3) was planned and applied on the owner's car
+with the unsigned H1 consent; the car's root-mode H1 was disclosed and
+accepted for the transaction. The 0.1.0→0.1.1→0.1.2 upgrades used exact prior
+hashes; the final receipt/audit is `ok`, and live capture and desktop pull were
+validated. This is one utility package's evidence, not a general validation of
+the manager apply/repair path. The CLI also needed the issue-#10
+`SCOURGE_ASSUME_PARKED=1` development override for its local Park check; see
+`docs/32-car-devloop.md`.
 
 ## 1. Goals and non-goals
 
@@ -1034,14 +1046,17 @@ integration evidence, not a platform-owned package.
 | `tweaks-core` | `runtime` / `system` | none | port 8091 | split implemented offline; car pending |
 | `tweaks.*` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `reboot` | `app` / `package` | one tile | port 8092 | schema-2 package implemented offline; car pending |
+| `scourge-shot` | `task` / `package` | none | on-car CLI + `scourge-shot-put` host tool | v0.1.3 single-package car install/capture/pull 2026-12-12; manager apply path remains WIP |
 | `scourge-ui` | `platform` / `system` | one tile | none | WIP |
 | `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
 | `java` | `runtime` / `package` | none | self-contained runtime under `/rw_data/java` | USB payload lane (docs/21); not a managed schema-2 package yet |
 | `airplay` | `app` / `package` | one tile (adapter) | receiver + helpers | Future; separate workstream |
 | Network host | `app` / `package` | Network tabs/pages | per provider | Future; shared `ui.contributions@1` |
 
-No package-manager path is car-validated. Labels must say `offline-only`,
-`VM-validated`, `WIP` or `car-validated` with evidence.
+No package-manager path is **generally** car-validated; the single-package
+`scourge-shot` evidence above (and in `docs/32-car-devloop.md`) is the
+exception. Labels must say `offline-only`, `VM-validated`, `WIP` or
+`car-validated` with evidence.
 
 ---
 

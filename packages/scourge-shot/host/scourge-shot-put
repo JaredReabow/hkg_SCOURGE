@@ -1,0 +1,535 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# TARGET: Ioniq 5 Gen5W_L, firmware NE_E.EUR.S5W_L.001.001.260128 (EU).
+"""Put car UI screenshots on this machine.
+
+The desktop half of the `scourge-shot` package: run the installed on-car CLI
+over SSH, parse its framed PNG stream, validate each frame and write it to a
+local, gitignored path. It refuses to overwrite regular files unless --force,
+never follows symlinks, and refuses explicit outputs inside this repository
+unless git already ignores them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import shlex
+import struct
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+VERSION = "0.1.3"
+PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = PACKAGE_ROOT.parents[1]
+DEFAULT_PROFILE = PACKAGE_ROOT / "config" / "car_ssh.local"
+DEFAULT_OUTPUT_DIR = REPO_ROOT / "captures" / "car-screenshots"
+DEFAULT_REMOTE_BIN = "/app/share/scourge/packages/scourge-shot/bin/scourge-shot"
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+MAX_FRAME_BYTES = 64 * 1024 * 1024
+MAX_SHOTS = 120
+
+
+class UsageError(Exception):
+    pass
+
+
+class CaptureError(Exception):
+    pass
+
+
+class OutputError(Exception):
+    pass
+
+
+def load_profile(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for number, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if "=" not in line:
+            raise UsageError(f"{path}:{number}: expected KEY=VALUE")
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key.startswith("CAR_SSH_"):
+            continue
+        if value[:1] in ("'", '"'):
+            if len(value) < 2 or value[-1] != value[0]:
+                raise UsageError(f"{path}:{number}: unterminated quoted value")
+            value = value[1:-1]
+        values[key] = value
+    return values
+
+
+def resolve_setting(args: argparse.Namespace, profile: dict[str, str], key: str):
+    value = getattr(args, key, None)
+    if value:
+        return value
+    return profile.get("CAR_SSH_" + key.upper())
+
+
+def build_ssh(args: argparse.Namespace, profile: dict[str, str]) -> tuple[list[str], str, str]:
+    host = resolve_setting(args, profile, "host")
+    port = resolve_setting(args, profile, "port")
+    jump = resolve_setting(args, profile, "jump")
+    identity = resolve_setting(args, profile, "identity")
+
+    if not host:
+        raise UsageError(
+            "no car host: pass --host or create "
+            f"{DEFAULT_PROFILE} from config/car_ssh.local.example"
+        )
+    if port is not None:
+        try:
+            port_number = int(port)
+        except (TypeError, ValueError) as exc:
+            raise UsageError(f"invalid SSH port: {port!r}") from exc
+        if not 1 <= port_number <= 65535:
+            raise UsageError(f"invalid SSH port: {port_number}")
+    else:
+        port_number = None
+
+    argv = [
+        "ssh",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=10",
+        "-o", "StrictHostKeyChecking=yes",
+    ]
+    if port_number is not None:
+        argv += ["-p", str(port_number)]
+    if jump:
+        argv += ["-J", str(jump)]
+    if identity:
+        argv += ["-i", str(identity), "-o", "IdentitiesOnly=yes"]
+    argv += list(args.ssh_arg or [])
+    argv.append(str(host))
+    return argv, str(host), str(jump or "")
+
+
+def parse_frames(data: bytes, expected: int) -> tuple[list[dict], list[str]]:
+    frames: list[dict] = []
+    failures: list[str] = []
+    seen: set[int] = set()
+    position = 0
+    while position < len(data):
+        end = data.find(b"\n", position)
+        if end < 0:
+            raise CaptureError("truncated frame header")
+        if end - position > 256:
+            raise CaptureError("oversized frame header")
+        line = data[position:end].decode("ascii", "replace")
+        if line.startswith("SCOURGE_SHOT "):
+            parts = line.split()
+            if len(parts) != 3:
+                raise CaptureError(f"malformed frame header: {line!r}")
+            try:
+                index = int(parts[1])
+                size = int(parts[2])
+            except ValueError as exc:
+                raise CaptureError(f"malformed frame header: {line!r}") from exc
+            if index < 1 or size < 0 or size > MAX_FRAME_BYTES:
+                raise CaptureError(f"invalid frame header: {line!r}")
+            if index in seen:
+                raise CaptureError(f"duplicate frame index: {index}")
+            if len(frames) >= expected:
+                raise CaptureError(
+                    f"remote returned more than {expected} frames")
+            seen.add(index)
+            start = end + 1
+            stop = start + size
+            if stop > len(data):
+                raise CaptureError(
+                    f"truncated frame {index}: expected {size} bytes, "
+                    f"received {len(data) - start}"
+                )
+            payload = data[start:stop]
+            width, height = png_size(payload)
+            frames.append({
+                "index": index,
+                "payload": payload,
+                "size": size,
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "width": width,
+                "height": height,
+            })
+            position = stop
+        elif line.startswith("SCOURGE_SHOT_FAIL "):
+            failures.append(line)
+            position = end + 1
+        else:
+            raise CaptureError(f"unexpected remote output: {line[:160]!r}")
+    if len(frames) > expected:
+        raise CaptureError(f"remote returned {len(frames)} frames, expected {expected}")
+    if failures and not frames:
+        raise CaptureError("remote capture failed: " + "; ".join(failures))
+    return frames, failures
+
+
+def png_size(payload: bytes) -> tuple[int, int]:
+    if len(payload) < 24 or not payload.startswith(PNG_SIG):
+        raise CaptureError("remote payload is not a PNG")
+    if payload[12:16] != b"IHDR":
+        raise CaptureError("PNG has no leading IHDR chunk")
+    width, height = struct.unpack(">II", payload[16:24])
+    if not (0 < width <= 32768 and 0 < height <= 32768):
+        raise CaptureError(f"invalid PNG dimensions: {width}x{height}")
+    return width, height
+
+
+def clean_stderr(text: str) -> str:
+    lines = [line for line in text.splitlines() if not line.startswith("** ")]
+    return "\n".join(lines).strip()
+
+
+def ensure_ignored(path: Path, allow_tracked: bool) -> None:
+    if allow_tracked:
+        return
+    root = REPO_ROOT.resolve()
+    resolved = path.resolve()
+    try:
+        relative = resolved.relative_to(root)
+    except ValueError:
+        return
+    try:
+        ignored = subprocess.run(
+            ["git", "-C", str(root), "check-ignore", "-q", "--", str(relative)],
+            capture_output=True,
+        )
+        tracked = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", str(relative)],
+            capture_output=True,
+        )
+    except FileNotFoundError as exc:
+        raise OutputError(
+            "git is unavailable; cannot verify the output path "
+            "(use --allow-tracked if you accept that)"
+        ) from exc
+    if ignored.returncode not in (0, 1):
+        raise OutputError(f"git check-ignore failed for {relative}")
+    if tracked.returncode == 0:
+        raise OutputError(
+            f"refusing to overwrite a tracked file: {relative} "
+            "(use --allow-tracked deliberately)"
+        )
+    if tracked.returncode != 1:
+        raise OutputError(f"git ls-files failed for {relative}")
+    if ignored.returncode == 1:
+        raise OutputError(
+            f"refusing to write an unignored path inside the repository: {relative} "
+            "(use --allow-tracked or write under captures/)"
+        )
+
+
+def destination_paths(args: argparse.Namespace) -> list[Path]:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    if args.output is None:
+        base = DEFAULT_OUTPUT_DIR / f"car-{stamp}"
+    else:
+        base = Path(args.output).expanduser()
+        if base.is_dir():
+            raise OutputError(f"output is a directory: {base}")
+    if args.shots == 1:
+        return [base if base.suffix else base.with_suffix(".png")]
+    stem = base.with_suffix("") if base.suffix == ".png" else base
+    return [Path(f"{stem}-{index:03d}.png") for index in range(1, args.shots + 1)]
+
+
+def write_atomic(destination: Path, data: bytes, force: bool) -> None:
+    if destination.is_symlink():
+        raise OutputError(f"refusing to write through a symlink: {destination}")
+    if destination.is_dir():
+        raise OutputError(f"output is a directory: {destination}")
+    if destination.exists():
+        if not destination.is_file():
+            raise OutputError(f"output is not a regular file: {destination}")
+        if not force:
+            raise OutputError(f"output exists (use --force to replace): {destination}")
+    parent = destination.parent
+    if not parent.exists():
+        raise OutputError(f"output directory does not exist: {parent}")
+    if not parent.is_dir():
+        raise OutputError(f"output parent is not a directory: {parent}")
+    try:
+        fd, temporary_name = tempfile.mkstemp(
+            prefix=f".{destination.name}.tmp.", dir=parent)
+    except OSError as exc:
+        raise OutputError(f"cannot create a temporary output: {exc}") from exc
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if force:
+            os.replace(temporary, destination)
+        else:
+            try:
+                os.link(temporary, destination)
+            except FileExistsError as exc:
+                raise OutputError(
+                    f"output exists (use --force to replace): {destination}"
+                ) from exc
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+    except OSError as exc:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise OutputError(f"cannot write {destination}: {exc}") from exc
+    except BaseException:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="scourge-shot-put",
+        description="Pull car UI screenshots from the scourge-shot package.",
+    )
+    parser.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
+    parser.add_argument("--no-profile", action="store_true")
+    parser.add_argument("--host")
+    parser.add_argument("--port")
+    parser.add_argument("--jump")
+    parser.add_argument("--identity")
+    parser.add_argument("--ssh-arg", action="append", default=[])
+    parser.add_argument("--remote-bin", default=DEFAULT_REMOTE_BIN)
+    parser.add_argument("--remote-runtime-dir")
+    parser.add_argument("--remote-screenshooter")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--shots", type=int, default=1)
+    parser.add_argument("--interval", type=float, default=0.5)
+    parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--allow-tracked", action="store_true")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+    args = parser.parse_args(argv)
+
+    if not 1 <= args.shots <= MAX_SHOTS:
+        parser.error(f"--shots must be 1-{MAX_SHOTS}")
+    if not math.isfinite(args.interval) or not 0 <= args.interval <= 60:
+        parser.error("--interval must be a finite 0-60")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be a finite positive value")
+    if args.check and args.output is not None:
+        parser.error("--check cannot use --output")
+    if args.check and args.shots != 1:
+        parser.error("--check cannot use --shots")
+    return args
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    if not args.dry_run and os.environ.get("SCOURGE_CAR_CONFIRM") != "1":
+        print(
+            "refusing: set SCOURGE_CAR_CONFIRM=1 only after explicit owner approval",
+            file=sys.stderr,
+        )
+        return 2
+
+    completed: subprocess.CompletedProcess | None = None
+    stderr = ""
+    try:
+        profile: dict[str, str] = {}
+        if not args.no_profile:
+            if args.profile.is_file():
+                profile = load_profile(args.profile)
+            elif args.profile != DEFAULT_PROFILE:
+                raise UsageError(f"profile not found: {args.profile}")
+        ssh, host, jump = build_ssh(args, profile)
+
+        remote = [args.remote_bin]
+        if args.remote_runtime_dir:
+            remote += ["--runtime-dir", args.remote_runtime_dir]
+        if args.remote_screenshooter:
+            remote += ["--screenshooter", args.remote_screenshooter]
+        if args.check:
+            remote += ["--check", "--json"]
+        else:
+            interval_text = f"{args.interval:.6f}".rstrip("0").rstrip(".") or "0"
+            remote += ["--frames", "--shots", str(args.shots),
+                       "--interval", interval_text]
+        remote_command = " ".join(shlex.quote(part) for part in remote)
+        command = ssh + [remote_command]
+
+        if args.dry_run:
+            if args.json:
+                print(json.dumps({
+                    "dry_run": True,
+                    "ssh": command,
+                    "host": host,
+                    "jump": jump,
+                    "remote": remote,
+                }, indent=2))
+            else:
+                print(shlex.join(command))
+            return 0
+
+        try:
+            completed = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=args.timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise CaptureError(f"SSH capture timed out after {args.timeout:g}s") from exc
+        except OSError as exc:
+            raise CaptureError(f"cannot run ssh: {exc}") from exc
+
+        stderr = clean_stderr(completed.stderr.decode(errors="replace"))
+        if args.check:
+            text = completed.stdout.decode(errors="replace").strip()
+            try:
+                payload = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise CaptureError(
+                    "remote --check did not return JSON"
+                    + (f": {stderr}" if stderr else "")
+                ) from exc
+            if not isinstance(payload, dict):
+                raise CaptureError("remote --check did not return a JSON object")
+            remote_ok = bool(payload.get("ok"))
+            ok = remote_ok and completed.returncode == 0
+            payload["ok"] = ok
+            payload["ssh_returncode"] = completed.returncode
+            if not ok and stderr:
+                payload["remote_stderr"] = stderr[-4000:]
+            if args.json:
+                print(json.dumps(payload, indent=2, sort_keys=True))
+            else:
+                print(f"ok={str(ok).lower()}")
+                print(f"version={payload.get('version', '?')}")
+                print(f"weston_pid={payload.get('weston_pid', 'missing') or 'missing'}")
+                print(f"runtime_dir={payload.get('runtime_dir', 'missing') or 'missing'}")
+                print(f"display={payload.get('display', '?')}")
+                print(f"socket={payload.get('socket', 'missing')}")
+                print(f"screenshooter={payload.get('screenshooter', 'missing') or 'missing'}")
+            if not ok:
+                if stderr:
+                    print(stderr, file=sys.stderr)
+                return 3
+            return 0
+
+        if completed.returncode != 0 and not completed.stdout:
+            raise CaptureError(
+                f"SSH capture failed (exit {completed.returncode})"
+                + (f": {stderr}" if stderr else "")
+            )
+        frames, failures = parse_frames(completed.stdout, args.shots)
+        destinations = destination_paths(args)
+        if len(destinations) != args.shots:
+            raise OutputError("internal error: output count does not match --shots")
+
+        written: list[dict] = []
+        try:
+            for frame in frames:
+                index = frame["index"]
+                if index < 1 or index > len(destinations):
+                    raise OutputError(f"remote frame index out of range: {index}")
+                destination = destinations[index - 1]
+                ensure_ignored(destination, args.allow_tracked)
+                if not destination.parent.exists():
+                    if args.output is None:
+                        try:
+                            destination.parent.mkdir(
+                                mode=0o700, parents=True, exist_ok=True)
+                        except OSError as exc:
+                            raise OutputError(
+                                f"cannot create {destination.parent}: {exc}") from exc
+                    else:
+                        raise OutputError(
+                            f"output directory does not exist: {destination.parent}"
+                        )
+                write_atomic(destination, frame["payload"], args.force)
+                written.append({
+                    "index": index,
+                    "path": str(destination),
+                    "size": frame["size"],
+                    "sha256": frame["sha256"],
+                    "width": frame["width"],
+                    "height": frame["height"],
+                })
+        except OutputError:
+            if args.json:
+                print(json.dumps({
+                    "ok": False,
+                    "frames": written,
+                    "failures": failures,
+                    "ssh_returncode": completed.returncode,
+                    "remote_stderr": stderr[-4000:],
+                }, indent=2, sort_keys=True))
+            raise
+
+        ok = (not failures and len(written) == args.shots
+              and completed.returncode == 0)
+        if args.json:
+            print(json.dumps({
+                "ok": ok,
+                "frames": written,
+                "failures": failures,
+                "ssh_returncode": completed.returncode,
+                "remote_stderr": stderr[-4000:] if not ok else "",
+            }, indent=2, sort_keys=True))
+        else:
+            for item in written:
+                print(item["path"])
+        if failures:
+            print("; ".join(failures), file=sys.stderr)
+            return 3
+        if len(written) != args.shots:
+            print(
+                f"expected {args.shots} frames, saved {len(written)}",
+                file=sys.stderr,
+            )
+            return 3
+        if completed.returncode != 0:
+            if stderr:
+                print(stderr, file=sys.stderr)
+            return 3
+        return 0
+    except UsageError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except CaptureError as exc:
+        message = str(exc)
+        if args.json:
+            payload = {"ok": False, "error": message}
+            if completed is not None:
+                payload["ssh_returncode"] = completed.returncode
+                if stderr:
+                    payload["remote_stderr"] = stderr[-4000:]
+            print(json.dumps(payload, indent=2))
+        print(f"error: {message}", file=sys.stderr)
+        return 3
+    except OutputError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 4
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)

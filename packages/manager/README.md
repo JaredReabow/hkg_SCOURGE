@@ -18,5 +18,5 @@ The manager owns `/rw_data/scourge/state`, `backups`, `data`, `logs`,
 `audit`, `trust`, and `config.json`. Binaries and units live under
 `/app/share/scourge` and `/etc/systemd/system` in a V0.7 image.
 
-No package-manager path is car-validated yet. V0.7 is experimental; the supported runbook remains build 5. See
+No package-manager path is generally car-validated yet; the single-package `scourge-shot` 2026-12-12 evidence is separate. V0.7 is experimental; the supported runbook remains build 5. See
 [`docs/25-package-platform.md`](../../docs/25-package-platform.md).

@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Copy to packages/scourge-shot/config/car_ssh.local (gitignored via *.local)
+# and replace the placeholders with your own car/Pi details.
+#
+# Command-line options override these values. Do not commit the real file;
+# it is personal connection data, not package content.
+
+CAR_SSH_HOST=wifi1b@<car-usb-host>
+CAR_SSH_PORT=<car-ssh-port>
+CAR_SSH_JUMP=<pi-user>@<pi-host>:<pi-ssh-port>
+# CAR_SSH_IDENTITY=/path/to/your/private/key

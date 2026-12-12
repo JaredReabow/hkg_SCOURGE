@@ -107,6 +107,7 @@ repo.
 | To bench-test something in the VM lab before the car | docs/14 overview → docs/22 build (fidelity/usable) and docs/24 for authentic-UI reference |
 | To build a fidelity or usable VM from your own firmware | docs/22 → `scripts/22_build_vm.sh` → `tools/vm/build_vm.py` |
 | To capture runtime assets from your own car | docs/23 → `tools/car-assets/` (read-only inventory or USB dump) |
+| To screenshot or debug the live car UI (devloop) | docs/32 → `packages/scourge-shot/` |
 | To see authentic userland/Home UI evidence in the external stock-init VM | docs/24 (local-only checkout; no code is vendored) |
 | To understand the exploit | docs/01 (no mitigation content in ours; upstream's is linked via docs/13) |
 | Legal/safety framing | docs/12 |
@@ -165,7 +166,7 @@ repo.
     material never gets our header.
 - Package installers follow the docs/06 house rules (manifest, stock-hash
   guards, backups, idempotency, explicit status lines).
-- Docs are numbered `docs/01–31`; UI research lives in `docs/ui/`.
+- Docs are numbered `docs/01–32`; UI research lives in `docs/ui/`.
 - `tools/car-assets/` is a first-party capture/extraction lane. Its outputs
   (`captures/`, `car-assets/`) are local-only and gitignored; tests live under
   `tools/vm/tests/` so the VM gate covers them.

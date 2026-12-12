@@ -43,7 +43,9 @@ installed `battery`, `tweaks` and `wifi1b` overlays) and
 `/app/share/images/hmc` (65 MB, 4,012 files), plus a read-only identity /
 systemd / CAN / Smack / UI probe. The current car screen was captured through
 `weston-screenshooter`. All of it stays local; SSIDs, PSKs and other secrets
-were redacted from the retained probe output.
+were redacted from the retained probe output. Live UI screenshots through the
+installed `scourge-shot` package and its desktop puller are documented in
+`docs/32-car-devloop.md`.
 
 The existing `new_gui` tree (2.9 GB) was reused from the earlier capture;
 `/navi2/Data` maps (tens of GB) were deliberately not pulled. The packaged
