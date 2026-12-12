@@ -39,8 +39,14 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
 - Controls are stock-based: toggles on `QItem` with `co_btn_check_*` images;
   select/timezone/action/close/retry on `QHMI_ToggleButton`; slider on `QItem`
   with a real rail/thumb, ± hit areas, `min`/`max`/`step` snapping and a
-  seconds label. No control is implemented as a bare MouseArea; the slider
-  track has a disclosed first-party drag MouseArea inside its `QItem`.
+  seconds label. The car `QItem` is base-only, so Toggle supplies its own
+  input MouseArea, press/cancel calls and beep; no control is implemented as a
+  bare MouseArea. Disclosed first-party MouseAreas live inside the Toggle and
+  the slider track's `QItem`.
+- `QVerticalButton` and `Q_StraightScrollBar_Opt` are package-local first-party
+  fallbacks because the car's AppHomeScreen tree does not ship them. The panel
+  uses `Q_ThemeImage` 3-slice assets; the scrollbar uses `HomeThemeHelper`
+  colors. No palette is hardcoded.
 - Select/timezone open an in-page picker (region then zone; selected check and
   accent, Back at zone level, Cancel/outside tap). Actions open a stock-style
   confirm card: `confirm` is the body (39 px, max seven 45 px lines, elided and

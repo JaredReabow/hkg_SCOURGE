@@ -56,11 +56,14 @@ capped at seven lines (45 px line height) and to the 630 band, with `elide`; the
 selected timezone/select value and every picker row use a first-party elided
 `QText` over the stock 3-slice button.
 
-The interaction layer is stock-based; the slider's rail/thumb and drag
-surface are first-party and disclosed. Toggles derive from `QItem`
-and draw the `co_btn_check_*` icon pair; select, timezone, action, close and
+The interaction layer is stock-based; the car `QItem` is base-only, so the
+Toggle's input/beep surface and the slider's rail/thumb and drag surface are
+first-party and disclosed. Toggles derive from `QItem` and draw the
+`co_btn_check_*` icon pair; select, timezone, action, close and
 retry use the 3-slice `QHMI_ToggleButton`; the slider is a `QItem` with a real
-rail, a snapped thumb, ± hit areas and a seconds label (`2.0 s`). A timezone
+rail, a snapped thumb, ± hit areas and a seconds label (`2.0 s`). The popup
+panel and scrollbar are package-local first-party fallbacks because the car
+tree lacks the vendor components. A timezone
 opens a region→zone picker, a select opens its option list, and an action opens
 a stock-style confirm card whose body is the descriptor `confirm` (OK left,
 Cancel right, outside tap cancels). Both overlays are page state: they are

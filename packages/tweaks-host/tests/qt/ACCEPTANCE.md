@@ -18,7 +18,7 @@ Status legend:
 | F2 | Timer only while visible; model rebuilt only on `state_revision`; no `controls.slice()` | fixed | `Page.qml` timer `running: visible…`; `applyRegistry()` rebuilds only on revision change; values update in place | `test_same_revision_keeps_the_row_model`, `test_default_on_toggle_flips_off_and_on`; `page.png` |
 | F3 | Rows grouped by descriptor `group`, not interleaved | fixed | `flattenRegistry()` sorts by group rank and builds one header per group | `test_grouped_rows_and_count`; `page.png`, `page-bottom.png` |
 | F4 | One-line descriptions; height from content | fixed | `ControlRow.qml` renders `description` at 33 px and adds the state line only when it has text | `test_descriptor_metadata_is_rendered`; `page.png` |
-| F5 | Controls derive from stock touch components, not a bare MouseArea | fixed | Toggle/Slider are `QItem`; Select/Timezone/Action are `QHMI_ToggleButton`; only the slider track has a first-party drag MouseArea inside the QItem | `tests/test_qml.sh` static checks; `slider.png`, `page.png` |
+| F5 | Controls derive from stock touch components, not a bare MouseArea | fixed | Toggle/Slider are `QItem`; Select/Timezone/Action are `QHMI_ToggleButton`. The car `QItem` is base-only, so Toggle owns a disclosed input MouseArea (press/release/beep) and the slider track owns a drag MouseArea inside its `QItem` | `test_default_on_toggle_flips_off_and_on` (car-accurate stub + beep); static checks; `slider.png`, `page.png` |
 | F6 | `ConstantModel` font sizes, line height, wrap/elide | fixed | Page 48/39/33, row 39/33, popup 39 with 45 px line height; `elide` on all single-line text | `tests/test_qml.sh`; `page.png`, `confirm-long.png` |
 | F7 | Theme roles and a day/night page surface; no hardcoded palette | fixed | `HomeThemeHelper` roles throughout; the page paints its 630-band `tweaksBackground` from `GENERAL_COLOR_BRIGHT_GREY` / `GENERAL_COLOR_BLACK_HMC` via `dayLightSuffix`; the adapter owns the clipped viewport/focus/input shield and only supplies a fallback background | `test_page_background_day_night`; `page.png`, `page-night.png`; the Qt test does not instantiate the production host |
 | F8 | Timezone/select open an in-page picker with selected state and cancel | fixed | `openPicker`/`pickerSelect`/`pickerBack`/`closePicker`; region→zone for timezone; outside tap and Cancel close | `test_timezone_picker_region_then_zone`, `test_timezone_picker_cancel_keeps_value`, `test_select_picker`; `picker.png` |
@@ -44,8 +44,11 @@ Counts: **23 fixed**, **2 documented limitations** (F16, F18), **0 deferred**.
 
 ## What this table does not prove
 
-- Vendor Qt 5.4.1 behavior of `QItem`, `QHMI_ToggleButton`, `QVerticalButton`,
-  `Q_StraightScrollBar_Opt`, `QText`, `Q_ThemeImage` or `HomeThemeHelper`.
+- Vendor Qt 5.4.1 behavior of `QItem`, `QHMI_ToggleButton`, `QText`,
+  `Q_ThemeImage` or `HomeThemeHelper`.
+- The package-local `QVerticalButton`/`Q_StraightScrollBar_Opt` on the car:
+  the test exercises the first-party copies, but their look against the real
+  `co_bg_popup_*` slices and theme is still a VM/car check.
 - The manager registry writer, the core bridge, signing/sigfree/migration or a
   car install.
 - Full 26-language coverage or real plural rules (pl/ru). The stub translates

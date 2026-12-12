@@ -151,6 +151,10 @@ Item {
             compare(loader.item.value, true)
             compare(loader.item.Accessible.checked, true)
             compare(loader.item.Accessible.role, Accessible.CheckBox)
+            // The car QItem is a base without input or beep; the product
+            // Toggle must provide both. The stub deliberately cannot.
+            verify(findChild(loader.item, "tweaksToggleInput") !== null)
+            QML_Handler.lastEvent = -1
             mouseClick(loader.item)
             tryVerify(function() { return page.rowBusy("night-mode.cluster") })
             verify(!loader.enabled)
@@ -163,6 +167,7 @@ Item {
             }, 5000)
             compare(loader.item.value, false)
             compare(loader.item.Accessible.checked, false)
+            QML_Handler.lastEvent = -1
             mouseClick(loader.item)
             tryVerify(function() {
                 return page.values["night-mode.cluster"] === true
@@ -171,6 +176,7 @@ Item {
                 return !page.rowBusy("night-mode.cluster")
             }, 5000)
             compare(loader.item.value, true)
+            compare(QML_Handler.lastEvent, 0)
             destroyPage(page)
         }
 

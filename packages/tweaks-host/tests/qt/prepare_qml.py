@@ -26,6 +26,8 @@ PRODUCT_FILES = [
     "component/scourge-packages/tweaks/ControlRow.qml",
     "component/scourge-packages/tweaks/Tile.qml",
     "component/scourge-packages/tweaks/TweaksText.qml",
+    "component/scourge-packages/tweaks/QVerticalButton.qml",
+    "component/scourge-packages/tweaks/Q_StraightScrollBar_Opt.qml",
     "component/scourge-packages/tweaks/qmldir",
     "component/scourge-packages/tweaks/controls/Toggle.qml",
     "component/scourge-packages/tweaks/controls/Slider.qml",

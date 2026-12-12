@@ -3,10 +3,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Offline Qt 6 offscreen gate for the Tweaks settings page.
 #
-# The shipped page, row and delegates run against first-party stubs for the
-# stock QText/Q_ThemeImage/QHMI_ToggleButton/Q_StraightScrollBar_Opt
-# components, the HomeThemeHelper/AppHomeModel/QML_Handler singletons and a
-# loopback fixture serving the shipped ui/contributions.json descriptors.
+# The shipped page, row, delegates and the package-local QVerticalButton /
+# Q_StraightScrollBar_Opt run against first-party stubs for the stock
+# QText/Q_ThemeImage/QHMI_ToggleButton components, the HomeThemeHelper/
+# AppHomeModel/QML_Handler singletons and a loopback fixture serving the
+# shipped ui/contributions.json descriptors.
 # QML property names and type names must be lower-case, so ConstantModel
 # tokens, defineModel keys and the HMIEVENTS beep id are mapped by
 # prepare_qml.py; an un-mapped token stops the run. This proves the page

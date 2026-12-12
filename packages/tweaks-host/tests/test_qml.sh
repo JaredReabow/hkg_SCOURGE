@@ -19,6 +19,9 @@ TIMEZONE="$CONTROLS/Timezone.qml"
 ACTION="$CONTROLS/Action.qml"
 TEXT="$Q/component/scourge-packages/tweaks/TweaksText.qml"
 QD="$Q/component/scourge-packages/tweaks/qmldir"
+QITEM="$HERE/qt/support/common/QItem.qml"
+QV="$Q/component/scourge-packages/tweaks/QVerticalButton.qml"
+QSB="$Q/component/scourge-packages/tweaks/Q_StraightScrollBar_Opt.qml"
 QT="$HERE/qt"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -31,6 +34,8 @@ reject_fixed() { if grep -Fq "$1" "$2"; then fail "unexpected '$1' in $2"; fi; }
 QML_FILES="component/scourge-packages/tweaks/Tile.qml
 component/scourge-packages/tweaks/TweaksText.qml
 component/scourge-packages/tweaks/ControlRow.qml
+component/scourge-packages/tweaks/QVerticalButton.qml
+component/scourge-packages/tweaks/Q_StraightScrollBar_Opt.qml
 component/scourge-packages/tweaks/controls/Toggle.qml
 component/scourge-packages/tweaks/controls/Slider.qml
 component/scourge-packages/tweaks/controls/Select.qml
@@ -107,6 +112,11 @@ check 'hasDescription' "$ROW"
 check 'rowDescription' "$ROW"
 check 'Unsupported: ' "$ROW"
 check 'Q_StraightScrollBar_Opt' "$PAGE"
+check 'QVerticalButton' "$PAGE"
+check 'import "../../../component"' "$PAGE"
+for f in "$SELECT" "$TIMEZONE" "$ACTION" "$SLIDER"; do
+    check 'import "../../.."' "$f"
+done
 check 'visible: list.contentHeight > list.height' "$PAGE"
 check 'running: visible' "$PAGE"
 check 'registryState = "loading"' "$PAGE"
@@ -143,6 +153,26 @@ reject 'onZonesChanged' "$ROW"
 
 # --- F1/F12 delegate contract (P0) -------------------------------------------
 check 'property var control: null' "$TOGGLE"
+check 'MouseArea' "$TOGGLE"
+check 'tweaksToggleInput' "$TOGGLE"
+check 'HMIEVENTS.EVT_HOME_SOUND_BEEP_PLAY' "$TOGGLE"
+check 'QML_Handler.qmlSendEvtKey' "$TOGGLE"
+check 'root.itemPressed()' "$TOGGLE"
+check 'root.itemReleased()' "$TOGGLE"
+check 'root.itemCanceled()' "$TOGGLE"
+
+# The car QItem is a base only; the test stub must match it so a product
+# control cannot lean on stub-provided input or sound.
+check 'signal released_sdata(var data)' "$QITEM"
+check 'function itemPressed()' "$QITEM"
+reject_code "$QITEM" 'MouseArea'
+reject_code "$QITEM" 'Timer'
+reject_code "$QITEM" 'QML_Handler'
+
+[ ! -f "$HERE/qt/support/common/QVerticalButton.qml" ] || \
+    fail "the package-local QVerticalButton must be what the test exercises"
+[ ! -f "$HERE/qt/support/common/Q_StraightScrollBar_Opt.qml" ] || \
+    fail "the package-local scrollbar must be what the test exercises"
 check 'if (item.value !== undefined && root.value !== undefined)' "$ROW"
 check 'if (item.control !== undefined)' "$ROW"
 value_line=$(grep -n 'if (item.value !== undefined' "$ROW" | head -1 | cut -d: -f1)
@@ -159,7 +189,8 @@ check 'tweaksTimezoneValue' "$TIMEZONE"
 check 'tweaksSelectValue' "$SELECT"
 
 # --- M2 native interaction layer ---------------------------------------------
-# Toggle: stock QItem base and stock check images, no hand-drawn pill.
+# Toggle: stock QItem base and check images; the control owns its input
+# because the car QItem supplies none.
 check '^QItem {' "$TOGGLE"
 check 'usingBeepSound: true' "$TOGGLE"
 check 'Accessible.role' "$TOGGLE"
@@ -167,7 +198,7 @@ check 'Accessible.checked' "$TOGGLE"
 check 'co_btn_check_on_n' "$TOGGLE"
 check 'co_btn_check_off_n' "$TOGGLE"
 check 'row.commit(!root.value)' "$TOGGLE"
-reject 'MouseArea' "$TOGGLE"
+check 'MouseArea {' "$TOGGLE"
 reject 'Rectangle' "$TOGGLE"
 
 # Slider: QItem root, real rail/fill/thumb, snapped steps, seconds label.
@@ -259,7 +290,8 @@ check 'Accessible.role' "$TILE"
 check 'Accessible.name' "$TILE"
 
 # No hardcoded palette anywhere in the product QML.
-for f in "$PAGE" "$ROW" "$TILE" "$TEXT" "$TOGGLE" "$SLIDER" "$SELECT" "$TIMEZONE" "$ACTION"; do
+for f in "$PAGE" "$ROW" "$TILE" "$TEXT" "$TOGGLE" "$SLIDER" "$SELECT" \
+         "$TIMEZONE" "$ACTION" "$QV" "$QSB"; do
     reject 'color: *"#' "$f"
 done
 
@@ -285,12 +317,32 @@ required = {
     "qml/component/controls/Select.qml": "scourge-packages/tweaks/controls/Select.qml",
     "qml/component/controls/Timezone.qml": "scourge-packages/tweaks/controls/Timezone.qml",
     "qml/component/controls/Action.qml": "scourge-packages/tweaks/controls/Action.qml",
+    "qml/component/QVerticalButton.qml": "scourge-packages/tweaks/QVerticalButton.qml",
+    "qml/component/Q_StraightScrollBar_Opt.qml": "scourge-packages/tweaks/Q_StraightScrollBar_Opt.qml",
     "qml/HomeScreen/Page.qml": "scourge-packages/tweaks/Page.qml",
 }
 for path, suffix in required.items():
     assert path in payload, f"{path} missing from manifest payload"
     assert path in files, f"{path} missing from manifest files"
     assert files[path].endswith(suffix), (path, files[path])
+
+
+def expected_manifest_path(relative: Path):
+    parts = relative.parts
+    if parts[0] == "component" and len(parts) > 3:
+        return "qml/component/" + "/".join(parts[3:])
+    if parts[0] == "HomeScreen" and len(parts) > 3:
+        return "qml/HomeScreen/" + "/".join(parts[3:])
+    return None
+
+
+expected_qml = {expected_manifest_path(p.relative_to(qml_root))
+                for p in qml_root.rglob("*.qml")}
+expected_qml.discard(None)
+installed_qml = {path for path in payload if path.endswith(".qml")}
+assert expected_qml == installed_qml, (
+    "installed QML differs from the artifact tree",
+    sorted(expected_qml - installed_qml), sorted(installed_qml - expected_qml))
 
 
 def source_for(path: str) -> Path:
