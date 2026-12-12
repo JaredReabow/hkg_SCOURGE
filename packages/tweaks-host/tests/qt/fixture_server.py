@@ -14,19 +14,24 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import socket
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 STATE_LOCK = threading.Lock()
 VALUES: dict[str, object] = {}
 DEFAULTS: dict[str, object] = {}
 KNOWN_IDS: set[str] = set()
 REQUESTS: list[dict] = []
-REVISION = 1
+# Deliberately distinct: the manager handshake checks the registry generation,
+# while the core's /control read revision is its own counter. A page that sends
+# the core revision must fail here instead of passing by coincidence.
+REGISTRY_REVISION = "fixture-registry-1"
+CORE_REVISION = "core-rev-1"
 
 
 ZONES: list = []
@@ -138,10 +143,49 @@ def load_registry(paths: list[Path]) -> dict:
         "contract": "ui.contributions@1",
         "schema": 1,
         "host": "tweaks",
-        "state_revision": "fixture-registry-1",
+        "state_revision": REGISTRY_REVISION,
         "descriptors": descriptors,
         "tombstones": [],
     }
+
+
+def apply_payload(body: object, method: str) -> tuple[int, dict]:
+    """Apply one POST body or GET payload exactly like the fixture bridge.
+
+    Keeping POST and GET on one path proves the page's status-0 fallback sends
+    the same JSON and reaches the same value/action semantics.
+    """
+    global REGISTRY_REVISION
+    if not isinstance(body, dict) or body.get("host") != "tweaks":
+        return 400, {"ok": False, "error": "bad-host"}
+    control_id = body.get("id")
+    if not isinstance(control_id, str) or control_id not in KNOWN_IDS:
+        return 404, {"ok": False, "error": "unknown"}
+    with STATE_LOCK:
+        REQUESTS.append(dict(body, method=method))
+        if str(body.get("state_revision", "")) != str(REGISTRY_REVISION):
+            return 409, {"ok": False, "error": "stale-revision"}
+        suffix = int(REGISTRY_REVISION.rsplit("-", 1)[-1]) + 1
+        REGISTRY_REVISION = "fixture-registry-%d" % suffix
+        if "value" in body:
+            VALUES[control_id] = body["value"]
+            return 200, {
+                "ok": True,
+                "id": control_id,
+                "value": VALUES[control_id],
+                "status": "applied",
+                "state_revision": REGISTRY_REVISION,
+                "core_rev": CORE_REVISION,
+            }
+        if body.get("run") is True:
+            return 200, {
+                "ok": True,
+                "id": control_id,
+                "status": "ran",
+                "state_revision": REGISTRY_REVISION,
+                "core_rev": CORE_REVISION,
+            }
+        return 400, {"ok": False, "error": "no-value-or-run"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -167,6 +211,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self) -> None:
+        global REGISTRY_REVISION, CORE_REVISION
         parsed = urlparse(self.path)
         path = parsed.path
         query = parsed.query
@@ -192,6 +237,7 @@ class Handler(BaseHTTPRequestHandler):
             if "case=select" in query:
                 document = copy.deepcopy(self.registry)
                 document["descriptors"].append(select_descriptor())
+                document["state_revision"] = REGISTRY_REVISION
                 with STATE_LOCK:
                     KNOWN_IDS.add("fixture.select")
                     VALUES.setdefault("fixture.select", "a")
@@ -246,18 +292,35 @@ class Handler(BaseHTTPRequestHandler):
                                 "text before continuing. " * 16).strip()
                 self.send_json(200, document)
                 return
-            self.send_json(200, self.registry)
+            document = dict(self.registry)
+            document["state_revision"] = REGISTRY_REVISION
+            self.send_json(200, document)
             return
         if path == "/packages/tweaks-auto-dst/ui/zones.json":
             self.send_json(200, ZONES)
             return
+        if path in ("/v1/apply", "/v1/apply-drop"):
+            params = parse_qs(parsed.query)
+            raw_payload = params.get("payload", [""])[0]
+            if not raw_payload:
+                self.send_json(400, {"ok": False,
+                                     "error": "payload required"})
+                return
+            try:
+                body = json.loads(raw_payload)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.send_json(400, {"ok": False, "error": "invalid-json"})
+                return
+            status, payload = apply_payload(body, "GET")
+            self.send_json(status, payload)
+            return
         if path == "/reset":
-            global REVISION
             with STATE_LOCK:
                 VALUES.clear()
                 VALUES.update(DEFAULTS)
                 REQUESTS.clear()
-                REVISION = 1
+                REGISTRY_REVISION = "fixture-registry-1"
+                CORE_REVISION = "core-rev-1"
             self.send_json(200, {"reset": True})
             return
         if path.startswith("/slow/control/"):
@@ -271,8 +334,8 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True,
                     "id": control_id,
                     "value": VALUES[control_id],
-                    "state_revision": str(REVISION),
-                    "core_rev": REVISION,
+                    "state_revision": CORE_REVISION,
+                    "core_rev": CORE_REVISION,
                 })
             return
         if path.startswith("/control/"):
@@ -285,23 +348,37 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True,
                     "id": control_id,
                     "value": VALUES[control_id],
-                    "state_revision": str(REVISION),
-                    "core_rev": REVISION,
+                    "state_revision": CORE_REVISION,
+                    "core_rev": CORE_REVISION,
                 })
             return
         if path == "/state":
             with STATE_LOCK:
-                self.send_json(200, {"values": VALUES, "revision": REVISION,
+                self.send_json(200, {"values": VALUES,
+                                     "revision": REGISTRY_REVISION,
                                      "requests": REQUESTS})
             return
         self.send_json(404, {"ok": False, "error": "not found"})
 
     def do_POST(self) -> None:
-        global REVISION
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length) if length else b""
         if self.path.startswith("/v1/apply-fail"):
             self.send_json(503, {"ok": False, "error": "bridge unavailable"})
+            return
+        if self.path == "/v1/apply-drop":
+            # Simulate the car's QML failure mode: the TCP connection closes
+            # without an HTTP response, which Qt reports as XHR status 0.
+            with STATE_LOCK:
+                REQUESTS.append({"method": "POST",
+                                 "path": "/v1/apply-drop",
+                                 "dropped": True})
+            self.close_connection = True
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.connection.close()
             return
         if self.path != "/v1/apply":
             self.send_json(404, {"ok": False, "error": "not found"})
@@ -311,40 +388,8 @@ class Handler(BaseHTTPRequestHandler):
         except (UnicodeDecodeError, json.JSONDecodeError):
             self.send_json(400, {"ok": False, "error": "invalid-json"})
             return
-        if not isinstance(body, dict) or body.get("host") != "tweaks":
-            self.send_json(400, {"ok": False, "error": "bad-host"})
-            return
-        control_id = body.get("id")
-        if not isinstance(control_id, str) or control_id not in KNOWN_IDS:
-            self.send_json(404, {"ok": False, "error": "unknown"})
-            return
-        with STATE_LOCK:
-            REQUESTS.append(body)
-            if str(body.get("state_revision", "")) != str(REVISION):
-                self.send_json(409, {"ok": False, "error": "stale-revision"})
-                return
-            REVISION += 1
-            if "value" in body:
-                VALUES[control_id] = body["value"]
-                self.send_json(200, {
-                    "ok": True,
-                    "id": control_id,
-                    "value": VALUES[control_id],
-                    "status": "applied",
-                    "state_revision": str(REVISION),
-                    "core_rev": REVISION,
-                })
-                return
-            if body.get("run") is True:
-                self.send_json(200, {
-                    "ok": True,
-                    "id": control_id,
-                    "status": "ran",
-                    "state_revision": str(REVISION),
-                    "core_rev": REVISION,
-                })
-                return
-            self.send_json(400, {"ok": False, "error": "no-value-or-run"})
+        status, payload = apply_payload(body, "POST")
+        self.send_json(status, payload)
 
 
 def main() -> int:

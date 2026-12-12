@@ -787,6 +787,9 @@ Item {
             }, 5000)
             var row = rowFor(page, "night-mode.cluster")
             verify(row.rowError.length > 0)
+            // A 5xx is a final response: it must be relayed as HTTP 503 and
+            // must not trigger the status-0 GET fallback (which would be 404).
+            verify(row.rowError.indexOf("HTTP 503") >= 0)
             // Immediate rollback: the value is back before any read returns.
             compare(page.values["night-mode.cluster"], true)
             var stateLine = findChild(row, "tweaksRowState")
@@ -808,6 +811,75 @@ Item {
             }, 5000)
             tryVerify(function() { return row.rowError === "" }, 3000)
             verify(!retry.visible)
+            destroyPage(page)
+        }
+
+        function test_status_zero_value_post_falls_back_to_get() {
+            var page = makePage("/registry/tweaks.json")
+            tryVerify(function() { return page.registryState === "ok" }, 5000)
+            tryVerify(function() { return page.stateRevision !== "" }, 5000)
+            // The fixture's core read revision and manager registry revision
+            // are deliberately different; the bridge must send the registry.
+            compare(page.stateRevision, "core-rev-1")
+            compare(page.registryRevision, "fixture-registry-1")
+            // The drop endpoint closes the POST without an HTTP response, so
+            // Qt reports XHR status 0; the value apply must retry as GET.
+            page.bridgeUrl = base + "/v1/apply-drop"
+            page.applyValue("night-mode.cluster", false)
+            tryVerify(function() {
+                return !page.rowBusy("night-mode.cluster")
+            }, 6000)
+            tryVerify(function() {
+                return page.values["night-mode.cluster"] === false
+            }, 5000)
+            compare(page.rowErrorFor("night-mode.cluster"), "")
+            var state = fetchState()
+            var dropped = 0
+            var applied = 0
+            for (var i = 0; i < state.requests.length; i++) {
+                var request = state.requests[i]
+                if (request.method === "POST" &&
+                        request.path === "/v1/apply-drop")
+                    dropped++
+                if (request.method === "GET" &&
+                        request.id === "night-mode.cluster") {
+                    applied++
+                    compare(request.state_revision, "fixture-registry-1")
+                }
+            }
+            compare(dropped, 1)
+            compare(applied, 1)
+            // The bridge response advances the registry generation but never
+            // overwrites the core's own read counter.
+            compare(page.stateRevision, "core-rev-1")
+            compare(page.registryRevision, "fixture-registry-2")
+            destroyPage(page)
+        }
+
+        function test_status_zero_action_is_not_replayed() {
+            var page = makePage("/registry/tweaks.json")
+            tryVerify(function() { return page.registryState === "ok" }, 5000)
+            tryVerify(function() { return page.stateRevision !== "" }, 5000)
+            page.bridgeUrl = base + "/v1/apply-drop"
+            page.runAction("night-mode.identify-front")
+            tryVerify(function() {
+                return !page.rowBusy("night-mode.identify-front")
+            }, 6000)
+            var error = page.rowErrorFor("night-mode.identify-front")
+            verify(error.indexOf("HTTP 0") >= 0)
+            var state = fetchState()
+            var dropped = 0
+            var gets = 0
+            for (var j = 0; j < state.requests.length; j++) {
+                var request = state.requests[j]
+                if (request.method === "POST" &&
+                        request.path === "/v1/apply-drop")
+                    dropped++
+                if (request.method === "GET")
+                    gets++
+            }
+            compare(dropped, 1)
+            compare(gets, 0)
             destroyPage(page)
         }
 

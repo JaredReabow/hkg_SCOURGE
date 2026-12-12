@@ -390,12 +390,22 @@ For an action: `{"host": "tweaks", "run": true, "state_revision": "<last seen>"}
 `scourged` serves the apply path on a **mode-0600 Unix socket** at
 `/run/scourge/control.sock`. Qt 5.4 cannot POST to a Unix socket, so the
 owning package daemon exposes the loopback-only HTTP bridge
-`POST 127.0.0.1:<declared-port>/v1/apply`. The Tweaks host's bridge is
-`tweaks-core` on `127.0.0.1:8091`; the control plane itself never leaves
-loopback and the bridge never returns the capability to QML.
+`POST 127.0.0.1:<declared-port>/v1/apply`. The same route also accepts the
+payload as a `GET ...?payload=<urlencoded JSON>` fallback: the car's stock QML
+network stack has been observed to fail a cross-origin POST with status 0
+while its GET path works. The body and the query carry the same JSON, the
+manager still authorizes every apply, and the bridge never returns the
+capability to QML. The fallback is limited to idempotent value applies; an
+action is never replayed automatically, because it may already have run before
+the response was lost. The page sends the registry generation from the
+contributions document as `state_revision`; the core's `/control` read counter
+is separate and travels only as `core_rev` in the capability mint. Sending the
+read counter as `state_revision` is a stale/future-generation refusal. The Tweaks host's bridge is `tweaks-core` on
+`127.0.0.1:8091`; the control plane itself never leaves loopback.
 
 ```text
 QML POST /v1/apply {host,id,value|run,state_revision}
+  (or GET /v1/apply?payload=<urlencoded same JSON>)
   -> bridge adds core_rev, POST /v1/control            (mint)
   -> bridge validates the capability for its own core_rev
   -> bridge POST /v1/control/redeem                    (consume)

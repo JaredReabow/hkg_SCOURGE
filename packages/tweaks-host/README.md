@@ -12,6 +12,13 @@ calls the docs/26 control API. It never patches shared HomeScreen QML.
 - tile/page: `.../component/scourge-packages/tweaks/Tile.qml`,
   `.../HomeScreen/scourge-packages/tweaks/Page.qml`
 - control endpoint: `http://127.0.0.1:8091/control/<id>`
+- apply transport: POST `/v1/apply`; on status 0 a value apply replays the
+  same JSON as `GET /v1/apply?payload=<urlencoded JSON>` (the car's QML stack
+  has been observed to fail the POST while GET works); actions are not
+  replayed automatically. The bridge `state_revision` is the manager registry
+  generation (`registryRevision`), not the core's `/control` read counter.
+- tile label: stock Battery/Reboot baseline with
+  `HomeThemeHelper.pressTextColor` (the ECO3 accent blue)
 - registry: `file:///rw_data/scourge/ui/registry/tweaks.json` (the manager
   registry writer is a later lane)
 - timezone catalogs: `file:///rw_data/scourge/packages/<id>/ui/<options_file>`
@@ -69,9 +76,11 @@ a stock-style confirm card whose body is the descriptor `confirm` (OK left,
 Cancel right, outside tap cancels). Both overlays are page state: they are
 re-resolved by id across a registry refresh and close on foreground loss.
 
-Per-row pending/error state is page-level (`rowStates`). A failed bridge write
-rolls the optimistic value back, shows the row error and offers Retry in the
-page banner; a write is never a silent no-op. Two dependency hints are
+Per-row pending/error state is page-level (`rowStates`). A status-0 value POST
+is retried once as the GET payload form before the row is marked failed; an
+action is never replayed automatically. A failed bridge write then rolls the
+optimistic value back, shows the row error and offers Retry in the page banner;
+a write is never a silent no-op. Two dependency hints are
 page-local: `auto-dst.zone` requires `auto-dst.enabled` and
 `disclaimer.timeout` requires `disclaimer.enabled`; the dependent row stays
 visible, dims and explains why. `ui.contributions@1` has no `depends_on`, so a

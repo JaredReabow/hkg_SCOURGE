@@ -12,6 +12,7 @@ target split. It provides `tweaks.core@1` to the host and modules.
 - wrandr wrapper: `/app/share/scourge/packages/tweaks-core/bin/wrandr`
 - unit: `/etc/systemd/system/tweaks-core.service`
 - API: `127.0.0.1:8091`; `GET/POST /control/<id>` for the docs/26 control ids
+  and `/v1/apply` (POST body, or GET `?payload=<urlencoded JSON>` fallback)
 - `/reboot` is not served by core; Reboot is independent on 8092
 - no UI tile, no shared HomeScreen QML patch
 - data: `/rw_data/tweaks` is created at runtime and is not purged on removal

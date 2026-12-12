@@ -14,8 +14,10 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
   `group`, with the owning package id at the right; actions live in
   `Diagnostics`, and `night-mode.release` carries `danger: true`.
 - Reads the manager-derived docs/26 registry and the installed timezone
-  catalog under `/rw_data/scourge/packages/<id>/ui/`. The registry
-  `state_revision` is registration-only; control writes use the core revision.
+  catalog under `/rw_data/scourge/packages/<id>/ui/`. The manager registry
+  `state_revision` is the apply handshake; the core's `/control`
+  `state_revision` is its own read/liveness counter and is never sent as the
+  registry generation.
 - Manager plan/apply is exercised by
   `packages/common/test_tweaks_platform_plan.py`.
 - WIP/offline-only; no car-validation claim.
@@ -36,6 +38,16 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
   `AppHomeModel.dayLightSuffix`. No stock page-background key is confirmed in
   the UI reports; the token pair is the deliberate fallback. Theme text and
   accents come from `HomeThemeHelper`.
+- The tile label follows the stock Battery/Reboot baseline
+  (`anchors.verticalCenter: icon.bottom`, offset 38) and uses
+  `HomeThemeHelper.pressTextColor` (the ECO3 accent blue), so the Tweaks
+  title is visible instead of sharing the grey OEM label colour.
+- The apply bridge first POSTs the docs/26 JSON. If the car's QML network
+  stack returns status 0 (observed on the target), a **value** apply replays
+  the same JSON as `GET /v1/apply?payload=<urlencoded JSON>`; `tweaks-core`
+  accepts both forms and the manager capability bridge still authorizes the
+  write. Actions are not replayed automatically because their result may be
+  ambiguous; the row shows the error instead.
 - Controls are stock-based: toggles on `QItem` with `co_btn_check_*` images;
   select/timezone/action/close/retry on `QHMI_ToggleButton`; slider on `QItem`
   with a real rail/thumb, ± hit areas, `min`/`max`/`step` snapping and a

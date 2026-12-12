@@ -42,14 +42,18 @@ Item {
     QText {
         id: label
         objectName: "tweaksTileLabel"
-        anchors.top: icon.bottom
-        anchors.topMargin: 18
+        // Match the stock adapter tiles' label baseline (Battery/Reboot) and
+        // use the ECO3 accent blue so the Tweaks title is distinct from the
+        // grey OEM labels. The accent is the hmi/kmc press text colour.
         anchors.horizontalCenter: parent.horizontalCenter
+        anchors.verticalCenter: icon.bottom
+        anchors.verticalCenterOffset: 38
         width: parent.width - 24
         text: TweaksText.tr("Tweaks")
         font.pixelSize: ConstantModel.FONT_SIZE_39
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight
+        color: HomeThemeHelper.pressTextColor
     }
 
     MouseArea {

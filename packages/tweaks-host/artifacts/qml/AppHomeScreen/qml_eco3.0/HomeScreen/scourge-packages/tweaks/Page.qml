@@ -64,9 +64,11 @@ Item {
     // id -> {id, value|run}. Kept after a failed write so Retry can replay
     // every failed row, not just the most recent one.
     property var failedIntents: ({})
+    // The manager's registration generation. The bridge sends this as
+    // `state_revision`; it is not the core's own read revision.
     property string registryRevision: ""
-    // The registry revision is a registration generation from the manager.
-    // Writable controls use the core's own revision, fetched with each value.
+    // The core's read revision from /control; a liveness counter, never the
+    // manager registry generation.
     property string stateRevision: ""
     // idle | loading | ok | empty | error
     property string registryState: "idle"
@@ -92,6 +94,10 @@ Item {
     property string pickerLevel: "region"
     property string pickerValue: ""
     property var confirmControl: null
+    // Keep the in-flight bridge request referenced from the page. A local
+    // `var xhr` can be collected while a slow apply is in flight, which turns
+    // a valid response into status 0.
+    property var bridgeXhr: null
 
     // Qt 5.4 has no Qt.callLater(); a zero-interval Timer defers the
     // selected-zone scroll until the picker delegates have laid out.
@@ -635,39 +641,83 @@ Item {
     // socket, so the body carries {host,id,value|run,state_revision} and the
     // bridge mints the capability on /run/scourge/control.sock. Nothing secret
     // travels in a query string, and the capability never reaches this page.
+    // The car's stock QML network stack has been observed to fail a POST with
+    // status 0; the core accepts the same body as a GET query payload. A
+    // status-0 **value** apply is idempotent, so it falls back to that proven
+    // path. An action is never replayed automatically: it may already have run
+    // before the response was lost, and the page must not run it twice.
     function bridgeApply(id, payload, intent) {
         var title = titleFor(id)
         payload.host = "tweaks"
         payload.id = id
-        payload.state_revision = stateRevision
+        // The manager's capability route checks the registry generation.
+        // `stateRevision` is the core's own read counter and would be a
+        // stale/future generation (the car has core 9 vs registry 23).
+        payload.state_revision = registryRevision
+        var body = JSON.stringify(payload)
+        var allowFallback = intent.value !== undefined
+        bridgePost(body, intent, title, allowFallback)
+    }
+
+    function bridgePost(body, intent, title, allowFallback) {
         var xhr = new XMLHttpRequest()
+        root.bridgeXhr = xhr
         xhr.open("POST", bridgeUrl)
-        xhr.setRequestHeader("Content-Type", "application/json")
+        // The core does not read this header; text/plain keeps the request
+        // simple on network stacks that dislike a JSON content type.
+        xhr.setRequestHeader("Content-Type", "text/plain;charset=UTF-8")
         xhr.onreadystatechange = function() {
             if (xhr.readyState !== XMLHttpRequest.DONE) return
-            if (xhr.status !== 200) {
-                failedApply(id, title, tr("Could not apply") + " " + title
-                            + " (HTTP " + xhr.status + ").", intent)
+            if (root.bridgeXhr === xhr) root.bridgeXhr = null
+            if (xhr.status === 0) {
+                if (allowFallback) {
+                    bridgeGet(body, intent, title)
+                } else {
+                    bridgeResult(xhr, intent, title)
+                }
                 return
             }
-            try {
-                var data = JSON.parse(xhr.responseText)
-                if (data.ok === false) {
-                    failedApply(id, title, title + " " + tr("was rejected")
-                                + (data.error ? ": " + data.error : "."), intent)
-                    return
-                }
-                if (data.value !== undefined) setLocalValue(id, data.value)
-                if (data.state_revision) stateRevision = data.state_revision
-                clearPrevious(id)
-                clearFailedIntent(id)
-                setRowState(id, false, "")
-                refreshFailureBanner()
-            } catch (e) {
-                failedApply(id, title, tr("Invalid bridge response."), intent)
-            }
+            bridgeResult(xhr, intent, title)
         }
-        xhr.send(JSON.stringify(payload))
+        xhr.send(body)
+    }
+
+    function bridgeGet(body, intent, title) {
+        var xhr = new XMLHttpRequest()
+        root.bridgeXhr = xhr
+        xhr.open("GET", bridgeUrl + "?payload="
+                 + encodeURIComponent(body))
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return
+            if (root.bridgeXhr === xhr) root.bridgeXhr = null
+            bridgeResult(xhr, intent, title)
+        }
+        xhr.send()
+    }
+
+    function bridgeResult(xhr, intent, title) {
+        if (xhr.status !== 200) {
+            failedApply(intent.id, title, tr("Could not apply") + " " + title
+                        + " (HTTP " + xhr.status + ").", intent)
+            return
+        }
+        try {
+            var data = JSON.parse(xhr.responseText)
+            if (data.ok === false) {
+                failedApply(intent.id, title, title + " " + tr("was rejected")
+                            + (data.error ? ": " + data.error : "."), intent)
+                return
+            }
+            if (data.value !== undefined) setLocalValue(intent.id, data.value)
+            // The bridge returns the manager's current registry generation.
+            if (data.state_revision) registryRevision = data.state_revision
+            clearPrevious(intent.id)
+            clearFailedIntent(intent.id)
+            setRowState(intent.id, false, "")
+            refreshFailureBanner()
+        } catch (e) {
+            failedApply(intent.id, title, tr("Invalid bridge response."), intent)
+        }
     }
 
     function failedApply(id, title, message, intent) {
