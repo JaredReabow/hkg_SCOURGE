@@ -11,17 +11,23 @@
 // header 90 + body 540, rail 336/300, rows 108, primary buttons 78,
 // body 39 / secondary 33, popup widths 678/972/1260, motion 150/100 ms.
 import QtQuick 2.0
+import "prefs"
 
 QtObject {
     id: theme
 
-    property bool night: {
+    property bool stockNight: {
         if (typeof AppHomeModel === "undefined") return true
         if (AppHomeModel.dayLightSuffix === undefined) return true
         return AppHomeModel.dayLightSuffix !== "#GUI_DAY"
     }
+    property bool night: ScourgePrefs.themeMode === "night" ? true
+                       : ScourgePrefs.themeMode === "day" ? false : stockNight
 
     function role(name, fallback) {
+        // Manual day/night is a SCOURGE-surface override; the stock helper's
+        // text roles describe the stock shell, not this palette.
+        if (ScourgePrefs.themeMode !== "stock") return fallback
         if (typeof HomeThemeHelper === "undefined") return fallback
         var value = HomeThemeHelper[name]
         if (value === undefined || value === null || value === "") return fallback
@@ -29,13 +35,13 @@ QtObject {
     }
 
     // Typography (docs/ui/tokens.md §6).
-    property int fontTitle: 48
-    property int fontHeading: 42
-    property int fontBody: 39
-    property int fontSecondary: 33
-    property int fontCaption: 27
-    property int fontSmall: 24
-    property int fontMicro: 21
+    property int fontTitle: Math.round(48 * ScourgePrefs.textScale)
+    property int fontHeading: Math.round(42 * ScourgePrefs.textScale)
+    property int fontBody: Math.round(39 * ScourgePrefs.textScale)
+    property int fontSecondary: Math.round(33 * ScourgePrefs.textScale)
+    property int fontCaption: Math.round(27 * ScourgePrefs.textScale)
+    property int fontSmall: Math.round(24 * ScourgePrefs.textScale)
+    property int fontMicro: Math.round(21 * ScourgePrefs.textScale)
 
     // Geometry.
     property int headerHeight: 90

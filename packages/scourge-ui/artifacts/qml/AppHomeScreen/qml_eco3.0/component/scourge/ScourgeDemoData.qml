@@ -6,6 +6,7 @@
 // visible "Manager API: preview data" marker in the rail. It is never
 // treated as installed state by the manager.
 import QtQuick 2.0
+import "prefs"
 
 QtObject {
     id: demo
@@ -478,12 +479,12 @@ QtObject {
             ]},
             { name: "Trust & sources", rows: [
                 { id: "trust-keys", title: "Owner keys", value: "1 key", detail: "7F3A:9C21 · Ed25519" },
-                { id: "unsigned", title: "Unsigned bundles", value: "Off", detail: "Local testing escape hatch only" },
+                { id: "unsigned", title: "Unsigned bundles", value: "Per plan", detail: "Chosen per bundle in the dialog; off by default" },
                 { id: "bundle-source", title: "Bundle source", value: "USB", detail: "/media · /run/media · /mnt" }
             ]},
             { name: "Interface", rows: [
-                { id: "theme", title: "Theme", value: "Follow stock", detail: "eco3.0 day/night roles" },
-                { id: "type", title: "Text size", value: "Stock", detail: "body 39 · secondary 33" }
+                { id: "theme", title: "Theme", value: ScourgePrefs.themeLabel, detail: "Click to cycle: Follow stock · Day · Night" },
+                { id: "type", title: "Text size", value: ScourgePrefs.textSizeLabel, detail: "Click to cycle: Stock · Small · Large" }
             ]},
             { name: "Registry & recovery", rows: [
                 { id: "registry", title: "Registry revision", value: "42", detail: "3 fixed pages · generation coherent" },

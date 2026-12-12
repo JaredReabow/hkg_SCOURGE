@@ -15,6 +15,16 @@ Item {
         name: "ScourgeAppOverlay"
         when: windowShown
 
+        function rowValue(page, id) {
+            var groups = page.settingsGroups || []
+            for (var g = 0; g < groups.length; g++) {
+                var rows = groups[g].rows || []
+                for (var r = 0; r < rows.length; r++)
+                    if (rows[r].id === id) return rows[r].value
+            }
+            return ""
+        }
+
         function test_five_rail_shell_and_screens() {
             var page = pageComponent.createObject(testRoot,
                 {"x": 0, "y": 90, "baseUrl": "http://127.0.0.1:18095",
@@ -215,6 +225,18 @@ Item {
             verify(findChild(page, "settingsDanger") !== null)
             verify(findChild(page, "settingsRootModeRow") !== null)
             capture(page, "settings-1920")
+            page.onSettingsRow("theme")
+            compare(rowValue(page, "theme"), "Day")
+            page.onSettingsRow("theme")
+            page.onSettingsRow("theme")
+            compare(rowValue(page, "theme"), "Follow stock")
+            page.onSettingsRow("type")
+            compare(rowValue(page, "type"), "Large")
+            page.onSettingsRow("type")
+            page.onSettingsRow("type")
+            compare(rowValue(page, "type"), "Stock")
+            page.notice = ""
+            wait(60)
             page.rootMode = true
             wait(120)
             verify(findChild(page, "settingsRootModeRow") !== null)
@@ -502,6 +524,18 @@ Item {
             page.selectDestination(4)
             wait(120)
             capture(page, "live-settings-1920")
+            page.onSettingsRow("theme")
+            compare(rowValue(page, "theme"), "Day")
+            page.onSettingsRow("theme")
+            page.onSettingsRow("theme")
+            compare(rowValue(page, "theme"), "Follow stock")
+            page.onSettingsRow("type")
+            compare(rowValue(page, "type"), "Large")
+            page.onSettingsRow("type")
+            page.onSettingsRow("type")
+            compare(rowValue(page, "type"), "Stock")
+            page.notice = ""
+            wait(60)
 
             page.width = 1280
             wait(140)

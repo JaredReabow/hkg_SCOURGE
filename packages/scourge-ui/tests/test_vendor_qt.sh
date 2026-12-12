@@ -243,6 +243,7 @@ rewrite() {
     sed -e '/^import HMIEVENTS/d' \
         -e '/^import AppHome_Enum/d' \
         -e 's|import "\.\./component/common"|import "component/common"|' \
+        -e 's|import "\.\./component/scourge/prefs"|import "component/scourge/prefs"|' \
         -e 's|import "\.\./component/scourge"|import "component/scourge"|' \
         -e "s|^import QtQuick 2.0\$|import QtQuick 2.0\nimport \"$stub\"|" \
         -e "s|DEVICE_WIDTH|$WIDTH|g" \

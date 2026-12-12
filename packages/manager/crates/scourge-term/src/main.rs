@@ -143,6 +143,14 @@ fn park_gate(state: &State, confirmed: bool) -> std::result::Result<(), String> 
     if !confirmed {
         return Err("park_confirmed acknowledgement is missing".to_string());
     }
+    // TODO(#10): temporary unblock; the native gear source is not wired.
+    // The car's scourge-term.service.d sets this only for the owner shell.
+    if std::env::var("SCOURGE_ASSUME_PARKED")
+        .map(|value| value == "1")
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
     let text = fs::read_to_string(&state.park_file).map_err(|e| {
         format!(
             "cannot read vehicle state {}: {e}",

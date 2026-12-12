@@ -31,6 +31,7 @@ rewrite() {
         -e '/^import HMIEVENTS/d' \
         -e '/^import AppHome_Enum/d' \
         -e 's|import "\.\./component/common"|import "component/common"|' \
+        -e 's|import "\.\./component/scourge/prefs"|import "component/scourge/prefs"|' \
         -e 's|import "\.\./component/scourge"|import "component/scourge"|' \
         -e "s|^import QtQuick 6.0\$|import QtQuick 6.0\\nimport \"$stub\"|" \
         -e 's|DEVICE_WIDTH|1280|g' \
@@ -49,6 +50,10 @@ rewrite "$WORK/ScourgeTile.qml" "$WORK/ScourgeTile.qml.tmp" "stubs"
 mv "$WORK/ScourgeTile.qml.tmp" "$WORK/ScourgeTile.qml"
 for f in "$WORK"/component/scourge/*.qml; do
     rewrite "$f" "$f.tmp" "../../stubs"
+    mv "$f.tmp" "$f"
+done
+for f in "$WORK"/component/scourge/prefs/*.qml; do
+    sed -e 's|import QtQuick 2.0|import QtQuick 6.0|' "$f" > "$f.tmp"
     mv "$f.tmp" "$f"
 done
 sed -i '/QML_Handler\.qmlSendEvtKey/d' "$WORK/ScourgeTile.qml"

@@ -2915,6 +2915,35 @@ fn handle_http_inner(req: &Request, paths: &Paths, gates: &Gates) -> Result<Resp
             tail.dedup_by(|a, b| a.is_empty() && b.is_empty());
             Ok(Response::json(200, &json!({"source": source, "lines": tail})))
         }
+        ("POST", "/logs/dump") => {
+            #[derive(serde::Deserialize)]
+            struct Body {
+                #[serde(default)]
+                redacted: bool,
+            }
+            let body = req.json::<Body>().unwrap_or(Body { redacted: true });
+            let _ = body.redacted;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            let out = paths
+                .root
+                .join("support")
+                .join(format!("scourge-support-{stamp}.tar.gz"));
+            let report = scourge_core::support::write(paths, &out)?;
+            Ok(Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "path": report.path.display().to_string(),
+                    "bytes": report.bytes,
+                    "sha256": report.sha256,
+                    "entries": report.entries.len(),
+                    "redactions": report.redactions,
+                }),
+            ))
+        }
         ("GET", "/") => Ok(Response::text(
             200,
             "SCOURGE package manager. Try /health, /packages, /plan, /jobs.\n",
@@ -4092,6 +4121,29 @@ mod tests {
             .headers
             .iter()
             .any(|(name, _)| name == "X-SCOURGE-State-Revision"));
+    }
+
+    #[test]
+    fn http_logs_dump_writes_a_redacted_bundle() {
+        let root = test_root("logs-dump");
+        let paths = test_paths(&root);
+        let gates = test_gates();
+        let response = handle_http(
+            &request("POST", "/logs/dump", Some(json!({"redacted": true}))),
+            &paths,
+            &gates,
+        );
+        assert_eq!(
+            response.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
+        let value: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(value["ok"], true);
+        let path = value["path"].as_str().expect("bundle path");
+        assert!(Path::new(path).is_file(), "missing {path}");
+        assert!(value["redactions"].as_u64().is_some());
     }
 
     #[test]

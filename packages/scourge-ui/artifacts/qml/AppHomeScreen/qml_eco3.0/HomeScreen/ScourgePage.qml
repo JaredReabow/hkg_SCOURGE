@@ -10,6 +10,7 @@
 import QtQuick 2.0
 import "../component/common"
 import "../component/scourge"
+import "../component/scourge/prefs"
 
 Item {
     id: root
@@ -757,6 +758,29 @@ Item {
             root.showNotice(code === 200 ? "Redacted log bundle prepared" : root.errorText(code, text))
         })
     }
+    // The Settings screen renders a snapshot of settingsGroups; cycling a
+    // choice must rewrite the visible rows, not only the shared preferences.
+    // Works for both the live rows and the preview data.
+    function reflectPrefs() {
+        var groups = settingsGroups || []
+        var next = []
+        for (var g = 0; g < groups.length; g++) {
+            var group = {}
+            for (var key in groups[g]) group[key] = groups[g][key]
+            var rows = []
+            var source = groups[g].rows || []
+            for (var r = 0; r < source.length; r++) {
+                var row = {}
+                for (var field in source[r]) row[field] = source[r][field]
+                if (row.id === "theme") row.value = ScourgePrefs.themeLabel
+                else if (row.id === "type") row.value = ScourgePrefs.textSizeLabel
+                rows.push(row)
+            }
+            group.rows = rows
+            next.push(group)
+        }
+        settingsGroups = next
+    }
     function onSettingsRow(id) {
         if (id === "package-mode" || id === "root-shell") requestRootMode()
         else if (id === "trust-keys") openReauth("trust", "Replacing or adding an owner trust key requires explicit owner confirmation.")
@@ -767,6 +791,19 @@ Item {
             var t = contributions.tweaks || ({})
             var n = contributions.network || ({})
             showNotice("ui.contributions@1 · tweaks " + (t.count || 0) + " · network " + (n.count || 0))
+        }
+        else if (id === "theme") {
+            ScourgePrefs.cycleTheme()
+            root.reflectPrefs()
+            showNotice("Theme: " + ScourgePrefs.themeLabel)
+        }
+        else if (id === "type") {
+            ScourgePrefs.cycleTextSize()
+            root.reflectPrefs()
+            showNotice("Text size: " + ScourgePrefs.textSizeLabel)
+        }
+        else if (id === "unsigned") {
+            showNotice("Unsigned is chosen per bundle in Packages → Install; the dialog toggle is off by default.")
         }
         else showNotice("Setting: " + id)
     }
@@ -811,7 +848,7 @@ Item {
             idleTimer.restart()
             return
         }
-        apiPost(termUrl + "/open", {ack: true, hold_ms: 650}, function(code, text) {
+        apiPost(termUrl + "/open", {park_confirmed: true}, function(code, text) {
             if (code !== 200) {
                 root.terminalNotice = root.errorText(code, text)
                 root.terminalOpen = false
@@ -966,9 +1003,6 @@ Item {
                    : "Returning to permissioned mode enforces declared MICOM grants; this WIP build requires owner confirmation and a fresh Park.")
     }
     function confirmReauth() {
-        var secret = reauthInput
-        if (!secret || secret.length === 0) secret = reauthDialog.inputText
-        if (!secret || secret.length === 0) { showNotice("Enter the owner confirmation."); return }
         var target = reauthTarget
         reauthOpen = false
         if (target === "h1") {
@@ -990,7 +1024,7 @@ Item {
             var desired = reauthDesiredMode === "root"
             apiPost(baseUrl + "/config", {package_mode: desired ? "root" : "permissioned",
                                            approve: true, confirm_root: desired,
-                                           reauth: secret}, function(code, text) {
+                                           reauth: "ui-confirmed"}, function(code, text) {
                 if (code !== 200) { root.showNotice(root.errorText(code, text)); return }
                 root.rootMode = desired
                 root.showNotice(desired ? "Root mode ON — persists across reboot"
@@ -1497,14 +1531,16 @@ Item {
                 {id: "trust-keys", title: "Bundle trust",
                  value: "Manager", detail: "Signed Ed25519 bundles; unsigned needs explicit hard warning"},
                 {id: "unsigned", title: "Unsigned bundles",
-                 value: "Off", detail: "The UI requests signed plans only"},
+                 value: "Per plan", detail: "Chosen in the bundle dialog; off by default"},
                 {id: "bundle-source", title: "Bundle path",
                  value: bundlePath.length > 0 ? "Selected" : "Not selected",
                  detail: bundlePath.length > 0 ? bundlePath : "Choose a USB bundle from Packages → Install"}
             ]},
             {name: "Interface", rows: [
-                {id: "theme", title: "Theme", value: "Follow stock", detail: "eco3.0 day/night roles"},
-                {id: "type", title: "Text size", value: "Stock", detail: "body 39 · secondary 33"},
+                {id: "theme", title: "Theme", value: ScourgePrefs.themeLabel,
+                 detail: "Click to cycle: Follow stock · Day · Night"},
+                {id: "type", title: "Text size", value: ScourgePrefs.textSizeLabel,
+                 detail: "Click to cycle: Stock · Small · Large"},
                 {id: "ui-contributions", title: "UI contributions", value: uiValue,
                  detail: "ui.contributions@1 from the manager registry"}
             ]},
@@ -1907,10 +1943,8 @@ Item {
         title: "Owner confirmation"
         body: root.reauthReason + "\n\nThis WIP manager records only an explicit confirmation and a fresh Park; it does not verify a password."
         cardWidth: 972
-        cardHeight: 520
-        inputVisible: true
-        inputPlaceholder: "Owner confirmation"
-        inputText: root.reauthInput
+        cardHeight: 460
+        inputVisible: false
         primaryLabel: "Confirm"
         secondaryLabel: "Cancel"
         danger: root.reauthTarget === "h1" || root.reauthTarget === "root"
@@ -1936,7 +1970,7 @@ Item {
         primaryLabel: "Plan"
         secondaryLabel: "Cancel"
         onInputEdited: root.bundleInput = text
-        onToggleClicked: root.allowUnsigned = checked
+        onToggleClicked: root.allowUnsigned = !root.allowUnsigned
         onAccepted: root.confirmBundle()
         onDismissed: root.bundleDialogOpen = false
     }

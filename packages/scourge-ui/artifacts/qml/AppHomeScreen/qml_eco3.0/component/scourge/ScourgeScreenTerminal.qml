@@ -83,7 +83,7 @@ Item {
                     QText {
                         anchors.centerIn: parent
                         visible: root.acknowledged
-                        text: "✓"
+                        text: "X"
                         color: theme.onAccent
                         font.pixelSize: theme.fontSecondary
                         font.bold: true
