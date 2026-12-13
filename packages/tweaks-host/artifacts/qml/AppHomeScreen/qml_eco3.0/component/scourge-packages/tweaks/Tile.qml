@@ -13,6 +13,11 @@ Item {
     signal activated()
 
     property bool pressActive: false
+    readonly property bool dayMode: typeof AppHomeModel === "undefined"
+                                    || AppHomeModel.dayLightSuffix === "#GUI_DAY"
+
+    Accessible.role: Accessible.Button
+    Accessible.name: TweaksText.tr("Tweaks")
 
     Q_ThemeImage {
         id: bg
@@ -22,22 +27,33 @@ Item {
     }
 
     Image {
+        id: icon
+        objectName: "tweaksTileIcon"
         anchors.top: parent.top
         anchors.topMargin: 51
         anchors.horizontalCenter: parent.horizontalCenter
         width: 99
         height: 99
         smooth: true
-        source: "assets/tweaks_icon_n.png"
+        source: root.dayMode ? "assets/tweaks_icon_d.png"
+                             : "assets/tweaks_icon_n.png"
     }
 
     QText {
+        id: label
+        objectName: "tweaksTileLabel"
+        // Match the stock adapter tiles' label baseline (Battery/Reboot) and
+        // use the ECO3 accent blue so the Tweaks title is distinct from the
+        // grey OEM labels. The accent is the hmi/kmc press text colour.
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: icon.bottom
         anchors.verticalCenterOffset: 38
-        text: "Tweaks"
+        width: parent.width - 24
+        text: TweaksText.tr("Tweaks")
         font.pixelSize: ConstantModel.FONT_SIZE_39
         horizontalAlignment: Text.AlignHCenter
+        elide: Text.ElideRight
+        color: HomeThemeHelper.pressTextColor
     }
 
     MouseArea {

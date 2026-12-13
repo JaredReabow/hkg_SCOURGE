@@ -19,16 +19,16 @@
   "payload": [
     {
       "path": "ui/contributions.json",
-      "sha256": "896eb727489179d8947e461df76f3fcacca18be269fa36943675720cc5e1a57f",
-      "size": 442
+      "sha256": "ea3db1cf238af5c73eded8aa3f1109c23b265b1b37eaff5c8e5e6e546ac3a0dc",
+      "size": 541
     }
   ],
   "files": [
     {
       "payload": "ui/contributions.json",
       "destination": "/rw_data/scourge/packages/tweaks-deep-red/ui/contributions.json",
-      "sha256": "896eb727489179d8947e461df76f3fcacca18be269fa36943675720cc5e1a57f",
-      "size": 442,
+      "sha256": "ea3db1cf238af5c73eded8aa3f1109c23b265b1b37eaff5c8e5e6e546ac3a0dc",
+      "size": 541,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -88,6 +88,8 @@
             "id": "deep-red.enabled",
             "kind": "toggle",
             "title": "Deep red night mode",
+            "description": "Deep red tint while the Blue Light Filter is on.",
+            "group": "Display",
             "order": 10,
             "default": false,
             "allow_driving": true,

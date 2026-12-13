@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "revision": 15,
+  "pages": 3,
+  "cells_per_page": 12,
+  "fallback_available": true,
+  "tiles": [
+    {
+      "tile_id": "nosignal",
+      "package": "nosignal",
+      "order": 10,
+      "page": 1,
+      "cell": 0,
+      "tile_qml": "component/scourge-packages/nosignal/Tile.qml",
+      "page_qml": "HomeScreen/scourge-packages/nosignal/Page.qml",
+      "icon": "",
+      "allow_driving": false
+    }
+  ],
+  "all_apps": []
+}

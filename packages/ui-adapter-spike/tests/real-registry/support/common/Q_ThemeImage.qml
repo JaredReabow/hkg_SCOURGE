@@ -6,6 +6,7 @@ import QtQuick 6.0
 
 Rectangle {
     property string themeSource: ""
+    property int fillMode: Image.Stretch
     width: 306
     height: 249
     color: "#1d2731"

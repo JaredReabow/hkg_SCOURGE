@@ -138,6 +138,12 @@ Rules:
   foreground loss (`isAtOtherApp`), system popup, standing driving policy
   (`drivingRestricted`), screen change, Advanced page change, and
   `requestHomeByPP`.
+- Driving is a spike-level stand-in only: `drivingRestricted` is a plain local
+  flag with no warning UI, no owner acknowledgement and no binding to
+  `AppHomeModel.drivingRestriction`. It is **not** the production lifecycle
+  (`packages/scourge-ui/.../AdapterPageHost.qml` owns the blocked/confirm
+  policy and re-checks it at reveal time). Do not copy this host's driving
+  behavior into a manifest path.
 - A page load that completes after `close()` can never set `requested` back to
   true. The asynchronous Loader plus `pendingOpen` guard is tested directly.
 - Package page content is passive: it exposes `closeRequested` and a

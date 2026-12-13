@@ -93,6 +93,31 @@ except urllib.error.HTTPError as error:
 PY
 }
 
+# get_apply BODY -> "STATUS<TAB>RESPONSE-BODY"
+# The car's QML network stack can fail a POST with status 0; this is the
+# GET fallback the page uses, with the same JSON body in the query string.
+get_apply() {
+    python3 - "$1" <<'PY'
+import sys, urllib.error, urllib.parse, urllib.request
+url = ("http://127.0.0.1:18092/v1/apply?payload="
+       + urllib.parse.quote(sys.argv[1], safe=""))
+try:
+    response = urllib.request.urlopen(url, timeout=6)
+    print("%d\t%s" % (response.status, response.read().decode().strip()))
+except urllib.error.HTTPError as error:
+    print("%d\t%s" % (error.code, error.read().decode().strip()))
+PY
+}
+
+# mint_count -> number of manager mint requests recorded so far
+mint_count() {
+    python3 - "$LOG" <<'PY'
+import json, sys
+print(sum(1 for line in open(sys.argv[1]) if line.strip()
+          and json.loads(line)["path"] == "/v1/control"))
+PY
+}
+
 # control_value ID -> the daemon's own current value for a control
 control_value() {
     python3 - "$1" <<'PY'
@@ -216,6 +241,50 @@ status=${out%%	*}
 body=${out#*	}
 check "$status" unknown-control "$body"
 echo "PASS: bridge-unknown-id"
+# --- the Qt 5.4 GET fallback applies the same body -----------------------
+start_fake
+out=$(get_apply '{"host":"tweaks","id":"night-mode.cluster","value":false,"state_revision":"7"}')
+status=${out%%	*}
+body=${out#*	}
+check "$status" "" "$body"
+echo "$body" | grep -q '"value":false' || {
+    echo "FAIL: GET fallback did not confirm the value: $body" >&2
+    exit 1
+}
+[ "$(control_value night-mode.cluster)" = "False" ] || {
+    echo "FAIL: GET fallback did not apply locally" >&2
+    exit 1
+}
+out=$(get_apply '{"host":"tweaks","id":"night-mode.cluster","value":true,"state_revision":"7"}')
+status=${out%%	*}
+body=${out#*	}
+check "$status" "" "$body"
+[ "$(control_value night-mode.cluster)" = "True" ] || {
+    echo "FAIL: GET fallback did not restore the value" >&2
+    exit 1
+}
+# A GET without the payload is refused before anything is minted.
+mints_before=$(mint_count)
+out=$(python3 - <<'PY'
+import urllib.error, urllib.request
+try:
+    urllib.request.urlopen("http://127.0.0.1:18092/v1/apply", timeout=5)
+    print("200\t")
+except urllib.error.HTTPError as error:
+    print("%d\t%s" % (error.code, error.read().decode().strip()))
+PY
+)
+status=${out%%	*}
+body=${out#*	}
+[ "$status" = "400" ] || {
+    echo "FAIL: missing payload returned $status, expected 400" >&2
+    exit 1
+}
+[ "$(mint_count)" = "$mints_before" ] || {
+    echo "FAIL: missing payload reached the manager mint" >&2
+    exit 1
+}
+check "$status" "payload required" "$body"
 
 # --- malformed bodies are refused before anything is minted ---------------
 out=$(post '{"host":"tweaks","id":"night-mode.cluster","state_revision":"7"}')

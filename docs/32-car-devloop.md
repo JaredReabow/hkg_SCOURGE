@@ -72,7 +72,8 @@ scourge-pkg apply /tmp/scourge-shot-bundle --approve --allow-unsigned \
 
 The unsigned H1 warning is expected: package signing is deferred and this
 bundle is trusted through the owner's repo and the recorded hashes. There is
-no signing key or trust store step.
+no signing key or trust store step. This is the owner's devloop lane;
+supported releases use the signed set (docs/33).
 
 If the manager is in `root` package mode, the plan also raises the platform
 root-mode H1. Accept it separately by the warning ID printed in that plan (the

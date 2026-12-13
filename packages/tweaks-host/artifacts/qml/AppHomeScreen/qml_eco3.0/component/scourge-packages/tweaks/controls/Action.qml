@@ -1,38 +1,25 @@
 // SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 // SPDX-License-Identifier: AGPL-3.0-only
+// No-value action control. The button carries a short verb; the descriptor
+// `confirm` text is the popup body, never the button label. Stock 3-slice
+// QHMI_ToggleButton, so press/beep/slide-off are the native ones.
 import QtQuick 2.0
+import "../../.."
 import "../../../common"
 
-Item {
+QHMI_ToggleButton {
     id: root
     width: 220
-    height: 52
+    height: 56
     property var row: null
     property var control: null
-    property bool confirmOpen: false
+    property string verbLabel: ""
 
-    Rectangle {
-        anchors.fill: parent
-        radius: 8
-        color: area.pressed ? "#8A1C1C" : (root.control && root.control.danger ? "#5A1A1A" : "#2A2A2A")
-        border.color: "#555555"
-        QText {
-            anchors.centerIn: parent
-            text: root.confirmOpen ? (root.control && root.control.confirm ? root.control.confirm : "Confirm") : "Run"
-            font.pixelSize: 22
-            color: "#FFFFFF"
-        }
-        MouseArea {
-            id: area
-            anchors.fill: parent
-            onClicked: {
-                if (root.confirmOpen) {
-                    root.confirmOpen = false
-                    if (root.row) root.row.actionRun()
-                } else {
-                    root.confirmOpen = true
-                }
-            }
-        }
-    }
+    label: root.verbLabel.length ? root.verbLabel
+                                 : (root.control ? root.control.title : "")
+    labelSize: ConstantModel.FONT_SIZE_27
+    labelColor: HomeThemeHelper.normalTextColor
+    enabled: !(row && row.busy)
+
+    onBtnRelease: if (root.row) root.row.requestAction()
 }

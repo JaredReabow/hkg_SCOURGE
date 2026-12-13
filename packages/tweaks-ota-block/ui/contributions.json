@@ -10,6 +10,8 @@
       "id": "ota-block.enabled",
       "kind": "toggle",
       "title": "Block Hyundai OTA",
+      "description": "Stops Hyundai OTA updates from replacing firmware.",
+      "group": "Updates",
       "order": 10,
       "default": false,
       "allow_driving": true,

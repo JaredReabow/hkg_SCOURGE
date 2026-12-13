@@ -3981,11 +3981,26 @@ static void handle_http(int fd)
         }
         build_status(body, sizeof(body));
         send_response(fd, 200, body);
-    } else if (!strcmp(decoded, "/v1/apply") && !strcmp(method, "POST")) {
-        /* The only QML-facing apply route: the body carries the host, the
-         * control id, the intent and the registry generation. No query-string
-         * values are read here, and the capability never leaves this process. */
-        bridge_apply(fd, body_start);
+    } else if (!strcmp(decoded, "/v1/apply") &&
+               (!strcmp(method, "POST") || !strcmp(method, "GET"))) {
+        /* POST is the normal QML path: the body carries the host, the control
+         * id, the intent and the registry generation. GET with an encoded
+         * `payload` is the Qt 5.4 fallback: the car's stock QML network stack
+         * can refuse a cross-origin POST, but its GET path is proven. The
+         * manager capability bridge still authorizes every apply; the payload
+         * is not a secret and the server is loopback-only. */
+        if (!strcmp(method, "GET")) {
+            char payload[2048];
+            if (!query_param(query, "payload", payload, sizeof(payload)) ||
+                !payload[0]) {
+                send_response(fd, 400,
+                              "{\"ok\":false,\"error\":\"payload required\"}\n");
+            } else {
+                bridge_apply(fd, payload);
+            }
+        } else {
+            bridge_apply(fd, body_start);
+        }
     } else if (!strcmp(decoded, "/apply") && !strcmp(method, "POST")) {
         rt.last_cluster_gamma[0] = 0;
         rt.last_main_gamma[0] = 0;
