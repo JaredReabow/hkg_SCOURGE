@@ -7,6 +7,9 @@ is vendored. The public
 checkout has no license, and its firmware inputs, screenshots, logs and unit
 profiles are OEM/private. They stay in the owner's local workspace.
 
+**Agent route:** `docs/34-vm-iteration.md` Lane C covers when to use this VM,
+the bench-managed host layer, the car variant defaults and the guardrails.
+
 Local run: the vendor 260128 rootfs and the car's `navi2` UI assets booted
 through `esinit` → systemd → Weston into the authentic Home tile grid, Settings
 and FM Radio screens. The navigation frame was black because the omitted

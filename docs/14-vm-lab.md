@@ -10,6 +10,10 @@ the graphics/UI substrate. Both are packaged in the VM lab source tree; the
 full stock boot, genuine device credentials and a rendered AppHomeScreen page
 remain WIP.
 
+**Agent front door:** read `docs/34-vm-iteration.md` before choosing a lane.
+It routes by claim, defines the iteration loop and records the evidence
+standard; this page remains the capability/limits reference.
+
 ## Why a VM
 
 - The head unit is an x86-64 PC. The exact vendor kernel (`4.1.27-abl`) and

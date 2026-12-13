@@ -105,14 +105,45 @@ repo.
 | A mutation is refused (exit 17/18) or a manager handoff is fenced | docs/30 → `scourge-pkg recover`, then `self status` / `self healthcheck` |
 | To run day-2 operations (audit trail, support bundle, logs, health) | docs/31 |
 | To investigate writable-data usage | docs/18 for the tentative reference and read-only report |
-| To bench-test something in the VM lab before the car | docs/14 overview → docs/22 build (fidelity/usable) and docs/24 for authentic-UI reference |
+| To bench-test something in the VM lab before the car | docs/34 (route by claim) → docs/14 → docs/22; `tools/vm/RUNBOOK.md` |
 | To build a fidelity or usable VM from your own firmware | docs/22 → `scripts/22_build_vm.sh` → `tools/vm/build_vm.py` |
 | To capture runtime assets from your own car | docs/23 → `tools/car-assets/` (read-only inventory or USB dump) |
 | To provision the Orange Pi USB gadget, recovery volume or Pi NAT | docs/34 → `tools/pi-gadget/` |
 | To screenshot or debug the live car UI (devloop) | docs/32 → `packages/scourge-shot/` |
 | To see authentic userland/Home UI evidence in the external stock-init VM | docs/24 (local-only checkout; no code is vendored) |
+| To drive the VM and the car from an agent control plane | docs/34 §7 → `tools/mcp/README.md`; read-only car by default |
 | To understand the exploit | docs/01 (no mitigation content in ours; upstream's is linked via docs/13) |
 | Legal/safety framing | docs/12 |
+
+## VM iteration router
+
+Read `docs/34-vm-iteration.md` before any bench work. Route by the **claim**,
+not by the tool:
+
+| Claim is about… | Lane |
+|---|---|
+| policy, Smack, update/install, boot chain, security | `tools/vm` Mode V (vendor kernel) |
+| package/runtime logic, D-Bus, recovery | `tools/vm` Mode V scenario |
+| QML/UI, theme, touch in real stock userland | stock-init VM (authentic UI, non-policy) |
+| Weston/QML substrate only | `tools/vm` Mode C |
+| timing, GPU, radio, cameras, CarPlay, modem, keystore | car only |
+
+- `tools/vm` is the default autonomous lane; it runs as the invoking user and
+  needs no sudo once its images are built.
+- The stock-init VM is local-only. It needs the owner to start it, or the
+  one-time `gen5w-vm-bench` host controller install (a single narrow sudoers
+  entry). Never hand-roll sudoers.
+- The `scourge` MCP is a convenience layer, not evidence. In read-only mode
+  the car tools do not change package state; `car_screenshot` creates a
+  transient `/tmp` stage, and manager status/list queries may initialize
+  `/rw_data/scourge`/`/run/scourge`. With writes enabled, a `pkg_apply`
+  prepare stages the bundle in car `/tmp` before approval. State changes use
+  `car_prepare` → owner approval → `car_apply`.
+- Never promote a result across lanes. Every run records claim, variant
+  (`UNECE`, `CAN_TYPE`, profile), evidence path and a “not tested” list.
+- OEM firmware, screenshots, logs, checkpoints and profiles stay local and
+  gitignored. No third-party checkout is vendored.
+- A VM PASS is not car-validated. Mark WIP until the car confirms it.
 
 ## What to ask the user for (never guess)
 
@@ -120,6 +151,12 @@ repo.
   `config/firmware_locks.env`).
 - The TE2 key if `00_fetch_third_party.sh` could not fetch it.
 - The Pi host/user for rig deployment.
+- The local Pi/car access values for the agent MCP (or permission to read
+  `config/agent-access.local`); the filled `config/mcp.local.env` stays local.
+- Permission to install the stock-init bench host controller (one narrow
+  sudoers entry) and to enable `SCOURGE_CAR_MODE=apply` for car writes.
+- Explicit approval of each prepared car write (`car_prepare` summary →
+  `car_apply`); destructive car steps still need their own confirmation.
 - Which packages to put on a combo stick (`packages/compose.sh` prompts).
 - The car host/user/port and access route for asset capture (docs/23); do
   not guess LAN details or credentials.
