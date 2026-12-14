@@ -1,0 +1,116 @@
+{
+  "adopt": [],
+  "arch": [
+    "x86_64"
+  ],
+  "class": "app",
+  "data": [],
+  "description": "Curated Networking host tile and provider tab page.",
+  "display_name": "Networking",
+  "files": [
+    {
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/networking/Tile.qml",
+      "gid": 0,
+      "mode": 420,
+      "payload": "Tile.qml",
+      "prior": {
+        "kind": "sha256",
+        "value": "bd73c15d6e98951733d3cb9e1a0f2d54fdb654650c49de7e9d655a9ffca421ad"
+      },
+      "sha256": "bd73c15d6e98951733d3cb9e1a0f2d54fdb654650c49de7e9d655a9ffca421ad",
+      "size": 1551,
+      "uid": 0
+    },
+    {
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/networking/Page.qml",
+      "gid": 0,
+      "mode": 420,
+      "payload": "Page.qml",
+      "prior": {
+        "kind": "sha256",
+        "value": "3832db512feeaa309299c566d755a54b379cecd6a6de4f37d1bd2f4c812655d0"
+      },
+      "sha256": "3832db512feeaa309299c566d755a54b379cecd6a6de4f37d1bd2f4c812655d0",
+      "size": 13084,
+      "uid": 0
+    },
+    {
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/networking/assets/networking_icon_n.png",
+      "gid": 0,
+      "mode": 420,
+      "payload": "networking_icon_n.png",
+      "prior": {
+        "kind": "absent"
+      },
+      "sha256": "ea85e15580d4341b82f6f59df8bd346716edb428b587af3d9d39e8fa74169a8c",
+      "size": 10986,
+      "uid": 0
+    }
+  ],
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "id": "networking",
+  "lineage": "scourge.networking",
+  "manager_min": "0.8.0",
+  "payload": [
+    {
+      "path": "Tile.qml",
+      "sha256": "bd73c15d6e98951733d3cb9e1a0f2d54fdb654650c49de7e9d655a9ffca421ad",
+      "size": 1551
+    },
+    {
+      "path": "Page.qml",
+      "sha256": "3832db512feeaa309299c566d755a54b379cecd6a6de4f37d1bd2f4c812655d0",
+      "size": 13084
+    },
+    {
+      "path": "networking_icon_n.png",
+      "sha256": "ea85e15580d4341b82f6f59df8bd346716edb428b587af3d9d39e8fa74169a8c",
+      "size": 10986
+    }
+  ],
+  "permissions": {
+    "micom": []
+  },
+  "protected": false,
+  "relations": {
+    "conflicts": [],
+    "provides": [
+      {
+        "name": "ui.host.network",
+        "version": 1
+      }
+    ],
+    "replaces": [],
+    "requires": []
+  },
+  "removable": true,
+  "requires_reboot": false,
+  "schema": 2,
+  "scope": "package",
+  "services": [],
+  "system_changes": [],
+  "ui": {
+    "contributions": [],
+    "tiles": [
+      {
+        "allow_driving": true,
+        "display_name": "Networking",
+        "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/networking/assets/networking_icon_n.png",
+        "order": 5,
+        "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/networking/Page.qml",
+        "tile_id": "networking",
+        "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/networking/Tile.qml"
+      }
+    ]
+  },
+  "validation": {
+    "facets": [
+      "adapter QML",
+      "manager plan"
+    ],
+    "level": "offline-only"
+  },
+  "version": "0.1.0"
+}
