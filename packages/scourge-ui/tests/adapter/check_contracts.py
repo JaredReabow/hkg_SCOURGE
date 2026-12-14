@@ -78,6 +78,8 @@ def main():
     for needle in ("y: 90", "height: 630", "z: 2100", "focus: visible",
                    "adapterInputShield", "visible: (requested || drivingWarning",
                    "drivingRestriction", "drivingAcknowledged",
+                   "drivingWarning", "drivingPolicy", "pageDrivingPolicy",
+                   "candidate.allow_driving !== true",
                    "drivingWarning", "asynchronous: true",
                    "if (root.pendingOpen)"):
         require(needle in host, f"AdapterPageHost.qml is missing {needle!r}")

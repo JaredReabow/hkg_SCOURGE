@@ -23,6 +23,7 @@
         "tile_id": "battery",
         "order": 20,
         "display_name": "Battery",
+        "allow_driving": true,
         "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/Tile.qml",
         "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/battery/Page.qml",
         "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/assets/battery_icon_n.png"

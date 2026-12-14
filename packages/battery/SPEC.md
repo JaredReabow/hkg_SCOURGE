@@ -555,8 +555,13 @@ Notices list (all warnings, wrapped in a scrollable column when long), the
 summary and the debug footer.  Stats export and log dump are
 separate actions.  Closing the overlay closes the sheet.
 
-**Motion.**  The page does not add a driving lockout.  All controls stay
-available while the car is in motion; the preheat Start gate is READY (a BMS
+**Motion.**  The page does not add a driving lockout.  The manifest tile opts
+in with `allow_driving: true` and the page declares
+`property string drivingPolicy: "allow"`; the platform adapter honours that
+only with the manifest opt-in and opens the page in motion with no dialog or
+per-session acknowledgement. A manifest block is never bypassed by the page
+property. All controls stay available while the car is in motion; the preheat
+Start gate is READY (a BMS
 requirement), and the charge door defers to the daemon/VCU guardrail rather
 than a QML Park/gear check.
 

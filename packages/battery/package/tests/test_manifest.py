@@ -93,6 +93,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(len(ui["tiles"]), 1)
         tile = ui["tiles"][0]
         self.assertEqual(tile["tile_id"], "battery")
+        self.assertIs(tile.get("allow_driving"), True)
         self.assertTrue(tile["tile_qml"].startswith(
             "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/"))
         self.assertTrue(tile["page_qml"].startswith(

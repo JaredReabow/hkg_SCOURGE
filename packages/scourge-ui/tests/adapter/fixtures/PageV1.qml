@@ -11,6 +11,7 @@ Item {
 
     property int qmlGeneration: 1
     property string qmlBuild: "v1"
+    property string drivingPolicy: "confirm"
     property var entry: null
     property var pageHost: null
 

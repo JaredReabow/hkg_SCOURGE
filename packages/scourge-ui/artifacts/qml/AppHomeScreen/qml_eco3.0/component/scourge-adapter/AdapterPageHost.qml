@@ -81,14 +81,33 @@ Item {
         return typeof actual === "number" && actual === candidate.qml_generation
     }
 
-    // The owner-approved driving policy in one place: a page may open while
-    // moving only when its manifest allows it and this moving session was
-    // acknowledged. Every reveal path re-checks it, including a late load.
+    // True only while the loader holds this exact entry/page. The page's own
+    // drivingPolicy is never read from a stale or different item.
+    function pageLoadedFor(candidate) {
+        return !!candidate && loader.item !== null &&
+               root.loadedPageUrl === candidate.pageUrl &&
+               sameEntry(root.loadedEntry, candidate)
+    }
+
+    function pageDrivingPolicy(candidate) {
+        if (!pageLoadedFor(candidate))
+            return ""
+        var item = loader.item
+        return (typeof item.drivingPolicy === "string") ? item.drivingPolicy : ""
+    }
+
+    // The owner-approved driving policy in one place. A manifest block always
+    // wins; an allowed page can open only when its loaded page declares
+    // drivingPolicy "allow" or this moving session was acknowledged for a
+    // confirm page. Missing or unknown policy means confirm.
     function drivingAllows(candidate) {
         if (!root.drivingRestricted)
             return true
-        return !!candidate && candidate.allow_driving === true &&
-               root.drivingAcknowledged
+        if (!candidate || candidate.allow_driving !== true)
+            return false
+        if (pageDrivingPolicy(candidate) === "allow")
+            return true
+        return root.drivingAcknowledged
     }
 
     // Cancel a pending open and show the warning open() would have shown. The
@@ -159,28 +178,19 @@ Item {
         if (!isSameEntry(openedEntry))
             root.drivingAcknowledged = false
         root.loadFailed = false
-        if (root.drivingRestricted) {
-            if (openedEntry.allow_driving === true) {
-                if (!root.drivingAcknowledged) {
-                    root.suspendPage()
-                    root.entry = openedEntry
-                    root.pendingEntry = openedEntry
-                    root.allowDriving = true
-                    root.drivingWarningMode = "confirm"
-                    root.drivingWarning = true
-                    root.pendingOpen = false
-                    return
-                }
-            } else {
-                root.suspendPage()
-                root.entry = openedEntry
-                root.pendingEntry = openedEntry
-                root.allowDriving = false
-                root.drivingWarningMode = "blocked"
-                root.drivingWarning = true
-                root.pendingOpen = false
-                return
-            }
+        // A manifest block is absolute and decided before the loader runs.
+        // An allowed entry proceeds to load even before acknowledgement so
+        // onLoaded() can read the page's drivingPolicy; confirm pages are
+        // held there, allow pages reveal with no dialog.
+        if (root.drivingRestricted && openedEntry.allow_driving !== true) {
+            root.suspendPage()
+            root.entry = openedEntry
+            root.pendingEntry = openedEntry
+            root.allowDriving = false
+            root.drivingWarningMode = "blocked"
+            root.drivingWarning = true
+            root.pendingOpen = false
+            return
         }
         proceedOpen(openedEntry)
     }
@@ -209,6 +219,12 @@ Item {
                 root.activationPending = true
                 root.loadFailed = true
                 root.loadError = "page QML generation does not match the manifest"
+                return
+            }
+            // An already-loaded page can carry a different policy than the
+            // parked session that loaded it. Re-check before reveal.
+            if (root.drivingRestricted && !root.drivingAllows(openedEntry)) {
+                root.holdPendingForDriving()
                 return
             }
             bindPage(item)
@@ -283,23 +299,36 @@ Item {
             drivingAcknowledged = false
             return
         }
-        if (requested && !allowDriving) {
+        if (requested) {
             var current = entry
-            close()
-            if (current) {
-                entry = current
-                pendingEntry = current
-                drivingWarningMode = "blocked"
-                drivingWarning = true
+            var mayStay = current && pageLoadedFor(current)
+                          && current.allow_driving === true
+                          && (pageDrivingPolicy(current) === "allow"
+                              || drivingAcknowledged)
+            if (!mayStay) {
+                close()
+                if (current) {
+                    entry = current
+                    pendingEntry = current
+                    allowDriving = current.allow_driving === true
+                    drivingWarningMode = allowDriving ? "confirm" : "blocked"
+                    drivingWarning = true
+                }
+                return
             }
-            return
         }
-        // A load that began while parked must not finish into an open page:
-        // cancel the pending open and hold it behind the same warning open()
-        // would have shown. onLoaded may still cache the item, but it re-checks
-        // the policy before it reveals anything.
-        if (pendingOpen && entry && !drivingAllows(entry))
-            holdPendingForDriving()
+        // A pending allowed load whose page has not arrived yet is decided by
+        // onLoaded(): the policy is not readable until then, so do not hold it
+        // early. A manifest block still holds immediately.
+        if (pendingOpen && entry) {
+            if (!pageLoadedFor(entry)) {
+                if (entry.allow_driving !== true)
+                    holdPendingForDriving()
+                return
+            }
+            if (!drivingAllows(entry))
+                holdPendingForDriving()
+        }
     }
 
     // Home/Star is a session-bus event, not a QML signal: AppHomeModel does

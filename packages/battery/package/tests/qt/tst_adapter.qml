@@ -77,6 +77,7 @@ Item {
             compare(page.visible, false)
             compare(page.detailsOpen, false)
             compare(page.qmlGeneration, 1)
+            compare(page.drivingPolicy, "allow")
             page.close()
             compare(page.requested, false)
             page.destroy()

@@ -45,8 +45,13 @@ unavailable for about a minute, but allows the restart while driving or in
 gear so the owner can recover a misbehaving head unit without shutting the car
 down. The **Tweaks** control surface is also explicitly usable while moving by
 owner decision (all ten controls carry `allow_driving: true`); do not
-park-gate or silently disable it. The update-process interlock and the
-migration/adoption Park gates are separate and remain.
+park-gate or silently disable it. The **Battery** page is a third owner-approved
+motion surface: its manifest tile carries `allow_driving: true` and the page
+declares `drivingPolicy: "allow"`, so the adapter opens it directly in motion
+with no per-open confirmation or dialog. Its preheat Start still requires
+READY and the charge-door daemon guardrail is unchanged; do not add a page
+lockout. The update-process interlock and the migration/adoption Park gates are
+separate and remain.
 
 ---
 

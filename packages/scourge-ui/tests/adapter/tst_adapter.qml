@@ -319,9 +319,11 @@ Item {
             mouseClick(findChild(home.pageHost, "adapterDrivingCancel"), 20, 20)
             compare(home.pageHost.drivingWarning, false)
 
-            // An allow_driving entry needs the owner acknowledgement first.
+            // An allow_driving entry without a page hint needs the owner
+            // acknowledgement; the allowed load runs first so the page's
+            // drivingPolicy can be read, then onLoaded raises the confirm.
             home.pageHost.open(home.lane1.entries[1])
-            compare(home.pageHost.drivingWarning, true)
+            tryCompare(home.pageHost, "drivingWarning", true, 5000)
             compare(home.pageHost.drivingWarningMode, "confirm")
             compare(home.pageHost.requested, false)
             wait(120)
@@ -337,7 +339,7 @@ Item {
             // again for the same owner-approved page.
             AppHomeModel.drivingRestriction = true
             home.pageHost.open(home.lane1.entries[1])
-            compare(home.pageHost.drivingWarning, true)
+            tryCompare(home.pageHost, "drivingWarning", true, 5000)
             compare(home.pageHost.drivingWarningMode, "confirm")
             mouseClick(findChild(home.pageHost, "adapterDrivingContinue"), 20, 20)
             tryCompare(home.pageHost, "requested", true, 5000)
@@ -361,7 +363,36 @@ Item {
             home.pageHost.open(home.lane1.entries[1])
             tryCompare(home.pageHost, "requested", true, 5000)
             AppHomeModel.drivingRestriction = true
+            // PageV1 defaults to confirm: without an acknowledgement the
+            // mid-drive transition must not leave it visible.
+            tryCompare(home.pageHost, "requested", false, 5000)
+            compare(home.pageHost.drivingWarning, true)
+            compare(home.pageHost.drivingWarningMode, "confirm")
+            home.pageHost.close()
+
+            // The same allowed page declaring drivingPolicy "allow" opens
+            // directly while moving, with no dialog and no acknowledgement.
+            AppHomeModel.drivingRestriction = false
+            home.pageHost.open(home.lane1.entries[1])
+            tryCompare(home.pageHost, "requested", true, 5000)
+            home.pageHost.pageItem.drivingPolicy = "allow"
+            compare(home.pageHost.drivingAcknowledged, false)
+            AppHomeModel.drivingRestriction = true
             compare(home.pageHost.requested, true)
+            compare(home.pageHost.drivingWarning, false)
+            home.pageHost.close()
+            home.pageHost.open(home.lane1.entries[1])
+            tryCompare(home.pageHost, "requested", true, 5000)
+            compare(home.pageHost.drivingWarning, false)
+            compare(home.pageHost.drivingAcknowledged, false)
+            home.pageHost.close()
+
+            // Switching the page back to confirm restores the dialog.
+            home.pageHost.pageItem.drivingPolicy = "confirm"
+            home.pageHost.open(home.lane1.entries[1])
+            tryCompare(home.pageHost, "drivingWarning", true, 5000)
+            compare(home.pageHost.drivingWarningMode, "confirm")
+            compare(home.pageHost.requested, false)
             home.pageHost.close()
             AppHomeModel.drivingRestriction = false
         }
@@ -408,7 +439,9 @@ Item {
             compare(home.pageHost.pendingOpen, true)
             AppHomeModel.drivingRestriction = true
             compare(home.pageHost.requested, false)
-            compare(home.pageHost.drivingWarning, true)
+            // An allowed pending load is not held before its page exists;
+            // onLoaded reads the confirm policy and raises the warning.
+            tryCompare(home.pageHost, "drivingWarning", true, 5000)
             compare(home.pageHost.drivingWarningMode, "confirm")
             compare(home.pageHost.pendingOpen, false)
             wait(500)

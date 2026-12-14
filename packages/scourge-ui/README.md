@@ -31,10 +31,15 @@ visible BLOCKED banner, and a layout/registry revision mismatch fails closed.
 `tile_qml`/`page_qml` source; order and `allow_driving` must agree. Packages
 cannot supply a QML path; only the registry's contained paths load.
 
-Driving: a page whose manifest says `allow_driving: false` stays closed while
-`AppHomeModel.drivingRestriction` is true (warning pane). An allowed page shows
-an owner acknowledgement before it opens; the acknowledgement is reset when a
-different page is requested or the vehicle parks. The host closes on foreground
+Driving: a manifest `allow_driving` false/absent is a hard block while
+`AppHomeModel.drivingRestriction` is true (warning pane); no page property can
+bypass it. A manifest-allowed page whose loaded page item declares
+`drivingPolicy: "allow"` opens directly with no dialog or acknowledgement
+(Battery). A manifest-allowed page with missing/unknown/`"confirm"` policy
+shows the owner acknowledgement once per moving session; it resets when a
+different page is requested or the vehicle parks. The host re-checks the
+policy at load/reveal and on a mid-drive restriction change, so a late load
+cannot reveal a confirm page without acknowledgement. It closes on foreground
 loss, system popup, Back, screen/page change, `requestHomeByPP`, and the
 page-specific driving policy; a registry generation change reloads through the
 generation-keyed URL, and a late load after `close()` cannot reopen the host.

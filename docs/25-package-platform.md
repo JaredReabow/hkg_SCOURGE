@@ -560,11 +560,32 @@ Page contract:
 Item {
     id: root
     property bool requested: false
+    // Optional; "allow" is honoured only when the manifest tile also has
+    // allow_driving: true. Missing/unknown policy means "confirm".
+    property string drivingPolicy: "confirm"
     function open() { requested = true }
     function close() { requested = false }
     visible: requested && !atOtherApp
 }
 ```
+
+Driving policy (optional, three-state):
+
+- The manifest tile `allow_driving` false or absent is a hard block: the
+  adapter keeps the page closed while `AppHomeModel.drivingRestriction` is
+  true and shows the blocked warning pane. No page property can bypass it.
+- Manifest `allow_driving: true` with the page `drivingPolicy` missing,
+  unknown or `"confirm"` keeps the owner acknowledgement: the adapter loads
+  the page, verifies the generation and then holds it behind the "Use while
+  driving?" confirmation once per moving session.
+- Manifest `allow_driving: true` and the loaded page declares
+  `drivingPolicy: "allow"` opens directly in motion with no dialog and no
+  per-session acknowledgement. This is the Battery page's owner-approved
+  motion surface.
+- The page policy is read only from the page item loaded for that exact
+  entry/page after the generation handshake. A pending or late load, and a
+  mid-drive restriction transition, re-check the policy before reveal; a
+  confirm page is never shown without acknowledgement.
 
 `open()` and `close()` are idempotent lifecycle hooks. The adapter owns the
 clipped `y: 90`, `height: 630` viewport, the OEM-derived width, the input

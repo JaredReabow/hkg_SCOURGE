@@ -22,6 +22,9 @@ Item {
     id: root
     // Adapter handshake: must match the published qml_generation.
     property int qmlGeneration: 1
+    // The platform adapter honours this only when the manifest tile also has
+    // allow_driving: true; missing/unknown policy falls back to confirm.
+    property string drivingPolicy: "allow"
     width: parent !== null ? parent.width
                            : (AppHomeModel.isWideScr ? DEVICE_WIDTH
                                                      : ConstantModel.SCREEN_WIDTH)

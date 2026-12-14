@@ -10,7 +10,10 @@ installer. It defines:
 - `manifest.template.json` — the schema-2 template. `build_bundle.py` fills
   every payload hash/size at build time; there are no shipping hash literals.
 - `component/scourge-packages/battery/Tile.qml` and
-  `HomeScreen/scourge-packages/battery/Page.qml` — adapter-path UI. The page is
+  `HomeScreen/scourge-packages/battery/Page.qml` — adapter-path UI. The
+  manifest tile opts in with `allow_driving: true` and the page declares
+  `drivingPolicy: "allow"`, so the adapter opens it in motion without a
+  dialog; the page property is never honoured without the manifest opt-in. The page is
   the current Battery page moved under the adapter contract; it does not patch
   shared HomeScreen QML. The page carries its own day/night palette
   (`HomeThemeHelper` roles plus the SCOURGE surface pair) and the preheat-band

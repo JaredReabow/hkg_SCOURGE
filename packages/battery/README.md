@@ -44,6 +44,10 @@ the page is legible in both modes.
   vehicle-initiated stop: the app bar shows the count and the Details sheet
   lists them; the blocking reason stays inline in the preheat band.  Preheat is
   blocked when the minimum battery temperature is above 21 °C.
+- The manifest tile carries `allow_driving: true` and the page declares
+  `drivingPolicy: "allow"`; the platform adapter opens it in motion with no
+  dialog or per-open acknowledgement. The page property is honoured only with
+  the manifest opt-in, and the package itself adds no lockout.
 - All controls stay available while the car is in motion; Start still requires
   READY because the BMS refuses preconditioning otherwise.
 
@@ -313,8 +317,10 @@ dbus-send --system --type=method_call --dest=com.lge.car.micom /Can \
 - Preheating is refused when the minimum battery temperature is above 21 °C.
 - Start and stop bursts retry at most four times, then stop.
 - The daemon never starts preconditioning on its own at boot.
-- The page does not add a driving lockout; all controls are available in
-  motion.  Start still requires READY, and the charge door defers to the
+- The page does not add a driving lockout; the manifest tile's
+  `allow_driving: true` and the page's `drivingPolicy: "allow"` open it in
+  motion without a dialog. All controls are available in motion.  Start still
+  requires READY, and the charge door defers to the
   daemon/VCU guardrail rather than a QML Park/gear check.
 - The charge door is refused only when a charging cable is observed; an
   unknown/stale cable state is advisory.  Gear/Park does not block it while
