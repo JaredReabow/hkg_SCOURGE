@@ -15,6 +15,7 @@ STATE = {
     "job_polls": 0,
     "last_job_body": None,
     "last_plan_body": None,
+    "last_remove": None,
 }
 
 PACKAGES = [
@@ -155,6 +156,25 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/packages":
             self.send_json(200, PACKAGES)
         elif path == "/status":
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            if "id=battery" in query:
+                self.send_json(200, {
+                    "id": "battery", "state_revision": "7",
+                    "installed": {
+                        "id": "battery", "version": "1.2.0", "display_name": "Battery",
+                        "manifest_sha256": "b" * 64, "provenance": "manager",
+                        "protected": False, "removable": True, "requires_reboot": False,
+                        "installed_at": 1, "files": [], "operations": [], "services": [],
+                        "data": [], "micom": [], "lineage": "scourge.battery",
+                        "class": "app", "scope": "package", "provides": [],
+                        "conflicts": [], "replaces": [], "ui_tiles": [],
+                        "ui_contributions": [], "legacy_id": "", "adoption_backup": None,
+                        "replaced_receipts": [], "legacy_service": None,
+                        "legacy_service_active": False,
+                    },
+                    "verify": [],
+                })
+                return
             self.send_json(200, {
                 "id": "wifi", "state_revision": "7",
                 "installed": {
@@ -235,11 +255,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(400, {"error": "legacy id is not in the catalog"})
         elif path == "/test/last":
             self.send_json(200, {"job": STATE["last_job_body"], "plan": STATE["last_plan_body"]})
+        elif path == "/test/remove":
+            self.send_json(200, {"remove": STATE["last_remove"]})
         elif path == "/test/reset":
             STATE["job"] = None
             STATE["job_polls"] = 0
             STATE["last_job_body"] = None
             STATE["last_plan_body"] = None
+            STATE["last_remove"] = None
             self.send_json(200, {"ok": True})
         else:
             self.send_json(404, {"error": "no such endpoint"})
@@ -256,6 +279,22 @@ class Handler(BaseHTTPRequestHandler):
             STATE["job"] = job_for(body)
             STATE["job_polls"] = 0
             self.send_json(202, {"job": STATE["job"], "state_revision": "7"})
+        elif path == "/remove":
+            if body.get("approve") is not True:
+                if body.get("id") == "battery":
+                    self.send_json(200, {
+                        "status": "planned", "plan_id": "plan-battery-1",
+                        "consent_fp": "fp-battery",
+                        "warnings": [{"id": "warn-unsigned", "code": "bundle.unsigned",
+                                      "h1": True, "title": "Unsigned removal",
+                                      "body": "The receipt is unsigned."}],
+                    })
+                else:
+                    self.send_json(403, {"error": "explicit approval is required"})
+            else:
+                STATE["last_remove"] = body
+                self.send_json(200, {"id": body.get("id", ""), "removed": True,
+                                     "state_revision": "7"})
         elif path == "/adopt":
             self.send_json(200, {"status": "adopted", "legacy_id": body.get("legacy_id", ""),
                                  "package": "battery", "inventory_path": "/rw_data/battery",
