@@ -78,6 +78,7 @@ class ManifestTests(unittest.TestCase):
         m = self.manifest
         self.assertEqual(m["schema"], 2)
         self.assertEqual(m["id"], "battery")
+        self.assertEqual(m["version"], "1.0.1")
         self.assertEqual(m["lineage"], "scourge.battery")
         self.assertEqual(m["display_name"], "Battery")
         self.assertEqual(m["class"], "app")
@@ -116,7 +117,7 @@ class ManifestTests(unittest.TestCase):
                                           "sha256", "mode"})
         self.assertEqual(vendor[0]["source"], "/usr/bin/dbus-send")
         self.assertEqual(vendor[0]["destination"],
-                         "/rw_data/battery/bin/CANService")
+                         "/app/share/scourge/packages/battery/bin/CANService")
         self.assertEqual(vendor[0]["sha256"],
                          VENDOR_PINS["files"]["/usr/bin/dbus-send"]["sha256"])
         self.assertEqual(vendor[0]["mode"], 0o755)

@@ -5,7 +5,8 @@
 #
 # The vendor micom service whitelists the sender's executable basename
 # (CANService).  The platform's vendor-copy system change installs the
-# vendor dbus-send as /rw_data/battery/bin/CANService; this wrapper keeps that
+# vendor dbus-send as /app/share/scourge/packages/battery/bin/CANService;
+# this wrapper keeps that
 # process alive while the micom resolves /proc/<pid>/exe.
 #
 #   micom-send <array>                         raw SetCANMicomRecv (legacy)
@@ -19,7 +20,7 @@
 # exits non-zero so callers can distinguish "frame queued" from "micom was
 # never reached".
 set -eu
-CAN_SERVICE=${BATTERY_CAN_SERVICE:-/rw_data/battery/bin/CANService}
+CAN_SERVICE=${BATTERY_CAN_SERVICE:-/app/share/scourge/packages/battery/bin/CANService}
 
 send() {
     method=$1

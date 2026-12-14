@@ -798,7 +798,20 @@ pub fn plan(paths: &Paths, gates: &Gates, request: &MigrationRequest) -> Result<
         catalog_unsigned: true,
     };
 
+    // A path the incoming bundle's vendor-copy writes belongs to that system
+    // change, not to the legacy install. The legacy bytes are still
+    // snapshotted (the inverse restores them), but a retire mutation would
+    // delete the vendor copy the package just installed.
+    let vendor_copy = vendor_copy_destinations(&bundle.manifest);
     for file in &legacy_files {
+        if vendor_copy.iter().any(|destination| destination == &file.path) {
+            plan.notes.push(format!(
+                "legacy {} is the incoming bundle's vendor-copy destination; \
+                 the vendor copy owns the path, so it is snapshotted but not retired",
+                file.path
+            ));
+            continue;
+        }
         if installed.contains(&file.path) {
             // The bundle installs this path too (the legacy unit and the new
             // unit share a name). The package write retires the legacy bytes:
@@ -3020,6 +3033,110 @@ mod tests {
             record.host_qml,
             "the carried record lost the restored host variants"
         );
+    }
+
+    /// A legacy file at a path the incoming bundle's vendor-copy writes is
+    /// snapshotted for the inverse but never retired: the vendor copy owns the
+    /// path after the migration. A normal legacy file still retires.
+    #[test]
+    fn a_legacy_file_at_a_vendor_copy_destination_is_snapshotted_not_retired() {
+        let mut fixture = Fixture::new("vendor-overlap");
+        let _seams = fixture.install_seams();
+        fixture.legacy_unit_running();
+        let vendor = b"vendor-dbus-send-overlap\n";
+        let vendor_dest = "/rw_data/battery/bin/CANService";
+        write_file(&fixture.root, "/usr/bin/dbus-send", vendor, 0o755);
+        let vendor_file = write_file(&fixture.root, vendor_dest, vendor, 0o755);
+        let vendor_sha = sha256_bytes(vendor);
+        fixture.rewrite_catalog(|document| {
+            document["packages"][0]["sets"][0]["files"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "path": vendor_dest,
+                    "sha256": vendor_sha,
+                    "size": vendor.len(),
+                    "mode": 0o755,
+                }));
+        });
+        rewrite_manifest(&fixture.bundle, |manifest| {
+            manifest["system_changes"] = json!([{
+                "kind": "vendor-copy",
+                "source": "/usr/bin/dbus-send",
+                "destination": vendor_dest,
+                "sha256": vendor_sha,
+                "mode": 0o755,
+            }]);
+        });
+
+        let planned = fixture.plan_dry();
+        let record = planned.migration.as_ref().expect("the migration record");
+        assert_eq!(
+            record.retired,
+            vec![LEGACY_DAEMON.to_string()],
+            "the vendor-copy destination was added to the retire set"
+        );
+        assert!(
+            !planned
+                .mutations
+                .iter()
+                .any(|mutation| mutation.remove && mutation.destination == vendor_dest),
+            "the vendor-copy destination is scheduled for deletion"
+        );
+        let warning = planned
+            .warnings
+            .iter()
+            .find(|warning| warning.code == crate::warnings::MIGRATION_LEGACY_FILES_RETIRE)
+            .expect("the legacy-files warning");
+        assert!(warning
+            .changes
+            .iter()
+            .any(|change| change == &format!("retire: {LEGACY_DAEMON}")));
+        assert!(
+            !warning
+                .changes
+                .iter()
+                .any(|change| change.contains(vendor_dest)),
+            "the warning still claims the vendor path is retired"
+        );
+
+        fixture.apply(&planned).expect("the migration commits");
+        assert_eq!(fs::read(&vendor_file).unwrap(), vendor);
+        assert!(!fixture.legacy_daemon.exists());
+        let migrated = Installed::load(&fixture.paths, PACKAGE).unwrap().unwrap();
+        let record = migrated.migration.clone().expect("the migration record");
+        assert!(PathBuf::from(&record.snapshot).is_dir());
+
+        // The inverse restores the snapshotted vendor path and the ordinary
+        // legacy daemon/unit, then starts the legacy unit again.
+        let request = crate::remove_migrated::RemoveRequest {
+            package: PACKAGE.into(),
+            allow_unsigned: true,
+            approve: true,
+        };
+        let inverse =
+            crate::remove_migrated::plan(&fixture.paths, &gates(), &request)
+                .expect("the inverse plans");
+        crate::remove_migrated::apply(
+            &fixture.paths,
+            &gates(),
+            &request,
+            &Fixture::consent(&inverse),
+        )
+        .expect("the inverse commits");
+        assert_eq!(fs::read(&vendor_file).unwrap(), vendor);
+        assert_eq!(
+            fs::read(&fixture.legacy_daemon).unwrap(),
+            LEGACY_DAEMON_BYTES
+        );
+        assert_eq!(fs::read(&fixture.unit).unwrap(), LEGACY_UNIT_BYTES);
+        assert!(fixture.unit_active(), "the inverse did not restart the legacy unit");
+        assert!(fixture.unit_enabled(), "the inverse did not re-enable the legacy unit");
+        let restored = Installed::load(&fixture.paths, LEGACY_ID)
+            .unwrap()
+            .expect("the inverse restored the legacy receipt");
+        assert_eq!(restored.provenance, "legacy-adopted");
+        assert!(restored.migration.is_none());
     }
 
     /// Finding 5: two vendor copies are two warnings with distinct IDs but one

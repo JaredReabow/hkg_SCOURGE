@@ -312,8 +312,10 @@ static char g_door_msg[64] = "unknown";
  * (see docs/MICOM_WHITELIST.md).  The installer ships this helper as
  * "CANService"; it stays alive briefly so the micom's /proc/<pid>/exe check
  * can resolve it. */
-static const char *g_micom_send = "/rw_data/battery/bin/micom-send";
-static const char *g_micom_bin = "/rw_data/battery/bin/CANService";
+static const char *g_micom_send =
+    "/app/share/scourge/packages/battery/bin/micom-send";
+static const char *g_micom_bin =
+    "/app/share/scourge/packages/battery/bin/CANService";
 static char g_micom_name[64] = "CANService";
 /* The charge-door feedback tracks the exit status of its OWN micom helper
  * child.  A single shared status would be clobbered by the burst and dash

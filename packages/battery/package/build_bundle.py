@@ -317,7 +317,7 @@ def _validate_manifest(manifest: dict[str, Any], payload_dir: Path) -> None:
             "vendor-copy has fields outside the Phase 1A model")
     require(vendor["source"] == "/usr/bin/dbus-send",
             "vendor-copy source is not the vendor dbus-send")
-    require(vendor["destination"] == "/rw_data/battery/bin/CANService",
+    require(vendor["destination"] == lib.VENDOR_DEST,
             "vendor-copy destination is not CANService")
     _check_hex(vendor["sha256"], "vendor-copy")
     require(vendor["mode"] == 0o755, "vendor-copy mode must be 0755")
@@ -489,7 +489,7 @@ The bundle contains first-party daemon/QML/unit bytes only. The unit's own
 /usr/bin/dbus-send is copied by the manager's vendor-copy system change after
 the pin check:
   source:      {vendor['source']}
-  destination: /rw_data/battery/bin/CANService
+  destination: /app/share/scourge/packages/battery/bin/CANService
   sha256:      {vendor['sha256']}
   size:        {vendor['size']} bytes (pin verification only)
 

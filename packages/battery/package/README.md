@@ -17,8 +17,9 @@ installer. It defines:
   layout described in `../SPEC.md` §6.2.
 - `systemd/battery-daemon.service` — the package-owned unit. It starts the
   daemon from `/app/share/scourge/packages/battery/bin/` and uses the vendor
-  CANService copy at `/rw_data/battery/bin/CANService`. The legacy unit is
-  adoption prior only.
+  CANService copy at `/app/share/scourge/packages/battery/bin/CANService`. The
+  legacy unit and its `/rw_data/battery/bin/CANService` are adoption prior
+  only.
 - `vendor_pins.json` — the 260128 `/usr/bin/dbus-send` pin. Vendor bytes are
   never committed or bundled.
 - `legacy_priors.json` — every known legacy component variant with its exact
@@ -224,8 +225,9 @@ offline-validated only.
   over it by weakening the fresh-install prior.
 - `/rw_data/battery` is owner data: `purge_on_remove: false`. The daemon writes
   `status.json`, `daemon.log` and `stats/` there. Do not delete owner files.
-- `/rw_data/battery/bin/CANService` is the vendor-copy destination and is
-  hash-pinned; it is not a payload member.
+- `/app/share/scourge/packages/battery/bin/CANService` is the package-owned
+  vendor-copy destination and is hash-pinned; it is not a payload member. The
+  legacy installer's `/rw_data/battery/bin/CANService` stays legacy-only.
 - The exact released legacy daemon prior is
   `b16ad049…0082b0b` / `1165576` bytes; the in-tree build pin is provisional.
   `legacy_catalog.json` is the generated machine-readable adoption catalog for

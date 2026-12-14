@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "id": "battery",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "lineage": "scourge.battery",
   "display_name": "Battery",
   "description": "Battery care, DC charge estimate, manual preconditioning and charge-door controls for the Ioniq 5 Gen5W.",
@@ -50,7 +50,7 @@
     {
       "kind": "vendor-copy",
       "source": "{{VENDOR_DBUS_SEND_SOURCE}}",
-      "destination": "/rw_data/battery/bin/CANService",
+      "destination": "/app/share/scourge/packages/battery/bin/CANService",
       "sha256": "{{VENDOR_DBUS_SEND_SHA256}}",
       "mode": 493
     }

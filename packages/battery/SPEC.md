@@ -652,6 +652,14 @@ diagnosis, and instant power is shown even when the switch is Off.
 7. Remount `/` ro.
 8. Restart `AppHomeScreen` via AppLauncher app ID 11.
 
+   The schema-2 package lane (1.0.1+) does not use these legacy helper paths.
+   Its `vendor-copy` system change writes the owner-pinned vendor `dbus-send` to
+   `/app/share/scourge/packages/battery/bin/CANService`, and its unit and
+   `micom-send` wrapper default to that package-owned path. The legacy
+   `/rw_data/battery/bin/` pair above remains the A1/A2 prior for adoption and
+   migration; a migration must not retire a path the incoming bundle's
+   vendor-copy owns.
+
 Environment overrides used by the offline test:
 `BATTERY_PATH`, `BATTERY_QML_ROOT`, `BATTERY_RW_DIR`, `BATTERY_SERVICE`,
 `BATTERY_SMACK_SELF` (force the expected label), `BATTERY_DAEMON_SMACK`

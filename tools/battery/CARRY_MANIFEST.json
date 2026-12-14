@@ -16,20 +16,20 @@
     {
       "path": "docs/25-package-platform.md",
       "role": "platform-docs",
-      "sha256": "753ae683f731ef182f1e57ad65c52b60557600523168bf39f95dcc5fe8951e2d",
-      "size": 63402
+      "sha256": "aa970d1a3c9fbe161a1c6329e85a0b3b41c50bdd33e7aa7df868f717952cb2f1",
+      "size": 63638
     },
     {
       "path": "packages/battery/README.md",
       "role": "package-docs",
-      "sha256": "d9af1359663bb41e98973c7801ab782b4030044995c60a462b32f9b3a8f278e0",
-      "size": 23172
+      "sha256": "054377138802ce9672255873140baef723ca0c59dd9c9734532581df56b5d35c",
+      "size": 23419
     },
     {
       "path": "packages/battery/SPEC.md",
       "role": "package-docs",
-      "sha256": "8e71404441ab2453212e66ecbaa5e798005373be40598d95f70f517e54ebce5b",
-      "size": 39298
+      "sha256": "4c0c6c706a9ad8f3533589d8f76350ba91db16f60b6967c0cc7a61914ae377c3",
+      "size": 39774
     },
     {
       "path": "packages/battery/artifacts/assets/battery/battery_icon_d.png",
@@ -70,8 +70,8 @@
     {
       "path": "packages/battery/package/README.md",
       "role": "package-lane",
-      "sha256": "8703b897a70ecc5f09093ef59e596a530d369d3008efd2a4b03c7c454bc57b97",
-      "size": 14872
+      "sha256": "13e1028cdc70d2b250858e81366a2333c014ad4e0e00d476819d78ba0273afbd",
+      "size": 15047
     },
     {
       "path": "packages/battery/package/adopt_inventory.json",
@@ -82,14 +82,14 @@
     {
       "path": "packages/battery/package/bin/micom-send",
       "role": "package-lane",
-      "sha256": "99dcedaa7754c0aba4fef934814b3116c18c1874ec28b498c028dee1e6d32941",
-      "size": 1774
+      "sha256": "f28ced08488091b9144cdf52ca1fee477edcf326fba8cf1bef07063d7116aeef",
+      "size": 1814
     },
     {
       "path": "packages/battery/package/build_bundle.py",
       "role": "package-lane",
-      "sha256": "5d522e23c5a76a9e4daa99eaaf68ab98367bd65c37bf5cb6cf075619d10c705b",
-      "size": 30719
+      "sha256": "55f8d323cd59d0d88450f9cf760ba04d78d021bacba2db62e480598593b01703",
+      "size": 30720
     },
     {
       "path": "packages/battery/package/build_legacy_catalog.py",
@@ -148,14 +148,14 @@
     {
       "path": "packages/battery/package/manifest.template.json",
       "role": "package-lane",
-      "sha256": "8d431cd42ec2f4f96940be1060e4e993ce4541e2ca5f099912236fa2a017613c",
-      "size": 6736
+      "sha256": "b61d289043a53c7d649dc810ee1d7ecbe7465fcd71daa4a618175124ad840527",
+      "size": 6755
     },
     {
       "path": "packages/battery/package/manifest_lib.py",
       "role": "package-lane",
-      "sha256": "cc390bdcd026773f8c17447fc3505618987c02c0af5b30494755b981bac13761",
-      "size": 21041
+      "sha256": "44b49003fc1a508aec7c7134612967d485fb111f8fb14ce6d798cb34564f145d",
+      "size": 21060
     },
     {
       "path": "packages/battery/package/payload_sources.json",
@@ -172,8 +172,8 @@
     {
       "path": "packages/battery/package/systemd/battery-daemon.service",
       "role": "unit",
-      "sha256": "0e423cf3442b6afb35bd43b2657aaf2b8a387ac2bc2aee0d0a52c6a26fc08df6",
-      "size": 1375
+      "sha256": "fb7382ffc1dc0c6e85071044ad0bdfe91cb33ff7d7091a8e632ebfb244349ebf",
+      "size": 1413
     },
     {
       "path": "packages/battery/package/tests/MANAGER_CHECK.md",
@@ -214,8 +214,8 @@
     {
       "path": "packages/battery/package/tests/test_apply_fixture.py",
       "role": "tests",
-      "sha256": "6158cbe5c1994960aff5a76e9d4c3cc8ed85efb53653ac7b556d575a54f8fe1e",
-      "size": 10032
+      "sha256": "e923644d0ff36dd633379b0890beb33c10cbc415a61fe20967abdaf10cda818f",
+      "size": 10108
     },
     {
       "path": "packages/battery/package/tests/test_bundle.py",
@@ -244,8 +244,8 @@
     {
       "path": "packages/battery/package/tests/test_manifest.py",
       "role": "tests",
-      "sha256": "cc2ac12af2b78c583eab6867786016656d0d6a885bf589b1f6cd6d3ca0e74f2c",
-      "size": 11530
+      "sha256": "fffe333816111f007159b2f4f270da2c20d8203b6922eac538b5d50b1ace5f12",
+      "size": 11597
     },
     {
       "path": "packages/battery/package/vendor_pins.json",
@@ -262,8 +262,8 @@
     {
       "path": "packages/battery/src/battery_daemon.c",
       "role": "source",
-      "sha256": "015ae196aaa3c867fd7aebefa0b3b572b1c8a120d6854ff03ad0474ec5fe413c",
-      "size": 113559
+      "sha256": "864e44d870d1308dd18d778f6702440f6c7115649a884e32f4611acc400db3fa",
+      "size": 113605
     },
     {
       "path": "packages/battery/src/battery_stats.c",

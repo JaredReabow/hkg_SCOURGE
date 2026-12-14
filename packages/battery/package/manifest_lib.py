@@ -43,7 +43,7 @@ PACKAGE_BIN = "/app/share/scourge/packages/battery/"
 DATA_PREFIX = "/rw_data/battery/"
 UNIT_PATH = "/etc/systemd/system/battery-daemon.service"
 VENDOR_SOURCE = "/usr/bin/dbus-send"
-VENDOR_DEST = "/rw_data/battery/bin/CANService"
+VENDOR_DEST = "/app/share/scourge/packages/battery/bin/CANService"
 SYSTEM_CHANGE_KINDS = {"vendor-copy", "home-ui-refresh"}
 PRIOR_KINDS = {"absent", "sha256", "installed", "any_of"}
 

@@ -724,8 +724,12 @@ scourge-pkg migrate --legacy <id> --bundle <dir> --catalog <json>
    file the bundle installs at the same path (the Battery unit) is replaced by
    that write instead of a separate delete. The receipt carries
    `migration { id, legacy_id, set_id, catalog_sha256, snapshot, host_qml }`
-   and the replaced legacy receipt. An ordinary *upgrade* of a migrated package
-   inherits that record and keeps the snapshot it names: a plan with no
+   and the replaced legacy receipt. A legacy file whose path is the incoming
+   bundle's `vendor-copy` destination is snapshotted for the inverse but is
+   not retired: the vendor copy owns the path, and the retire warning
+   describes only the files actually removed. An ordinary *upgrade* of a
+   migrated package inherits that record and keeps the snapshot it names: a
+   plan with no
    migration of its own never drops the audit trail, and backup pruning treats
    `migration.snapshot` as referenced so the only copy of the patched host QML
    survives.

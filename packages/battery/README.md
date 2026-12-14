@@ -274,9 +274,11 @@ dbus-send --system --type=method_call --dest=com.lge.car.micom /Can \
   `0x4C5` is not a door command; it belongs to the target-SoC path.
   An unknown cable state (no `0x326` on the bus) is advisory and no longer
   blocks the door.
-- All micom frames are sent through `/rw_data/battery/bin/micom-send`, a
-  wrapper around a copy of the vendor `dbus-send` installed as
-  `/rw_data/battery/bin/CANService`.  The vendor micom only accepts CAN sends
+- In the package lane (1.0.1+), all micom frames are sent through
+  `/app/share/scourge/packages/battery/bin/micom-send`, a wrapper around the
+  package-owned vendor copy at
+  `/app/share/scourge/packages/battery/bin/CANService`. The legacy installer
+  keeps its `/rw_data/battery/bin/` pair.  The vendor micom only accepts CAN sends
   from a short list of process names; `dbus-send` is not on it.  See
   `docs/MICOM_WHITELIST.md`.  The wrapper also has a
   `fixed <idhi> <idlo> <start> <size> <data>` mode for
@@ -361,7 +363,9 @@ dbus-send --system --type=method_call --dest=com.lge.car.micom /Can \
 - A `dbus-monitor` capture confirms the micom call carries
   `04 a2 08 ff ff ff df ff ff ff ff`.
 - The `CANService`/`micom-send` helper pair is installed by `run_stuff.sh`
-  from the vendor `dbus-send`; the VM validates its D-Bus message.  The micom
+  under `/rw_data/battery/bin/` for the legacy install; the package lane's
+  vendor-copy places the same pair under `/app/share/scourge/packages/battery/`.
+  The VM validates its D-Bus message.  The micom
   whitelist itself is documented in `docs/MICOM_WHITELIST.md` and verified
   on-car with `battery_daemon --micom-check` / `--micom-test`.
 

@@ -196,10 +196,10 @@ def main() -> int:
             "app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/Tile.qml",
             "app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/battery/Page.qml",
             "etc/systemd/system/battery-daemon.service",
-            "rw_data/battery/bin/CANService",
+            "app/share/scourge/packages/battery/bin/CANService",
         ):
             expect((fs / relative).is_file(), f"apply did not create {relative}")
-        expect((fs / "rw_data/battery/bin/CANService").read_bytes() == vendor.read_bytes(),
+        expect((fs / "app/share/scourge/packages/battery/bin/CANService").read_bytes() == vendor.read_bytes(),
                "CANService is not the pinned vendor copy")
         ctl = root / "ctl-state"
         expect((ctl / "enabled.battery-daemon.service").exists(), "unit was not enabled")
@@ -216,7 +216,7 @@ def main() -> int:
             "app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/Tile.qml",
             "app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/battery/Page.qml",
             "etc/systemd/system/battery-daemon.service",
-            "rw_data/battery/bin/CANService",
+            "app/share/scourge/packages/battery/bin/CANService",
         ):
             expect(not (fs / relative).exists(), f"remove left {relative}")
         expect(not (ctl / "enabled.battery-daemon.service").exists(), "unit stayed enabled")
@@ -238,7 +238,7 @@ def main() -> int:
             "app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/Tile.qml",
             "app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/battery/Page.qml",
             "etc/systemd/system/battery-daemon.service",
-            "rw_data/battery/bin/CANService",
+            "app/share/scourge/packages/battery/bin/CANService",
         ):
             expect(not (fs2 / relative).exists(), f"rollback left {relative}")
     print("PASS: Battery plan/apply/remove/rollback fixture")
