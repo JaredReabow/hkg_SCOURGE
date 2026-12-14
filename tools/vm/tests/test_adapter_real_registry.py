@@ -3,14 +3,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Adapter gate on the registry the real manager publishes.
 
-The adapter spike gate runs on a hand-written fixture registry. This test runs
-the same adapter QML against the bytes an install actually produces: it installs
-the Tweaks host and Reboot into a disposable ``SCOURGE_ROOT``/``SCOURGE_FS_ROOT``
-with the real manager (the flow of
-``packages/common/test_tweaks_platform_plan.py``), then hands the published
-``/rw_data/scourge/ui/registry.json`` plus the installed
-``AppHomeScreen/qml_eco3.0`` tree to ``packages/ui-adapter-spike/tests/test_adapter.sh``
-(``SCOURGE_ADAPTER_REGISTRY`` mode).
+The adapter gates normally run on a hand-written fixture registry. This test
+runs the production adapter and the spike contract against the bytes an install
+actually produces: it installs the Tweaks host, Reboot and Battery into a
+disposable ``SCOURGE_ROOT``/``SCOURGE_FS_ROOT`` with the real manager (the flow
+of ``packages/common/test_tweaks_platform_plan.py``, plus the Battery schema-2
+bundle builder), then hands the published
+``/rw_data/scourge/ui/registry.json`` + ``layout.json`` and the installed
+``AppHomeScreen/qml_eco3.0`` tree to
+``packages/scourge-ui/tests/adapter/test_adapter_qml.sh`` and
+``packages/ui-adapter-spike/tests/test_adapter.sh``
+(both ``SCOURGE_ADAPTER_REGISTRY`` mode).
 
 No OEM QML is read or shipped. The stock component face the installed packages
 import (``QText``, ``Q_ThemeImage``, ``QPopupAnimationItem``, ``QVerticalButton``,
@@ -21,6 +24,7 @@ only. SKIPs when the manager binaries or Qt 6 ``qmltestrunner`` are absent.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -41,29 +45,50 @@ GATE = REPO / "packages/ui-adapter-spike/tests/test_adapter.sh"
 SUPPORT = REPO / "packages/ui-adapter-spike/tests/real-registry/support/common"
 QML_ROOT = "app/share/AppHomeScreen/qml_eco3.0"
 OEM_ROOT = "/app/share/AppHomeScreen/qml_eco3.0/"
-PACKAGES = ("tweaks-core", "tweaks", "reboot")
-TILES = ("tweaks", "reboot")
+PACKAGES = ("tweaks-core", "tweaks", "reboot", "battery")
+TILES = ("tweaks", "battery", "reboot")
+# Battery's page is the docs/25 contract page: requested/open()/close().
+ALLOW_DRIVING = {"tweaks": True, "reboot": True, "battery": False}
 BUILDERS = (
     "packages/tweaks-core/scripts/build_payload.sh",
     "packages/tweaks-host/scripts/build_payload.sh",
     "packages/reboot/scripts/build_payload.sh",
 )
+BATTERY_SRC = "packages/battery/src"
+BATTERY_BUILDER = "packages/battery/package/build_bundle.py"
 FALLBACK_RUNNER = "/usr/lib/qt6/bin/qmltestrunner"
 
 # Vendor names the installed package QML binds. Replaced with literals in the
 # throwaway copy; the stub components carry the rest (see SUPPORT).
 VENDOR_CONSTANTS = {
+    "ConstantModel.FONT_SIZE_15": "15",
+    "ConstantModel.FONT_SIZE_18": "18",
+    "ConstantModel.FONT_SIZE_21": "21",
+    "ConstantModel.FONT_SIZE_24": "24",
+    "ConstantModel.FONT_SIZE_27": "27",
     "ConstantModel.FONT_SIZE_39": "39",
+    "ConstantModel.FONT_SIZE_42": "42",
+    "ConstantModel.FONT_SIZE_44": "44",
     "ConstantModel.GENERAL_COLOR_BLACK": '"#000000"',
+    "ConstantModel.GENERAL_COLOR_BLACK_HMC": '"#060a10"',
+    "ConstantModel.GENERAL_COLOR_BRIGHT_GREY": '"#FAFAFA"',
+    "ConstantModel.GENERAL_COLOR_BUTTON_GREY": '"#222222"',
+    "ConstantModel.GENERAL_COLOR_FOCUS_GREY": '"#555555"',
     "ConstantModel.GENERAL_OPACITY_PERCENT_70": "0.7",
     "ConstantModel.APP_HOME_POPUP_WIDTH_MID": "720",
     "ConstantModel.APP_HOME_POPUP_1LINE_HEIGHT": "120",
     "ConstantModel.APP_HOME_POPUP_TEXT_LINE_SPACING": "48",
     "ConstantModel.APP_HOME_POPUP_BUTTON_HEIGHT": "84",
+    "ConstantModel.SCREEN_WIDTH": "1280",
+    "ConstantModel.MENU_BAR_Y": "90",
+    # The Battery page reads isWideScr directly; the QML-only gate has no
+    # context property for it and the fixture panel is wide.
+    "AppHomeModel.isWideScr": "true",
     "TranslationsModel.STR_HOME_YES": '"Yes"',
     "TranslationsModel.STR_HOME_NO": '"No"',
     "TranslationsModel.STR_HOME_OK": '"OK"',
     "HomeThemeHelper.normalTextColor": '"#ffffff"',
+    "HomeThemeHelper.disableTextColor": '"#888888"',
 }
 BEEP_CALL = re.compile(r"^[ \t]*QML_Handler\.qmlSendEvtKey\([^\n]*\)[ \t]*\n", re.M)
 HMI_EVENT = re.compile(r"HMIEVENTS\.[A-Za-z0-9_]+")
@@ -94,8 +119,10 @@ def rewrite_vendor_face(text: str) -> str:
     text = BEEP_CALL.sub("", text)
     text = HMI_EVENT.sub("0", text)
     text = DEFINE_MODEL.sub('""', text)
-    for name, value in VENDOR_CONSTANTS.items():
-        text = text.replace(name, value)
+    # Longest names first: GENERAL_COLOR_BLACK is a prefix of
+    # GENERAL_COLOR_BLACK_HMC and must not truncate it.
+    for name in sorted(VENDOR_CONSTANTS, key=len, reverse=True):
+        text = text.replace(name, VENDOR_CONSTANTS[name])
     return text
 
 
@@ -108,9 +135,13 @@ def stage(staged: Path, fs: Path, root: Path) -> dict:
     registry = root / "ui/registry.json"
     if not registry.is_file():
         raise AssertionError(f"the manager published no adapter registry: {registry}")
+    layout = root / "ui/layout.json"
+    if not layout.is_file():
+        raise AssertionError(f"the manager published no adapter layout: {layout}")
     destination = staged / "rw_data/scourge/ui/registry.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(registry, destination)
+    shutil.copyfile(layout, staged / "rw_data/scourge/ui/layout.json")
 
     common = staged / QML_ROOT / "component/common"
     common.mkdir(parents=True, exist_ok=True)
@@ -120,6 +151,34 @@ def stage(staged: Path, fs: Path, root: Path) -> dict:
         path.write_text(rewrite_vendor_face(path.read_text(encoding="utf-8")),
                         encoding="utf-8")
     return json.loads(destination.read_text())
+
+
+def build_battery_bundle(work: Path, fs: Path) -> Path:
+    """Build the real Battery schema-2 bundle against a synthetic vendor pin."""
+    vendor = fs / "usr/bin/dbus-send"
+    vendor.parent.mkdir(parents=True, exist_ok=True)
+    vendor.write_bytes(b"#!/bin/sh\n# synthetic vendor for the adapter fixture\nexit 0\n")
+    vendor.chmod(0o755)
+    pin = work / "battery-vendor-pins.json"
+    pin.write_text(json.dumps({
+        "schema": 1,
+        "firmware": "fixture",
+        "files": {
+            "/usr/bin/dbus-send": {
+                "sha256": hashlib.sha256(vendor.read_bytes()).hexdigest(),
+                "size": vendor.stat().st_size,
+                "mode": 0o755,
+            }
+        },
+    }, indent=2) + "\n")
+    subprocess.run(["make", "-C", str(REPO / BATTERY_SRC)], check=True,
+                   stdout=subprocess.DEVNULL)
+    bundle = work / "bundles/battery"
+    subprocess.run([
+        sys.executable, str(REPO / BATTERY_BUILDER), "--out", str(bundle),
+        "--no-build", "--unsigned", "--vendor-pins", str(pin), "--force",
+    ], check=True, stdout=subprocess.DEVNULL)
+    return bundle
 
 
 class AdapterRealRegistryTest(unittest.TestCase):
@@ -133,7 +192,11 @@ class AdapterRealRegistryTest(unittest.TestCase):
         if qmltestrunner() is None:
             raise unittest.SkipTest("qmltestrunner (Qt 6) is unavailable")
         if not shutil.which("make") or not shutil.which("cc"):
-            raise unittest.SkipTest("make/cc are needed to build the Reboot daemon")
+            raise unittest.SkipTest(
+                "make/cc are needed to build the Reboot and Battery daemons")
+        if not shutil.which("readelf"):
+            raise unittest.SkipTest(
+                "readelf is needed for the Battery static-ELF gate")
 
     def test_adapter_consumes_the_manager_registry(self):
         helpers = load_plan_helpers()
@@ -168,17 +231,30 @@ class AdapterRealRegistryTest(unittest.TestCase):
                 subprocess.run(["sh", str(REPO / builder)], check=True,
                                env=build_env, stdout=subprocess.DEVNULL)
 
+            battery = build_battery_bundle(work, fs)
             # Providers first: the Tweaks host needs tweaks-core's capability.
             for package in PACKAGES:
-                helpers.apply(helpers.build_bundle(package, bundles), env)
+                bundle = battery if package == "battery" \
+                    else helpers.build_bundle(package, bundles)
+                helpers.apply(bundle, env)
 
             registry = json.loads((root / "ui/registry.json").read_text())
+            layout = json.loads((root / "ui/layout.json").read_text())
             self.assert_registry(registry, fs)
+            self.assert_layout(layout, registry)
             staged_registry = stage(staged, fs, root)
             self.assertEqual(staged_registry["revision"], registry["revision"])
 
             out = Path(os.environ.get(
                 "SCOURGE_ADAPTER_OUT", "/tmp/opencode/adapter-real-registry"))
+            production = self.run_production_gate(staged, out)
+            self.assertEqual(production.returncode, 0,
+                             production.stdout + production.stderr)
+            self.assertIn("Totals:", production.stdout)
+            self.assertIn("0 failed", production.stdout)
+            for line in production.stdout.splitlines():
+                if line.startswith(("PASS", "FAIL", "Totals")):
+                    print(line)
             result = self.run_gate(staged, out)
             output = result.stdout + result.stderr
             print(f"PASS: registry schema={registry['schema']} "
@@ -202,7 +278,7 @@ class AdapterRealRegistryTest(unittest.TestCase):
         self.assertGreaterEqual(revision, 1)
         manifests = registry.get("manifests")
         self.assertIsInstance(manifests, list)
-        self.assertEqual(len(manifests), 2, manifests)
+        self.assertEqual(len(manifests), len(TILES), manifests)
         self.assertEqual({item["id"] for item in manifests}, set(TILES))
         for item in manifests:
             entry = item["id"]
@@ -212,7 +288,7 @@ class AdapterRealRegistryTest(unittest.TestCase):
                 OEM_ROOT + "HomeScreen/scourge-packages/"), item)
             self.assertTrue(item["tile_qml"].endswith("/Tile.qml"), item)
             self.assertTrue(item["page_qml"].endswith("/Page.qml"), item)
-            self.assertIs(item["allow_driving"], True, item)
+            self.assertIs(item["allow_driving"], ALLOW_DRIVING[entry], item)
             generation = item["qml_generation"]
             self.assertIsInstance(generation, int)
             self.assertGreaterEqual(generation, 1)
@@ -224,6 +300,38 @@ class AdapterRealRegistryTest(unittest.TestCase):
                 # The adapter refuses a generation the QML does not declare.
                 self.assertIn(f"property int qmlGeneration: {generation}", text,
                               (entry, key, generation))
+
+    def assert_layout(self, layout: dict, registry: dict) -> None:
+        self.assertEqual(layout.get("schema"), 1)
+        self.assertEqual(layout.get("revision"), registry.get("revision"))
+        self.assertEqual(layout.get("pages"), 3)
+        self.assertEqual(layout.get("cells_per_page"), 12)
+        tiles = layout.get("tiles")
+        self.assertIsInstance(tiles, list)
+        self.assertEqual(len(tiles), len(TILES), tiles)
+        self.assertEqual({tile["package"] for tile in tiles}, set(TILES))
+        self.assertEqual([(tile["page"], tile["cell"]) for tile in tiles],
+                         [(1, 0), (1, 1), (1, 2)])
+        for tile in tiles:
+            self.assertIs(tile["allow_driving"],
+                          ALLOW_DRIVING[tile["package"]], tile)
+            # layout.json carries package-relative paths; registry.json is the
+            # authoritative normalized path the adapter loads.
+            self.assertTrue(tile["tile_qml"].endswith("/Tile.qml"), tile)
+            self.assertTrue(tile["page_qml"].endswith("/Page.qml"), tile)
+
+    def run_production_gate(self, staged: Path,
+                            out: Path) -> subprocess.CompletedProcess:
+        out.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env.update({
+            "SCOURGE_ADAPTER_REGISTRY": str(staged),
+            "SCOURGE_ADAPTER_OUT": str(out),
+            "QMLTESTRUNNER": qmltestrunner(),
+        })
+        gate = REPO / "packages/scourge-ui/tests/adapter/test_adapter_qml.sh"
+        return subprocess.run(["sh", str(gate)], text=True, capture_output=True,
+                              env=env)
 
     def run_gate(self, staged: Path, out: Path) -> subprocess.CompletedProcess:
         out.mkdir(parents=True, exist_ok=True)

@@ -19,16 +19,16 @@
   "payload": [
     {
       "path": "ui/contributions.json",
-      "sha256": "9b5ae568410e0ffa26c0c5105f59ba5b29703a0940836ba27de504cf061a6627",
-      "size": 442
+      "sha256": "fa8e23188abb584498c363f820613d5c95610712695c7d12a3a8e4e601c6ca3c",
+      "size": 543
     }
   ],
   "files": [
     {
       "payload": "ui/contributions.json",
       "destination": "/rw_data/scourge/packages/tweaks-ota-block/ui/contributions.json",
-      "sha256": "9b5ae568410e0ffa26c0c5105f59ba5b29703a0940836ba27de504cf061a6627",
-      "size": 442,
+      "sha256": "fa8e23188abb584498c363f820613d5c95610712695c7d12a3a8e4e601c6ca3c",
+      "size": 543,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -88,6 +88,8 @@
             "id": "ota-block.enabled",
             "kind": "toggle",
             "title": "Block Hyundai OTA",
+            "description": "Stops Hyundai OTA updates from replacing firmware.",
+            "group": "Updates",
             "order": 10,
             "default": false,
             "allow_driving": true,

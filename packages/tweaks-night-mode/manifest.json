@@ -19,16 +19,16 @@
   "payload": [
     {
       "path": "ui/contributions.json",
-      "sha256": "dcc68820d321194b9cdb5426eea08bfc66e2d36ce64bf976b65994dfe906105a",
-      "size": 1345
+      "sha256": "3a0f16fa5c336e1757806abcee7a9608a1efb88b925ed0433e89193bf0a72c0f",
+      "size": 1758
     }
   ],
   "files": [
     {
       "payload": "ui/contributions.json",
       "destination": "/rw_data/scourge/packages/tweaks-night-mode/ui/contributions.json",
-      "sha256": "dcc68820d321194b9cdb5426eea08bfc66e2d36ce64bf976b65994dfe906105a",
-      "size": 1345,
+      "sha256": "3a0f16fa5c336e1757806abcee7a9608a1efb88b925ed0433e89193bf0a72c0f",
+      "size": 1758,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -88,6 +88,8 @@
             "id": "night-mode.cluster",
             "kind": "toggle",
             "title": "Cluster night mode",
+            "description": "Keeps the cluster amber while projection is active.",
+            "group": "Night mode",
             "order": 10,
             "default": true,
             "allow_driving": true,
@@ -100,6 +102,8 @@
             "id": "night-mode.projection",
             "kind": "toggle",
             "title": "Projection night mode",
+            "description": "Applies Hyundai's warm tint to the front display.",
+            "group": "Night mode",
             "order": 20,
             "default": true,
             "allow_driving": true,
@@ -112,6 +116,8 @@
             "id": "night-mode.identify-front",
             "kind": "action",
             "title": "Identify front display",
+            "description": "Flashes the front display tint for 3 seconds.",
+            "group": "Diagnostics",
             "order": 30,
             "confirm": "Tint the front display for 3 seconds?",
             "allow_driving": true,
@@ -124,6 +130,8 @@
             "id": "night-mode.release",
             "kind": "action",
             "title": "Release night-mode overrides",
+            "description": "Turns both night-mode fixes off and releases them.",
+            "group": "Diagnostics",
             "order": 40,
             "confirm": "Release front and cluster overrides?",
             "danger": true,

@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+module ScourgeStubs
+singleton HomeThemeHelper 1.0 HomeThemeHelper.qml
+singleton ThemeAssets 1.0 ThemeAssets.qml
+singleton AppHomeModel 1.0 AppHomeModel.qml
+singleton QML_Handler 1.0 QML_Handler.qml
+singleton TranslationsModel 1.0 TranslationsModel.qml

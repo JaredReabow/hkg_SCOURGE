@@ -65,7 +65,6 @@ static int process_running(const char *name)
 {
     DIR *dir = opendir("/proc");
     struct dirent *ent;
-    size_t name_len = strlen(name);
     if (!dir) return 0;
     while ((ent = readdir(dir)) != NULL) {
         char path[300], comm[128];
@@ -73,8 +72,15 @@ static int process_running(const char *name)
         snprintf(path, sizeof(path), "/proc/%.20s/comm", ent->d_name);
         FILE *f = fopen(path, "r");
         if (!f) continue;
-        int hit = fgets(comm, sizeof(comm), f) &&
-                  !strncmp(comm, name, name_len);
+        int hit = 0;
+        if (fgets(comm, sizeof(comm), f)) {
+            // comm is the executable basename truncated to 15 bytes. Match it
+            // exactly: a prefix match would let a stray "AppUpgrade-helper"
+            // or "AppUpgrade (copy)" withhold the hard reset. Both OEM names
+            // fit inside the 15-byte limit.
+            comm[strcspn(comm, "\r\n")] = 0;
+            hit = strcmp(comm, name) == 0;
+        }
         fclose(f);
         if (hit) { closedir(dir); return 1; }
     }
@@ -111,6 +117,49 @@ static void respond(int fd, int code, const char *body)
     send_all(fd, body);
 }
 
+static int run_wdt_command(void)
+{
+    char outpath[640];
+    int fd;
+    pid_t pid;
+    int status = 0;
+
+    // Parity with the legacy diagnostics: the micom command's stdout/stderr
+    // land in /rw_data/reboot/wdt_call.out, truncated per call.
+    snprintf(outpath, sizeof(outpath), "%s/wdt_call.out", g_rw);
+    fd = open(outpath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0 && fchmod(fd, 0600) != 0) {
+        // `mode` on open() only applies to a created file; an existing
+        // wdt_call.out keeps its old bits. The diagnostics must not stay
+        // group/world-readable, so refuse that redirect instead of writing
+        // through it. The watchdog itself still runs.
+        fprintf(stderr, "warning: cannot restrict %s to 0600: %s\n",
+                outpath, strerror(errno));
+        close(fd);
+        fd = -1;
+    }
+    pid = fork();
+    if (pid < 0) {
+        if (fd >= 0) close(fd);
+        return 0;
+    }
+    if (pid == 0) {
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
+        execl("/bin/sh", "sh", "-c", g_wdt_cmd, (char *)NULL);
+        _exit(127);
+    }
+    if (fd >= 0) close(fd);
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR)
+            return 0;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 static void wdt_now(void)
 {
     if (g_state != 1 || g_wdt_sent) return;
@@ -136,7 +185,7 @@ static void wdt_now(void)
     }
 
     sync();
-    g_wdt_ok = system(g_wdt_cmd) == 0;
+    g_wdt_ok = run_wdt_command();
     g_state = 2;
     snprintf(g_message, sizeof(g_message), "micom watchdog reset %s",
              g_wdt_ok ? "sent" : "failed");

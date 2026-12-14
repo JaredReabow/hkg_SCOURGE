@@ -19,16 +19,16 @@
   "payload": [
     {
       "path": "ui/contributions.json",
-      "sha256": "4c8c05f5a416d4ea9fed0d0dae6cf473658b79158d1c0b5454e8d71efff21fd3",
-      "size": 813
+      "sha256": "4a86e0eba46d61e4e09363b5e9ef5f6b2ad4dec1338d83eedf2136b00881daf0",
+      "size": 1003
     }
   ],
   "files": [
     {
       "payload": "ui/contributions.json",
       "destination": "/rw_data/scourge/packages/tweaks-disclaimer/ui/contributions.json",
-      "sha256": "4c8c05f5a416d4ea9fed0d0dae6cf473658b79158d1c0b5454e8d71efff21fd3",
-      "size": 813,
+      "sha256": "4a86e0eba46d61e4e09363b5e9ef5f6b2ad4dec1338d83eedf2136b00881daf0",
+      "size": 1003,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -88,6 +88,8 @@
             "id": "disclaimer.enabled",
             "kind": "toggle",
             "title": "Auto-accept safety disclaimer",
+            "description": "Accepts the disclaimer for the last driver.",
+            "group": "Safety",
             "order": 10,
             "default": true,
             "allow_driving": true,
@@ -100,6 +102,8 @@
             "id": "disclaimer.timeout",
             "kind": "slider",
             "title": "Auto-accept delay",
+            "description": "How long the disclaimer waits before accepting.",
+            "group": "Safety",
             "order": 20,
             "min": 1000,
             "max": 10000,

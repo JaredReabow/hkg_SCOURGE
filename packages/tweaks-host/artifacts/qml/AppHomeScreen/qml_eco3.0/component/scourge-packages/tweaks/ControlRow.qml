@@ -1,71 +1,196 @@
 // SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 // SPDX-License-Identifier: AGPL-3.0-only
+// One settings row: title, one-line description, an optional warning/hint/
+// error line and the kind delegate. The row is a flat stock list row
+// (108 px, divider under it), not a card. The delegate contract is `row`,
+// `control`, `value`, `busy` and `verbLabel`; every assignment is
+// guarded because a delegate declares only the properties its kind needs.
 import QtQuick 2.0
 import "../../common"
 
 Item {
     id: root
-    height: control && control.kind === "action" ? 104 : 112
+    height: 108 + (extraText.length > 0 ? 33 : 0)
+    objectName: control ? "tweaksRow-" + control.id : "tweaksRow"
+    // A pending apply disables the delegate and dims the whole row (stock
+    // disable dim), so a second tap cannot queue a duplicate write.
+    opacity: busy || locked ? 0.4 : 1
 
     signal valueEdited(var value)
-    signal actionRun()
+    signal pickerRequested()
+    signal actionRequested()
 
     property var control: null
     property var value: undefined
+    property var busy: false
+    // Service lock: every delegate is disabled while the core is unavailable.
+    property bool locked: false
+    property string rowError: ""
+    property string hint: ""
+    property string verbLabel: ""
+    // Kept so the page can read the edited value without touching the
+    // injected signal parameter (Qt 5.4 cannot declare handler parameters).
+    property var editedValue: undefined
 
-    function delegateFor(kind) {
-        if (kind === "toggle") return "Toggle.qml"
-        if (kind === "slider") return "Slider.qml"
-        if (kind === "select") return "Select.qml"
-        if (kind === "timezone") return "Timezone.qml"
-        if (kind === "action") return "Action.qml"
+    readonly property bool available: hint.length === 0
+    readonly property bool delegateEnabled: available && !busy && !locked
+    readonly property string dangerNote: control && control.danger
+                                         && control.confirm
+                                         ? TweaksText.tr("Warning — ") + control.confirm : ""
+    readonly property string extraText: rowError.length > 0 ? rowError
+                                        : (hint.length > 0 ? hint : dangerNote)
+    // Errors and the standing danger note are red; an availability hint is
+    // secondary text, not an accent link the user might try to tap.
+    readonly property color extraColor: rowError.length > 0 || hint.length === 0
+                                        ? ConstantModel.NMODE_COLOR_SPORT
+                                        : HomeThemeHelper.normalContentTextColor
+    readonly property int trailingWidth: widthForKind(control ? control.kind : "")
+    readonly property int textWidth: Math.max(0, width - 33 - 33
+                                                 - trailingWidth - 24)
+    readonly property bool hasDescription: control !== null
+                                           && control.description !== undefined
+                                           && control.description.length > 0
+    readonly property string delegateSource: sourceForKind(control ? control.kind : "")
+
+    function widthForKind(kind) {
+        if (kind === "toggle") return 108
+        if (kind === "slider") return 300
+        if (kind === "select") return 300
+        if (kind === "timezone") return 340
+        if (kind === "action") return 220
+        // Unknown kinds get a little more room for the visible fallback.
+        return 280
+    }
+
+    function sourceForKind(kind) {
+        if (kind === "toggle") return "controls/Toggle.qml"
+        if (kind === "slider") return "controls/Slider.qml"
+        if (kind === "select") return "controls/Select.qml"
+        if (kind === "timezone") return "controls/Timezone.qml"
+        if (kind === "action") return "controls/Action.qml"
         return ""
     }
 
-    Rectangle {
-        anchors.fill: parent
-        radius: 14
-        color: "#1B1B1B"
-        border.color: "#333333"
-        border.width: 1
+    function commit(candidate) {
+        editedValue = candidate
+        valueEdited(candidate)
+    }
+
+    function requestPicker() { pickerRequested() }
+    function requestAction() { actionRequested() }
+
+    Q_ThemeImage {
+        anchors.bottom: parent.bottom
+        x: 33
+        width: parent.width - 66
+        height: 2
+        themeSource: defineModel.co_bg_list_line_m
+        fillMode: Image.TileHorizontally
     }
 
     QText {
-        id: title
-        x: 20; y: 12
-        width: parent.width - 250
+        id: rowTitle
+        objectName: "tweaksRowTitle"
+        x: 33
+        y: root.hasDescription ? 10 : (108 - rowTitle.height) / 2
+        width: root.textWidth
         text: root.control ? root.control.title : ""
-        font.pixelSize: 26
-        textBold: true
-        color: "#FFFFFF"
+        font.pixelSize: ConstantModel.FONT_SIZE_39
+        color: HomeThemeHelper.normalTextColor
         elide: Text.ElideRight
     }
 
     QText {
-        x: 20; y: 46
-        width: parent.width - 250
-        text: root.control && root.control.description ? root.control.description : ""
-        font.pixelSize: 17
-        color: "#B0B0B0"
-        wrapMode: Text.WordWrap
-        maximumLineCount: 2
+        id: rowDescription
+        objectName: "tweaksRowDescription"
+        x: 33
+        y: 60
+        width: root.textWidth
+        height: visible ? 33 : 0
+        visible: root.hasDescription
+        text: root.hasDescription ? root.control.description : ""
+        font.pixelSize: ConstantModel.FONT_SIZE_33
+        color: HomeThemeHelper.normalContentTextColor
         elide: Text.ElideRight
     }
 
-    onValueChanged: if (loader.item && control && control.kind !== "action") loader.item.value = value
-    onControlChanged: if (loader.item) { loader.item.control = control; if (control && control.kind !== "action") loader.item.value = value }
+    QText {
+        id: extraLine
+        objectName: "tweaksRowState"
+        x: 33
+        y: 102
+        width: parent.width - 66
+        height: visible ? 30 : 0
+        visible: root.extraText.length > 0
+        text: root.extraText
+        font.pixelSize: ConstantModel.FONT_SIZE_24
+        color: root.extraColor
+        elide: Text.ElideRight
+        Accessible.description: text
+    }
+
+    QText {
+        id: unsupported
+        objectName: "tweaksRowUnsupported"
+        x: controlLoader.x
+        width: controlLoader.width
+        height: visible ? 30 : 0
+        anchors.verticalCenter: parent.verticalCenter
+        visible: root.control !== null && root.delegateSource === ""
+        text: root.control ? TweaksText.tr("Unsupported: ") + root.control.kind : ""
+        font.pixelSize: ConstantModel.FONT_SIZE_24
+        color: HomeThemeHelper.disableTextColor
+        horizontalAlignment: Text.AlignRight
+        elide: Text.ElideRight
+    }
 
     Loader {
-        id: loader
-        anchors.right: parent.right
-        anchors.rightMargin: 20
-        anchors.verticalCenter: parent.verticalCenter
-        source: root.control ? "controls/" + root.delegateFor(root.control.kind) : ""
+        id: controlLoader
+        objectName: "tweaksRowControl"
+        x: root.width - 33 - root.trailingWidth
+        width: root.trailingWidth
+        height: item !== null ? item.height : 56
+        y: (108 - height) / 2
+        enabled: root.delegateEnabled
+        opacity: root.delegateEnabled ? 1 : 0.4
+        source: root.delegateSource
+
         onLoaded: {
+            if (!item) return
             item.row = root
-            item.control = root.control
-            if (root.control && root.control.kind !== "action")
+            if (item.value !== undefined && root.value !== undefined)
                 item.value = root.value
+            if (item.control !== undefined) item.control = root.control
+            if (item.busy !== undefined) item.busy = root.busy
+            if (item.verbLabel !== undefined) item.verbLabel = root.verbLabel
         }
+    }
+
+    onValueChanged: {
+        if (!controlLoader.item) return
+        if (controlLoader.item.value !== undefined && value !== undefined)
+            controlLoader.item.value = value
+    }
+
+    onControlChanged: {
+        if (!controlLoader.item) return
+        if (controlLoader.item.value !== undefined && value !== undefined)
+            controlLoader.item.value = value
+        if (controlLoader.item.control !== undefined)
+            controlLoader.item.control = control
+        if (controlLoader.item.verbLabel !== undefined)
+            controlLoader.item.verbLabel = verbLabel
+    }
+
+    onBusyChanged: {
+        if (!controlLoader.item) return
+        if (controlLoader.item.busy !== undefined)
+            controlLoader.item.busy = busy
+    }
+
+    onVerbLabelChanged: {
+        if (!controlLoader.item) return
+        if (controlLoader.item.verbLabel !== undefined)
+            controlLoader.item.verbLabel = verbLabel
     }
 }

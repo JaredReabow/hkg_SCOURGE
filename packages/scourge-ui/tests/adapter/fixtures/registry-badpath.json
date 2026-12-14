@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "revision": 11,
+  "manifests": [
+    {
+      "id": "alpha",
+      "tile_id": "alpha",
+      "order": 10,
+      "display_name": "Alpha",
+      "subtitle": "Single-tile adapter fixture",
+      "glyph": "A",
+      "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/alpha/%2e%2e/Tile.qml",
+      "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/alpha/Page.qml",
+      "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/alpha/assets/alpha_n.png",
+      "qml_generation": 1,
+      "allow_driving": false
+    },
+    {
+      "id": "beta",
+      "tile_id": "beta",
+      "order": 20,
+      "display_name": "Beta",
+      "subtitle": "Driving-allowed fixture",
+      "glyph": "B",
+      "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/beta/Tile.qml",
+      "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/beta/Page.qml",
+      "icon": "",
+      "qml_generation": 1,
+      "allow_driving": true
+    },
+    {
+      "id": "gamma",
+      "tile_id": "g",
+      "order": 30,
+      "display_name": "Gamma",
+      "subtitle": "Multi-tile adapter fixture",
+      "glyph": "G",
+      "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/gamma/tiles/g/Tile.qml",
+      "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/gamma/pages/g/Page.qml",
+      "icon": "",
+      "qml_generation": 1,
+      "allow_driving": false
+    },
+    {
+      "id": "delta",
+      "tile_id": "delta",
+      "order": 40,
+      "display_name": "Delta",
+      "subtitle": "Page-three fixture",
+      "glyph": "D",
+      "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/delta/Tile.qml",
+      "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/delta/Page.qml",
+      "icon": "",
+      "qml_generation": 1,
+      "allow_driving": false
+    }
+  ]
+}

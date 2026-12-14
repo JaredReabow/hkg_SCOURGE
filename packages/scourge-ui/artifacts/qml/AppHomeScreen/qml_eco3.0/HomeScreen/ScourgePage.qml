@@ -278,6 +278,12 @@ Item {
     property string bundlePendingBack: "packages"
     property string pendingH1WarningId: ""
     property int warningPage: 0
+    // ---- package removal ------------------------------------------------
+    property bool removalOpen: false
+    property string removalId: ""
+    property string removalName: ""
+    property string removalBody: ""
+    property var removalPlan: null
     property var job: ({})
     property string jobState: "finished_away"
     property bool jobActive: false
@@ -410,6 +416,86 @@ Item {
         planBackScreen = "detail"
         destination = 1
         screen = "plan"
+    }
+    // The manager's real removal route. An ordinary receipt is removed with
+    // approve=true after the plain dialog; a migrated receipt returns a plan
+    // on approve=false, whose warnings and consent are shown in the same
+    // dialog. The UI never posts a preview plan to /jobs.
+    function requestRemoval() {
+        var p = selectedPackage
+        if (!p || !p.id) return
+        if (p.protected) { showNotice("Protected platform package — no uninstall."); return }
+        if (demoMode) { openRemovalPlan(); return }
+        removalId = p.id
+        removalName = p.name || p.id
+        removalPlan = null
+        removalOpen = false
+        apiPost(baseUrl + "/remove", {id: removalId, approve: false, allow_unsigned: true}, function(code, text) {
+            if (code === 200) {
+                try { removalPlan = JSON.parse(text) } catch (e) { removalPlan = null }
+                removalBody = removalBodyFor(removalPlan)
+                removalOpen = true
+            } else if (code === 403) {
+                removalBody = removalBodyFor(null)
+                removalOpen = true
+            } else {
+                showNotice("Remove failed: " + errorText(code, text))
+            }
+        })
+    }
+    function removalBodyFor(plan) {
+        var text = "Remove " + removalName + " and restore the previous files, service state and receipt. This is a destructive manager transaction."
+        if (plan && plan.warnings && plan.warnings.length > 0) {
+            text += "\n"
+            for (var i = 0; i < plan.warnings.length; i++) {
+                var w = plan.warnings[i]
+                text += "\n• " + (w.title || w.body || w.code || w.id)
+            }
+        }
+        text += "\n\nThe manager re-checks the Park state and the package owner before writing. Confirm authorizes an unsigned removal if the receipt requires it."
+        return text
+    }
+    function removalWarningCodes(plan) {
+        var out = []
+        if (!plan || !plan.warnings) return out
+        for (var i = 0; i < plan.warnings.length; i++) {
+            var w = plan.warnings[i]
+            if (w.code && w.code.length > 0 && out.indexOf(w.code) < 0) out.push(w.code)
+        }
+        return out
+    }
+    function removalWarningIds(plan) {
+        var out = []
+        if (!plan || !plan.warnings) return out
+        for (var i = 0; i < plan.warnings.length; i++) {
+            var w = plan.warnings[i]
+            if (w.id && w.id.length > 0 && out.indexOf(w.id) < 0) out.push(w.id)
+        }
+        return out
+    }
+    function confirmRemoval() {
+        var body = {id: removalId, approve: true, allow_unsigned: true, confirm_h1: true}
+        if (removalPlan) {
+            body.plan_id = removalPlan.plan_id || ""
+            body.consent_fp = removalPlan.consent_fp || ""
+            body.accept_warnings = removalWarningCodes(removalPlan)
+            body.accepted_warning_ids = removalWarningIds(removalPlan)
+        }
+        removalOpen = false
+        var name = removalName
+        apiPost(baseUrl + "/remove", body, function(code, text) {
+            if (code === 200) {
+                showNotice("Removed " + name)
+                selectedPackage = ({})
+                selectedPackageId = ""
+                screen = "root"
+                destination = 1
+                refreshPackages()
+                refreshOverview()
+            } else {
+                showNotice("Remove failed: " + errorText(code, text))
+            }
+        })
     }
     function reviewWarnings() { warningPage = 0; screen = "warnings" }
     function acceptWarning(id) {
@@ -563,7 +649,7 @@ Item {
                     root.showNotice("Plan is stale — review the plan again")
                     return
                 }
-                root.showError("daemon_unavailable")
+                root.showNotice("Apply failed: " + errorText(code, text))
                 return
             }
             try {
@@ -1745,7 +1831,7 @@ Item {
                     onBackClicked: root.goBack()
                     onPlanClicked: root.openPlanFromDetail()
                     onMigrationClicked: root.openMigration()
-                    onRemoveClicked: root.openRemovalPlan()
+                    onRemoveClicked: root.requestRemoval()
                 }
 
                 ScourgeScreenPlan {
@@ -1991,5 +2077,20 @@ Item {
         onInputEdited: root.adoptInput = text
         onAccepted: root.confirmAdoptId()
         onDismissed: root.adoptDialogOpen = false
+    }
+
+    ScourgeDialog {
+        id: removalDialog
+        objectName: "removalDialog"
+        visible: root.removalOpen
+        title: "Remove " + root.removalName
+        body: root.removalBody
+        cardWidth: 972
+        cardHeight: 480
+        primaryLabel: "Remove"
+        secondaryLabel: "Cancel"
+        danger: true
+        onAccepted: root.confirmRemoval()
+        onDismissed: root.removalOpen = false
     }
 }

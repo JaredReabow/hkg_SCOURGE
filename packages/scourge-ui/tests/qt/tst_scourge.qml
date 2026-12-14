@@ -600,6 +600,66 @@ Item {
             unavailable.destroy()
         }
 
+        function test_live_remove_flow() {
+            var page = pageComponent.createObject(testRoot,
+                {"x": 0, "y": 90, "baseUrl": "http://127.0.0.1:18094"})
+            verify(page !== null)
+            page.width = 1920
+            page.height = 630
+            page.open()
+            tryVerify(function() {
+                return page.connectionState === "connected" && page.packageRowCount >= 3
+            }, 5000)
+            page.apiGet(page.baseUrl + "/test/reset", function(code, text) {})
+            page.selectDestination(1)
+            wait(120)
+            page.openPackage("wifi")
+            wait(120)
+            page.requestRemoval()
+            tryVerify(function() { return page.removalOpen === true }, 3000)
+            verify(findChild(page, "removalDialog") !== null)
+            page.confirmRemoval()
+            tryVerify(function() {
+                return page.notice.toLowerCase().indexOf("wifi") >= 0
+            }, 3000)
+            var seen = null
+            page.apiGet(page.baseUrl + "/test/remove", function(code, text) {
+                seen = JSON.parse(text)
+            })
+            wait(120)
+            verify(seen !== null)
+            verify(seen.remove !== null)
+            compare(seen.remove.approve, true)
+            compare(seen.remove.id, "wifi")
+
+            // A migrated receipt returns a plan; the confirm must carry its
+            // plan_id, consent_fp, warning code and warning id.
+            page.openPackage("battery")
+            wait(150)
+            compare(page.selectedPackageId, "battery")
+            compare(page.selectedPackage.id, "battery")
+            page.requestRemoval()
+            tryVerify(function() { return page.removalOpen === true }, 3000)
+            compare(page.removalId, "battery")
+            page.confirmRemoval()
+            tryVerify(function() {
+                return page.notice.toLowerCase().indexOf("battery") >= 0
+            }, 3000)
+            var seenBattery = null
+            page.apiGet(page.baseUrl + "/test/remove", function(code, text) {
+                seenBattery = JSON.parse(text)
+            })
+            wait(120)
+            verify(seenBattery !== null)
+            verify(seenBattery.remove !== null)
+            compare(seenBattery.remove.id, "battery")
+            compare(seenBattery.remove.plan_id, "plan-battery-1")
+            compare(seenBattery.remove.consent_fp, "fp-battery")
+            compare(seenBattery.remove.accept_warnings[0], "bundle.unsigned")
+            compare(seenBattery.remove.accepted_warning_ids[0], "warn-unsigned")
+            page.destroy()
+        }
+
         function test_tile_still_renders() {
             var tile = tileComponent.createObject(testRoot, {"x": 0, "y": 0})
             verify(tile !== null)

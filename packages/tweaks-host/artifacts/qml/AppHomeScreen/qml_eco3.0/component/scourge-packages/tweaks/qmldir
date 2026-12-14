@@ -2,3 +2,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 module scourge.tweaks
 ControlRow 1.0 ControlRow.qml
+singleton TweaksText 1.0 TweaksText.qml

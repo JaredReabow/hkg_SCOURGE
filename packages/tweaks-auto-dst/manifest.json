@@ -19,8 +19,8 @@
   "payload": [
     {
       "path": "ui/contributions.json",
-      "sha256": "4dfc185ec693fe3e558cfb7bb684222a36398ca11e461cd20781b227b88f2691",
-      "size": 829
+      "sha256": "859d2849133148346064fa3d74fc8e828965c9d4b116d62a73726a83936eaf87",
+      "size": 1017
     },
     {
       "path": "ui/zones.json",
@@ -32,8 +32,8 @@
     {
       "payload": "ui/contributions.json",
       "destination": "/rw_data/scourge/packages/tweaks-auto-dst/ui/contributions.json",
-      "sha256": "4dfc185ec693fe3e558cfb7bb684222a36398ca11e461cd20781b227b88f2691",
-      "size": 829,
+      "sha256": "859d2849133148346064fa3d74fc8e828965c9d4b116d62a73726a83936eaf87",
+      "size": 1017,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -105,6 +105,8 @@
             "id": "auto-dst.enabled",
             "kind": "toggle",
             "title": "Automatic DST",
+            "description": "Moves the clock when daylight saving changes.",
+            "group": "Clock",
             "order": 10,
             "default": true,
             "allow_driving": true,
@@ -117,6 +119,8 @@
             "id": "auto-dst.zone",
             "kind": "timezone",
             "title": "DST timezone",
+            "description": "Timezone used for the daylight-saving change.",
+            "group": "Clock",
             "order": 20,
             "default": "Europe/Amsterdam",
             "options_file": "zones.json",

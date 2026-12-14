@@ -38,11 +38,22 @@ def free_port() -> int:
     return port
 
 
-def script(name: str, log: str) -> Path:
+def script(name: str, log: str, stdout: str = "", stderr: str = "",
+           code: int = 0) -> Path:
+    lines = ["#!/bin/sh", f'echo "$@" >> {log}']
+    if stdout:
+        lines.append(f'echo "{stdout}"')
+    if stderr:
+        lines.append(f'echo "{stderr}" >&2')
+    lines.append(f"exit {code}")
     path = TMP / name
-    path.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nexit 0\n")
+    path.write_text("\n".join(lines) + "\n")
     path.chmod(0o755)
     return path
+
+
+def wdt_output() -> Path:
+    return TMP / "rw" / "wdt_call.out"
 
 
 def start(port: int, reboot_cmd: Path, wdt_cmd: Path, wdt_ms: int) -> subprocess.Popen:
@@ -96,7 +107,15 @@ def main() -> int:
         reboot_log = TMP / "reboot.log"
         wdt_log = TMP / "wdt.log"
         reboot_cmd = script("systemctl", reboot_log)
-        wdt_cmd = script("wdt", wdt_log)
+        wdt_cmd = script("wdt", wdt_log, stdout="wdt-stdout",
+                         stderr="wdt-stderr")
+
+        # A pre-existing wdt_call.out keeps its mode across open(O_CREAT):
+        # the daemon must tighten it to 0600 and truncate the old content.
+        (TMP / "rw").mkdir(parents=True, exist_ok=True)
+        stale = wdt_output()
+        stale.write_text("stale-diagnostic\n")
+        stale.chmod(0o644)
 
         # --- clean path + WDT fallback -------------------------------------
         port = free_port()
@@ -117,8 +136,13 @@ def main() -> int:
             time.sleep(0.05)
         assert reboot_log.read_text().strip() == "reboot --no-block"
         d = wait_sent(port)
-        assert d["state"] == "error" and d["wdt_sent"] == 1 and d["wdt_ok"] in (0, 1), d
+        assert d["state"] == "error" and d["wdt_sent"] == 1 and d["wdt_ok"] == 1, d
         assert wdt_log.exists() and wdt_log.read_text().count("\n") == 1
+        output = wdt_output().read_text()
+        assert "wdt-stdout" in output and "wdt-stderr" in output, output
+        mode = stale.stat().st_mode & 0o777
+        assert mode == 0o600, f"wdt_call.out mode is {mode:04o}, expected 0600"
+        assert "stale-diagnostic" not in output, "wdt_call.out was not truncated"
 
         procs[0].kill()
         procs[0].wait()
@@ -128,22 +152,49 @@ def main() -> int:
         fail_cmd = TMP / "failing"
         fail_cmd.write_text("#!/bin/sh\nexit 7\n")
         fail_cmd.chmod(0o755)
-        wdt_cmd3 = script("wdt3", TMP / "wdt3.log")
+        wdt_cmd3 = script("wdt3", TMP / "wdt3.log", stdout="wdt3-out",
+                          stderr="wdt3-err", code=5)
         start(port, fail_cmd, wdt_cmd3, 1000)
         assert post(port, {"X-Reboot-App": "1"}) == 202
         d = wait_sent(port)
         assert d["state"] == "error" and d["wdt_sent"] == 1, d
         assert "exited 7" in d["error"], d
+        assert d["wdt_ok"] == 0, d
         assert (TMP / "wdt3.log").exists()
+        output = wdt_output().read_text()
+        assert "wdt3-out" in output and "wdt3-err" in output, output
         procs[-1].kill()
         procs[-1].wait()
 
-        # --- update interlock: POST guard and WDT withholding --------------
+        # --- exact comm match: a prefixed updater name is not the OEM one ---
+        # /proc/<pid>/comm is the executable basename truncated to 15 bytes.
+        # A prefix match would treat "AppUpgrade-helper" as the OEM updater and
+        # withhold the hard reset, so a stray copy could poison a run.
         port = free_port()
         sleep_cmd = TMP / "sleepy"
         sleep_cmd.write_text("#!/bin/sh\n/bin/sleep 30\n")
         sleep_cmd.chmod(0o755)
+        (TMP / "wdt4.log").unlink(missing_ok=True)
+        wdt_output().unlink(missing_ok=True)
+        wdt_cmd4 = script("wdt4", TMP / "wdt4.log")
+        start(port, sleep_cmd, wdt_cmd4, 1200)
+        decoy = TMP / "AppUpgrade-helper"
+        shutil.copy(shutil.which("sleep") or "/bin/sleep", decoy)
+        decoy_proc = subprocess.Popen([str(decoy), "30"])
+        procs.append(decoy_proc)
+        assert post(port, {"X-Reboot-App": "1"}) == 202
+        d = wait_sent(port)
+        assert d["state"] == "error" and d["wdt_sent"] == 1 and d["wdt_ok"] == 1, d
+        assert (TMP / "wdt4.log").exists(), "watchdog withheld by a prefixed decoy"
+        decoy_proc.kill()
+        decoy_proc.wait()
+        procs[-2].kill()
+        procs[-2].wait()
+
+        # --- update interlock: POST guard and WDT withholding --------------
+        port = free_port()
         (TMP / "wdt2.log").unlink(missing_ok=True)
+        wdt_output().unlink(missing_ok=True)
         wdt_cmd2 = script("wdt2", TMP / "wdt2.log")
         start(port, sleep_cmd, wdt_cmd2, 1500)
 
@@ -158,6 +209,7 @@ def main() -> int:
         assert d["wdt_ok"] == -1, d
         assert "update" in d["message"].lower() or "update" in d["error"].lower(), d
         assert not (TMP / "wdt2.log").exists(), "hard reset sent during an update"
+        assert not wdt_output().exists(), "watchdog output written during an update"
         procs[-2].kill()
         procs[-2].wait()
 
