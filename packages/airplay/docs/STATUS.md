@@ -1,21 +1,59 @@
 # AirPlay validation status
 
-Updated: 2026-12-10. Branch: `airplay/wip-m1-m3` (WIP checkpoint, not merged
+Updated: 2026-12-15. Branch: `airplay/wip-m1-m3` (WIP checkpoint, not merged
 to `main`; not car-validated).
 
 Evidence levels: **offline** (unit/build checks), **host** (builder-side run),
 **VM** (vendor kernel/rootfs harness), **car** (parked vehicle). A blank car
 cell means not run, not "pass".
 
+## UxPlay conversion and Networking tab (2026-12-15, WIP)
+
+The main `airplay` bundle now runs UxPlay 1.73.7 (GPL-3.0-or-later) as
+`airplay-receiver` under the first-party static-musl `airplay-supervisor`
+(`airplay-receiver.service`, default disabled/inactive). The supervisor owns
+the loopback `127.0.0.1:8096` `/status` and `/set` API, the Park gate, UxPlay,
+and a separate vendor `gst-launch-1.0` display child fed by `-vrtp` on loopback
+UDP 5000 (`mfxdecode live-mode=true ! ... ! mfxsink`, fixed 1920x720). It
+reads an optional validated `/rw_data/airplay/pin` (four digits) for legacy-raw
+senders such as `tvpipe`. The unit's `airplay-firewall.sh` opens exactly
+TCP/UDP 7100-7102 on `wlan0` only while the unit starts and removes those
+rules in `ExecStopPost`; the vendor `mdnsd` (UDP 5353) is never touched and is
+only ordered after. While Off, no receiver process, listener, firewall rule or
+mDNS/WiFi-mode change exists. The package page is the `airplay` provider for
+the split Networking tab host (`ui.tiles: []`, no standalone HomeScreen tile);
+the host loads `../airplay/Page.qml` with `embedded=true` and drives one On/Off
+control through the manager's `/service` route. The separate
+`airplay-owner-override` bundle keeps the historical Rust receiver and its
+standalone tile with the explicit `always` policy. The rust-airplay rows below
+describe that historical receiver and remain relevant only to the owner
+override/legacy USB lanes.
+
+| Area | Evidence | Notes |
+|---|---|---|
+| UxPlay 1.73.7 pinned build | Host PASS | `build_uxplay.sh` in pinned Ubuntu 16.04/glibc 2.23 container; GLIBC <= 2.25; static OpenSSL 1.1.1w + libplist 2.3.0; vendor GStreamer 1.8.3 dynamic; vendor `libdns_sd.so` via dlopen, no libdns_sd/libdbus DT_NEEDED; rootfs DT_NEEDED gate passed |
+| Supervisor host smoke | Host PASS | `/status` idle with `park:true`, `/health` OK, `/set?policy=always` refused 403, live not-parked transition kills the display child and re-park restarts it, status mirror written and removed on SIGTERM with no children left; Rust tests cover missing/stale/not-parked gate blocking and normal-config `always` staying `park_only` |
+| UxPlay chroot smoke | Host PASS | starts with the vendor libs; vendor `mdnsd` registration; `_airplay._tcp` visible |
+| UxPlay chroot tvpipe session | Host PASS | 343 appsrc pushes over 11.3 s (30.3 fps); 131 decoded 1280x720 RGB frames; legacy raw pair-verify requires `-pin` |
+| UxPlay `-vrtp` forwarding | Host PASS | 2.92 MB / 280 decodable frames; `-vp 'h264parse config-interval=1'` + `-vrtp '! udpsink ...'`; byte-stream caps for the display parser |
+| UxPlay desktop-sender PIN | Host PASS | optional `/rw_data/airplay/pin`; the iPhone's pair-setup-then-verify needs no PIN |
+| Networking AirPlay tab | Offline PASS (Qt 6 offscreen) | main manifest `ui.tiles: []` and page exposes `embedded`; curated host maps `airplay` to `../airplay/Page.qml` and sets `embedded`/geometry (fixture tests); owner override keeps its standalone tile; not vendor Qt 5 or car |
+| Package lifecycle | VM PASS (3) | real bundle apply/remove/default Off/owner H1/rollback with fake systemctl |
+| Netpolicy grant | VM PASS (23 Python + 28 Rust) | pinned AirPlay grant is TCP/UDP 7100-7102 with all grant ports required; supervisor has loopback 8096 row; owner override keeps tcp/7100 |
+| UxPlay iPhone discovery/pairing | Car observed (informal) | Pi bridge advertised the service; iPhone connected to 7101; legacy pairing; 30 fps `-FPSdata`; `fakesink` only |
+| UxPlay display (`mfxsink`) | Not car-observed | vendor sink blocks its own preroll at startup; `-vrtp` + separate `gst-launch` is staged in the supervisor, not car-observed |
+| UxPlay audio (`media_mixer`) | Not verified | audio path configured; no audible car result |
+| UxPlay package apply on car | Not run | car manager is older than 0.9.0; compatibility bundle pending |
+
 | Area | Offline | Host | VM | Car | Notes |
 |---|---|---|---|---|---|
-| Rust unit tests | PASS (28) | — | — | — | config/variant first start, identity, park gate, renderer gate, exact ELD marker, always-fit video args, LOAS/ADTS, HTTP/Host, mDNS readiness, pipeline writer |
-| Schema-2 plan | PASS (14 plan-evidence checks; both variants, manager 0.9.0) | — | — | — | Phase 1B `scourge-pkg plan`; 11 files normal / 12 owner; owner has hard/H1 `airplay-owner-override`; plan evidence only, lifecycle row covers offline apply/remove |
+| Rust unit tests | PASS (30: 14 lib + 14 receiver + 2 supervisor) | — | — | — | config/variant first start, identity, park gate, renderer gate, exact ELD marker, always-fit video args, LOAS/ADTS, HTTP/Host, mDNS readiness, pipeline writer, supervisor gate/config |
+| Schema-2 plan | PASS (14 plan-evidence checks; both variants, manager 0.9.0) | — | — | — | Phase 1B `scourge-pkg plan`; 13 files normal / 12 owner; owner has hard/H1 `airplay-owner-override`; plan evidence only, lifecycle row covers offline apply/remove |
 | `/service` runtime control | PASS (manager core/route tests) | — | — | — | receipt-authoritative exact unit; `approve:true`; Start Park/verify; Stop receipt/guard/systemd; bounded deadline; no car |
 | Removal safety | PASS (manager core/fault/VM tests) | — | — | — | running declared unit refuses 409; file-only stop; journaled wants sweep; state record lifecycle; no car |
-| Manager test counts | PASS (manager 0.9.0; 337 core, 31 scourged, 24 harness) | — | — | — | targeted manager core/route/removal tests plus the Python harness |
+| Manager test counts | PASS (manager 0.9.0; 344 core, 33 scourged, 24 harness) | — | — | — | targeted manager core/route/removal tests plus the Python harness |
 | Full VM suite | — | PASS (gate; 774, known 4F+2E) | — | — | host-run `tools/vm` unittest discovery; the 4 failures + 2 errors match the reviewed `scripts/known_test_failures.txt`, 88 skipped (environment-dependent); not a clean pass and not a car run |
-| Static-musl link | PASS | — | — | — | no `PT_INTERP`, no `DT_NEEDED`; 8.91 MB |
+| Static-musl link | PASS | — | — | — | receiver and supervisor: no `PT_INTERP`, no `DT_NEEDED`; receiver 8,994,304 B, supervisor 3,711,624 B |
 | Vendor rootfs inventory | PASS | — | — | — | GStreamer 1.8.3, mfx 1.3.3, libdns_sd, libivi, asound.conf |
 | Vendor AAC-LC decode | PASS (manual) | — | — | — | manual `aacparse ! avdec_aac` under the vendor loader; not yet an in-repo test |
 | Helper build | PASS | — | — | — | dynamic, GLIBC <= 2.25 gate |
@@ -24,25 +62,25 @@ cell means not run, not "pass".
 | Rust HTTP status/policy | PASS | PASS | — | — | ephemeral-port test + host smoke |
 | Receiver bind/serve/idle | — | PASS | — | — | 127.0.0.1 smoke, SIGTERM clean |
 | LOAS AAC-ELD frame | PASS (structure) | — | — | — | structural only; P5a parses host dumps, but a real ELD frame is still needed for P5b |
-| `mfxdecode ! mfxsink` | — | — | — | PASS (car-observed) | mirror visible on surface 4020 after display wake; formal R1 round pending |
-| iPhone discovery/pairing | — | — | — | — | host spike planned |
+| `mfxdecode ! mfxsink` | — | — | — | PASS (car-observed) | mirror visible on surface 4020 after display wake (historical Rust lane); formal R1 round pending |
+| iPhone discovery/pairing | — | — | — | — | host spike planned for Rust lane |
 | iPhone mirror video | — | — | — | PASS (car-observed) | >2600 frames, 0 steady drops; owner observation, not the full structured round |
 | Audio through media_mixer | — | — | — | FAIL (silent) | helper accepted frames but no audible audio; ALSA/decoder isolation pending |
 | Park gate with Battery status | PASS (unit) | — | — | — | not car-validated |
 | Installer/restore | PASS (host sandbox, manual) | — | — | — | `tests/test_installer.sh` incl. tampered-manifest refusal and effective config; VM pending |
-| M3 tile/overlay patcher | PASS | — | — | — | stock/Hello/battery/wifi variants + vendor qmllint; base hash/marker guard; install/restore sandbox PASS |
+| M3 tile/overlay patcher | PASS | — | — | — | stock/Hello/battery/wifi variants + vendor qmllint; base hash/marker guard; install/restore sandbox PASS (legacy lane) |
 | Compose order | PASS | — | — | — | AirPlay after Wifi1b/migrate; `packages/common/test_combo.py` |
 | HTTP policy trust | PASS | — | — | — | loopback-only bind + loopback Host check; local API is root-equivalent |
 | M3 tile/overlay runtime | — | — | — | — | car-pending |
 | Schema-2 package scaffold | PASS (23) | — | — | — | draft manifests, two variants, build/sign scripts, unsigned smoke bundles |
-| Networking tab host | PASS (Qt 6 offscreen, 24 QML / 23 fixtures) | — | — | — | registry consumer (`/ui/contributions?host=network`); 22 test functions plus init/cleanup, 23 fixture documents validated; not vendor Qt 5 |
-| Packaged AirPlay page | PASS (Qt 6 offscreen, 15) | — | — | — | 1280/630 and 1920/630 render, Start/Stop `approve:true` bodies, Stop-wait/`goHome`, unknown honesty, AdapterTileDelegate/AdapterPageHost contract; not vendor Qt 5 |
+| Networking tab host | PASS (Qt 6 offscreen, 13 QML cases) | — | — | — | fixed reviewed catalog reads `GET /packages`; tests load fixture providers including the `airplay` fixture as `../airplay/Page.qml` and assert `embedded`/geometry on the WiFi component fixture; not vendor Qt 5 |
+| Packaged AirPlay page | PASS (Qt 6 offscreen, 16) | — | — | — | 1280/630 and 1920/630 render, Start/Stop `approve:true` bodies, Stop-wait/`goHome`, unknown honesty, cold-page cached-mirror regression, owner tile contract; not vendor Qt 5 |
 | Adapter host contract | PASS (Qt 6 offscreen, 15) | — | — | — | fixture registry; subtitle/glyph preservation, manifest-owned `qml_generation`, page host/close and adapter-owned tile geometry; not vendor Qt 5 |
-| Real manager registry | PASS (1 test / 6 QML; temp FS) | — | — | — | `tools/vm` real-registry gate: 3 tiles incl. `airplay`; subtitle, generation and driving-close assertions over the real packaged QML bytes; not the car |
+| Real manager registry | PASS (1 test / 5 QML; temp FS) | — | — | — | covers main's Tweaks/Battery/Reboot packages, not AirPlay; AirPlay main page is a Networking tab provider and the owner tile markers are checked by `test_scpkg.py`; not the car |
 | Package lifecycle | PASS (3; temp FS) | — | — | — | real bundles apply/remove, default Off, owner H1 and rollback in a throwaway FS with fake systemctl; manager does not create/record declared data dirs; no car apply/rollback |
 | Audio isolation parser (P5a) | PASS (15) | — | — | — | strict u32-LE dump walk, exact marker exclusion, truncation/size rejects; synthetic fixtures only |
 | P5b decode/ALSA | — | — | — | — | blocked on an owned ELD capture and vendor VM audio; the decode/alsa hooks report blocked, never pass from the host |
-| ALAC/audio-only AirPlay | PASS (not advertised) | — | — | — | `cn=3` via pinned vendored patch; explicitly out of scope |
+| ALAC/audio-only AirPlay | PASS (not advertised) | — | — | — | owner-override Rust receiver: `cn=3` via pinned vendored patch; explicitly out of scope |
 | HLS non-DRM | — | — | — | — | code path enabled by config; unvalidated |
 
 ## Known evidence limits
@@ -53,9 +91,11 @@ cell means not run, not "pass".
   hardware decoder or the real phone.
 - The full `tools/vm` suite is 774 tests with the reviewed 4F+2E
   (environment-dependent, 88 skipped), not a clean pass and not a car run.
-- The adapter and real-registry rows are Qt 6 offscreen evidence; the
-  lifecycle row is temp-FS evidence. Neither is vendor Qt 5 or the car; the
-  table's car column remains the only car evidence.
+- The adapter, Networking host and packaged-page rows are Qt 6 offscreen
+  evidence; the lifecycle row is temp-FS evidence. The real-registry test
+  covers the main Tweaks/Battery/Reboot packages rather than AirPlay. None of
+  this is vendor Qt 5 or the car; the table's car column remains the only car
+  evidence.
 - The car rows above are the owner’s informal observations on the parked bench,
   not the structured R1–R4 round; the audio failure is recorded as a failure,
   not a pass.

@@ -83,7 +83,8 @@ class AirPlayPackageLifecycleTest(unittest.TestCase):
         cls.work = Path(cls._tmp.name)
         fixtures = cls.work / "fake-bin"
         fixtures.mkdir()
-        for name in ("airplay-receiver", "airplay-helper"):
+        for name in ("airplay-receiver", "airplay-supervisor",
+                     "airplay-helper"):
             path = fixtures / name
             path.write_text(f"#!/bin/sh\n# fake {name}\nexit 0\n",
                             encoding="utf-8")
@@ -92,6 +93,8 @@ class AirPlayPackageLifecycleTest(unittest.TestCase):
         env = os.environ.copy()
         env.pop("SCOURGE_SIGNING_KEY", None)
         env["AIRPLAY_RECEIVER_BIN"] = str(fixtures / "airplay-receiver")
+        env["AIRPLAY_OWNER_RECEIVER_BIN"] = str(fixtures / "airplay-receiver")
+        env["AIRPLAY_SUPERVISOR_BIN"] = str(fixtures / "airplay-supervisor")
         env["AIRPLAY_HELPER_BIN"] = str(fixtures / "airplay-helper")
         version = repo_version()
         cls.bundles: dict[str, Path] = {}

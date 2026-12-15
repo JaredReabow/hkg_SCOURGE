@@ -7,14 +7,10 @@
 //! aacparse/avdec_aac/alsasink for the sound. Keeping GStreamer out of this
 //! process means a decoder crash cannot take the receiver with it.
 
-mod config;
-mod http;
 mod identity;
 mod loas;
 mod mdns;
-mod policy;
 mod render;
-mod status;
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -26,11 +22,13 @@ use rust_airplay::server::PinMode;
 use rust_airplay::{AudioCodec, Config as AirplayConfig, Volume};
 use tokio::sync::watch;
 
-use crate::config::{MdnsMode, Settings};
+use scourge_airplay::config::{MdnsMode, Settings};
+use scourge_airplay::policy::ParkGate;
+use scourge_airplay::status::Status;
+use scourge_airplay::{http, status};
+
 use crate::identity::Identity;
-use crate::policy::ParkGate;
 use crate::render::MediaRenderer;
-use crate::status::Status;
 
 const DEFAULT_CONFIG: &str = "/rw_data/airplay/config.json";
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
@@ -176,7 +174,7 @@ async fn run(mut settings: Settings, config_path: PathBuf) -> Result<()> {
             log::warn!("status endpoint unavailable: {error:#}");
         }
     }
-    status::start_mirror(
+    let _mirror = status::start_mirror(
         Arc::clone(&status),
         Arc::clone(&gate),
         settings.data_dir.join("status.json"),

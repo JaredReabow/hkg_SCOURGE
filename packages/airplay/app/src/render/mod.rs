@@ -15,10 +15,11 @@ use rust_airplay::{
     VideoConfig, VideoFrame, VideoStream, Volume,
 };
 
-use crate::config::{Settings, VideoPolicy};
+use scourge_airplay::config::{Settings, VideoPolicy};
+use scourge_airplay::policy::ParkGate;
+use scourge_airplay::status::Status;
+
 use crate::loas::AudioMuxer;
-use crate::policy::ParkGate;
-use crate::status::Status;
 
 use pipeline::Pipeline;
 

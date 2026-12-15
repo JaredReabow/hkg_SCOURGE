@@ -229,7 +229,10 @@ case "$SCENARIO" in
             && grep -q 'table inet scourge_net' "$work/netpolicy.nft" \
             && grep -q 'iifname "lo" accept' "$work/netpolicy.nft" \
             && grep -q 'iifname "wlan0" tcp dport 7100 accept' "$work/netpolicy.nft" \
+            && grep -q 'iifname "wlan0" tcp dport { 7100, 7101, 7102 } accept' "$work/netpolicy.nft" \
             && grep -q 'iifname != "wlan0" tcp dport 7100 drop' "$work/netpolicy.nft" \
+            && grep -q 'iifname "wlan0" udp dport { 7100, 7101, 7102 } accept' "$work/netpolicy.nft" \
+            && grep -q 'iifname != "wlan0" udp dport { 7100, 7101, 7102 } drop' "$work/netpolicy.nft" \
             && grep -q 'iifname != "lo" tcp dport' "$work/netpolicy.nft"; then
             echo 'HARNESS_CHECK netpolicy-ruleset PASS'
         else
@@ -237,7 +240,8 @@ case "$SCENARIO" in
         fi
 
         # netpolicy-allowlist: the inventory pins interface and executable,
-        # with exactly two LAN rows (airplay and its owner override).
+        # with exactly seven LAN rows (main AirPlay TCP/UDP 7100-7102 plus
+        # owner-override TCP 7100) and six loopback rows.
         apply_rc=0
         if "$PKG" netpolicy --apply --json > "$work/apply.json" 2> "$work/apply.err"; then
             apply_rc=0
@@ -248,11 +252,15 @@ case "$SCENARIO" in
         loop_rows=$(grep -c '"scope": "loopback"' "$work/apply.json" 2>/dev/null || true)
         wlan_rows=$(grep -c '"interface": "wlan0"' "$work/apply.json" 2>/dev/null || true)
         lo_rows=$(grep -c '"interface": "lo"' "$work/apply.json" 2>/dev/null || true)
-        # wlan0 rows include the two platform exceptions (22, 7000), so the
-        # inventory half is counted by scope and executable below.
-        if [ "${lan_rows:-0}" = 2 ] && [ "${wlan_rows:-0}" -ge 2 ] \
+        # wlan0 rows are the seven LAN rows plus the two platform
+        # exceptions (SSH 22 and vendor CarPlay 7000); the supervisor owns
+        # the AirPlay loopback 8096 row and the main receiver owns 7100-7102.
+        if [ "${lan_rows:-0}" = 7 ] && [ "${wlan_rows:-0}" = 9 ] \
             && [ "${loop_rows:-0}" = 6 ] && [ "${lo_rows:-0}" = 6 ] \
-            && grep -q 'airplay-owner-override/bin/airplay-receiver' "$work/apply.json"; then
+            && grep -q 'airplay/bin/airplay-supervisor' "$work/apply.json" \
+            && grep -q 'airplay-owner-override/bin/airplay-receiver' "$work/apply.json" \
+            && grep -q '"port": 7101' "$work/apply.json" \
+            && grep -q '"port": 7102' "$work/apply.json"; then
             echo 'HARNESS_CHECK netpolicy-allowlist PASS'
         else
             echo 'HARNESS_CHECK netpolicy-allowlist FAIL'

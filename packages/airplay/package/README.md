@@ -1,20 +1,27 @@
 # AirPlay schema-2 package scaffolding (WIP, draft)
 
 **Status: offline-validated scaffolding. Manager 0.9.0 supports the schema-2
-plan/apply/remove path. Both bundles produce a successful `plan` (package-UI
-and unsigned-smoke hard warnings; the owner bundle adds the
-`airplay-owner-override` hard/H1), and the temp-FS lifecycle tests exercise
-apply, default Off, the owner H1 gate, removal and rollback over the real
-bundles (`tools/vm/tests/test_airplay_package_lifecycle.py`, 3 tests, fake
-systemctl). Runtime service control is implemented:
+plan/apply/remove path. Both bundles produce a successful `plan` (the normal
+bundle has the unsigned-smoke hard/H1 and soft warnings; the owner bundle adds
+package-UI hard and the `airplay-owner-override` hard/H1), and the temp-FS
+lifecycle tests exercise apply, default Off, the owner H1 gate, removal and
+rollback over the real bundles (`tools/vm/tests/test_airplay_package_lifecycle.py`,
+3 tests, fake systemctl). Runtime service control is implemented:
 `POST /service` is receipt-authoritative, requires `approve:true`, gates Start
 on Park/verify, allows Stop with the receipt/guard/systemd, and bounds the
-action. The adapter contract is covered offline by the 15-test Qt 6 fixture
-suite, and the P3c real manager-registry gate (1 test / 6 QML) runs over the
-packaged AirPlay QML; the vendor Qt 5 host is unproven. Nothing here is
-car-validated; do not deploy these bundles to a vehicle as a finished
-package.** The normal legacy USB lane remains
-`packages/airplay/scripts/build_payload.sh` until the package-platform
+action. The main `airplay` bundle registers no standalone HomeScreen tile: its
+page is the AirPlay tab provider for the split Networking host (`ui.tiles: []`,
+page `embedded` property) and its receiver is UxPlay 1.73.7 under the
+first-party `airplay-supervisor` with an exact TCP/UDP 7100-7102 firewall
+script. The owner-override bundle keeps the historical Rust receiver and its
+standalone tile. The adapter contract is covered offline by the 15-test Qt 6
+fixture suite and the 16-check packaged AirPlay page/tile suite; the real manager
+registry test covers main's Tweaks/Battery/Reboot packages, not AirPlay; the
+vendor Qt 5 host is unproven. The supervisor keeps the display child behind
+the Park gate and uses `effective_video_policy`; the package page requires live
+HTTP status (a cached mirror never promotes a cold page to On). Nothing here is car-validated; do not deploy
+these bundles to a vehicle as a finished package.** The normal legacy USB lane
+remains `packages/airplay/scripts/build_payload.sh` until the package-platform
 workstream validates car install/rollback, signing and UI hosting.
 
 This directory holds the source manifests, config examples, and variant-specific
@@ -23,8 +30,8 @@ two schema-2 `.scpkg` bundles:
 
 | Bundle | id | Policy | Safety |
 |---|---|---|---|
-| `airplay-<version>.scpkg` | `airplay` | `video_policy=park_only` | Default, fail-closed |
-| `airplay-owner-override-<version>.scpkg` | `airplay-owner-override` | `video_policy=always` | **UNSAFE** owner override |
+| `airplay-<version>.scpkg` | `airplay` | `video_policy=park_only` | Default, fail-closed; UxPlay + supervisor; Networking tab |
+| `airplay-owner-override-<version>.scpkg` | `airplay-owner-override` | `video_policy=always` | **UNSAFE** owner override; Rust receiver + standalone tile |
 
 The normal package has lineage `scourge.airplay`; the unsafe variant has
 lineage `scourge.airplay.owner-override`, its own id, adapter paths, unit and
@@ -43,34 +50,52 @@ service activation, `data`, and validation facets. They intentionally do
 **not** carry draft-only keys such as `schema_status`/`_schema_note`, a
 schema-1 compatibility bridge, `install.sh`, or `manifest.md5`.
 
+The normal manifest declares `"ui": {"tiles": []}` and is loaded as the
+`airplay` tab by the Networking host's fixed catalog; it does not add a
+`ui.contributions` or `ui.tabs` field. The owner-override manifest keeps its
+one standalone tile with `qml_generation: 1`.
+
 If the Phase 1B planner needs a different encoding, update the two manifests
 and `tests/test_scpkg.py` together; do not add a bridge.
 
-## Install layout declared by both variants
+## Install layout declared by the normal variant
 
 ```
-/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay/Tile.qml
-/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay/assets/airplay_icon_{n,d}.png
-/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/airplay/Page.qml
-/app/share/scourge/packages/airplay/bin/airplay-receiver
+/app/share/scourge/packages/airplay/bin/airplay-receiver       (UxPlay 1.73.7)
+/app/share/scourge/packages/airplay/bin/airplay-supervisor     (first-party)
+/app/share/scourge/packages/airplay/bin/airplay-firewall.sh    (exact 7100-7102 rules)
 /app/share/scourge/packages/airplay/bin/airplay-helper
 /app/share/scourge/packages/airplay/bin/airplay-audio          (optional until built)
 /app/share/scourge/packages/airplay/airplay.json.example
 /app/share/scourge/packages/airplay/licenses/THIRD_PARTY_NOTICES.md
+/app/share/scourge/packages/airplay/licenses/uxplay-LICENSE.txt
+/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay/Tile.qml
+/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay/assets/airplay_icon_{n,d}.png
+/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/airplay/Page.qml
 /etc/systemd/system/airplay-receiver.service
+/rw_data/airplay/
 
-# separate owner-override bundle
+# separate owner-override bundle (historical Rust receiver + standalone tile)
 /app/share/AppHomeScreen/qml_eco3.0/.../scourge-packages/airplay-owner-override/...
 /app/share/scourge/packages/airplay-owner-override/bin/...
 /app/share/scourge/packages/airplay-owner-override/airplay.json.example
+/app/share/scourge/packages/airplay-owner-override/licenses/...
 /etc/systemd/system/airplay-owner-override.service
 /rw_data/airplay-owner-override/
 ```
 
+The main bundle ships `Tile.qml` and its assets as part of the shared adapter
+contract fixtures, but the manifest registers no tile (`ui.tiles: []`), so no
+standalone HomeScreen tile appears; its `Page.qml` is the Networking AirPlay
+tab. The owner-override bundle keeps the standalone tile.
+
 `/rw_data/airplay` is preserved and never removed by the package. The normal
 receiver seeds `/rw_data/airplay/config.json` on first start; the package
 installs a reference `airplay.json.example` and never overwrites an existing
-owner config.
+owner config. The normal package's supervisor reads an optional
+`/rw_data/airplay/pin` (exactly four digits) and passes it to UxPlay as `-pin`
+for legacy-raw senders such as the test `tvpipe`; iPhone pair-setup needs no
+PIN.
 
 The owner-override service passes
 `--config /rw_data/airplay-owner-override/config.json`. On first start that
@@ -78,36 +103,54 @@ variant seeds its own config with `video_policy=always`, its own helper paths
 and its own data directory; the installed marker, not editable JSON, selects
 the variant. It never reads the normal `/rw_data/airplay` tree.
 
-The adapter tile has no fixed geometry and exposes `activated()`/`clicked()`
-plus `qmlGeneration`, matching the manifest `ui.tiles[].qml_generation` (1 in
-both bundles). The page is
-passive under the platform host (`qmlGeneration`, `entry`, `pageHost`,
-`closeRequested`) and keeps standalone `open()`/`close()` for the legacy
-bootstrap. It reads `http_bind` and `data_dir` from the installed
+The adapter tile follows the contract: no fixed geometry, exposes
+`activated()`/`clicked()` plus `qmlGeneration`, matching the manifest
+`ui.tiles[].qml_generation` (1 in both source manifests, though the normal
+manifest registers no tile). The page exposes `qmlGeneration`, `entry`,
+`pageHost`, `closeRequested` and `embedded`; the Networking host sets
+`embedded=true`, width and height and owns the tab strip/title/chrome, while
+the owner tile host uses `pageHost`. Standalone `open()`/`close()` remain for
+legacy previews. It reads `http_bind` and `data_dir` from the installed
 `airplay.json.example`, so the QML does not embed port 8096 or a variant data
 path.
 
-The systemd unit has no `[Install]` section, no `Wants=carplay_mdnsd.service`,
-and no `Restart=always`. The manifest declares `enable:false`, omits `start`
-and sets `runtime_control:true`; default Off is therefore an
-install-without-start state, and runtime Start does not enable the unit. The
-page calls the manager's receipt-authoritative `/service` with `approve:true`;
-Start requires the stored grant and a fresh Park/verify decision, Stop is not
-Park-gated but still requires the receipt/guard/systemd, and the action is
-bounded. Both manifests also declare
-their listeners as `services[].listen` requests: `tcp/127.0.0.1:8096` loopback
-and `tcp/7100` on `wlan0` at LAN scope. The declaration is a request only; the
-manager's own net policy enforces it (`docs/28`). The package does not patch
-the shared HomeScreen QML;
-the adapter host owns tile placement and the page Loader. The legacy USB
-installer keeps its own `artifacts/systemd/airplay-receiver.legacy.service`
-copy so its `/rw_data` layout and enable-at-boot behaviour are not changed by
-this package unit. The owner-override package uses its own package, adapter,
-unit and `/rw_data/airplay-owner-override` paths.
+The normal systemd unit has no `[Install]` section, no
+`Wants=carplay_mdnsd.service`, and no `Restart=always`; it only orders
+`After=` the vendor `carplay_mdnsd.service`. The manifest declares
+`enable:false`, omits `start` and sets `runtime_control:true`; default Off is
+therefore an install-without-start state, and runtime Start does not enable
+the unit. While Off there is no AirPlay process, listener, firewall rule or
+mDNS/WiFi-mode change at boot. `ExecStartPre`/`ExecStopPost` run
+`airplay-firewall.sh start|stop` to open/remove exactly TCP/UDP 7100-7102 on
+`wlan0`; the vendor `mdnsd` (UDP 5353) is untouched. The page calls the
+manager's receipt-authoritative `/service` with `approve:true`; Start requires
+the stored grant and a fresh Park/verify decision, Stop is not Park-gated but
+still requires the receipt/guard/systemd, and the action is bounded. Both
+manifests declare their listeners as `services[].listen` requests: the normal
+package loopback `tcp/127.0.0.1:8096` (supervisor) plus TCP/UDP 7100-7102 on
+`wlan0` (UxPlay receiver), the owner override loopback `tcp/127.0.0.1:8096`
+plus `tcp/7100` on `wlan0`. The declaration is a request only; the manager's
+net policy enforces it (`docs/28`), requires every declared grant port and
+keeps the supervisor's 8096 row loopback-only. The package does not patch the
+shared HomeScreen QML; the adapter host owns tile placement and the Networking
+host owns the page Loader. The legacy USB installer keeps its own
+`artifacts/systemd/airplay-receiver.legacy.service` copy so its `/rw_data`
+layout and enable-at-boot behaviour are not changed by this package unit. The
+owner-override package uses its own package, adapter, unit and
+`/rw_data/airplay-owner-override` paths.
 
 ## Build
 
 ```sh
+# pinned UxPlay 1.73.7 (container runtime; fetches into gitignored third_party/)
+bash packages/airplay/scripts/build_uxplay.sh
+
+# static-musl supervisor + owner-override Rust receiver
+bash packages/airplay/scripts/build_rust.sh --fetch
+
+# helper (vendor rootfs)
+SCOURGE_ROOTFS=/path/to/work/rootfs bash packages/airplay/scripts/build_helper.sh
+
 # signed: owner-supplied Ed25519 private key, never committed
 SCOURGE_SIGNING_KEY=/path/to/owner-ed25519.pem \
     python3 packages/airplay/scripts/build_scpkg.py
@@ -117,7 +160,7 @@ python3 packages/airplay/scripts/build_scpkg.py \
     --key /path/to/key.pem --key-id owner-airplay
 
 # local smoke only: no signature, bundle is marked unsigned and not installable
-python3 packages/airplay/scripts/build_scpkg.py --allow-unsigned --no-build
+python3 packages/airplay/scripts/build_scpkg.py --allow-unsigned
 ```
 
 Outputs go to `packages/airplay/out/scpkg/` (gitignored):
@@ -126,10 +169,14 @@ Outputs go to `packages/airplay/out/scpkg/` (gitignored):
 signature covers the exact bytes of `manifest.json`; there is no committed key
 or trust root here.
 
-`--no-build` reuses existing `build/airplay-receiver`,
-`build/airplay-helper`, and (if present) `build/airplay-audio`. The
-`AIRPLAY_RECEIVER_BIN`, `AIRPLAY_HELPER_BIN`, and `AIRPLAY_AUDIO_BIN`
-environment variables override those paths for tests.
+`build_scpkg.py` builds missing outputs by invoking `build_uxplay.sh`,
+`build_rust.sh` and `build_helper.sh`. `--no-build` reuses existing
+`build/uxplay` for the normal receiver, `build/airplay-receiver` for the owner
+override, `build/airplay-supervisor` and `build/airplay-helper`, and (if
+present) `build/airplay-audio`. The `AIRPLAY_RECEIVER_BIN`,
+`AIRPLAY_OWNER_RECEIVER_BIN`, `AIRPLAY_SUPERVISOR_BIN`,
+`AIRPLAY_HELPER_BIN` and `AIRPLAY_AUDIO_BIN` environment variables override
+those paths for tests.
 
 ## Test
 
@@ -151,13 +198,15 @@ an ephemeral Ed25519 signature round trip.
   FS with fake systemctl; car apply/rollback, real systemd and trust-store key
   distribution remain deliverables.
 - The adapter spike is on main; the offline Qt 6 adapter host (15 tests) and
-  real manager registry (1 test / 6 QML) pass, but the vendor Qt 5 adapter and
-  car remain unproven.
+  packaged AirPlay page suite pass, but the real-registry test covers main's
+  Tweaks/Battery/Reboot packages rather than AirPlay, and the vendor Qt 5
+  adapter and car remain unproven.
 - The owner override is platform-classified hard/H1 and needs `--confirm-h1`
   at apply. It stays WIP for car evidence and owner-override car
   classification; do not install it as a finished package.
 - The page reads the receiver HTTP bind from the package config
   (`http_bind`, 8096); the manager `/service` endpoint is 8094 and is not
   embedded in the page config.
-- No car evidence exists for the adapter tile/page, service runtime control, or
-  the owner override. Keep this work WIP.
+- No car evidence exists for the Networking AirPlay tab, supervisor/firewall
+  start/stop, adapter tile/page, service runtime control, or the owner
+  override. Keep this work WIP.

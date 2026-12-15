@@ -31,6 +31,36 @@ MEDIA_GRANTS = {
             "/app/share/scourge/packages/airplay-owner-override/bin/airplay-receiver",
         },
     },
+    ("tcp", 7101): {
+        "interface": "wlan0",
+        "executables": {
+            "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        },
+    },
+    ("tcp", 7102): {
+        "interface": "wlan0",
+        "executables": {
+            "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        },
+    },
+    ("udp", 7100): {
+        "interface": "wlan0",
+        "executables": {
+            "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        },
+    },
+    ("udp", 7101): {
+        "interface": "wlan0",
+        "executables": {
+            "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        },
+    },
+    ("udp", 7102): {
+        "interface": "wlan0",
+        "executables": {
+            "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        },
+    },
 }
 PLATFORM_EXCEPTIONS = {
     ("tcp", 22): "owner SSH on wlan0/usb0 (wifi payload, USB recovery lane)",
@@ -44,7 +74,7 @@ LOOPBACK_ONLY_PORTS = {
     ("tcp", 8092): "reboot control plane",
     ("tcp", 8094): "scourged package manager",
     ("tcp", 8095): "scourge-term root terminal",
-    ("tcp", 8096): "airplay status/policy API",
+    ("tcp", 8096): "airplay status/policy API (supervisor/owner)",
 }
 
 V4_LOOPBACK = re.compile(r"^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$")

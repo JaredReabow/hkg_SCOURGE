@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 # SPDX-License-Identifier: AGPL-3.0-only
-.PHONY: all rust helper payload test qml package-qml clean scpkg scpkg-unsigned test-scpkg test-plan-evidence
+.PHONY: all rust uxplay helper payload test qml package-qml clean scpkg scpkg-unsigned test-scpkg test-plan-evidence
 
 all: payload
 
 rust:
 	sh scripts/build_rust.sh
+
+uxplay:
+	sh scripts/build_uxplay.sh
 
 rust-fetch:
 	sh scripts/build_rust.sh --fetch

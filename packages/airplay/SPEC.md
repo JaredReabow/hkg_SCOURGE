@@ -6,6 +6,13 @@ TARGET: Ioniq 5 Gen5W_L (x86-64 Linux), firmware 260128 (EU).
 is local-only and must not be merged into `main` before the car round and the
 required reviews.**
 
+This document retains the historical M1-M3 Rust-receiver specification. The
+current primary `airplay` package wraps UxPlay 1.73.7 under
+`airplay-supervisor`, registers no standalone tile, and appears as the AirPlay
+tab in the split Networking host; the Rust receiver remains in the
+`airplay-owner-override` and legacy USB lanes. See `docs/PACKAGE.md` for the
+current package shape and validation status.
+
 ## 1. Goal
 
 Receive an iPhone/iPad AirPlay mirroring session on the Gen5W head unit and play
@@ -104,10 +111,13 @@ SMACK `_` exec label, starts the unit, and verifies the running process label.
 Restore removes the binary/helper/unit and preserves data unless
 `AIRPLAY_PURGE=1`.
 
-## 7a. M3 status tile/overlay
+## 7a. Networking tab / owner tile
 
-The package lane uses the adapter-owned `Tile.qml`/`Page.qml` under
-`.../scourge-packages/airplay/`; it never patches the shared HomeScreen. The
+The main package registers no standalone HomeScreen tile (`ui.tiles: []`). Its
+`Page.qml` is loaded as the AirPlay tab by the split Networking host's curated
+fixed catalog; the host sets `embedded=true`, width and height and owns the
+tab strip/title/chrome. The owner-override bundle keeps the adapter-owned
+standalone `Tile.qml`/`Page.qml`; neither patches the shared HomeScreen. The
 page shows Off/Starting/On/Streaming/Stopping/Error and controls the receiver
 through the manager's `POST /service` with `approve:true`. Start is
 Park/verify-gated; Stop is not Park-gated but still receipt/guard/systemd
@@ -117,11 +127,12 @@ currently renders any non-200 as "Package manager control unavailable"; its
 own 20 s bound says "Start/Stop timed out". Missing or
 unknown receiver state renders **Unknown**, never On, and a missing/refusing
 route reports "Package manager control unavailable"; the page never calls
-`systemctl`. The adapter host/registry and package lifecycle are offline-proven
-by the P3a/P3b adapter suite (15 Qt 6 tests), the P3c real manager registry
-gate (1 test / 6 QML) and the 3 temp-FS lifecycle tests
-(apply/remove/default-Off/H1/rollback); the vendor Qt 5 host, real systemd and
-the car remain pending. The legacy lane still uses
+`systemctl`. Offline evidence covers the Networking host (13 Qt 6 QML cases),
+the packaged page/owner tile contract (16 Qt 6 checks), the adapter suite (15
+Qt 6 tests) and the 3 temp-FS lifecycle tests
+(apply/remove/default-Off/H1/rollback); the real manager registry test covers
+main's Tweaks/Battery/Reboot packages rather than AirPlay. The vendor Qt 5
+host, real systemd and the car remain pending. The legacy lane still uses
 `AirPlayTile.qml`/`AirPlayPage.qml` and the install-time patcher for old
 builds; that path is not in the `.scpkg`.
 

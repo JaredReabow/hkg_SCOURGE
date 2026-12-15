@@ -222,6 +222,22 @@ Item {
             page.destroy()
         }
 
+        function test_cold_page_never_promotes_cached_mirror() {
+            // Port 1 is closed on the test host: the live status request is
+            // refused, while the cached mirror says On. A cold page must stay
+            // Off and must not trust the mirror.
+            var page = makePage("http://127.0.0.1:1/status",
+                                testRoot.serviceUrl)
+            page.statusFile = testRoot.cachedStatusUrl
+            page.open()
+            waitRefreshIdle(page)
+            compare(page.phase, "off")
+            compare(page.statusOnline, false)
+            compare(page.statusSource, "")
+            verify(page.stateText() !== "On")
+            page.destroy()
+        }
+
         function test_403_reports_control_unavailable() {
             var page = makePage(testRoot.statusUrl + "?state=off",
                                 testRoot.service403Url)

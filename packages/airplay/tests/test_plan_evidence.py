@@ -34,7 +34,8 @@ DOCS = {
     "guide": REPO / "docs/27-airplay.md",
     "package_readme": ROOT / "package/README.md",
 }
-FIXTURES = ("airplay-receiver", "airplay-helper", "airplay-audio")
+FIXTURES = ("airplay-receiver", "airplay-supervisor", "airplay-helper",
+            "airplay-audio")
 # The evidence covers exactly these two bundles; a third key would be
 # unchecked coverage and a missing key would silently shrink the gate.
 BUNDLES = ("airplay", "airplay-owner-override")
@@ -210,9 +211,11 @@ class PlanEvidenceTest(unittest.TestCase):
         build_env = os.environ.copy()
         build_env.pop("SCOURGE_SIGNING_KEY", None)
         for name, key in zip(FIXTURES, (
-                "AIRPLAY_RECEIVER_BIN", "AIRPLAY_HELPER_BIN",
-                "AIRPLAY_AUDIO_BIN")):
+                "AIRPLAY_RECEIVER_BIN", "AIRPLAY_SUPERVISOR_BIN",
+                "AIRPLAY_HELPER_BIN", "AIRPLAY_AUDIO_BIN")):
             build_env[key] = str(fixtures / name)
+        build_env["AIRPLAY_OWNER_RECEIVER_BIN"] = str(
+            fixtures / "airplay-receiver")
         cls.out = cls.work / "out"
         result = subprocess.run(
             [sys.executable, str(BUILD_SCRIPT), "--allow-unsigned",

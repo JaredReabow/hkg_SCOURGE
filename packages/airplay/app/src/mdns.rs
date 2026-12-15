@@ -17,9 +17,10 @@ use anyhow::{Context, Result};
 use rust_airplay::discovery::{Advertisement, Protection};
 use rust_airplay::server::{DeviceIdentity, PinMode};
 
-use crate::config::{MdnsMode, Settings};
+use scourge_airplay::config::{MdnsMode, Settings};
+use scourge_airplay::status::Status;
+
 use crate::identity::Identity;
-use crate::status::Status;
 
 pub struct MdnsGuard {
     child: Arc<Mutex<Option<Child>>>,

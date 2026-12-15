@@ -134,8 +134,8 @@ if [ "$RENDER_ONLY" -eq 0 ]; then
         snapshot="${TMPDIR:-/tmp}/scourge-netpolicy-ss.txt"
         ss -lntup > "$snapshot" 2>/dev/null
         info snapshot "$snapshot"
-        # The media port is only acceptable on wlan0's own address; a wildcard
-        # bind reaches every interface and is a finding.
+        # The media ports (TCP/UDP 7100-7102) are only acceptable on wlan0's
+        # own address; a wildcard bind reaches every interface and is a finding.
         wlan_addrs=$(ip -o -4 addr show dev wlan0 2>/dev/null \
             | awk '{print $4}' | cut -d/ -f1 | tr '\n' ' ')
         if [ -z "$wlan_addrs" ]; then
@@ -156,7 +156,8 @@ if [ "$RENDER_ONLY" -eq 0 ]; then
                 if (addr ~ /^127\./ || addr == "::1" || addr == "localhost") next
                 if (proto == "tcp" && (port == 22 || port == 7000)) next
                 if (proto == "udp" && port == 5353) next
-                if (proto == "tcp" && port == 7100) {
+                if ((proto == "tcp" || proto == "udp") \
+                        && (port == 7100 || port == 7101 || port == 7102)) {
                     if (addr == "0.0.0.0" || addr == "::" || addr == "*") {
                         print "media-wildcard " proto " " local; next
                     }

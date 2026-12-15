@@ -22,18 +22,23 @@ import HMIEVENTS 1.0
 Item {
     id: root
 
-    // Adapter/page registry contract. The marker must equal the manifest's
-    // ui.tiles[].qml_generation (1); test_scpkg.py enforces the match.
+    // Page contract. The Networking host shows this page as the AirPlay tab
+    // when the airplay package is installed; the package registers no
+    // standalone HomeScreen tile. `embedded` is set by the Networking host,
+    // which then owns the tab strip, the title and the outer chrome.
     property int qmlGeneration: 1
     property string qmlBuild: "airplay-0.1.0"
     property var entry: null
     property var pageHost: null
+    property bool embedded: false
     signal closeRequested()
 
     // The adapter owns the final geometry (y=90, height=630 on the stock
     // panel). These defaults only keep the page sane when hosted stand-alone.
-    width: parent && parent.width > 0 ? parent.width : 1280
-    height: parent && parent.height > 0 ? parent.height : 630
+    width: root.embedded && root.parent ? root.parent.width
+           : (parent && parent.width > 0 ? parent.width : 1280)
+    height: root.embedded && root.parent ? root.parent.height
+            : (parent && parent.height > 0 ? parent.height : 630)
     clip: true
 
     signal goHome()
@@ -42,6 +47,8 @@ Item {
     // The build script rewrites the default for airplay-owner-override.
     property string packageId: "airplay"
     // Rewritten by the owner-override build; each variant reads its own data.
+    // Kept for the page contract/legacy overlay; this page only trusts live
+    // HTTP status and never promotes this cached mirror.
     property string statusFile: "file:///rw_data/" + packageId + "/status.json"
     property string configFile: "file:///app/share/scourge/packages/" + packageId + "/airplay.json.example"
     property string httpBase: ""
@@ -492,40 +499,17 @@ Item {
                 return
             }
             // A refused connection during stopping is the confirmation that
-            // the receiver process is gone; do not fall back to a stale file.
+            // the receiver process is gone.
             if (root.phase === "stopping" && xhr.status === 0) {
                 root.refreshBusy = false
                 root.finishStop()
                 return
             }
-            // Transitions and an existing error are never confirmed from the
-            // status mirror: it can be one poll old and must not fake On or
-            // erase a failed control request. Only live HTTP clears them.
-            if (root.phase === "starting" || root.phase === "stopping"
-                    || (root.phase === "error" && root.localError !== "")) {
-                root.refreshBusy = false
-                root.statusUnavailable()
-                return
-            }
-            // The mirror is also stale after a confirmed stop.
-            if (root.phase === "off" && root.stoppedByUs) {
-                root.refreshBusy = false
-                root.statusUnavailable()
-                return
-            }
-
-            var file = new XMLHttpRequest()
-            file.onreadystatechange = function() {
-                if (file.readyState !== XMLHttpRequest.DONE)
-                    return
-                root.refreshBusy = false
-                if ((file.status === 200 || file.status === 0)
-                        && root.applyStatus(file.responseText, "file"))
-                    return
-                root.statusUnavailable()
-            }
-            file.open("GET", root.statusFile)
-            file.send()
+            // Only a live 200 is authority. A cached status.json mirror can be
+            // one poll old and must never promote a cold page to On after stop
+            // or reboot, so a non-200 answer is always unconfirmed status.
+            root.refreshBusy = false
+            root.statusUnavailable()
         }
         xhr.open("GET", url)
         xhr.send()
@@ -594,7 +578,7 @@ Item {
     MouseArea {
         anchors.fill: parent
         z: 1
-        visible: root.pageHost === null
+        visible: root.pageHost === null && !root.embedded
         preventStealing: true
         acceptedButtons: Qt.AllButtons
         onPressed: mouse.accepted = true
@@ -607,15 +591,16 @@ Item {
     Item {
         id: content
         x: root.contentX
-        y: root.contentY
+        y: root.embedded ? 0 : root.contentY
         width: root.contentWidth
-        height: root.contentHeight
+        height: root.embedded ? root.height : root.contentHeight
         z: 2
 
         QText {
             id: title
             x: 0
             y: 10
+            visible: !root.embedded
             text: "AirPlay"
             font.pixelSize: 39
             textBold: true
@@ -625,28 +610,31 @@ Item {
         QText {
             anchors.right: parent.right
             anchors.verticalCenter: title.verticalCenter
+            visible: !root.embedded
             text: "Experimental - car validation pending"
             font.pixelSize: 24
             color: "#a8b6c0"
         }
 
         QText {
-            y: 62
+            y: root.embedded ? 0 : 62
             width: parent.width
             text: "AirPlay may interrupt wireless CarPlay."
-            font.pixelSize: 33
+            font.pixelSize: root.embedded ? 24 : 33
             color: "#d5e2ea"
             elide: Text.ElideRight
         }
 
         // Reserved slot: the banner must not shift the whole page when the
-        // packaged policy is "always".
+        // packaged policy is "always". Embedded pages collapse it unless the
+        // owner override banner is actually shown.
         Item {
             id: bannerSlot
             x: 0
-            y: 110
+            y: root.embedded ? (root.policyAlways ? 48 : 0) : 110
             width: parent.width
-            height: 64
+            height: root.embedded ? (root.policyAlways ? 64 : 0) : 64
+            visible: !root.embedded || root.policyAlways
 
             Rectangle {
                 anchors.fill: parent
@@ -672,7 +660,7 @@ Item {
         Rectangle {
             id: statusPanel
             x: 0
-            y: 190
+            y: root.embedded ? (root.policyAlways ? 116 : 48) : 190
             width: parent.width
             height: 250
             radius: 10
@@ -767,7 +755,7 @@ Item {
 
         Row {
             x: 0
-            y: 466
+            y: root.embedded ? (root.policyAlways ? 376 : 310) : 466
             spacing: 44
 
             Rectangle {
@@ -880,10 +868,10 @@ Item {
         }
 
         QText {
-            y: 566
+            y: root.embedded ? (root.policyAlways ? 466 : 400) : 566
             width: parent.width
             text: "On the iPhone: Control Center > Screen Mirroring > IONIQ5 AirPlay."
-            font.pixelSize: 24
+            font.pixelSize: root.embedded ? 20 : 24
             color: "#a8b6c0"
             elide: Text.ElideRight
         }
