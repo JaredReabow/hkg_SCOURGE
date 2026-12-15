@@ -9,17 +9,21 @@ the prototype assumes so the two can meet without forking the host model.
 
 `Networking` is a curated tab host for known network providers:
 
-| Tab label | Package id | Loaded page |
+| Tab label | Package id | Loaded page / section |
 |---|---|---|
 | AirPlay | `airplay` | `scourge-packages/airplay/Page.qml` |
-| WiFi Client | `wifi` | `scourge-packages/wifi/Page.qml` |
-| CarPlay | `carplay` | `scourge-packages/carplay/Page.qml` |
-| SSH | `ssh` | `scourge-packages/ssh/Page.qml` |
+| Status | `wifi` | `scourge-packages/wifi/Page.qml` section 0 |
+| Client | `wifi` | `scourge-packages/wifi/Page.qml` section 1 |
+| CarPlay AP | `wifi` | `scourge-packages/wifi/Page.qml` section 2 |
+| SSH | `wifi` | `scourge-packages/wifi/Page.qml` section 3 |
 
 The list is intentionally static. Each provider owns its own daemon, config,
-service and page; this app only gives the owner one place to reach them. It is
-**not** a general QML plugin host: a package cannot add a tab, a URL or a QML
-path at runtime in this prototype.
+service and page; this app only gives the owner one place to reach them. The
+monolithic `wifi` package provides four top-level tabs (Status, Client,
+CarPlay AP, SSH) and hides its own nested tab strip when the host sets
+`embedded=true` and the catalogued `currentTab` section. It is **not** a
+general QML plugin host: a package cannot add a tab, a URL or a QML path at
+runtime in this prototype.
 
 Source files:
 
@@ -45,9 +49,11 @@ The manager response never supplies a title, URL, path or QML source.
 
 Outcomes:
 
-- **Manager answers 200 with a valid array** — tabs for catalog ids present in
-  the array are shown, in catalog order. Tabs for ids that are not installed
-  are not created at all (not disabled, not hidden placeholders).
+- **Manager answers 200 with a valid array** — tabs for catalog entries whose
+  `package` id is present in the array are shown, in catalog order. One
+  installed package (`wifi`) may contribute several fixed top-level sections;
+  tabs for packages that are not installed are not created at all (not
+  disabled, not hidden placeholders).
 - **Manager answers 200 with no catalog ids** — the page shows
   `No networking packages installed` and lists the known providers.
 - **Connection refused, non-200, malformed JSON, or 6 s timeout** — the page
@@ -89,6 +95,20 @@ Item {
     function close() { requested = false }
 }
 ```
+
+A provider that exposes multiple top-level sections also implements:
+
+```qml
+    property bool embedded: false
+    property int currentTab: 0
+```
+
+When the catalog entry carries a numeric `section`, the host sets
+`embedded=true`, sizes the page to the loader, and sets `currentTab` to that
+catalogued section before calling `open()`. Switching between sections of the
+same provider reuses the loaded page and only updates `currentTab`; switching
+to another provider closes and unloads the previous page. The section value is
+a reviewed catalog literal, never manager data.
 
 The host calls `open()` after load and on reopen, calls `close()` before
 switching tabs or closing Networking, and connects `goHome` to the host's
@@ -155,10 +175,12 @@ it keeps "installed package" from meaning "arbitrary UI code".
 
 ## 6. Layout and interaction notes
 
-- Header is 90 px, tab bar 64 px, provider page fills the remaining 476 px at
-  the stock 630 px host height.
-- Tabs are 210 px wide and horizontally flickable; four tabs fit at 1280
-  without scrolling.
+- Compact header: a 56 px title row, tab bar 56 px, and the provider page
+  fills the remaining 472 px at the stock 630 px host height.
+- Tabs are sized to their labels (`>=140 px`) and five top-level tabs fit at
+  1280 without scrolling.
+- In embedded mode the WiFi page hides its own header, tab strip, Exit button
+  and wide-screen log console so each section gets the full host area.
 - Close returns to the adapter host (`requested = false`); it does not call
   the child page's service controls.
 - The page never calls `systemctl`, never starts a service and never writes
@@ -198,11 +220,10 @@ Screenshots are written to `/tmp/opencode/networking-qt/` by default
 
 ## 8. Open items / blockers
 
-- **Package ids are not frozen.** This prototype assumes `airplay`, `wifi`,
-  `carplay`, `ssh`. The WiFi migration plan targets `wifi`; SSH may remain part
-  of the WiFi bundle rather than a separate `ssh` package; CarPlay may be
-  named `carplay` or `carplay-bridge`. The catalog must be reconciled with the
-  schema-2 manifests before this page is installed.
+- **Package ids are reconciled for the owner build.** The catalog maps
+  `airplay` plus the four sections of the monolithic `wifi` package; the old
+  standalone `carplay`/`ssh` ids are intentionally not mapped because those
+  providers are owned by `wifi` on this unit.
 - **Adapter host and schema 2 are not in this branch.** `ScourgePage.qml`,
   the adapter Loader and `patch_advanced.py` live in the package-platform WIP.
   This branch only carries the new Networking prototype; it does not wire the

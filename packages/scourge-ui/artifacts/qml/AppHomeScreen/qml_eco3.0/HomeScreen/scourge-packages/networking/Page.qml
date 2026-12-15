@@ -30,10 +30,11 @@ Item {
     // The catalog is intentionally static. A manager response can only select
     // one of these entries; it can never supply a title, path or URL.
     property var catalog: [
-        { id: "airplay", title: "AirPlay",     page: "airplay", order: 10 },
-        { id: "wifi",    title: "WiFi Client", page: "wifi",    order: 20 },
-        { id: "carplay", title: "CarPlay",     page: "carplay", order: 30 },
-        { id: "ssh",     title: "SSH",         page: "ssh",     order: 40 }
+        { id: "airplay",     package: "airplay", title: "AirPlay",    page: "airplay", order: 10 },
+        { id: "wifi-status", package: "wifi",    title: "Status",     page: "wifi", section: 0, order: 20 },
+        { id: "wifi-client", package: "wifi",    title: "Client",     page: "wifi", section: 1, order: 30 },
+        { id: "wifi-carplay", package: "wifi",   title: "CarPlay AP", page: "wifi", section: 2, order: 40 },
+        { id: "wifi-ssh",    package: "wifi",    title: "SSH",        page: "wifi", section: 3, order: 50 }
     ]
 
     property string managerState: "idle"   // idle loading ok unavailable
@@ -73,6 +74,23 @@ Item {
         return "../" + page + "/Page.qml"
     }
 
+    function configureItem(item, entry) {
+        if (item === null || item === undefined
+                || entry === null || entry === undefined)
+            return
+        // Provider pages that support the section contract hide their own
+        // chrome and render only the catalogued section. The section value is
+        // a reviewed catalog literal, never manager data.
+        if (typeof item.embedded !== "undefined") {
+            item.embedded = true
+            item.width = loader.width
+            item.height = loader.height
+        }
+        if (typeof entry.section === "number"
+                && typeof item.currentTab !== "undefined")
+            item.currentTab = entry.section
+    }
+
     function openCurrent() {
         if (managerState !== "ok" || visibleTabs.length === 0) {
             closeCurrent()
@@ -84,10 +102,12 @@ Item {
             entry = catalogEntry(currentTabId)
         }
         var source = loaderSource(entry.page)
-        if (loader.source !== source)
-            loader.source = source
-        else if (loader.item !== null)
+        if (loader.item !== null && String(loader.source) === source) {
+            configureItem(loader.item, entry)
             callOpen(loader.item)
+        } else {
+            loader.source = source
+        }
     }
 
     function closeCurrent() {
@@ -156,7 +176,7 @@ Item {
 
         var result = []
         for (var j = 0; j < catalog.length; j++) {
-            if (installed[catalog[j].id] === true)
+            if (installed[catalog[j].package] === true)
                 result.push(catalog[j])
         }
         result.sort(function(a, b) {
@@ -253,19 +273,9 @@ Item {
             x: 0
             y: 0
             text: "Networking"
-            font.pixelSize: 39
+            font.pixelSize: 36
             textBold: true
             color: "#ffffff"
-        }
-
-        QText {
-            x: 0
-            y: 50
-            width: parent.width - 160
-            text: "Tabs are enabled by the packages installed on this unit."
-            font.pixelSize: 24
-            color: "#a8b6c0"
-            elide: Text.ElideRight
         }
 
         Rectangle {
@@ -273,7 +283,7 @@ Item {
             anchors.right: parent.right
             y: 0
             width: 106
-            height: 48
+            height: 44
             radius: 6
             color: closeMouse.pressed ? "#3a4650" : "#26313a"
             QText {
@@ -293,9 +303,9 @@ Item {
         Rectangle {
             id: tabBar
             x: 0
-            y: 96
+            y: 56
             width: parent.width
-            height: 64
+            height: 56
             color: "#11181e"
             Row {
                 x: 12
@@ -305,8 +315,8 @@ Item {
                     model: root.visibleTabs
                     Rectangle {
                         objectName: "networkingTab-" + modelData.id
-                        width: Math.max(150, tabText.implicitWidth + 44)
-                        height: 48
+                        width: Math.max(140, tabText.implicitWidth + 40)
+                        height: 44
                         radius: 6
                         color: root.currentTabId === modelData.id
                                ? "#24445c" : "#1a232b"
@@ -317,7 +327,7 @@ Item {
                             id: tabText
                             anchors.centerIn: parent
                             text: modelData.title
-                            font.pixelSize: 24
+                            font.pixelSize: 22
                             color: root.currentTabId === modelData.id
                                    ? "#ffffff" : "#b7c6d2"
                         }
@@ -334,12 +344,13 @@ Item {
             id: loader
             objectName: "networkingPageLoader"
             x: 0
-            y: 174
+            y: 122
             width: parent.width
-            height: parent.height - 174
+            height: parent.height - 122
             asynchronous: false
             onLoaded: {
                 if (item !== null) {
+                    root.configureItem(item, root.catalogEntry(root.currentTabId))
                     root.callOpen(item)
                     if (item.goHome !== undefined)
                         item.goHome.connect(root.goHome)
@@ -361,7 +372,7 @@ Item {
                 width: parent.width - 80
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                text: "No networking packages installed. Install AirPlay, WiFi Client, CarPlay or SSH to add a tab."
+                text: "No networking packages installed. Install AirPlay or the WiFi package to add tabs."
                 font.pixelSize: 24
                 color: "#d5e2ea"
             }

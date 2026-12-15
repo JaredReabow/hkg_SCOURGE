@@ -9,14 +9,19 @@ import AppHome_Enum 1.0
 
 Item {
     id: root
-    width: AppHomeModel.isWideScr ? DEVICE_WIDTH : ConstantModel.SCREEN_WIDTH
-    height: DEVICE_HEIGHT - ConstantModel.MENU_BAR_Y
+    width: root.embedded && root.parent ? root.parent.width
+           : (AppHomeModel.isWideScr ? DEVICE_WIDTH : ConstantModel.SCREEN_WIDTH)
+    height: root.embedded && root.parent ? root.parent.height
+            : (DEVICE_HEIGHT - ConstantModel.MENU_BAR_Y)
 
     signal closed()
     // Adapter contract: a passive platform host may own visibility
     // and connect closeRequested; otherwise the page owns these hooks.
     property var pageHost: null
     property int qmlGeneration: 1
+    // Networking sets embedded=true and a catalogued currentTab
+    // section; the host then owns the tab strip and outer chrome.
+    property bool embedded: false
     property string qmlBuild: "wifi-0.9.0"
     signal closeRequested()
 
@@ -474,6 +479,7 @@ Item {
     Rectangle {
         id: closeButton
         objectName: "wifiExit"
+        visible: !root.embedded
         z: 10
         x: content.x + content.width - width
         y: 26
@@ -503,10 +509,12 @@ Item {
         z: 2
         width: 1180
         height: root.height
-        x: root.showConsole ? 16 : (root.width - width) / 2
+        x: root.embedded ? (root.width - width) / 2
+           : (root.showConsole ? 16 : (root.width - width) / 2)
 
         Image {
             id: headerIcon
+            visible: !root.embedded
             x: 0
             y: 24
             width: 56
@@ -517,6 +525,7 @@ Item {
 
         QText {
             id: title
+            visible: !root.embedded
             x: 76
             y: 18
             text: "WiFi"
@@ -527,6 +536,7 @@ Item {
 
         QText {
             id: subtitle
+            visible: !root.embedded
             x: 78
             y: 72
             text: "WiFi \u00b7 static supplicant \u00b7 own DHCP \u00b7 SSH"
@@ -537,6 +547,7 @@ Item {
         // ---- tabs -----------------------------------------------------
         Row {
             id: tabRow
+            visible: !root.embedded
             x: 0
             y: 110
             spacing: 10
@@ -571,16 +582,16 @@ Item {
         Item {
             id: statusTab
             x: 0
-            y: 170
+            y: root.embedded ? 0 : 170
             width: 1180
-            height: 450
+            height: root.embedded ? root.height : 450
             visible: root.currentTab === 0
 
             Rectangle {
                 x: 0
                 y: 0
                 width: 570
-                height: 130
+                height: 128
                 radius: 14
                 color: "#1B1B1B"
                 border.color: "#333333"
@@ -588,26 +599,26 @@ Item {
 
                 QText {
                     x: 28
-                    y: 20
+                    y: 12
                     text: "WLAN interface"
-                    font.pixelSize: 28
+                    font.pixelSize: 26
                     color: "#9A9A9A"
                 }
                 QText {
                     x: 28
-                    y: 56
+                    y: 44
                     text: root.wlanOn ? "On" : "Off"
-                    font.pixelSize: 46
+                    font.pixelSize: 40
                     textBold: true
                     color: root.wlanOn ? "#4CAF50" : "#FFFFFF"
                 }
                 QText {
                     x: 28
-                    y: 108
+                    y: 96
                     text: !root.observationsFresh ? "Refreshing interface state..."
                                       : root.driver ? "bcmdhd loaded \u00b7 wlan0 present"
                                       : "driver / wlan0 not detected"
-                    font.pixelSize: 21
+                    font.pixelSize: 18
                     color: root.driver ? "#7A7A7A" : "#FFB300"
                 }
 
@@ -625,7 +636,7 @@ Item {
                 x: 610
                 y: 0
                 width: 570
-                height: 130
+                height: 128
                 radius: 14
                 color: "#1B1B1B"
                 border.color: "#333333"
@@ -633,31 +644,31 @@ Item {
 
                 QText {
                     x: 28
-                    y: 20
+                    y: 12
                     text: "Current mode"
-                    font.pixelSize: 28
+                    font.pixelSize: 26
                     color: "#9A9A9A"
                 }
                 QText {
                     x: 28
-                    y: 56
+                    y: 44
                     text: root.modeText()
-                    font.pixelSize: 46
+                    font.pixelSize: 40
                     textBold: true
                     color: "#FFFFFF"
                 }
                 QText {
                     x: 28
-                    y: 108
+                    y: 96
                     text: "IP " + root.ipText()
-                    font.pixelSize: 21
+                    font.pixelSize: 18
                     color: "#7A7A7A"
                 }
             }
 
             Row {
                 x: 0
-                y: 140
+                y: 136
                 spacing: 12
 
                 WifiButton {
@@ -697,9 +708,9 @@ Item {
 
             Rectangle {
                 x: 0
-                y: 212
+                y: 196
                 width: 1180
-                height: 96
+                height: 84
                 radius: 14
                 color: "#1B1B1B"
                 border.color: "#333333"
@@ -707,21 +718,21 @@ Item {
 
                 QText {
                     x: 24
-                    y: 14
+                    y: 8
                     text: "Imported credentials"
-                    font.pixelSize: 24
+                    font.pixelSize: 22
                     color: "#9A9A9A"
                 }
                 QText {
                     x: 24
-                    y: 48
+                    y: 38
                     text: root.imported
                           ? ("Client nets (" + root.clientNetCount + ", priority order): " +
                              (root.clientNetworks || root.clientSsid || "--") +
                              "   \u00b7   CarPlay: " + (root.carplaySsid || "--") +
                              "   \u00b7   " + root.importedFrom)
                           : "No wifi.txt imported yet. Put wifi.txt on the USB root, then press Import USB."
-                    font.pixelSize: 21
+                    font.pixelSize: 18
                     color: root.imported ? "#FFFFFF" : "#FFB300"
                     width: 1130
                     elide: Text.ElideRight
@@ -730,9 +741,9 @@ Item {
 
             Rectangle {
                 x: 0
-                y: 318
+                y: 288
                 width: 570
-                height: 120
+                height: 126
                 radius: 14
                 color: "#1B1B1B"
                 border.color: root.apActive ? "#2E7D32" : "#333333"
@@ -740,25 +751,25 @@ Item {
 
                 QText {
                     x: 24
-                    y: 14
+                    y: 10
                     text: "Access point"
-                    font.pixelSize: 24
+                    font.pixelSize: 22
                     color: "#9A9A9A"
                 }
                 QText {
                     x: 24
-                    y: 44
+                    y: 40
                     text: root.apActive
                           ? (root.apSsid + "  \u00b7  " + root.apClients + " client(s)")
                           : "Not running"
-                    font.pixelSize: 24
+                    font.pixelSize: 22
                     color: root.apActive ? "#4CAF50" : "#FFFFFF"
                 }
                 QText {
                     x: 24
-                    y: 78
+                    y: 72
                     text: "Key: " + (root.carplayPsk ? root.carplayPsk : "(not set)")
-                    font.pixelSize: 24
+                    font.pixelSize: 22
                     textBold: true
                     color: "#FFFFFF"
                     width: 520
@@ -768,9 +779,9 @@ Item {
 
             Rectangle {
                 x: 610
-                y: 318
+                y: 288
                 width: 570
-                height: 96
+                height: 126
                 radius: 14
                 color: "#1B1B1B"
                 border.color: root.sshActive ? "#2E7D32" : "#333333"
@@ -778,18 +789,18 @@ Item {
 
                 QText {
                     x: 24
-                    y: 14
+                    y: 10
                     text: "SSH"
-                    font.pixelSize: 24
+                    font.pixelSize: 22
                     color: "#9A9A9A"
                 }
                 QText {
                     x: 24
-                    y: 48
+                    y: 42
                     text: root.sshActive
                           ? ("Listening on " + root.sshPort + "  \u00b7  " + root.sshCommand())
                           : "Stopped"
-                    font.pixelSize: root.sshActive ? 21 : 24
+                    font.pixelSize: root.sshActive ? 20 : 22
                     color: root.sshActive ? "#4CAF50" : "#FFFFFF"
                     width: 530
                     elide: Text.ElideRight
@@ -798,10 +809,10 @@ Item {
 
             QText {
                 x: 4
-                y: 428
+                y: 424
                 width: 1172
                 text: root.daemonMessage
-                font.pixelSize: 20
+                font.pixelSize: 18
                 color: "#7A7A7A"
                 elide: Text.ElideRight
             }
@@ -811,9 +822,9 @@ Item {
         Item {
             id: clientTab
             x: 0
-            y: 170
+            y: root.embedded ? 0 : 170
             width: 1180
-            height: 450
+            height: root.embedded ? root.height : 450
             visible: root.currentTab === 1
 
             Rectangle {
@@ -1000,9 +1011,9 @@ Item {
         Item {
             id: carplayTab
             x: 0
-            y: 170
+            y: root.embedded ? 0 : 170
             width: 1180
-            height: 450
+            height: root.embedded ? root.height : 450
             visible: root.currentTab === 2
 
             Rectangle {
@@ -1109,16 +1120,6 @@ Item {
                     font.pixelSize: 24
                     color: root.carplayReady ? "#4CAF50" : "#FFB300"
                 }
-                QText {
-                    x: 24
-                    y: 140
-                    width: 520
-                    text: "Press Start CarPlay AP, then pick the car on the iPhone: "
-                          + "Settings > General > CarPlay > Available Cars."
-                    font.pixelSize: 19
-                    color: "#B0B0B0"
-                    wrapMode: Text.WordWrap
-                }
                 WifiSwitch {
                     x: 24
                     y: 186
@@ -1183,9 +1184,11 @@ Item {
                 x: 0
                 y: 308
                 width: 1180
-                text: (root.pairMessage !== "" && root.daemonMessage !== "")
-                      ? (root.pairMessage + "   \u00b7   " + root.daemonMessage)
-                      : (root.pairMessage !== "" ? root.pairMessage : root.daemonMessage)
+                text: (root.pairMessage !== "" || root.daemonMessage !== "")
+                      ? ((root.pairMessage !== "" && root.daemonMessage !== "")
+                         ? (root.pairMessage + "   \u00b7   " + root.daemonMessage)
+                         : (root.pairMessage !== "" ? root.pairMessage : root.daemonMessage))
+                      : "Press Start CarPlay AP, then pick Ioniq 5 on iPhone: Settings > General > CarPlay > Available Cars."
                 font.pixelSize: 18
                 color: (root.pairMessage !== "" || root.daemonMessage !== "") ? "#FFB300" : "#7A7A7A"
                 elide: Text.ElideRight
@@ -1193,9 +1196,9 @@ Item {
 
             Rectangle {
                 x: 0
-                y: 326
+                y: 332
                 width: 1180
-                height: 124
+                height: 122
                 radius: 14
                 color: "#1B1B1B"
                 border.color: "#333333"
@@ -1236,9 +1239,9 @@ Item {
         Item {
             id: sshTab
             x: 0
-            y: 170
+            y: root.embedded ? 0 : 170
             width: 1180
-            height: 450
+            height: root.embedded ? root.height : 450
             visible: root.currentTab === 3
 
             Rectangle {
@@ -1324,11 +1327,11 @@ Item {
                 }
                 QText {
                     x: 24
-                    y: 132
+                    y: 124
                     width: 520
-                    text: "SSH is key-only. Import authorized_keys from the USB root. "
-                          + "If no key is present, dropbear listens but refuses every login."
-                    font.pixelSize: 20
+                    text: "SSH is key-only. Import authorized_keys from the USB root; "
+                          + "without a key dropbear refuses every login."
+                    font.pixelSize: 18
                     color: "#FFB300"
                     wrapMode: Text.WordWrap
                 }
@@ -1378,22 +1381,19 @@ Item {
                 }
                 QText {
                     x: 24
-                    y: 44
+                    y: 42
                     width: 1120
-                    text: "SSH is reachable over the head unit's WLAN. With an Orange Pi "
-                          + "ECM gadget connected it is also reachable over the USB link at "
-                          + "10.55.0.2, even when WiFi is Off. In CarPlay AP mode the WLAN "
-                          + "address is normally 10.42.0.1. In client mode use the IP shown "
-                          + "on the Status tab. The app adds the selected port to wlan0 and, "
-                          + "when present, usb0. Dropbear is static and does not depend on "
-                          + "the head unit's glibc."
-                    font.pixelSize: 20
+                    text: "SSH is reachable over the head unit's WLAN; with the Pi ECM gadget "
+                          + "it is also at 10.55.0.2 even when WiFi is Off. CarPlay AP uses "
+                          + "10.42.0.1; in client mode use the IP shown on the Status tab. "
+                          + "The configured port is opened on wlan0 and usb0. Dropbear is static."
+                    font.pixelSize: 18
                     color: "#B0B0B0"
                     wrapMode: Text.WordWrap
                 }
                 QText {
                     x: 24
-                    y: 108
+                    y: 114
                     width: 1120
                     visible: root.sshPortFallback || root.vendorSsh22
                     text: root.vendorSsh22
@@ -1405,7 +1405,7 @@ Item {
                 }
                 QText {
                     x: 24
-                    y: 146
+                    y: 138
                     text: "Secure console: " + (root.debugConsole ? "debug (serial/root)" :
                           (root.secureConsole === 1 ? "secure" : "unknown"))
                     font.pixelSize: 18
@@ -1413,7 +1413,7 @@ Item {
                 }
                 QText {
                     x: 24
-                    y: 164
+                    y: 158
                     width: 1120
                     text: "Authorized keys: " + (root.sshActive ? "loaded" : "not loaded")
                           + "   \u00b7   Firewall: "
@@ -1433,7 +1433,7 @@ Item {
     // ---- live log console (wide layouts) ---------------------------
     Rectangle {
         id: consolePanel
-        visible: root.showConsole
+        visible: root.showConsole && !root.embedded
         x: root.width - 436
         y: 20
         width: 420

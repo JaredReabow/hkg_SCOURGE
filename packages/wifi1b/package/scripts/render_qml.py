@@ -231,6 +231,513 @@ def render_page(source: str, build: str) -> str:
         "        }\n",
         "page exit button",
     )
+    text = apply_embedded_tabs(text)
+    text = apply_status_layout(text)
+    return text
+
+
+def apply_status_layout(text: str) -> str:
+    """Keep every Status card inside its border and above the status line."""
+    for old, new, label in (
+        (
+            "            Rectangle {\n"
+            "                x: 0\n"
+            "                y: 0\n"
+            "                width: 570\n"
+            "                height: 130\n",
+            "            Rectangle {\n"
+            "                x: 0\n"
+            "                y: 0\n"
+            "                width: 570\n"
+            "                height: 128\n",
+            "status left card",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 20\n'
+            '                    text: "WLAN interface"\n'
+            '                    font.pixelSize: 28\n',
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 12\n'
+            '                    text: "WLAN interface"\n'
+            '                    font.pixelSize: 26\n',
+            "status wlan title",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 56\n'
+            '                    text: root.wlanOn ? "On" : "Off"\n'
+            '                    font.pixelSize: 46\n',
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 44\n'
+            '                    text: root.wlanOn ? "On" : "Off"\n'
+            '                    font.pixelSize: 40\n',
+            "status wlan value",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 108\n'
+            '                    text: !root.observationsFresh ? "Refreshing interface state..."\n',
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 96\n'
+            '                    text: !root.observationsFresh ? "Refreshing interface state..."\n',
+            "status wlan subtext y",
+        ),
+        (
+            '                    font.pixelSize: 21\n'
+            '                    color: root.driver ? "#7A7A7A" : "#FFB300"\n',
+            '                    font.pixelSize: 18\n'
+            '                    color: root.driver ? "#7A7A7A" : "#FFB300"\n',
+            "status wlan subtext size",
+        ),
+        (
+            "            Rectangle {\n"
+            "                x: 610\n"
+            "                y: 0\n"
+            "                width: 570\n"
+            "                height: 130\n",
+            "            Rectangle {\n"
+            "                x: 610\n"
+            "                y: 0\n"
+            "                width: 570\n"
+            "                height: 128\n",
+            "status right card",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 20\n'
+            '                    text: "Current mode"\n'
+            '                    font.pixelSize: 28\n',
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 12\n'
+            '                    text: "Current mode"\n'
+            '                    font.pixelSize: 26\n',
+            "status mode title",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 56\n'
+            '                    text: root.modeText()\n'
+            '                    font.pixelSize: 46\n',
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 44\n'
+            '                    text: root.modeText()\n'
+            '                    font.pixelSize: 40\n',
+            "status mode value",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 108\n'
+            '                    text: "IP " + root.ipText()\n'
+            '                    font.pixelSize: 21\n',
+            '                QText {\n'
+            '                    x: 28\n'
+            '                    y: 96\n'
+            '                    text: "IP " + root.ipText()\n'
+            '                    font.pixelSize: 18\n',
+            "status ip",
+        ),
+        (
+            "            Row {\n"
+            "                x: 0\n"
+            "                y: 140\n"
+            "                spacing: 12\n",
+            "            Row {\n"
+            "                x: 0\n"
+            "                y: 136\n"
+            "                spacing: 12\n",
+            "status mode buttons",
+        ),
+        (
+            "            Rectangle {\n"
+            "                x: 0\n"
+            "                y: 212\n"
+            "                width: 1180\n"
+            "                height: 96\n",
+            "            Rectangle {\n"
+            "                x: 0\n"
+            "                y: 196\n"
+            "                width: 1180\n"
+            "                height: 84\n",
+            "status imported card",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 14\n'
+            '                    text: "Imported credentials"\n'
+            '                    font.pixelSize: 24\n',
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 8\n'
+            '                    text: "Imported credentials"\n'
+            '                    font.pixelSize: 22\n',
+            "status imported title",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 48\n'
+            '                    text: root.imported\n',
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 38\n'
+            '                    text: root.imported\n',
+            "status imported body y",
+        ),
+        (
+            '                    font.pixelSize: 21\n'
+            '                    color: root.imported ? "#FFFFFF" : "#FFB300"\n',
+            '                    font.pixelSize: 18\n'
+            '                    color: root.imported ? "#FFFFFF" : "#FFB300"\n',
+            "status imported body size",
+        ),
+        (
+            "            Rectangle {\n"
+            "                x: 0\n"
+            "                y: 318\n"
+            "                width: 570\n"
+            "                height: 120\n",
+            "            Rectangle {\n"
+            "                x: 0\n"
+            "                y: 288\n"
+            "                width: 570\n"
+            "                height: 126\n",
+            "status ap card",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 14\n'
+            '                    text: "Access point"\n'
+            '                    font.pixelSize: 24\n',
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 10\n'
+            '                    text: "Access point"\n'
+            '                    font.pixelSize: 22\n',
+            "status ap title",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 44\n'
+            '                    text: root.apActive\n',
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 40\n'
+            '                    text: root.apActive\n',
+            "status ap line y",
+        ),
+        (
+            '                    font.pixelSize: 24\n'
+            '                    color: root.apActive ? "#4CAF50" : "#FFFFFF"\n',
+            '                    font.pixelSize: 22\n'
+            '                    color: root.apActive ? "#4CAF50" : "#FFFFFF"\n',
+            "status ap line size",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 78\n'
+            '                    text: "Key: " + (root.carplayPsk ? root.carplayPsk : "(not set)")\n'
+            '                    font.pixelSize: 24\n',
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 72\n'
+            '                    text: "Key: " + (root.carplayPsk ? root.carplayPsk : "(not set)")\n'
+            '                    font.pixelSize: 22\n',
+            "status ap key",
+        ),
+        (
+            "            Rectangle {\n"
+            "                x: 610\n"
+            "                y: 318\n"
+            "                width: 570\n"
+            "                height: 96\n",
+            "            Rectangle {\n"
+            "                x: 610\n"
+            "                y: 288\n"
+            "                width: 570\n"
+            "                height: 126\n",
+            "status ssh card",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 14\n'
+            '                    text: "SSH"\n'
+            '                    font.pixelSize: 24\n',
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 10\n'
+            '                    text: "SSH"\n'
+            '                    font.pixelSize: 22\n',
+            "status ssh title",
+        ),
+        (
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 48\n'
+            '                    text: root.sshActive\n',
+            '                QText {\n'
+            '                    x: 24\n'
+            '                    y: 42\n'
+            '                    text: root.sshActive\n',
+            "status ssh line y",
+        ),
+        (
+            '                    font.pixelSize: root.sshActive ? 21 : 24\n',
+            '                    font.pixelSize: root.sshActive ? 20 : 22\n',
+            "status ssh line size",
+        ),
+        (
+            '            QText {\n'
+            '                x: 4\n'
+            '                y: 428\n'
+            '                width: 1172\n'
+            '                text: root.daemonMessage\n'
+            '                font.pixelSize: 20\n',
+            '            QText {\n'
+            '                x: 4\n'
+            '                y: 424\n'
+            '                width: 1172\n'
+            '                text: root.daemonMessage\n'
+            '                font.pixelSize: 18\n',
+            "status message",
+        ),
+    ):
+        text = replace_once(text, old, new, label)
+    return text
+
+
+def apply_embedded_tabs(text: str) -> str:
+    """Let Networking mount one WiFi subsection per top-level tab."""
+    text = replace_once(
+        text,
+        "    property int qmlGeneration: 1\n",
+        "    property int qmlGeneration: 1\n"
+        "    // Networking sets embedded=true and a catalogued currentTab\n"
+        "    // section; the host then owns the tab strip and outer chrome.\n"
+        "    property bool embedded: false\n",
+        "page embedded property",
+    )
+    text = replace_once(
+        text,
+        "    width: AppHomeModel.isWideScr ? DEVICE_WIDTH : ConstantModel.SCREEN_WIDTH\n"
+        "    height: DEVICE_HEIGHT - ConstantModel.MENU_BAR_Y\n",
+        "    width: root.embedded && root.parent ? root.parent.width\n"
+        "           : (AppHomeModel.isWideScr ? DEVICE_WIDTH : ConstantModel.SCREEN_WIDTH)\n"
+        "    height: root.embedded && root.parent ? root.parent.height\n"
+        "            : (DEVICE_HEIGHT - ConstantModel.MENU_BAR_Y)\n",
+        "page embedded geometry",
+    )
+    text = replace_once(
+        text,
+        "        x: root.showConsole ? 16 : (root.width - width) / 2\n",
+        "        x: root.embedded ? (root.width - width) / 2\n"
+        "           : (root.showConsole ? 16 : (root.width - width) / 2)\n",
+        "page embedded content x",
+    )
+    text = replace_once(
+        text,
+        "    Rectangle {\n"
+        "        id: closeButton\n"
+        '        objectName: "wifiExit"\n',
+        "    Rectangle {\n"
+        "        id: closeButton\n"
+        '        objectName: "wifiExit"\n'
+        "        visible: !root.embedded\n",
+        "page embedded close",
+    )
+    for ident, anchor in (
+        ("headerIcon", "        Image {\n            id: headerIcon\n"),
+        ("title", "        QText {\n            id: title\n"),
+        ("subtitle", "        QText {\n            id: subtitle\n"),
+        ("tabRow", "        Row {\n            id: tabRow\n"),
+    ):
+        text = replace_once(
+            text,
+            anchor,
+            anchor + "            visible: !root.embedded\n",
+            f"page embedded {ident}",
+        )
+    text = replace_once(
+        text,
+        "    Rectangle {\n"
+        "        id: consolePanel\n"
+        "        visible: root.showConsole\n",
+        "    Rectangle {\n"
+        "        id: consolePanel\n"
+        "        visible: root.showConsole && !root.embedded\n",
+        "page embedded console",
+    )
+    for ident, index in (
+        ("statusTab", 0),
+        ("clientTab", 1),
+        ("carplayTab", 2),
+        ("sshTab", 3),
+    ):
+        old = (
+            "        Item {\n"
+            f"            id: {ident}\n"
+            "            x: 0\n"
+            "            y: 170\n"
+            "            width: 1180\n"
+            "            height: 450\n"
+            f"            visible: root.currentTab === {index}\n"
+        )
+        new = (
+            "        Item {\n"
+            f"            id: {ident}\n"
+            "            x: 0\n"
+            "            y: root.embedded ? 0 : 170\n"
+            "            width: 1180\n"
+            "            height: root.embedded ? root.height : 450\n"
+            f"            visible: root.currentTab === {index}\n"
+        )
+        text = replace_once(text, old, new, f"page embedded {ident}")
+    # Tidy the former standalone-page overlaps now that each section gets a
+    # clean full-width canvas inside Networking.
+    text = replace_once(
+        text,
+        '                QText {\n'
+        '                    x: 24\n'
+        '                    y: 140\n'
+        '                    width: 520\n'
+        '                    text: "Press Start CarPlay AP, then pick the car on the iPhone: "\n'
+        '                          + "Settings > General > CarPlay > Available Cars."\n'
+        '                    font.pixelSize: 19\n'
+        '                    color: "#B0B0B0"\n'
+        '                    wrapMode: Text.WordWrap\n'
+        '                }\n',
+        "",
+        "page carplay instruction",
+    )
+    text = replace_once(
+        text,
+        '                text: (root.pairMessage !== "" && root.daemonMessage !== "")\n'
+        '                      ? (root.pairMessage + "   \\u00b7   " + root.daemonMessage)\n'
+        '                      : (root.pairMessage !== "" ? root.pairMessage : root.daemonMessage)\n',
+        '                text: (root.pairMessage !== "" || root.daemonMessage !== "")\n'
+        '                      ? ((root.pairMessage !== "" && root.daemonMessage !== "")\n'
+        '                         ? (root.pairMessage + "   \\u00b7   " + root.daemonMessage)\n'
+        '                         : (root.pairMessage !== "" ? root.pairMessage : root.daemonMessage))\n'
+        '                      : "Press Start CarPlay AP, then pick Ioniq 5 on iPhone: Settings > General > CarPlay > Available Cars."\n',
+        "page carplay default hint",
+    )
+    text = replace_once(
+        text,
+        '                QText {\n'
+        '                    x: 24\n'
+        '                    y: 132\n'
+        '                    width: 520\n'
+        '                    text: "SSH is key-only. Import authorized_keys from the USB root. "\n'
+        '                          + "If no key is present, dropbear listens but refuses every login."\n'
+        '                    font.pixelSize: 20\n'
+        '                    color: "#FFB300"\n'
+        '                    wrapMode: Text.WordWrap\n'
+        '                }\n',
+        '                QText {\n'
+        '                    x: 24\n'
+        '                    y: 124\n'
+        '                    width: 520\n'
+        '                    text: "SSH is key-only. Import authorized_keys from the USB root; "\n'
+        '                          + "without a key dropbear refuses every login."\n'
+        '                    font.pixelSize: 18\n'
+        '                    color: "#FFB300"\n'
+        '                    wrapMode: Text.WordWrap\n'
+        '                }\n',
+        "page ssh credential hint",
+    )
+    text = replace_once(
+        text,
+        '                QText {\n'
+        '                    x: 24\n'
+        '                    y: 44\n'
+        '                    width: 1120\n'
+        '                    text: "SSH is reachable over the head unit\'s WLAN. With an Orange Pi "\n'
+        '                          + "ECM gadget connected it is also reachable over the USB link at "\n'
+        '                          + "10.55.0.2, even when WiFi is Off. In CarPlay AP mode the WLAN "\n'
+        '                          + "address is normally 10.42.0.1. In client mode use the IP shown "\n'
+        '                          + "on the Status tab. The app adds the selected port to wlan0 and, "\n'
+        '                          + "when present, usb0. Dropbear is static and does not depend on "\n'
+        '                          + "the head unit\'s glibc."\n'
+        '                    font.pixelSize: 20\n'
+        '                    color: "#B0B0B0"\n'
+        '                    wrapMode: Text.WordWrap\n'
+        '                }\n',
+        '                QText {\n'
+        '                    x: 24\n'
+        '                    y: 42\n'
+        '                    width: 1120\n'
+        '                    text: "SSH is reachable over the head unit\'s WLAN; with the Pi ECM gadget "\n'
+        '                          + "it is also at 10.55.0.2 even when WiFi is Off. CarPlay AP uses "\n'
+        '                          + "10.42.0.1; in client mode use the IP shown on the Status tab. "\n'
+        '                          + "The configured port is opened on wlan0 and usb0. Dropbear is static."\n'
+        '                    font.pixelSize: 18\n'
+        '                    color: "#B0B0B0"\n'
+        '                    wrapMode: Text.WordWrap\n'
+        '                }\n',
+        "page ssh notes body",
+    )
+    text = replace_once(
+        text,
+        "                QText {\n"
+        "                    x: 24\n"
+        "                    y: 108\n"
+        "                    width: 1120\n"
+        "                    visible: root.sshPortFallback || root.vendorSsh22\n",
+        "                QText {\n"
+        "                    x: 24\n"
+        "                    y: 114\n"
+        "                    width: 1120\n"
+        "                    visible: root.sshPortFallback || root.vendorSsh22\n",
+        "page ssh fallback y",
+    )
+    text = replace_once(
+        text,
+        '                    y: 146\n'
+        '                    text: "Secure console: "',
+        '                    y: 138\n'
+        '                    text: "Secure console: "',
+        "page ssh console y",
+    )
+    text = replace_once(
+        text,
+        '                    y: 164\n'
+        '                    width: 1120\n'
+        '                    text: "Authorized keys: "',
+        '                    y: 158\n'
+        '                    width: 1120\n'
+        '                    text: "Authorized keys: "',
+        "page ssh keys y",
+    )
+    text = replace_once(
+        text,
+        "            Rectangle {\n"
+        "                x: 0\n"
+        "                y: 326\n"
+        "                width: 1180\n"
+        "                height: 124\n",
+        "            Rectangle {\n"
+        "                x: 0\n"
+        "                y: 332\n"
+        "                width: 1180\n"
+        "                height: 122\n",
+        "page carplay identity card y",
+    )
     return text
 
 

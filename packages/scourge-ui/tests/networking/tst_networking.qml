@@ -45,9 +45,12 @@ Item {
             page.packagesUrl = baseUrl + "?case=two"
             page.open()
             tryVerify(function() { return page.managerState === "ok" }, 5000)
-            compare(page.visibleTabs.length, 2)
+            compare(page.visibleTabs.length, 5)
             compare(page.visibleTabs[0].id, "airplay")
-            compare(page.visibleTabs[1].id, "wifi")
+            compare(page.visibleTabs[1].id, "wifi-status")
+            compare(page.visibleTabs[2].id, "wifi-client")
+            compare(page.visibleTabs[3].id, "wifi-carplay")
+            compare(page.visibleTabs[4].id, "wifi-ssh")
             compare(page.currentTabId, "airplay")
             // Installed but uncurated packages must not create tab buttons.
             verify(findChild(page, "networkingTab-battery") === null)
@@ -59,12 +62,23 @@ Item {
             verify(loader.item.opened)
             capture(page, outDir + "/networking-tabs.png")
 
-            page.selectTab("wifi")
+            page.selectTab("wifi-client")
             tryVerify(function() {
                 return loader.item !== null && loader.item.label === "wifi"
             }, 3000)
             verify(loader.item.opened)
-            compare(page.currentTabId, "wifi")
+            verify(loader.item.embedded)
+            compare(loader.item.currentTab, 1)
+            compare(page.currentTabId, "wifi-client")
+
+            // Sections of the same provider reuse one loaded page and just
+            // switch the catalogued section value.
+            var wifiItem = loader.item
+            page.selectTab("wifi-carplay")
+            verify(loader.item === wifiItem)
+            verify(loader.item.embedded)
+            compare(loader.item.currentTab, 2)
+            compare(page.currentTabId, "wifi-carplay")
 
             page.close()
             verify(!loader.item.opened)
@@ -76,14 +90,36 @@ Item {
             page.packagesUrl = baseUrl + "?case=all"
             page.open()
             tryVerify(function() { return page.managerState === "ok" }, 5000)
-            compare(page.visibleTabs.length, 4)
+            compare(page.visibleTabs.length, 5)
             compare(page.visibleTabs[0].title, "AirPlay")
-            compare(page.visibleTabs[1].title, "WiFi Client")
-            compare(page.visibleTabs[2].title, "CarPlay")
-            compare(page.visibleTabs[3].title, "SSH")
-            verify(findChild(page, "networkingTab-carplay") !== null)
-            verify(findChild(page, "networkingTab-ssh") !== null)
+            compare(page.visibleTabs[1].title, "Status")
+            compare(page.visibleTabs[2].title, "Client")
+            compare(page.visibleTabs[3].title, "CarPlay AP")
+            compare(page.visibleTabs[4].title, "SSH")
+            verify(findChild(page, "networkingTab-wifi-carplay") !== null)
+            verify(findChild(page, "networkingTab-wifi-ssh") !== null)
+            verify(findChild(page, "networkingTab-carplay") === null)
+            verify(findChild(page, "networkingTab-ssh") === null)
             capture(page, outDir + "/networking-all-tabs.png")
+            page.destroy()
+        }
+
+        function test_wifi_package_exposes_top_level_sections() {
+            var page = makePage()
+            page.packagesUrl = baseUrl + "?case=wifi-only"
+            page.open()
+            tryVerify(function() { return page.managerState === "ok" }, 5000)
+            compare(page.visibleTabs.length, 4)
+            compare(page.visibleTabs[0].title, "Status")
+            compare(page.visibleTabs[1].title, "Client")
+            compare(page.visibleTabs[2].title, "CarPlay AP")
+            compare(page.visibleTabs[3].title, "SSH")
+            compare(page.currentTabId, "wifi-status")
+            var loader = findChild(page, "networkingPageLoader")
+            tryVerify(function() { return loader.item !== null }, 3000)
+            verify(loader.item.embedded)
+            compare(loader.item.currentTab, 0)
+            capture(page, outDir + "/networking-wifi-sections.png")
             page.destroy()
         }
 
@@ -152,12 +188,14 @@ Item {
             tryVerify(function() { return page.managerState === "ok" }, 5000)
             compare(page.currentTabId, "airplay")
             page.applyPackagesResponse('[{"id":"wifi"}]')
-            compare(page.visibleTabs.length, 1)
-            compare(page.currentTabId, "wifi")
+            compare(page.visibleTabs.length, 4)
+            compare(page.currentTabId, "wifi-status")
             var loader = findChild(page, "networkingPageLoader")
             tryVerify(function() {
                 return loader.item !== null && loader.item.label === "wifi"
             }, 3000)
+            verify(loader.item.embedded)
+            compare(loader.item.currentTab, 0)
             page.destroy()
         }
 

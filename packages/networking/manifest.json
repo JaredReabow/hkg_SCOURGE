@@ -30,8 +30,8 @@
         "kind": "sha256",
         "value": "3832db512feeaa309299c566d755a54b379cecd6a6de4f37d1bd2f4c812655d0"
       },
-      "sha256": "3832db512feeaa309299c566d755a54b379cecd6a6de4f37d1bd2f4c812655d0",
-      "size": 13084,
+      "sha256": "88997d44fa8579466eb8f9615d5720e56b353782099029f5ea30bb6ea450d305",
+      "size": 13895,
       "uid": 0
     },
     {
@@ -61,8 +61,8 @@
     },
     {
       "path": "Page.qml",
-      "sha256": "3832db512feeaa309299c566d755a54b379cecd6a6de4f37d1bd2f4c812655d0",
-      "size": 13084
+      "sha256": "88997d44fa8579466eb8f9615d5720e56b353782099029f5ea30bb6ea450d305",
+      "size": 13895
     },
     {
       "path": "networking_icon_n.png",
@@ -112,5 +112,5 @@
     ],
     "level": "offline-only"
   },
-  "version": "0.1.0"
+  "version": "0.1.1"
 }

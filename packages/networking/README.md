@@ -3,7 +3,7 @@
 WIP/offline-validated manager-lane package that exposes the existing curated
 Network host tile and page through the HomeScreen adapter registry.
 
-- package id: `networking` (lineage `scourge.networking`, version `0.1.0`)
+- package id: `networking` (lineage `scourge.networking`, version `0.1.1`)
 - no daemon, no services, no data directory
 - provides `ui.host.network@1`
 - installs the adapter tile at
@@ -30,5 +30,7 @@ Applying the package publishes the `networking` tile into
 `/rw_data/scourge/ui/layout.json` and `/rw_data/scourge/ui/registry.json`.
 
 The curated page is intentionally static: it queries the manager package list
-and only opens the reviewed provider catalog. A managed `wifi`/`carplay`/
-`airplay`/`ssh` provider package exposes its own tab once installed.
+and only opens the reviewed provider catalog. A managed `airplay` package
+exposes AirPlay; the monolithic `wifi` package exposes four top-level tabs
+(Status, Client, CarPlay AP and SSH) through the host's embedded-section
+contract.

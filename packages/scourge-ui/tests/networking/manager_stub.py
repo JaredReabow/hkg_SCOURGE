@@ -32,18 +32,25 @@ def entry(package_id: str, title: str) -> dict[str, object]:
 
 
 CASES: dict[str, bytes] = {
-    # Two known providers plus an unrelated installed package.
+    # AirPlay plus the monolithic WiFi package (four top-level sections) and
+    # an unrelated installed package.
     "two": json.dumps([
         entry("airplay", "AirPlay"),
         entry("wifi", "WiFi"),
         entry("battery", "Battery"),
     ]).encode(),
-    # All four curated providers.
+    # The old standalone CarPlay/SSH ids are not catalogued on the current
+    # monolithic packaging; they must not duplicate the WiFi sections.
     "all": json.dumps([
         entry("airplay", "AirPlay"),
         entry("wifi", "WiFi"),
         entry("carplay", "CarPlay"),
         entry("ssh", "SSH"),
+    ]).encode(),
+    # WiFi package alone: the four sections without AirPlay.
+    "wifi-only": json.dumps([
+        entry("wifi", "WiFi"),
+        entry("battery", "Battery"),
     ]).encode(),
     # Manager is reachable, but no networking provider is installed.
     "empty": json.dumps([

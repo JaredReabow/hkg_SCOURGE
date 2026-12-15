@@ -121,6 +121,7 @@ out = Path(sys.argv[1])
 for name in (
     "networking-tabs.png",
     "networking-all-tabs.png",
+    "networking-wifi-sections.png",
     "networking-empty.png",
     "networking-unavailable.png",
     "networking-tile.png",

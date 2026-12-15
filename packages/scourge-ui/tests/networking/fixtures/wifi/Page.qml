@@ -8,11 +8,15 @@ Item {
     property string label: "wifi"
     property bool opened: false
     property bool closed: false
+    property bool embedded: false
+    property int currentTab: -1
+    property int openCount: 0
     signal goHome()
 
     function open() {
         opened = true
         closed = false
+        openCount++
     }
 
     function close() {
@@ -25,7 +29,8 @@ Item {
         color: "#172029"
         Text {
             anchors.centerIn: parent
-            text: "WiFi Client page fixture"
+            text: "WiFi section fixture " + root.currentTab
+                          + (root.embedded ? " (embedded)" : "")
             color: "#ffffff"
             font.pixelSize: 33
         }
