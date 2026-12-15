@@ -17,8 +17,8 @@
         "kind": "sha256",
         "value": "bd73c15d6e98951733d3cb9e1a0f2d54fdb654650c49de7e9d655a9ffca421ad"
       },
-      "sha256": "bd73c15d6e98951733d3cb9e1a0f2d54fdb654650c49de7e9d655a9ffca421ad",
-      "size": 1551,
+      "sha256": "76e4754f123c4df24e1aa578b872de6306a8d2cb75ac55ade63a3465f60a65fe",
+      "size": 1980,
       "uid": 0
     },
     {
@@ -40,10 +40,11 @@
       "mode": 420,
       "payload": "networking_icon_n.png",
       "prior": {
-        "kind": "absent"
+        "kind": "sha256",
+        "value": "ea85e15580d4341b82f6f59df8bd346716edb428b587af3d9d39e8fa74169a8c"
       },
-      "sha256": "ea85e15580d4341b82f6f59df8bd346716edb428b587af3d9d39e8fa74169a8c",
-      "size": 10986,
+      "sha256": "e4697d47a360c8ae93247aab78ecb1fb1acd4e89d99a22d75aa2c11af5fa1fc5",
+      "size": 595,
       "uid": 0
     }
   ],
@@ -56,8 +57,8 @@
   "payload": [
     {
       "path": "Tile.qml",
-      "sha256": "bd73c15d6e98951733d3cb9e1a0f2d54fdb654650c49de7e9d655a9ffca421ad",
-      "size": 1551
+      "sha256": "76e4754f123c4df24e1aa578b872de6306a8d2cb75ac55ade63a3465f60a65fe",
+      "size": 1980
     },
     {
       "path": "Page.qml",
@@ -66,8 +67,8 @@
     },
     {
       "path": "networking_icon_n.png",
-      "sha256": "ea85e15580d4341b82f6f59df8bd346716edb428b587af3d9d39e8fa74169a8c",
-      "size": 10986
+      "sha256": "e4697d47a360c8ae93247aab78ecb1fb1acd4e89d99a22d75aa2c11af5fa1fc5",
+      "size": 595
     }
   ],
   "permissions": {
@@ -112,5 +113,5 @@
     ],
     "level": "offline-only"
   },
-  "version": "0.1.1"
+  "version": "0.1.2"
 }

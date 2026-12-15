@@ -15,7 +15,7 @@ cp "$ART/qml/AppHomeScreen/qml_eco3.0/component/scourge-packages/networking/Tile
    "$OUT/payload/Tile.qml"
 cp "$ART/qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/networking/Page.qml" \
    "$OUT/payload/Page.qml"
-cp "$ART/assets/scourge/scourge_icon_n.png" "$OUT/payload/networking_icon_n.png"
+cp "$ART/assets/networking/networking_icon_n.png" "$OUT/payload/networking_icon_n.png"
 cp "$HERE/manifest.json" "$OUT/manifest.json"
 chmod 0644 "$OUT/payload/"* "$OUT/manifest.json"
 

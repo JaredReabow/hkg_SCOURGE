@@ -42,8 +42,11 @@ mkdir -p \
     "$WORK/HomeScreen/scourge-packages/airplay" \
     "$WORK/HomeScreen/scourge-packages/wifi" \
     "$WORK/component/scourge-packages/networking/common" \
+    "$WORK/component/scourge-packages/networking/assets" \
     "$OUT"
 
+cp "$PKG/artifacts/assets/networking/networking_icon_n.png" \
+    "$WORK/component/scourge-packages/networking/assets/networking_icon_n.png"
 cp "$HERE/support/common/QText.qml" \
     "$WORK/HomeScreen/scourge-packages/networking/common/"
 cp "$HERE/support/common/Q_ThemeImage.qml" \

@@ -29,6 +29,10 @@ Source files:
 
 - `packages/scourge-ui/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/networking/Page.qml`
 - `packages/scourge-ui/artifacts/qml/AppHomeScreen/qml_eco3.0/component/scourge-packages/networking/Tile.qml`
+- `packages/scourge-ui/artifacts/assets/networking/networking_icon_n.png` (99×99 tile icon)
+
+The Networking package is the single Home Screen tile owner for networking;
+the wifi provider package registers no tile.
 
 The installed copies are expected at:
 

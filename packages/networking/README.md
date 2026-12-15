@@ -3,7 +3,7 @@
 WIP/offline-validated manager-lane package that exposes the existing curated
 Network host tile and page through the HomeScreen adapter registry.
 
-- package id: `networking` (lineage `scourge.networking`, version `0.1.1`)
+- package id: `networking` (lineage `scourge.networking`, version `0.1.2`)
 - no daemon, no services, no data directory
 - provides `ui.host.network@1`
 - installs the adapter tile at
@@ -33,4 +33,6 @@ The curated page is intentionally static: it queries the manager package list
 and only opens the reviewed provider catalog. A managed `airplay` package
 exposes AirPlay; the monolithic `wifi` package exposes four top-level tabs
 (Status, Client, CarPlay AP and SSH) through the host's embedded-section
-contract.
+contract. The Networking tile is the single Home Screen tile for networking;
+the wifi package no longer registers its own tile, and the tile artwork is the
+canonical `networking_icon_n.png` network icon from scourge-ui.

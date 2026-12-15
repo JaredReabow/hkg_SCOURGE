@@ -54,13 +54,9 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(manifest["services"][0]["runtime_control"])
         changes = {c["kind"] for c in manifest["system_changes"]}
         self.assertIn("wifi-namespace-migrate", changes)
-        tile = manifest["ui"]["tiles"][0]
-        self.assertEqual(tile["tile_id"], "wifi")
-        self.assertTrue(tile["tile_qml"].endswith("/scourge-packages/wifi/Tile.qml"))
-        self.assertTrue(tile["page_qml"].endswith("/scourge-packages/wifi/Page.qml"))
-        self.assertEqual(tile["icon"],
-                         "/app/share/AppHomeScreen/qml_eco3.0/component/"
-                         "scourge-packages/wifi/assets/wifi_icon_n.png")
+        # The Networking host package owns the single Home Screen tile; this
+        # package only supplies the embedded provider pages.
+        self.assertEqual(manifest["ui"]["tiles"], [])
 
     def test_template_has_no_fake_hashes(self) -> None:
         for name in ("manifest.template.json", "files.json",

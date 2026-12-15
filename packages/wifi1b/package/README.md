@@ -15,7 +15,7 @@ that tree through an explicit, tested rename map.
 | `manifest.template.json` | schema-2 manifest source; payload hashes are generated |
 | `files.json` | payload → destination map, modes and prior-inventory sources |
 | `inventory/wifi1b.inventory.tsv` | exact Wifi1b adoption inventory (managed files, owner data, account records) |
-| `qml/…` | adapter-authoritative `Tile.qml` / `Page.qml` and package-local helpers |
+| `qml/…` | adapter-authoritative `Page.qml` and helpers (`Tile.qml` remains packaged for migration/compat but is not registered in `ui.tiles`; the Networking host tile owns the single Home Screen tile) |
 | `systemd/` | `wifi-daemon.service` and first-party drop-ins |
 | `migrate/wifi_migrate.sh` | legacy Wifi1b → `wifi` migration, dry-run and rollback |
 | `scripts/` | source rename, manifest/inventory generation, icons, signing |
