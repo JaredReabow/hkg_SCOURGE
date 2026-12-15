@@ -117,7 +117,11 @@ for needle in ("ap_scan=2", "iw reg set GB", "carplay_id=%s", "app_info=1",
                "carplay_control", "apply_carplay_control", "Stock USB",
                # The CarPlay chain must be hooked into OUTPUT as well as INPUT:
                # the vendor HARDEN_LOUT chain drops multicast unaccepted first.
-               "OUTPUT -o wlan0 -j %s", "-D OUTPUT -o wlan0 -j %s"):
+               "OUTPUT -o wlan0 -j %s", "-D OUTPUT -o wlan0 -j %s",
+               # The package ships only dropbearmulti; invoke it as an applet
+               # instead of relying on unpackaged dropbear/dropbearkey symlinks.
+               'keygen ? "dropbearkey" : "dropbear"',
+               "dropbear_cmd(bin, sizeof(bin), false);"):
     assert needle in src, needle
 connman_dropin = (ROOT / "artifacts/systemd/60-connman-nodevice.conf").read_text()
 assert "rmnet_usb0" in connman_dropin and "ExecStart=" in connman_dropin

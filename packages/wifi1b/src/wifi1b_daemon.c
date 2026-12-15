@@ -2871,6 +2871,24 @@ static void bt_pair_stop(void)
     bt_set_pairing(false);
     set_msg("%s", g_pair_msg);
 }
+
+/* Build the command for dropbear/dropbearkey.  The package ships only the
+ * multi-call dropbearmulti binary, which exits with usage unless it is
+ * invoked through an applet name (argv[0] symlink) or with the applet as
+ * argv[1].  Prefer the legacy symlink when present, otherwise pass the
+ * applet explicitly so fresh installs never depend on unpackaged links. */
+static void dropbear_cmd(char *out, size_t outsz, bool keygen)
+{
+    const char *single = keygen ? DROPBEAR_KEY : DROPBEAR_BIN;
+    if (file_exists(single)) {
+        snprintf(out, outsz, "%s", single);
+    } else if (file_exists(DROPBEAR_MULTI)) {
+        snprintf(out, outsz, "%s %s", DROPBEAR_MULTI,
+                 keygen ? "dropbearkey" : "dropbear");
+    } else {
+        out[0] = 0;
+    }
+}
 #include "wifi1b_backend.inc"
 
 /* ------------------------------------------------------------------ */
