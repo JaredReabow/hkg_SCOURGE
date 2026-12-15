@@ -36,12 +36,27 @@ die() {
     exit 1
 }
 
+remount_ro() {
+    tries=0
+    while [ "$tries" -lt 5 ]; do
+        sync
+        # Never redirect this to the rootfs log: an open write handle on /
+        # would make the remount itself fail with EBUSY.
+        if mount -o remount,ro / >/dev/null 2>&1; then
+            return 0
+        fi
+        tries=$((tries + 1))
+        sleep 1
+    done
+    return 1
+}
+
 cleanup() {
     [ "$ACTIVE" = 1 ] || return 0
     ACTIVE=0
     if [ -z "$DESTDIR" ] && [ "$ROOT_WAS_RO" = 1 ]; then
         ROOT_WAS_RO=0
-        mount -o remount,ro / >>"${LOG:-/dev/null}" 2>&1 || \
+        remount_ro || \
             printf '%s\n' "WARNING: could not restore the read-only root mount"
     fi
 }

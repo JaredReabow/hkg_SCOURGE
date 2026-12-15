@@ -25,4 +25,5 @@ fetched by `scripts/build_tools.sh`. Anyone conveying a built bundle is
 responsible for carrying the upstream license texts and, for GNU Wget, the
 corresponding source code from the pinned upstream URL.
 
-Status: WIP / offline-validated only. Not car-validated.
+Status: car-validated 2026-12-15 on the owner's Gen5W_L 260128 (install,
+SFTP, modern and legacy SCP, HTTP/HTTPS wget with CA rejection).

@@ -83,6 +83,12 @@ class WrapperTests(unittest.TestCase):
         result = run(["sh", "-c", 'ROOT=""; cd "${ROOT:-/}"; pwd'])
         self.assertEqual(result.stdout.strip(), "/")
 
+    def test_remount_restore_does_not_hold_a_rootfs_log_open(self) -> None:
+        for name in ("install_live.sh", "uninstall_live.sh"):
+            text = (PKG / "scripts" / name).read_text()
+            self.assertIn("mount -o remount,ro / >/dev/null 2>&1", text)
+            self.assertNotIn("remount,ro / >>", text)
+
 
 class InstallerSimulationTests(unittest.TestCase):
     def setUp(self) -> None:

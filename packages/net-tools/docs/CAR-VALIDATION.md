@@ -1,6 +1,9 @@
 # net-tools car validation
 
-**Status: not run yet. Offline-validation only (2026-12-15).**
+**Status: PASS on 2026-12-15 for install, SFTP, modern/legacy SCP and wget;
+see Result at the bottom. The ro-remount restore bug found in that run is
+fixed offline and needs one re-run on the next car session; uninstall was not
+run on the car.**
 
 Preconditions: the car is parked and off-road, the wifi core (0.9.0) is
 healthy, the key-only SSH listener answers on 2225, and
@@ -94,3 +97,31 @@ the real uninstall.
 - `wget` good-cert and expired-cert exit codes
 - `wifi-daemon` state and `status.json` before/after
 - SMACK labels of `/usr/bin/scp` and `/usr/libexec/sftp-server`
+
+## Result — 2026-12-15 (owner car, firmware 260128)
+
+- Stage: cpio bootstrap from the desktop; `sha256sum -c sha256sums` OK.
+- Install: `payload hash gate: OK`; wrote `/usr/bin/{scp,dbclient,sftp,wget}`,
+  `/usr/libexec/sftp-server`, and `/app/share/scourge/packages/net-tools/`;
+  no service was started, stopped or restarted.
+- Commands: `command -v` found all five; `scp` printed dropbear usage,
+  `sftp -h` OpenSSH usage, `wget --version` GNU Wget 1.24.5.
+- SMACK: `getfattr` reported `security.SMACK64="_"` on `/usr/bin/scp`,
+  `/usr/libexec/sftp-server`, and `/app/.../bin/ssh`.
+- Incoming: `sftp` batch (`pwd` → `/rw_data/wifi/home`, put/get round-trip)
+  OK; modern `scp` up/down rc=0; legacy `scp -O` up/down rc=0; all 52-byte
+  payloads compared equal.
+- Outgoing/HTTPS: against a temporary Pi HTTP/HTTPS server at `10.55.0.1`,
+  plain HTTP fetched 28 bytes rc=0; HTTPS with the test CA fetched 28 bytes
+  rc=0; default-CA HTTPS rejected the self-signed certificate rc=5
+  (`Self-signed certificate encountered`). Public-internet HTTPS was not
+  reached on the car during this round (cellular route stalled example.com);
+  the Pi-local server isolated the tool itself.
+- Services/network: `wifi-daemon` active, `mode=carplay`, `ap_active=true`,
+  `ssh_active=true`, `ssh_port=2225` unchanged.
+- Root mount: the first install's EXIT cleanup failed with `mount: / is busy`
+  because it redirected the remount's output to the rootfs `install.log`; the
+  command itself held the filesystem open. `/` was restored manually with
+  `mount -o remount,ro /`. The cleanup now uses `>/dev/null 2>&1` and retries
+  with `sync` (host regression test added); a post-fix car re-run is pending.
+- Uninstall: not run on the car (fake-root simulation only).

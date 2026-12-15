@@ -1,6 +1,10 @@
 # Network tools (`net-tools`) — legacy live installer
 
-**Status: WIP / offline-validated only — not car-validated.**
+**Status: car-validated 2026-12-15 on the owner's Gen5W_L 260128 for install,
+SFTP, modern and legacy SCP, and HTTP/HTTPS wget with CA rejection. The
+read-only-remount retry fix made after that run is offline-validated only and
+will be re-confirmed on the next car session; uninstall was exercised in a
+fake root, not on the car.**
 
 Adds `scp`, `sftp` and `wget` to the head unit without adding a daemon, a
 listener, an account or a service. The wifi core keeps sole ownership of the
@@ -125,13 +129,19 @@ binaries small; ordinary HTTP/HTTPS downloads are unaffected.
 
 ## Validation and removal
 
-- Host: 10/10 package tests pass, including a fake-root install,
+- Host: 11/11 package tests pass, including a fake-root install,
   idempotent re-run, unexpected-destination and dangling-symlink refusal,
-  tamper refusal and uninstall. Protocol checks: sftp client ↔ packaged
-  sftp-server over stdio; dropbear scp sink creates a file from a legacy
-  `scp -t` stream; wget with the package wgetrc fetches HTTPS and rejects an
-  expired certificate (rc=5).
-- Car: pending. This README, the payload and `docs/CAR-VALIDATION.md` stay
-  offline-only until the commands are exercised on the unit.
+  tamper refusal, uninstall, and the remount-log regression check. Protocol
+  checks: sftp client ↔ packaged sftp-server over stdio; dropbear scp sink
+  creates a file from a legacy `scp -t` stream; wget with the package wgetrc
+  fetches HTTPS and rejects an expired certificate (rc=5).
+- Car (2026-12-15, firmware 260128): install hash gate and five exposed
+  commands verified; SMACK64 `_` on wrappers/binaries; SFTP batch put/get,
+  modern SFTP-based scp and legacy `scp -O` round-trips all rc=0; wget HTTP
+  and test-CA HTTPS 28-byte transfers rc=0; default-CA self-signed rejection
+  rc=5; `wifi-daemon` active with CarPlay AP/SSH 2225 unchanged. The first
+  install's ro-remount restore hit EBUSY because the mount command redirected
+  output to the rootfs log (fixed above); `/` was restored manually. Uninstall
+  was not run on the car.
 - Removal deletes the wrappers and `/app` payload, leaves the wifi core
   untouched, and stops exposing the commands to new sessions.
