@@ -282,12 +282,39 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/remove":
             if body.get("approve") is not True:
                 if body.get("id") == "battery":
+                    hard = [
+                        ("warn-unsigned", "bundle.unsigned", True, "Unsigned removal",
+                         "The receipt is unsigned."),
+                        ("warn-inverse", "remove.migration-inverse", False,
+                         "Runs the migration inverse", "Restores the prior files."),
+                        ("warn-host", "remove.host-qml-restore", False,
+                         "Restores host QML", "The recorded host variant is checked."),
+                        ("warn-legacy", "remove.legacy-service-restore", False,
+                         "Restores the legacy service", "Prior unit state is replayed."),
+                        ("warn-receipt", "remove.receipt-restore", False,
+                         "Restores the legacy receipt", "The snapshot receipt is restored."),
+                        ("warn-marker", "remove.marker-remove", False,
+                         "Removes the migration marker", "The marker is retired."),
+                    ]
+                    warnings = [
+                        {"id": wid, "code": code, "h1": h1, "severity": "hard",
+                         "accept_required": True, "title": title, "body": body_text}
+                        for wid, code, h1, title, body_text in hard
+                    ]
+                    warnings.append({
+                        "id": "warn-owner", "code": "remove.owner-data-preserve",
+                        "severity": "soft", "accept_required": False,
+                        "title": "Keeps owner data", "body": "Owner data is preserved.",
+                    })
                     self.send_json(200, {
                         "status": "planned", "plan_id": "plan-battery-1",
                         "consent_fp": "fp-battery",
-                        "warnings": [{"id": "warn-unsigned", "code": "bundle.unsigned",
-                                      "h1": True, "title": "Unsigned removal",
-                                      "body": "The receipt is unsigned."}],
+                        "accept_required": [code for _, code, _, _, _ in hard],
+                        "accepted_warnings": [
+                            {"code": code, "id": wid}
+                            for wid, code, _, _, _ in hard
+                        ] + [{"code": "remove.owner-data-preserve", "id": "warn-owner"}],
+                        "warnings": warnings,
                     })
                 else:
                     self.send_json(403, {"error": "explicit approval is required"})

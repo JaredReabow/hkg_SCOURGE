@@ -455,21 +455,39 @@ Item {
         text += "\n\nThe manager re-checks the Park state and the package owner before writing. Confirm authorizes an unsigned removal if the receipt requires it."
         return text
     }
-    function removalWarningCodes(plan) {
+    function removalAcceptValues(plan) {
+        if (!plan) return []
+        if (plan.accept_required && plan.accept_required.length > 0)
+            return plan.accept_required.slice()
         var out = []
-        if (!plan || !plan.warnings) return out
-        for (var i = 0; i < plan.warnings.length; i++) {
-            var w = plan.warnings[i]
-            if (w.code && w.code.length > 0 && out.indexOf(w.code) < 0) out.push(w.code)
+        var warnings = plan.warnings || []
+        for (var i = 0; i < warnings.length; i++) {
+            var w = warnings[i]
+            if (w.severity === "hard" || w.accept_required === true) {
+                var value = (w.code && w.code.length > 0) ? w.code : w.id
+                if (value && out.indexOf(value) < 0) out.push(value)
+            }
         }
         return out
     }
-    function removalWarningIds(plan) {
+    function removalAcceptedIds(plan) {
+        if (!plan) return []
+        // accepted_warnings carries every coded warning, including soft items
+        // that have no accept control; only hard warning IDs may be sent or
+        // the manager rejects the consent with 403.
+        var hard = {}
+        var warnings = plan.warnings || []
+        for (var i = 0; i < warnings.length; i++) {
+            var w = warnings[i]
+            if (w && w.id && (w.severity === "hard" || w.accept_required === true))
+                hard[w.id] = true
+        }
         var out = []
-        if (!plan || !plan.warnings) return out
-        for (var i = 0; i < plan.warnings.length; i++) {
-            var w = plan.warnings[i]
-            if (w.id && w.id.length > 0 && out.indexOf(w.id) < 0) out.push(w.id)
+        var pairs = plan.accepted_warnings || []
+        for (var j = 0; j < pairs.length; j++) {
+            var pair = pairs[j]
+            if (pair && pair.id && hard[pair.id] && out.indexOf(pair.id) < 0)
+                out.push(pair.id)
         }
         return out
     }
@@ -478,8 +496,8 @@ Item {
         if (removalPlan) {
             body.plan_id = removalPlan.plan_id || ""
             body.consent_fp = removalPlan.consent_fp || ""
-            body.accept_warnings = removalWarningCodes(removalPlan)
-            body.accepted_warning_ids = removalWarningIds(removalPlan)
+            body.accept_warnings = removalAcceptValues(removalPlan)
+            body.accepted_warning_ids = removalAcceptedIds(removalPlan)
         }
         removalOpen = false
         var name = removalName

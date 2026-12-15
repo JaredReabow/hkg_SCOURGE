@@ -641,6 +641,12 @@ Item {
             page.requestRemoval()
             tryVerify(function() { return page.removalOpen === true }, 3000)
             compare(page.removalId, "battery")
+            var removalDialog = findChild(page, "removalDialog")
+            verify(removalDialog !== null)
+            var removalScroll = findChild(removalDialog, "dialogBodyScroll")
+            verify(removalScroll !== null)
+            wait(150)
+            verify(removalScroll.contentHeight > removalScroll.height)
             page.confirmRemoval()
             tryVerify(function() {
                 return page.notice.toLowerCase().indexOf("battery") >= 0
@@ -655,8 +661,12 @@ Item {
             compare(seenBattery.remove.id, "battery")
             compare(seenBattery.remove.plan_id, "plan-battery-1")
             compare(seenBattery.remove.consent_fp, "fp-battery")
+            compare(seenBattery.remove.accept_warnings.length, 6)
             compare(seenBattery.remove.accept_warnings[0], "bundle.unsigned")
+            compare(seenBattery.remove.accept_warnings.indexOf("remove.owner-data-preserve"), -1)
+            compare(seenBattery.remove.accepted_warning_ids.length, 6)
             compare(seenBattery.remove.accepted_warning_ids[0], "warn-unsigned")
+            compare(seenBattery.remove.accepted_warning_ids.indexOf("warn-owner"), -1)
             page.destroy()
         }
 

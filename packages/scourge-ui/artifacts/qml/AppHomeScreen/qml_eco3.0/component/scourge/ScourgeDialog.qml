@@ -73,20 +73,35 @@ Item {
             elide: Text.ElideRight
         }
 
-        QText {
-            id: bodyText
-            objectName: "dialogBody"
+        Flickable {
+            id: bodyScroll
+            objectName: "dialogBodyScroll"
             x: 32
             y: 86
             width: parent.width - 64
             height: root.inputVisible ? (root.toggleVisible ? 140 : 170)
                                       : parent.height - 230
-            text: root.body
-            color: theme.secondary
-            font.pixelSize: theme.fontSmall
-            lineHeightMode: Text.FixedHeight
-            lineHeight: 33
-            wrapMode: Text.WordWrap
+            contentWidth: width
+            contentHeight: bodyText.height
+            clip: true
+            interactive: contentHeight > height
+            flickableDirection: Flickable.VerticalFlick
+            boundsBehavior: Flickable.StopAtBounds
+
+            QText {
+                id: bodyText
+                objectName: "dialogBody"
+                x: 0
+                y: 0
+                width: bodyScroll.width
+                height: Math.max(bodyScroll.height, contentHeight)
+                text: root.body
+                color: theme.secondary
+                font.pixelSize: theme.fontSmall
+                lineHeightMode: Text.FixedHeight
+                lineHeight: 33
+                wrapMode: Text.WordWrap
+            }
         }
 
         Rectangle {
@@ -94,7 +109,7 @@ Item {
             objectName: "dialogToggle"
             visible: root.toggleVisible
             x: 32
-            y: bodyText.y + bodyText.height + 8
+            y: bodyScroll.y + bodyScroll.height + 8
             width: parent.width - 64
             height: 96
             radius: 6
