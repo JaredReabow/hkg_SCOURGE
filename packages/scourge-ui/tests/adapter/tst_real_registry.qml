@@ -125,5 +125,25 @@ Item {
                     compare(home.pageHost.pageItem.requested, false)
             }
         }
+
+        function test_03_battery_motion_policy() {
+            var entries = home.lane1.entries.concat(home.lane2.entries)
+                          .concat(home.lane3.entries)
+            var entry = null
+            for (var i = 0; i < entries.length; i++)
+                if (entries[i].id === "battery") entry = entries[i]
+            verify(entry !== null)
+            compare(entry.allow_driving, true)
+            AppHomeModel.drivingRestriction = true
+            home.pageHost.drivingAcknowledged = false
+            home.pageHost.open(entry)
+            tryCompare(home.pageHost, "requested", true, 5000)
+            compare(home.pageHost.drivingWarning, false)
+            compare(home.pageHost.drivingAcknowledged, false)
+            verify(home.pageHost.pageItem !== null)
+            compare(home.pageHost.pageItem.drivingPolicy, "allow")
+            home.pageHost.close()
+            AppHomeModel.drivingRestriction = false
+        }
     }
 }

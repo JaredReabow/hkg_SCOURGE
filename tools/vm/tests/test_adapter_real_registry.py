@@ -48,7 +48,7 @@ OEM_ROOT = "/app/share/AppHomeScreen/qml_eco3.0/"
 PACKAGES = ("tweaks-core", "tweaks", "reboot", "battery")
 TILES = ("tweaks", "battery", "reboot")
 # Battery's page is the docs/25 contract page: requested/open()/close().
-ALLOW_DRIVING = {"tweaks": True, "reboot": True, "battery": False}
+ALLOW_DRIVING = {"tweaks": True, "reboot": True, "battery": True}
 BUILDERS = (
     "packages/tweaks-core/scripts/build_payload.sh",
     "packages/tweaks-host/scripts/build_payload.sh",
