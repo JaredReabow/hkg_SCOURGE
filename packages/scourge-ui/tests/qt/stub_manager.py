@@ -28,7 +28,7 @@ PACKAGES = [
 ]
 
 LAYOUT = {
-    "schema": 1, "revision": 7, "pages": 3, "cells_per_page": 12,
+    "schema": 1, "revision": 7, "pages": 2, "cells_per_page": 12,
     "fallback_available": True,
     "tiles": [
         {"tile_id": "wifi", "package": "wifi", "order": 10, "page": 1, "cell": 4},

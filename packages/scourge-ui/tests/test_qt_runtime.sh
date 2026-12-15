@@ -10,10 +10,14 @@ RUNNER=$(command -v qmltestrunner || true)
 [ -n "$RUNNER" ] || RUNNER=/usr/lib/qt6/bin/qmltestrunner
 [ -x "$RUNNER" ] || { echo "qmltestrunner (Qt 6) is required" >&2; exit 1; }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/scourge-app-qt.XXXXXX")
+# Deterministic folder for the bundle-picker row/Up tests.
+PICKER_FIXTURE=/tmp/scourge-picker-fixture
+rm -rf "$PICKER_FIXTURE"
+mkdir -p "$PICKER_FIXTURE/child"
 STUB_PID=""
 cleanup() {
     if [ -n "$STUB_PID" ]; then kill "$STUB_PID" 2>/dev/null || true; fi
-    rm -rf "$WORK"
+    rm -rf "$WORK" "$PICKER_FIXTURE"
 }
 trap cleanup EXIT INT TERM
 mkdir -p "$WORK/component"
@@ -28,6 +32,7 @@ cp "$HERE/tests/qt/tst_scourge.qml" "$WORK/"
 rewrite() {
     src=$1; dst=$2; stub=$3
     sed -e 's|import QtQuick 2.0|import QtQuick 6.0|' \
+        -e 's|import Qt.labs.folderlistmodel 2\.[0-9]*|import Qt.labs.folderlistmodel|' \
         -e '/^import HMIEVENTS/d' \
         -e '/^import AppHome_Enum/d' \
         -e 's|import "\.\./component/common"|import "component/common"|' \
@@ -90,7 +95,7 @@ names = [
     "plan-wifi-1920", "warnings-1920", "reauth-h1-1920", "plan-h1-1920",
     "job-success-1920", "job-success-soft-1920",
     "job-failed-1920", "job-incomplete-1920", "job-away-1920", "adoption-1920",
-    "migration-1920", "layout-1920", "diagnostics-1920", "terminal-gate-1920",
+    "migration-1920", "layout-1920", "bundle-picker-1920", "diagnostics-1920", "terminal-gate-1920",
     "terminal-1920", "settings-1920", "settings-rootmode-1920",
     "error-signature-1920", "driving-moving-1920",
     "driving-unknown-1920", "overview-1280", "packages-1280", "detail-1280",

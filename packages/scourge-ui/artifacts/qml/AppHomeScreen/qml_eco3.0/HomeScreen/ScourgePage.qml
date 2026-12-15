@@ -88,7 +88,7 @@ Item {
     property string statusMessage: "Connecting to manager…"
     property string bundlePath: ""
     property bool bundleDialogOpen: false
-    property string bundleInput: ""
+    property string bundleStartPath: "/media"
     property string bundleReason: ""
     property string adoptionLegacyId: ""
     property bool adoptDialogOpen: false
@@ -374,15 +374,15 @@ Item {
     }
     function openBundleDialog(origin, reason) {
         bundlePendingBack = origin || "packages"
-        bundleReason = reason || "Choose a bundle path."
-        bundleInput = bundlePath
+        bundleReason = reason || "Choose the bundle folder on the unit."
+        bundleStartPath = bundlePath.length > 0 ? bundlePath : "/media"
         allowUnsigned = false
         bundleDialogOpen = true
     }
-    function confirmBundle() {
-        var value = bundleInput
+    function acceptBundle(value, unsigned) {
         if (!value || value.length === 0) return
         bundlePath = value
+        allowUnsigned = unsigned === true
         bundleDialogOpen = false
         requestPlan(value, bundlePendingBack)
     }
@@ -1494,6 +1494,7 @@ Item {
         }
         return {
             pages: pages, registry: registry, fallback: fallback,
+            cellsPerPage: v.cells_per_page || 0,
             allMenusHost: v.fallback_available === true,
             basicHomeSupported: false, oemFixed: true,
             revision: v.revision || 0, rebuilt: "manager", rebuildEnabled: true
@@ -2056,27 +2057,14 @@ Item {
         onDismissed: { root.reauthOpen = false; root.reauthInput = "" }
     }
 
-    ScourgeDialog {
-        id: bundleDialog
-        objectName: "bundleDialog"
+    ScourgeBundlePicker {
+        id: bundlePicker
+        objectName: "bundlePicker"
         visible: root.bundleDialogOpen
-        title: "Choose a bundle"
-        body: root.bundleReason + "\n\nEnter the bundle directory on the unit (for example /media/usb/scourge-wifi). The manager re-opens and verifies it before planning; the UI never trusts a cached plan."
-        cardWidth: 678
-        cardHeight: 640
-        inputVisible: true
-        inputPlaceholder: "Bundle path"
-        inputText: root.bundleInput
-        toggleVisible: true
-        toggleLabel: "Allow an unsigned bundle"
-        toggleDetail: "Unsigned is a hard warning, local testing only. The manager still raises its own H1 for the unsigned trust, and this permission is never sent unless you tick it."
-        toggleChecked: root.allowUnsigned
-        primaryLabel: "Plan"
-        secondaryLabel: "Cancel"
-        onInputEdited: root.bundleInput = text
-        onToggleClicked: root.allowUnsigned = !root.allowUnsigned
-        onAccepted: root.confirmBundle()
-        onDismissed: root.bundleDialogOpen = false
+        reason: root.bundleReason
+        startPath: root.bundleStartPath
+        onPicked: root.acceptBundle(bundlePicker.path, bundlePicker.allowUnsigned)
+        onCancelled: root.bundleDialogOpen = false
     }
 
     ScourgeDialog {

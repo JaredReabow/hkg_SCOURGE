@@ -183,14 +183,36 @@ Item {
             verify(findChild(page, "migrationOneWay").text.indexOf("one-way") >= 0)
             capture(page, "migration-1920")
 
-            // Layout: fixed pages, registry table, explicit All Apps fallback.
+            // Layout: the captured pages and cells, registry table, explicit
+            // All Apps fallback. eco3.0 is 2 pages × 12 cells (6 × 2), never
+            // the old phantom third page or 6 × 4 grid.
             page.selectDestination(2)
             wait(120)
             verify(findChild(page, "layoutPages") !== null)
             verify(findChild(page, "layoutRegistry") !== null)
             verify(findChild(page, "layoutFallback") !== null)
             verify(findChild(page, "layoutRebuild") !== null)
+            var demoLayout = findChild(page, "layoutScreen")
+            compare(demoLayout.pages.length, 2)
+            compare(demoLayout.cellCount, 12)
+            compare(demoLayout.columns, 6)
+            compare(demoLayout.rows, 2)
             capture(page, "layout-1920")
+            var demoLayoutData = page.layoutData
+            page.layoutData = { pages: [{page: 1, free: [], total: 24}], registry: [],
+                                fallback: [], cellsPerPage: 24, revision: 9 }
+            wait(60)
+            compare(demoLayout.cellCount, 24)
+            compare(demoLayout.columns, 6)
+            compare(demoLayout.rows, 4)
+            page.layoutData = { pages: [], registry: [], fallback: [],
+                                cellsPerPage: 0, revision: 0 }
+            wait(60)
+            compare(demoLayout.cellCount, 0)
+            compare(demoLayout.rows, 1)
+            page.layoutData = demoLayoutData
+            wait(60)
+            compare(demoLayout.cellCount, 12)
 
             // Diagnostics: health facets and bounded logs; terminal is a tool.
             page.selectDestination(3)
@@ -369,7 +391,17 @@ Item {
                         "tiles:", page.selectedPackage.tiles.length)
             capture(page, "live-detail-1920")
 
-            page.requestPlan("/fixtures/wifi", "detail")
+            // The picker itself drives the signed path with the toggle off.
+            page.openBundleDialog("detail", "signed picker")
+            wait(120)
+            var signedPicker = findChild(page, "bundlePicker")
+            verify(signedPicker !== null && signedPicker.visible === true)
+            compare(signedPicker.allowUnsigned, false)
+            compare(page.allowUnsigned, false)
+            signedPicker.path = "/fixtures/wifi"
+            var signedUse = findChild(signedPicker, "bundlePickerUse")
+            verify(signedUse !== null)
+            mouseClick(signedUse, signedUse.width / 2, signedUse.height / 2)
             tryVerify(function() {
                 return page.screen === "plan" && page.plan.planId.indexOf("plan-wifi-") === 0
             }, 3000)
@@ -437,26 +469,61 @@ Item {
             verify(last.job.accepted_warning_ids.indexOf("warn-h1-pairing") >= 0)
             compare(last.job.accept_warnings.length, 0)
 
-            // Unsigned bundle: owner toggle, off by default, never inferred.
+            // Unsigned bundle: the on-screen picker replaces the untypeable
+            // path field; the owner toggle is off by default and never inferred.
             page.apiGet(page.baseUrl + "/test/reset", function(code, text) {})
             wait(120)
             page.bundleDialogOpen = false
+            page.bundlePath = ""
             page.openBundleDialog("detail", "unsigned test")
             wait(120)
-            var bundleDialog = findChild(page, "bundleDialog")
-            verify(bundleDialog !== null)
-            var unsignedToggle = findChild(bundleDialog, "dialogToggle")
+            var bundlePicker = findChild(page, "bundlePicker")
+            verify(bundlePicker !== null)
+            verify(bundlePicker.visible === true)
+            compare(page.allowUnsigned, false)
+            compare(bundlePicker.path, "/media")
+            var pickerPath = findChild(bundlePicker, "bundlePickerPath")
+            verify(pickerPath !== null)
+            compare(pickerPath.text, "/media")
+            var folderModel = findChild(bundlePicker, "bundleFolderModel")
+            verify(folderModel !== null)
+            bundlePicker.path = "/tmp/scourge-picker-fixture"
+            tryVerify(function() {
+                return folderModel.count === 1
+                       && folderModel.get(0, "filePath") === "/tmp/scourge-picker-fixture/child"
+            }, 2000)
+            compare(pickerPath.text, "/tmp/scourge-picker-fixture")
+            var pickerRow = findChild(bundlePicker, "bundleRow0")
+            verify(pickerRow !== null)
+            mouseClick(pickerRow, pickerRow.width / 2, pickerRow.height / 2)
+            tryVerify(function() {
+                return bundlePicker.path === "/tmp/scourge-picker-fixture/child"
+            }, 2000)
+            var pickerUp = findChild(bundlePicker, "bundleUp")
+            verify(pickerUp !== null)
+            mouseClick(pickerUp, pickerUp.width / 2, pickerUp.height / 2)
+            tryVerify(function() {
+                return bundlePicker.path === "/tmp/scourge-picker-fixture"
+            }, 2000)
+            capture(page, "bundle-picker-1920")
+            var unsignedToggle = findChild(bundlePicker, "dialogToggle")
             verify(unsignedToggle !== null)
             verify(unsignedToggle.visible === true)
-            verify(page.allowUnsigned === false)
-            var unsignedDetail = findChild(bundleDialog, "dialogToggleDetail")
+            var unsignedDetail = findChild(bundlePicker, "dialogToggleDetail")
             verify(unsignedDetail.text.indexOf("hard warning") >= 0)
             verify(unsignedDetail.text.indexOf("local testing only") >= 0)
             mouseClick(unsignedToggle, unsignedToggle.width / 2, unsignedToggle.height / 2)
             wait(80)
-            verify(page.allowUnsigned === true)
-            page.bundleInput = "/fixtures/wifi"
-            page.confirmBundle()
+            verify(bundlePicker.allowUnsigned === true)
+            verify(page.allowUnsigned === false)
+            bundlePicker.path = "/fixtures/wifi"
+            wait(40)
+            var useButton = findChild(bundlePicker, "bundlePickerUse")
+            verify(useButton !== null)
+            mouseClick(useButton, useButton.width / 2, useButton.height / 2)
+            tryVerify(function() {
+                return page.allowUnsigned === true && page.bundlePath === "/fixtures/wifi"
+            }, 2000)
             tryVerify(function() {
                 return page.screen === "plan" && page.plan.unsigned === true
             }, 3000)
@@ -492,11 +559,21 @@ Item {
             verify(last.job.accepted_warning_ids.indexOf("warn-unsigned-bundle") >= 0)
             page.apiGet(page.baseUrl + "/test/reset", function(code, text) {})
             wait(120)
-            // Re-opening the bundle dialog returns the permission to OFF.
+            // Re-opening the bundle picker returns the permission to OFF.
             page.openBundleDialog("detail", "default off")
             wait(80)
             verify(page.allowUnsigned === false)
-            page.bundleDialogOpen = false
+            verify(bundlePicker.allowUnsigned === false)
+            compare(bundlePicker.path, "/fixtures/wifi")
+            var cancelButton = findChild(bundlePicker, "bundleCancel")
+            verify(cancelButton !== null)
+            mouseClick(cancelButton, cancelButton.width / 2, cancelButton.height / 2)
+            tryVerify(function() { return page.bundleDialogOpen === false }, 2000)
+            page.openBundleDialog("detail", "outside dismissal")
+            wait(80)
+            verify(bundlePicker.visible === true)
+            mouseClick(page, 20, 315)
+            tryVerify(function() { return page.bundleDialogOpen === false }, 2000)
 
             page.adoptionLegacyId = "battery"
             page.openAdoption()
@@ -515,6 +592,11 @@ Item {
             page.selectDestination(2)
             wait(120)
             compare(page.layoutData.revision, 7)
+            compare(page.layoutData.pages.length, 2)
+            var liveLayout = findChild(page, "layoutScreen")
+            compare(liveLayout.cellCount, 12)
+            compare(liveLayout.columns, 6)
+            compare(liveLayout.rows, 2)
             verify(page.layoutData.registry.length >= 2)
             tryVerify(function() { return page.contributions.tweaks.count === 2 }, 3000)
             compare(page.contributions.network.count, 1)

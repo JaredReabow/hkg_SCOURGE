@@ -425,18 +425,19 @@ QtObject {
 
     function layout() {
         return {
+            // Gen5W eco3.0 has two Home pages, 12 cells each (6 × 2).
             pages: [
-                { page: 1, free: [7, 8, 9, 10, 11], total: 24 },
-                { page: 2, free: [7, 8, 9, 10, 11], total: 24 },
-                { page: 3, free: [4, 5, 6, 7, 8, 9, 10, 11], total: 24 }
+                { page: 1, free: [0, 1, 3, 6, 7, 8, 9, 10, 11], total: 12 },
+                { page: 2, free: [1, 4, 5, 6, 7, 8, 9, 10, 11], total: 12 }
             ],
+            cellsPerPage: 12,
             registry: [
                 { page: 1, cell: 2, packageName: "WiFi", state: "placed", reason: "first free cell" },
                 { page: 1, cell: 4, packageName: "Battery", state: "placed", reason: "first free cell" },
                 { page: 1, cell: 5, packageName: "SCOURGE", state: "placed", reason: "first free cell" },
                 { page: 2, cell: 0, packageName: "Sigfree", state: "placed", reason: "first free cell" },
-                { page: 3, cell: 2, packageName: "Tweaks", state: "placed", reason: "first free cell" },
-                { page: 3, cell: 3, packageName: "Reboot", state: "placed", reason: "first free cell" },
+                { page: 2, cell: 2, packageName: "Tweaks", state: "placed", reason: "first free cell" },
+                { page: 2, cell: 3, packageName: "Reboot", state: "placed", reason: "first free cell" },
                 { page: 0, cell: 0, packageName: "AirPlay", state: "fallback", reason: "no free cell · All Apps list" }
             ],
             fallback: ["AirPlay — All Apps only (no free cell)"],
@@ -454,7 +455,7 @@ QtObject {
             health: [
                 { name: "Manager daemon", status: "ok", detail: "up 2h 14m", checked: "12:04" },
                 { name: "Storage", status: "warn", detail: "3.1 GB free", checked: "12:04" },
-                { name: "Registry", status: "ok", detail: "rev 42 · 3 pages", checked: "12:03" },
+                { name: "Registry", status: "ok", detail: "rev 42 · 2 pages · 12 cells", checked: "12:03" },
                 { name: "Terminal backend", status: "ok", detail: "parked-gated · local", checked: "12:04" }
             ],
             sources: ["scourged", "scourge-term", "scourge-micomd", "scourge-logd"],
@@ -487,7 +488,7 @@ QtObject {
                 { id: "type", title: "Text size", value: ScourgePrefs.textSizeLabel, detail: "Click to cycle: Stock · Small · Large" }
             ]},
             { name: "Registry & recovery", rows: [
-                { id: "registry", title: "Registry revision", value: "42", detail: "3 fixed pages · generation coherent" },
+                { id: "registry", title: "Registry revision", value: "42", detail: "2 fixed pages · 12 cells · generation coherent" },
                 { id: "recovery", title: "Recovery state", value: "Clean", detail: "no pending journal" }
             ]},
             { name: "Logging", rows: [
@@ -514,7 +515,7 @@ QtObject {
                 code: "registry_corrupt", title: "Registry generation is corrupt",
                 changed: "Nothing — the corrupt generation was not published.",
                 unchanged: "Installed bytes, receipts and owner data are unchanged.",
-                next: "Rebuild the registry in Layout, then verify the three pages.",
+                next: "Rebuild the registry in Layout, then verify both pages and their 12 cells.",
                 primary: "Open Layout", secondary: "Close"
             },
             bundle_invalid: {

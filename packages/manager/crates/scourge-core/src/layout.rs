@@ -3,7 +3,7 @@
 //! Manager-derived HomeScreen layout registry.
 //!
 //! Tiles are sorted only by `(order, package, tile_id)` and placed into the
-//! first free cell across the fixed three OEM pages. Coordinates are never
+//! first free cell across the captured OEM pages. Coordinates are never
 //! persisted per package; removing a middle tile compacts the rest. A tile
 //! that does not fit is listed in the explicit All Apps fallback lane.
 

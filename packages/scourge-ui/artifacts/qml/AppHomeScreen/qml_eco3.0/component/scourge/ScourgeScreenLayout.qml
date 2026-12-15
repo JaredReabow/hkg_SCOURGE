@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 // SPDX-License-Identifier: AGPL-3.0-only
-// Layout: three fixed OEM pages, registry table slot/state/reason, free cells
-// only, OEM tiles fixed, explicit All Apps fallback. No drag, no overflow page.
+// Layout: the OEM pages captured by the manager (2 pages × 6×2 on Gen5W),
+// registry table slot/state/reason, free cells only, OEM tiles fixed, explicit
+// All Apps fallback. No drag, no overflow page.
 import QtQuick 2.0
 import "../common"
 
@@ -21,6 +22,27 @@ Item {
     property var pages: root.layout.pages || []
     property var registry: root.layout.registry || []
     property var fallback: root.layout.fallback || []
+    // The manager reports cells_per_page, never a guessed grid. On the
+    // Gen5W capture that is 12 cells = 6 columns × 2 rows. Derive the widest
+    // clean grid (up to 6 columns) so another capture cannot be drawn as
+    // phantom rows.
+    property int cellCount: root.layout.cellsPerPage
+                            || (root.pages.length > 0 ? root.pages[0].total || 0 : 0)
+    property int columns: {
+        if (root.cellCount <= 0) return 6
+        for (var c = Math.min(6, root.cellCount); c >= 2; c--)
+            if (root.cellCount % c === 0) return c
+        return Math.min(6, root.cellCount)
+    }
+    property int rows: Math.max(1, Math.ceil(root.cellCount / Math.max(1, root.columns)))
+    function tileAt(page, cell) {
+        for (var i = 0; i < root.registry.length; i++) {
+            var t = root.registry[i]
+            if (t.state === "placed" && t.page === page && t.cell === cell)
+                return String(t.packageName || "tile").split(" · ")[0]
+        }
+        return ""
+    }
 
     Rectangle {
         width: parent.width
@@ -30,7 +52,9 @@ Item {
         QText {
             x: 24
             y: 4
-            text: "Layout — three fixed pages"
+            text: root.pages.length > 0
+                  ? "Layout — " + root.pages.length + " fixed " + (root.pages.length === 1 ? "page" : "pages")
+                  : "Layout — no pages captured"
             color: theme.text
             font.pixelSize: theme.fontSecondary
             font.bold: true
@@ -38,9 +62,15 @@ Item {
         QText {
             x: 24
             y: 44
-            text: "OEM tiles fixed · placement managed by the registry · revision " + (root.layout.revision || "?")
+            width: parent.width - 24 - 310
+            text: (root.cellCount > 0
+                   ? "OEM tiles fixed · " + root.columns + " × " + root.rows
+                     + " grid · " + root.cellCount + " cells per page"
+                   : "OEM tiles fixed · waiting for the layout capture")
+                  + " · placement managed by the registry · revision " + (root.layout.revision || "?")
             color: theme.secondary
             font.pixelSize: theme.fontMicro
+            elide: Text.ElideRight
         }
         ScourgeButton {
             objectName: "layoutRebuild"
@@ -108,27 +138,44 @@ Item {
                             y: 32
                             width: parent.width - 24
                             height: 100
-                            property int cellW: (width - 5 * 6) / 6
-                            property int cellH: (height - 3 * 4) / 4
+                            property int cellW: (width - Math.max(0, root.columns - 1) * 6)
+                                                / Math.max(1, root.columns)
+                            property int cellH: (height - Math.max(0, root.rows - 1) * 4)
+                                                / Math.max(1, root.rows)
                             Repeater {
-                                model: 24
+                                model: root.cellCount
                                 delegate: Rectangle {
-                                    x: (index % 6) * (parent.cellW + 6)
-                                    y: Math.floor(index / 6) * (parent.cellH + 4)
+                                    property string tileName: root.tileAt(pageInfo.page, index)
+                                    property bool freeCell: pageInfo.freeKnown !== false
+                                                             && pageInfo.free.indexOf(index) >= 0
+                                    x: (index % root.columns) * (parent.cellW + 6)
+                                    y: Math.floor(index / root.columns) * (parent.cellH + 4)
                                     width: parent.cellW
                                     height: parent.cellH
                                     radius: 4
-                                    color: pageInfo.freeKnown === false ? theme.surfaceAlt
-                                           : pageInfo.free.indexOf(index) >= 0 ? "transparent" : theme.accentSoft
+                                    color: tileName.length > 0 ? theme.accentSoft
+                                           : freeCell ? "transparent" : theme.surfaceAlt
                                     border.width: 1
-                                    border.color: pageInfo.freeKnown === false ? theme.border
-                                                  : pageInfo.free.indexOf(index) >= 0 ? theme.border : theme.accent
+                                    border.color: tileName.length > 0 ? theme.accent
+                                                  : freeCell ? theme.border
+                                                  : pageInfo.freeKnown === false ? theme.border : theme.muted
                                     QText {
-                                        anchors.centerIn: parent
-                                        visible: pageInfo.freeKnown !== false && pageInfo.free.indexOf(index) >= 0
+                                        x: 5
+                                        y: 2
                                         text: index + 1
                                         color: theme.muted
                                         font.pixelSize: 15
+                                    }
+                                    QText {
+                                        anchors.centerIn: parent
+                                        width: parent.width - 12
+                                        horizontalAlignment: Text.AlignHCenter
+                                        visible: parent.tileName.length > 0
+                                        text: parent.tileName
+                                        color: theme.text
+                                        font.pixelSize: theme.fontMicro
+                                        font.bold: true
+                                        elide: Text.ElideRight
                                     }
                                 }
                             }
@@ -243,7 +290,10 @@ Item {
                     model: root.pages
                     delegate: Rectangle {
                         property var pageInfo: modelData
-                        width: (narrowPages.width - 16) / 3
+                        width: root.pages.length > 0
+                               ? (narrowPages.width - Math.max(0, root.pages.length - 1) * 8)
+                                 / root.pages.length
+                               : narrowPages.width
                         height: 118
                         color: theme.surface
                         border.width: 1
@@ -264,21 +314,37 @@ Item {
                             y: 30
                             width: parent.width - 20
                             height: 78
-                            property int cellW: (width - 5 * 3) / 6
-                            property int cellH: (height - 3 * 2) / 4
+                            property int cellW: (width - Math.max(0, root.columns - 1) * 3)
+                                                / Math.max(1, root.columns)
+                            property int cellH: (height - Math.max(0, root.rows - 1) * 2)
+                                                / Math.max(1, root.rows)
                             Repeater {
-                                model: 24
+                                model: root.cellCount
                                 delegate: Rectangle {
-                                    x: (index % 6) * (parent.cellW + 3)
-                                    y: Math.floor(index / 6) * (parent.cellH + 2)
+                                    property string tileName: root.tileAt(pageInfo.page, index)
+                                    property bool freeCell: pageInfo.freeKnown !== false
+                                                             && pageInfo.free.indexOf(index) >= 0
+                                    x: (index % root.columns) * (parent.cellW + 3)
+                                    y: Math.floor(index / root.columns) * (parent.cellH + 2)
                                     width: parent.cellW
                                     height: parent.cellH
                                     radius: 2
-                                    color: pageInfo.freeKnown === false ? theme.surfaceAlt
-                                           : pageInfo.free.indexOf(index) >= 0 ? "transparent" : theme.accentSoft
+                                    color: tileName.length > 0 ? theme.accentSoft
+                                           : freeCell ? "transparent" : theme.surfaceAlt
                                     border.width: 1
-                                    border.color: pageInfo.freeKnown === false ? theme.border
-                                                  : pageInfo.free.indexOf(index) >= 0 ? theme.border : theme.accent
+                                    border.color: tileName.length > 0 ? theme.accent
+                                                  : freeCell ? theme.border
+                                                  : pageInfo.freeKnown === false ? theme.border : theme.muted
+                                    QText {
+                                        anchors.centerIn: parent
+                                        width: parent.width - 6
+                                        horizontalAlignment: Text.AlignHCenter
+                                        visible: parent.tileName.length > 0
+                                        text: parent.tileName
+                                        color: theme.text
+                                        font.pixelSize: 15
+                                        elide: Text.ElideRight
+                                    }
                                 }
                             }
                         }

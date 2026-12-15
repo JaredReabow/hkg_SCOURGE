@@ -606,7 +606,7 @@ Registry and placement:
   authored by packages. Publish one coherent generation; ignore orphan or
   corrupt entries; rebuild after an interrupted transaction.
 - Sort exactly `(order, package_id, tile_id)`.
-- Place into the first free cell across the fixed three OEM pages; compact
+- Place into the first free cell across the captured OEM pages; compact
   after removal. No persistent coordinates.
 - No dynamic overflow page. If all cells are full, place the tile in the
   explicit SCOURGE All Apps fallback list. If the AllMenus host patch is
