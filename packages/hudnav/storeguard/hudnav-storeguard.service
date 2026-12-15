@@ -10,6 +10,8 @@ Description=HUD Nav settings-store guard (restore shared-public index before PAS
 # the car (read-only) before this unit is ever installed: does this check see
 # the real /Data/mnt-wt/shared/public, or the empty mountpoint?
 DefaultDependencies=no
+RequiresMountsFor=/Data/mnt-wt
+ConditionPathIsMountPoint=/Data/mnt-wt
 After=local-fs.target
 Before=pas-daemon.service
 

@@ -43,6 +43,7 @@ fi
 for f in hudnavd hudnavd-diag hudnav-run.sh aa_shim.so cp_hook.so; do
     [ -f "$SRC/$f" ] || die "kit is incomplete: $SRC/$f missing"
 done
+( cd "$SRC" && sha256sum -c SHA256SUMS >/dev/null 2>&1 ) || die "kit does not match SHA256SUMS (bad transfer or rebuild)"
 [ -x /usr/bin/dbus-send ] || die "/usr/bin/dbus-send missing"
 
 mkdir -p "$BIN" "$DEST/backup"

@@ -25,5 +25,12 @@ sh tests/test_premount.sh
 sh tests/test_ld_preload.sh
 sh tests/test_aa_nav.sh
 sh tests/test_cp_focus.sh
+sh tests/test_bootguard.sh
+sh tests/test_storeguard.sh
+sh tests/test_recovery.sh
+sh tests/test_snapshot.sh
+sh tests/test_ssh_revert.sh
+sh tests/test_aa_session.sh
+sh tests/test_cp_session.sh
 rm -f /tmp/hudnav-cp-hook-test.sock
 LD_PRELOAD=./out/cp_hook.so ./out/cp_hook_probe /tmp/hudnav-cp-hook-test.sock

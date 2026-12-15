@@ -60,7 +60,8 @@ Written by hudnavd atomically (tmp + rename), on change and at least every 2 s w
 - `updated_ms`: CLOCK_REALTIME ms. Consumers treat > 8 s old as stale.
 - `health`: `disabled` (master off) | `waiting_phone` | `not_guiding` (phone owns nav but no turns) | `guiding` | `error`.
 - `source`: `android_auto` | `carplay` | `none`.
-- `next_turn_m`, `dest_m`: integers, -1 when unknown. Raw metres (before rounding).
+- `next_turn_m`: integer, -1 when unknown. The rounded distance the HUD/cluster is
+  showing (hudnavd sends `motion.sent_m`). `dest_m`: integer, -1 when unknown. Raw metres.
 - No street names, coordinates or other personal data, ever.
 
 ## 4. projection_daemon HTTP API (`127.0.0.1:8092`, loopback only)

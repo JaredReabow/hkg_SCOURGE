@@ -1,4 +1,4 @@
-# hudnav-storeguard — settings-store guard (host-tested, NOT installed)
+# hudnav-storeguard — settings-store guard (host-tested, opt-in only)
 
 ## Purpose
 

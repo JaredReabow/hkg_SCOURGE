@@ -5,10 +5,10 @@ wants to reproduce or extend HUD Nav. This is a guide, not a claim of support.
 
 ## Status — read this first
 
-- **Proven:** exactly one car and one firmware — the owner's **AU Hyundai Ioniq 5,
+- **Proven:** exactly one car and one firmware — the contributor's **AU Hyundai Ioniq 5,
   `NE_E.AUS.S5W_L.001.001.260319`, HUD fitted, RHD/LHT**. Later 2026-11-25/26/27 notes record
   car-proven HUD display (CAN `0x4E8` + CAN-TP `F2` arrow), a working Android Auto event path,
-  CarPlay guidance (Apple Maps) tested over a few days of owner drives, and the Projection+ tile and live status page on that car
+  CarPlay guidance (Apple Maps) tested over a few days of test drives, and the Projection+ tile and live status page on that car
   (changing settings from the page is not yet car-tested).
   See `docs/hudnav/HUD_NAV_REPORT.md`, `README.md`, and
   `packages/projection/docs/STATUS.md`.
@@ -16,7 +16,7 @@ wants to reproduce or extend HUD Nav. This is a guide, not a claim of support.
   `config/firmware_locks.env` and `config/fixtures/ev6-my22-eu-260128.env`;
   there is **no second firmware image** in this workspace to diff hook points against. No claim
   is made for any other version, region, trim, brand, or platform.
-- The owner **will not maintain other firmwares**. The purpose of the proposed upstream PR is to
+- The contributor **will not maintain other firmwares**. The purpose of the proposed upstream PR is to
   publish the method, tooling and evidence so others can port and improve it.
 
 ---
@@ -38,6 +38,17 @@ wants to reproduce or extend HUD Nav. This is a guide, not a claim of support.
    problem (`docs/09-porting.md` gates 0–5), not something HUD Nav solves.
 
 If any gate fails, stop. Do not "try the 260319 kit anyway".
+
+## 0.1 Agent toolchain (REA + Ghidra)
+
+- Use REA read-only to inventory the stock ELFs: symbols, strings, xrefs,
+  call sites and exact file offsets. Do not execute or modify the target.
+- Use Ghidra (`docs/10-ghidra-patch-derivation.md`) to confirm function
+  boundaries and call convergence for every `cp.sig.*` row.
+- Generate the profile with `tools/port_check.py`; require exactly one match
+  per required signature and a valid rel32 target. `tools/PROFILE_FORMAT.md`
+  defines the schema and rejection rules.
+- Record the evidence in the profile rationale; never copy the 260319 bytes.
 
 ---
 

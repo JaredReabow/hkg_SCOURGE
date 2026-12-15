@@ -3,7 +3,7 @@
 Home-screen app for phone-projection improvements on the Gen5W head unit (AU 260319). First feature:
 HUD Nav settings (Android Auto / CarPlay turn-by-turn on the head-up display), per phone source.
 
-**Status: WIP.** Car-validated on one AU Ioniq 5 (260319): install, tile, live status page, CarPlay unaffected. Restore is VM-tested only. Changing settings from the page and Android Auto status are not yet car-tested. See `docs/STATUS.md`.
+**Status: WIP.** Car-run once on the contributor's AU Ioniq 5 (260319): install, tile and live status page; CarPlay unaffected. Restore is fake-root host-tested only. Changing settings from the page and Android Auto status are not yet car-tested. See `docs/STATUS.md`.
 
 - Product brief: `PRODUCT.md`; design: `design/APP_SPEC.md`, `design/BUILD_NOTES.md`, screenshots in `design/shots/` (local only, not committed: renders include the stock home screen)
 - Backend contract (app ↔ daemon ↔ hudnavd): `design/BACKEND_CONTRACT.md`.
@@ -47,7 +47,8 @@ What the installer does:
   `projection-daemon.service`, enables and restarts that unit, clears the QML cache and restarts
   AppHomeScreen; a failure rolls back;
 - is idempotent: a second run changes nothing and does not restart AppHomeScreen;
-- never writes `/rw_data/hudnav` (the HUD Nav kit).
+- never writes under `/rw_data/hudnav` itself (the daemon writes the four documented switch files); it never
+  installs, removes or modifies the HUD Nav kit itself.
 
 The restore script puts every backed-up file back byte-for-byte, removes everything Projection+
 added (including the unit), and restarts AppHomeScreen. It also undoes an interrupted install. It

@@ -4,7 +4,8 @@
  * CP-A2: CarPlay Identification route-guidance enabler for iAP2Service-2.0
  * (260319, sha256 e663d5129177a8bd241cb875e36ec5e507d39a2c8111216acafc272bdc3fa88b).
  *
- * Nothing in this file is car-validated. It is loaded ONLY through an absolute
+ * Car-proven only on one AU 260319 car; not portable and not validated on any
+ * other build. It is loaded ONLY through an absolute
  * DT_NEEDED entry added to a COPY of the service binary (docs/hudnav/CP_PROTOCOL.md),
  * and ONLY becomes active when /rw_data/hudnav/cp-rg-enable exists and our own
  * executable is iAP2Service-2.0. Every failure path leaves the stock code intact.

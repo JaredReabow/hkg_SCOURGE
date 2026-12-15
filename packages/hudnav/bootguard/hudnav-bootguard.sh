@@ -2,8 +2,9 @@
 # SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 # SPDX-License-Identifier: AGPL-3.0-only
 # HUD Nav boot guard. Two modes:
-#   early - before the UI: count unconfirmed boots, roll back on two in a row
-#   ok    - after the UI: confirm AppHomeScreen stayed up and AppNavi did not segfault
+#   early - before the UI: count the previous boot if it FAILED, roll back on two failed boots
+#   ok    - after the UI: watch for a failure, or confirm the home screen and navigation stayed up
+# A boot that merely ends before either is known (car switched off early) is not counted.
 # Host tests only. HUDNAV_ROOT is a test-only fake-root prefix (empty on the car).
 # Test hooks: HUDNAV_PATH_PREPEND (fake pidof/dmesg), HUDNAV_GUARD_SCALE (shrink the windows),
 # HUDNAV_PIN_AL / HUDNAV_PIN_CP (stock sha256 pins).
@@ -65,6 +66,7 @@ readfails() {
 
 # Same revert as recovery/run_stuff.sh. Never deletes anything, never reboots.
 rollback() {
+  rm -f "$S/parked"
   RW=0
   if [ -z "$R" ]; then
     if mount -o remount,rw / 2>&1; then RW=1; log "remount rw: ok"; else log "remount rw: FAILED (continuing)"; fi
@@ -127,7 +129,10 @@ rollback() {
   if [ -d "$HN" ]; then
     dest="$HN.off"
     [ -e "$dest" ] && dest="$HN.off.$(date +%s)"
-    if mv "$HN" "$dest" 2>&1; then log "renamed $HN -> $dest"; else log "rename of $HN FAILED"; fi
+    if mv "$HN" "$dest" 2>&1; then
+      log "renamed $HN -> $dest"
+      printf '%s\n' "${dest##*/}" > "$S/parked"      # recorded so the kit can be put back later
+    else log "rename of $HN FAILED"; fi
   else
     log "no $HN"
   fi
@@ -139,13 +144,20 @@ early() {
     exit 0
   fi
   f=$(readfails)
-  if [ -f "$S/pending" ]; then f=$((f + 1)); fi
+  what=""
+  if [ -f "$S/failed" ]; then
+    f=$((f + 1))
+    what=$(head -n 1 "$S/failed" 2>/dev/null | tr -cd '[:print:]')
+    log "early: the previous boot failed:$what"
+  elif [ -f "$S/pending" ]; then
+    log "early: the previous boot ended before a verdict, nothing wrong seen: not counted"
+  fi
   if [ "$f" -ge 2 ]; then
-    log "early: rollback (fails=$f, pending present)"
+    log "early: rollback (fails=$f)"
     rollback
-    printf '%s two consecutive boots without home-screen confirmation (fails=%s); rollback performed\n' "$(date)" "$f" > "$S/rolled_back"
+    printf '%s two consecutive failed boots (fails=%s, last:%s); rollback performed\n' "$(date)" "$f" "$what" > "$S/rolled_back"
     log "rolled_back written; guard disarmed"
-    rm -f "$S/armed" "$S/pending"
+    rm -f "$S/armed" "$S/pending" "$S/failed"
     echo 0 > "$S/fails"
     exit 0
   fi
@@ -153,6 +165,7 @@ early() {
   echo "$(count_boots)" > "$S/boots_seen"
   echo "$(count_dereg)" > "$S/dereg_seen"
   echo "$f" > "$S/fails"
+  rm -f "$S/failed"
   : > "$S/pending"
   log "early: pending created, fails=$f"
   exit 0
@@ -162,7 +175,7 @@ early() {
 # such line) and ignafter (number of ign3[1] lines after it). A shrunken file resets the
 # baseline to 0. Called at every poll so a late ign3[1] can still upgrade the class to UI.
 bootclass() {
-  btype=""; ignafter=0; txt=""
+  btype=""; ignafter=0; ignoff=0; txt=""
   [ -f "$INFO" ] && txt=$(cleanlog "$INFO")
   blines=$(printf '%s\n' "$txt" | grep -c 'send_boot_type status\[' 2>/dev/null)
   case "$blines" in ''|*[!0-9]*) blines=0 ;; esac
@@ -175,7 +188,17 @@ bootclass() {
   if [ -n "$bline" ]; then
     ignafter=$(printf '%s\n' "$txt" | tail -n "+$((bline + 1))" | grep -c 'ign3\[1\]' 2>/dev/null)
     case "$ignafter" in ''|*[!0-9]*) ignafter=0 ;; esac
+    # Ignition off again after it was on in this boot.
+    ignlast=$(printf '%s\n' "$txt" | tail -n "+$((bline + 1))" | sed -n 's/.*ign3\[\([01]\)\].*/\1/p' | tail -n 1)
+    if [ "$ignafter" -ge 1 ] && [ "$ignlast" = 0 ]; then ignoff=1; fi
   fi
+}
+
+# Leaves the evidence for the next boot's early run; flushed because the next thing may be a power cut.
+mark_failed() {
+  printf '%s\n' "$1" > "$S/failed"
+  log "boot FAILED:$1"
+  sync
 }
 
 ok() {
@@ -191,7 +214,7 @@ ok() {
   case "$base" in ''|*[!0-9]*) base=0 ;; esac
   dbase=$(cat "$S/dereg_seen" 2>/dev/null)
   case "$dbase" in ''|*[!0-9]*) dbase=0 ;; esac
-  i=0; stableh=0; lasth=""; stablen=0; lastn=""; confirmed=0; cls="UNKNOWN"; why=""
+  i=0; stableh=0; lasth=""; stablen=0; lastn=""; confirmed=0; cls="UNKNOWN"; why=""; bad=""; off=0
   while [ "$i" -lt "$max" ]; do
     # First: classify this boot from the ApplicationManager info log.
     bootclass
@@ -203,6 +226,9 @@ ok() {
         else cls=UNKNOWN
         fi ;;
     esac
+
+    # The unit is shutting down: nothing seen from here on says anything about this boot.
+    if [ "$ignoff" = 1 ]; then off=1; break; fi
 
     # Then: all health criteria must hold at this same poll.
     curh=$(pidof AppHomeScreen 2>/dev/null)
@@ -219,7 +245,9 @@ ok() {
       deff=$dbase
       [ "$dn" -lt "$deff" ] && deff=0
       if [ "$dn" -gt "$deff" ]; then
-        crash=$(tail -n "+$((deff + 1))" "$DEREG" | tr -cd '[:print:]\n' | grep -c -E 'a_nSigNum\[(11|6|5)\]' 2>/dev/null)
+        # Only the apps HUD Nav and its UI touch; another app crashing is not our failure.
+        crash=$(tail -n "+$((deff + 1))" "$DEREG" | tr -cd '[:print:]\n' | grep -E 'a_nSigNum\[(11|6|5)\]' |
+                grep -c -E 'a_strName\[(AppHomeScreen|AppNavi|AppProjection)\]' 2>/dev/null)
         case "$crash" in ''|*[!0-9]*) crash=0 ;; esac
       fi
     fi
@@ -229,6 +257,13 @@ ok() {
     [ "$seg" -eq 0 ] || why="$why segfault"
     [ "$idx3" = "KdB" ] || why="$why index"
     [ "$crash" -eq 0 ] || why="$why dereg"
+    # Something actually went wrong: record it now, so it counts even if the car is switched off next.
+    bad=""
+    [ "$seg" -eq 0 ] || bad="$bad segfault"
+    [ "$crash" -eq 0 ] || bad="$bad dereg"
+    [ "$i" -lt "$need" ] || [ "$idx3" = "KdB" ] || bad="$bad index"
+    if [ -n "$bad" ] && [ "$cls" != BG ]; then break; fi
+    bad=""
     if [ "$cls" = UI ] && [ -z "$why" ]; then confirmed=1; break; fi
     # Reviewer fix 2026-11-26: ignition-off wakes last only ~3 min (11-25: 13:11:56 -> sleep 13:14:54),
     # shorter than the 300 s window. Decide BACKGROUND after `need` s without ign3[1], before power-off.
@@ -237,16 +272,23 @@ ok() {
     [ "$i" -lt "$max" ] && sleep 1
   done
   if [ "$confirmed" = 1 ]; then
-    rm -f "$S/pending"
+    rm -f "$S/pending" "$S/failed"
     echo 0 > "$S/fails"
     log "boot confirmed"
+  elif [ -n "$bad" ]; then
+    mark_failed "$bad"
+  elif [ "$off" = 1 ]; then
+    rm -f "$S/pending"
+    log "ignition off before a verdict, nothing wrong seen: not counted"
   elif [ "$cls" = BG ]; then
     rm -f "$S/pending"
     log "background wake: not counted"
-  elif [ "$cls" = UNKNOWN ]; then
-    log "boot class unknown: NOT confirmed"
   else
-    log "boot NOT confirmed (timeout after ${max}s): failed:${why}"
+    # The whole window passed with the car on. A home screen or navigation app that never stayed up is a failure.
+    case "$why" in
+      *home_pid*|*navi_pid*) mark_failed "$why (not up after ${max}s)" ;;
+      *) rm -f "$S/pending"; log "boot class unknown but nothing wrong seen: not counted" ;;
+    esac
   fi
   exit 0
 }

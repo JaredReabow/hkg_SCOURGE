@@ -1,24 +1,33 @@
 # HUD Nav boot guard (design, offline / host-tested only)
 
-Nothing here is installed on the car. This folder contains the text of two systemd units and one
+Installed only by the optional `persist/install-persist.sh --yes`; this folder contains the text of two systemd units and one
 POSIX `sh` script. Tests are in `../tests/test_bootguard.sh` and run against a fake root.
 
 ## What it does
 
-Two modes of the same script, `hudnav-bootguard.sh`:
+Two modes of the same script, `hudnav-bootguard.sh`. **Only a boot in which a failure was seen is
+counted** (v3, 2026-12-05). A boot that is merely cut short is not.
 
-- `early` runs before the UI starts. If the guard is armed, it counts unconfirmed boots. A boot is
-  unconfirmed when `pending` is left behind by a previous `early` run (the `ok` run never deleted
-  it). When the counter reaches 2 it performs the **same revert as `recovery/run_stuff.sh`**:
-  remove `/etc/ld.so.preload`, restore `AppLauncher.sh` and `carplay_iAP2.service` to their stock
-  sha256 pins (sed/grep candidate, else the `*.stock` backup with a matching hash, else leave the
-  file untouched), `sync`, remount `/` read-only, and rename `/rw_data/hudnav` to
-  `/rw_data/hudnav.off` (or `hudnav.off.<epoch>` if that already exists). It never deletes anything
-  else and never reboots. It then writes `rolled_back`, disarms the guard and resets `fails` to 0.
-- `ok` runs after the UI starts. For up to 300 s it polls once a second. The boot is confirmed only
-  if `pidof AppHomeScreen` returns the **same pid for 60 consecutive seconds** *and*
-  `dmesg | grep -c 'AppNavi.*segfault'` is 0. On success it deletes `pending` and writes `fails=0`.
-  On timeout it leaves `pending` for the next `early` run.
+- `ok` runs after the UI starts and polls once a second for up to 300 s.
+  - **Confirmed:** `AppHomeScreen` and `AppNavi` each keep the same pid for 60 s, with no failure below.
+    `pending` is deleted and `fails=0`.
+  - **Failed**, recorded at once in `failed` and flushed: an `AppNavi` segfault in `dmesg`; a new crash
+    deregistration (signal 11, 6 or 5) of `AppHomeScreen`, `AppNavi` or `AppProjection`; from 60 s on, a
+    settings index that is missing or damaged; or the whole 300 s passing with the home screen or
+    navigation never staying up.
+  - **Not counted:** ignition switched off before either verdict, a background wake, or an unknown boot
+    class with nothing wrong. If the unit simply loses power first, no verdict is written.
+- `early` runs before the UI. If the guard is armed and the previous boot left `failed`, it adds one to
+  `fails`. A leftover `pending` without `failed` is logged and not counted. At 2 failures with no
+  confirmed boot between them it performs the **same revert as `recovery/run_stuff.sh`**: remove
+  `/etc/ld.so.preload`, restore `AppLauncher.sh` and `carplay_iAP2.service` to their stock sha256 pins
+  (sed/grep candidate, else the `*.stock` backup with a matching hash, else leave the file untouched),
+  `sync`, remount `/` read-only, and rename `/rw_data/hudnav` to `/rw_data/hudnav.off` (or
+  `hudnav.off.<epoch>`). It never deletes anything else and never reboots. It then writes `rolled_back`,
+  disarms the guard and resets `fails` to 0.
+
+Limit: a hang with no crash, in which the car is switched off inside 300 s every time, is never counted.
+Leaving the car on for five minutes, twice, still triggers the rollback.
 
 When not armed, `early` writes a dated `not armed` line to stdout and touches no file; `ok` exits
 silently. The stock pins default to the hashes in `docs/hudnav/CP_PROTOCOL.md` and can be
@@ -35,9 +44,11 @@ state folder is `/rw_data/hudnav-bootguard/`). Both unit files point at that pat
 | File | Meaning |
 |---|---|
 | `armed` | Guard active. Its presence is the only on/off switch. |
-| `pending` | Current boot has not been confirmed by `ok` yet. |
-| `fails` | Consecutive unconfirmed boots (missing/empty = 0). |
+| `pending` | Current boot has no verdict yet. |
+| `failed` | Current boot failed; names what was seen. Consumed by the next `early`. |
+| `fails` | Failed boots since the last confirmed one (missing/empty = 0). |
 | `rolled_back` | Written once when the automatic revert fired; contains date and reason. |
+| `parked` | Folder name the kit was moved to. Recorded so a later tool can offer to put the kit back. |
 | `log` | Dated lines from both modes; rotated to the last 200 lines on every write. |
 
 ## Arm / disarm
@@ -102,3 +113,10 @@ Two review gaps against the car's real behaviour are closed here (host-tested on
    failed (`home_pid`, `navi_pid`, `segfault`, `index`, `dereg`) and `pending` is left in place.
 
 Still not deployable: no VM/car run and no install. The open questions below remain open.
+
+## v3 (2026-12-05)
+
+v2 counted any boot that was not confirmed, so two short trips (the car switched off before about three
+minutes of uptime) disabled HUD Nav with nothing wrong. v3 counts only observed failures, as described
+above. Host-tested only. That the ApplicationManager info log gains an `ign3[0]` line when ignition is
+switched off during a normal drive is assumed from its background-wake lines and **not car-verified**.

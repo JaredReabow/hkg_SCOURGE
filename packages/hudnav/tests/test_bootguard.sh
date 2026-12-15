@@ -85,22 +85,24 @@ printf '[   12.345] AppNavi[1234]: segfault at 8 ip 00000000deadbeef\n' > "$R4/d
 run "$R4" ok "$W/o4" 20
 ck '[ -f "$R4/rw_data/hudnav-bootguard/pending" ]' "4: pending left in place"
 ck '[ "$(cat "$R4/rw_data/hudnav-bootguard/fails")" = 1 ]' "4: fails unchanged"
-ck 'grep -q "boot NOT confirmed" "$(LOG "$R4")"' "4: log says NOT confirmed"
+ck 'grep -q "boot FAILED" "$(LOG "$R4")" && [ -f "$R4/rw_data/hudnav-bootguard/failed" ]' "4: failure recorded"
 ck 'grep -q "segfault" "$(LOG "$R4")"' "4: log names the segfault criterion"
 
-# 5. two consecutive early runs without ok, pending seeded from the first unconfirmed boot.
+# 5. two failed boots: the first early counts one, the second rolls back.
 R5="$W/r5"; mkfake "$R5"; arm "$R5"
-: > "$R5/rw_data/hudnav-bootguard/pending"   # a boot that never confirmed
+: > "$R5/rw_data/hudnav-bootguard/pending"; echo " segfault" > "$R5/rw_data/hudnav-bootguard/failed"
 run "$R5" early "$W/o5a"
 ck '[ -e "$R5/etc/ld.so.preload" ] && [ -d "$R5/rw_data/hudnav" ]' "5: no rollback after the first early"
 ck '[ "$(cat "$R5/rw_data/hudnav-bootguard/fails")" = 1 ]' "5: fails=1 after the first early"
+echo " segfault" > "$R5/rw_data/hudnav-bootguard/failed"
 run "$R5" early "$W/o5b"
 ck '[ ! -e "$R5/etc/ld.so.preload" ]' "5: preload removed"
 ck '[ "$(sha256sum "$R5/app/bin/AppLauncher.sh" | cut -d" " -f1)" = "$PA" ]' "5: AppLauncher.sh back to stock hash"
 ck '[ "$(sha256sum "$R5/lib/systemd/system/carplay_iAP2.service" | cut -d" " -f1)" = "$PC" ]' "5: carplay unit back to stock hash"
 ck '[ ! -e "$R5/rw_data/hudnav" ] && [ -f "$R5/rw_data/hudnav.off/bin/aa_shim.so" ]' "5: kit renamed, nothing deleted"
 ck '[ -f "$R5/rw_data/hudnav-bootguard/rolled_back" ]' "5: rolled_back marker exists"
-ck 'grep -q "consecutive boots" "$R5/rw_data/hudnav-bootguard/rolled_back"' "5: rolled_back has date and reason"
+ck '[ "$(cat "$R5/rw_data/hudnav-bootguard/parked")" = hudnav.off ]' "5: parked folder name recorded"
+ck 'grep -q "consecutive failed boots" "$R5/rw_data/hudnav-bootguard/rolled_back"' "5: rolled_back has date and reason"
 ck '[ ! -f "$R5/rw_data/hudnav-bootguard/armed" ] && [ ! -f "$R5/rw_data/hudnav-bootguard/pending" ]' "5: guard disarmed, pending cleared"
 ck '[ "$(cat "$R5/rw_data/hudnav-bootguard/fails")" = 0 ]' "5: fails reset to 0"
 ck 'grep -q "remount rw skipped" "$(LOG "$R5")"' "5: remount skipped in test mode"
@@ -115,7 +117,7 @@ chmod +x "$R6/bin/pidof"
 : > "$R6/pidcount"; : > "$R6/dmesg.txt"
 run "$R6" ok "$W/o6" 20
 ck '[ -f "$R6/rw_data/hudnav-bootguard/pending" ]' "6: pending stays on pid churn"
-ck 'grep -q "boot NOT confirmed" "$(LOG "$R6")"' "6: log says NOT confirmed"
+ck '[ -f "$R6/rw_data/hudnav-bootguard/failed" ] && grep -q "boot FAILED" "$(LOG "$R6")"' "6: failure recorded"
 ck '[ -f "$R6/rw_data/hudnav-bootguard/armed" ]' "6: no rollback on pid churn"
 
 # 7a. background wake after early: status[43] + ign3[0] -> pending removed, fails unchanged.
@@ -144,7 +146,7 @@ run "$R9" early "$W/o9a" 100
 bootui "$R9"; rm -f "$(IDX "$R9")"
 run "$R9" ok "$W/o9b" 100
 ck '[ -f "$R9/rw_data/hudnav-bootguard/pending" ]' "7c: missing index leaves pending"
-ck 'grep -q "boot NOT confirmed" "$(LOG "$R9")"' "7c: log says NOT confirmed"
+ck '[ -f "$R9/rw_data/hudnav-bootguard/failed" ] && grep -q "boot FAILED" "$(LOG "$R9")"' "7c: failure recorded"
 ck 'grep -q "index" "$(LOG "$R9")"' "7c: log names the index criterion"
 
 # 7d. UI boot, new AppNavi crash deregistration -> NOT confirmed.
@@ -154,7 +156,7 @@ bootui "$R10"
 printf 'APPM_LWP[3428]: XXXXXXXXXX Registration::deregistration() a_nSigNum[11] a_strName[AppNavi] XXXXXXXXXX | time (2026-11-26 10:40:20)\n' >> "$(DEREG "$R10")"
 run "$R10" ok "$W/o10b" 100
 ck '[ -f "$R10/rw_data/hudnav-bootguard/pending" ]' "7d: new crash dereg leaves pending"
-ck 'grep -q "boot NOT confirmed" "$(LOG "$R10")"' "7d: log says NOT confirmed"
+ck '[ -f "$R10/rw_data/hudnav-bootguard/failed" ] && grep -q "boot FAILED" "$(LOG "$R10")"' "7d: failure recorded"
 ck 'grep -q "dereg" "$(LOG "$R10")"' "7d: log names the dereg criterion"
 
 # 7e. UI boot, AppNavi pid changes -> NOT confirmed.
@@ -165,15 +167,15 @@ printf '#!/bin/sh\ncase "$1" in\n  AppHomeScreen) echo 4242;;\n  AppNavi) n=$(ca
 chmod +x "$R11/bin/pidof"
 run "$R11" ok "$W/o11b" 30   # need=2 polls: one observation alone cannot be "stable"
 ck '[ -f "$R11/rw_data/hudnav-bootguard/pending" ]' "7e: AppNavi pid churn leaves pending"
-ck 'grep -q "boot NOT confirmed" "$(LOG "$R11")"' "7e: log says NOT confirmed"
+ck '[ -f "$R11/rw_data/hudnav-bootguard/failed" ] && grep -q "boot FAILED" "$(LOG "$R11")"' "7e: failure recorded"
 ck 'grep -q "navi_pid" "$(LOG "$R11")"' "7e: log names the navi_pid criterion"
 
-# 7f. no new send_boot_type line -> UNKNOWN, not confirmed, pending kept.
+# 7f. no new send_boot_type line but the apps are healthy -> UNKNOWN, not counted.
 R12="$W/r12"; mkfake "$R12"; arm "$R12"
 run "$R12" early "$W/o12a" 100
 run "$R12" ok "$W/o12b" 100
-ck '[ -f "$R12/rw_data/hudnav-bootguard/pending" ]' "7f: unknown class leaves pending"
-ck 'grep -q "boot class unknown: NOT confirmed" "$(LOG "$R12")"' "7f: log says boot class unknown"
+ck '[ ! -f "$R12/rw_data/hudnav-bootguard/pending" ] && [ ! -f "$R12/rw_data/hudnav-bootguard/failed" ]' "7f: healthy unknown boot not counted"
+ck 'grep -q "boot class unknown but nothing wrong" "$(LOG "$R12")"' "7f: log says boot class unknown"
 ck '[ "$(cat "$R12/rw_data/hudnav-bootguard/fails")" = 0 ]' "7f: fails unchanged on unknown class"
 
 # 7g. status[43] followed by ign3[1] -> treated as UI and confirmed.
@@ -183,6 +185,59 @@ boot43ui "$R13"
 run "$R13" ok "$W/o13b" 100
 ck '[ ! -f "$R13/rw_data/hudnav-bootguard/pending" ]' "7g: status43+ign3[1] removes pending"
 ck 'grep -q "boot confirmed" "$(LOG "$R13")"' "7g: status43+ign3[1] is treated as UI"
+
+G() { echo "$1/rw_data/hudnav-bootguard"; }
+ignoff() { printf 'LWP[2913]: ign3[0] | (2026-11-26)10:42:00.000\n' >> "$(INFO "$1")"; }
+segv() { printf '[   41.000] AppNavi[1234]: segfault at 8 ip 00000000deadbeef\n' > "$1/dmesg.txt"; }
+noapps() { : > "$1/pid_AppHomeScreen"; : > "$1/pid_AppNavi"; }
+
+# 8. many short trips: the car is switched off before the monitor reaches any verdict.
+R="$W/r20"; mkfake "$R"; arm "$R"
+for n in 1 2 3 4 5; do run "$R" early "$W/o20"; bootui "$R"; done
+ck '[ -d "$R/rw_data/hudnav" ] && [ -f "$(G "$R")/armed" ] && [ "$(cat "$(G "$R")/fails")" = 0 ]' "8: cut-short boots never roll back"
+ck 'grep -q "ended before a verdict" "$(LOG "$R")"' "8: log says why it was not counted"
+
+# 9. power cut while the monitor is still waiting (killed mid-window).
+R="$W/r21"; mkfake "$R"; arm "$R"; run "$R" early "$W/o21"; bootui "$R"; noapps "$R"
+HUDNAV_ROOT="$R" HUDNAV_PATH_PREPEND="$R/bin" HUDNAV_PIN_AL="$PA" HUDNAV_PIN_CP="$PC" sh "$S" ok > "$W/o21b" 2>&1 &
+p=$!; sleep 2; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null
+run "$R" early "$W/o21c"
+ck '[ "$(cat "$(G "$R")/fails")" = 0 ] && [ -d "$R/rw_data/hudnav" ]' "9: an interrupted boot is not counted"
+
+# 10. ignition off before a verdict: not counted, although the apps are not up.
+R="$W/r22"; mkfake "$R"; arm "$R"; run "$R" early "$W/o22"; bootui "$R"; ignoff "$R"; noapps "$R"
+run "$R" ok "$W/o22b" 20
+ck '[ ! -f "$(G "$R")/pending" ] && [ ! -f "$(G "$R")/failed" ]' "10: ignition off is not a failure"
+ck 'grep -q "ignition off before a verdict" "$(LOG "$R")"' "10: logged"
+
+# 11. real failures: crash, a short trip in between, crash -> rollback.
+R="$W/r23"; mkfake "$R"; arm "$R"
+run "$R" early "$W/o23"; bootui "$R"; segv "$R"; run "$R" ok "$W/o23" 20
+run "$R" early "$W/o23"; bootui "$R"; : > "$R/dmesg.txt"
+ck '[ "$(cat "$(G "$R")/fails")" = 1 ] && [ -d "$R/rw_data/hudnav" ]' "11: one failure counted, no rollback yet"
+run "$R" early "$W/o23"; bootui "$R"; segv "$R"; run "$R" ok "$W/o23" 20
+run "$R" early "$W/o23"
+ck '[ ! -e "$R/rw_data/hudnav" ] && [ -f "$(G "$R")/rolled_back" ]' "11: second failure rolls back"
+ck 'grep -q "segfault" "$(G "$R")/rolled_back"' "11: the reason is recorded"
+
+# 12. a good boot between two failures clears the count.
+R="$W/r24"; mkfake "$R"; arm "$R"
+run "$R" early "$W/o24"; bootui "$R"; segv "$R"; run "$R" ok "$W/o24" 20
+run "$R" early "$W/o24"; bootui "$R"; : > "$R/dmesg.txt"; run "$R" ok "$W/o24" 20
+run "$R" early "$W/o24"; bootui "$R"; segv "$R"; run "$R" ok "$W/o24" 20
+run "$R" early "$W/o24"
+ck '[ -d "$R/rw_data/hudnav" ] && [ "$(cat "$(G "$R")/fails")" = 1 ]' "12: good boot resets the count"
+
+# 13. the car stays on but the home screen never comes up -> failure.
+R="$W/r25"; mkfake "$R"; arm "$R"; run "$R" early "$W/o25"; bootui "$R"; noapps "$R"
+run "$R" ok "$W/o25b" 100
+ck '[ -f "$(G "$R")/failed" ] && grep -q "not up after" "$(LOG "$R")"' "13: never came up counts"
+
+# 14. an unrelated app crashing is not a HUD Nav failure.
+R="$W/r26"; mkfake "$R"; arm "$R"; run "$R" early "$W/o26"; bootui "$R"
+printf 'APPM_LWP[1]: Registration::deregistration() a_nSigNum[11] a_strName[AppSetup] | time\n' >> "$(DEREG "$R")"
+run "$R" ok "$W/o26b" 100
+ck '[ ! -f "$(G "$R")/failed" ] && grep -q "boot confirmed" "$(LOG "$R")"' "14: other app crash ignored"
 
 ck 'sh -n "$S"' "script parses"
 echo "bootguard: $checks checks, $fails failures"

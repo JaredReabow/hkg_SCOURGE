@@ -3,7 +3,7 @@
 ## Contract
 
 The authoritative contract is
-[`../projection/design/BACKEND_CONTRACT.md`](../projection/design/BACKEND_CONTRACT.md).
+[`../../projection/design/BACKEND_CONTRACT.md`](../../projection/design/BACKEND_CONTRACT.md).
 It is unchanged by the HUD Nav package. If code and contract disagree, change the code
 or amend the contract in a coordinated PR — do not implement a second settings path.
 

@@ -92,19 +92,19 @@ PROFILE=profiles/<id>.json sh scripts/make-car-kit.sh out/car-kit-<id>
 
 The build **fails with an explicit message** if a required profile row is missing,
 ambiguous or malformed; there is no fallback to the 260319 literals. See
-[tools/PROFILE_FORMAT.md](tools/PROFILE_FORMAT.md) for the schema and the required
+[tools/PROFILE_FORMAT.md](../tools/PROFILE_FORMAT.md) for the schema and the required
 row list. `tests/test_port_check.py` proves the 260319 profile reproduces every
 previous hard-coded value, and `tests/test_profile_to_header.py` covers the failure
 modes. With the default profile the built `.so` files are byte-identical to the
 pre-profile build (hashes recorded in the build evidence log).
 
-The [car-day runbook](../CAR_DAY_RUNBOOK.md) orders the first on-car session so
+The car-day runbook (not part of this repo) orders the first on-car session so
 that "do directions appear at all?" is answered before data fidelity. The kit
 installer touches only `/rw_data/hudnav`; the two `*-preload.sh` scripts each
 change exactly one line of a data-only file (with byte-identical backups) and
 can restore it. No script in the kit transmits CAN.
 
-The [diagnostic kit notes](scripts/aa-diagnostic.README.md) cover the package,
+The [diagnostic kit notes](../scripts/aa-diagnostic.README.md) cover the package,
 firmware checks and log output. The kit is a background app with no home-screen UI.
 
 ### 260319 diagnostic loading and head-unit status

@@ -29,13 +29,32 @@ guard scripts, tests and metadata profiles — **no firmware, no OEM binaries, n
 
 ## Validation status (honest)
 
-Car-proven on **one** vehicle and firmware only: the owner's AU Hyundai Ioniq 5,
+Car-proven on **one** vehicle and firmware only: the contributor's AU Hyundai Ioniq 5,
 `NE_E.AUS.S5W_L.001.001.260319`, HUD fitted (2026-11-25…27 sessions). Host tests and
 VM loader/replay proofs pass; several fields are still marked `PROVISIONAL` or
 `INFERENCE` in the docs. Every other firmware, region, model, trim, AR/non-AR variant
 and platform is **untested**. EU `260128` / EV6 `260128` exist only as pins/fixtures;
 `S5W_M`, `ccNC` and `ccIC` are out of scope. See [docs/STATUS.md](docs/STATUS.md) and
 [PORTING.md](PORTING.md).
+
+Google Maps over CarPlay reaches the HUD (contributor's report, same car, 2026-12). Its turn
+distance updates in coarser steps than Apple Maps (about 100 m until under 100 m).
+Apple Maps counts down correctly through the same code, so the steps appear to come
+from Google Maps.
+
+## Lane: reference / work-in-progress
+
+This package is **reference code for an agent (or a careful human) to build and deploy
+from**, not a supported installer. The `persist/` installer and the session kits are
+documented as they were run on the contributor's car, and they stay WIP. They are not
+promised to cover the whole boot set, and a failed gate is a stop. Structured
+package-management and the CarPlay / managed-networking package are expected to take
+over installation and activation; the display work (cluster + HUD) is meant to live
+there rather than as a separate HUD Nav package. Until then:
+
+- `persist/install-persist.sh` installs units only. It does not enable CAN transmission
+  (`/rw_data/hudnav/enabled`) and the settings-store guard is opt-in.
+- No claim is made that the kit manifest covers every file the boot path needs.
 
 ## Safety ladder (never skip a rung)
 
@@ -73,7 +92,9 @@ Build outputs go to `packages/hudnav/build/` and `packages/hudnav/out/`, both
 gitignored. Firmware-specific literals come from a profile selected with
 `PROFILE=packages/hudnav/profiles/<id>.json`; the generator writes
 `build/fw_profile.h`, which the two interposer sources include. Profiles contain
-only hashes, offsets, strings and symbol names — no OEM bytes.
+hashes, offsets, strings, symbol names and the short unique-match code
+fingerprints (`signature_hex`) the patcher needs; no firmware image, full binary
+or capture is included.
 
 To port, follow [PORTING.md](PORTING.md), then the worked example in
 [docs/hudnav/EU_260820_COMPARE.md](docs/hudnav/EU_260820_COMPARE.md). Design notes:

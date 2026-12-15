@@ -130,18 +130,19 @@ ck '[ ! -f "$R/fake/calls" ]' "cp: master switch off -> CarPlay untouched too"
 inst() { ( export HUDNAV_ROOT=$1 HUDNAV_PATH_PREPEND=$FB; sh "$1/rw_data/hudnav/bin/install-persist.sh" $2 ) > "$1/fake/inst.out" 2>&1; echo $? > "$1/fake/inst.rc"; }
 unin() { ( export HUDNAV_ROOT=$1 HUDNAV_PATH_PREPEND=$FB FAKE_DIR=$1/fake; sh "$1/rw_data/hudnav/bin/uninstall-persist.sh" $2 ) > "$1/fake/unin.out" 2>&1; echo $? > "$1/fake/unin.rc"; }
 snapshot() { (cd "$1" && find . -path ./fake -prune -o -type f -print | sort | xargs sha256sum) > "$2"; }
-UNITS="hudnav-storeguard.service hudnav-bootguard.service hudnav-bootok.service hudnav-premount.service hudnav-aa.service"
+UNITS="hudnav-bootguard.service hudnav-bootok.service hudnav-premount.service hudnav-aa.service"
 R="$W/i1"; mkkit "$R"; snapshot "$R" "$W/i1.before"; inst "$R" ""; snapshot "$R" "$W/i1.after"
 ck '[ "$(cat "$R/fake/inst.rc")" = 0 ] && cmp -s "$W/i1.before" "$W/i1.after" && grep -q "REPORT ONLY" "$R/fake/inst.out"' "install: report-only changes nothing"
 echo stale > "$R/rw_data/hudnav/premount.stamp"; inst "$R" --yes
 ck '[ "$(cat "$R/fake/inst.rc")" = 0 ] && grep -q INSTALLED "$R/fake/inst.out"' "install --yes succeeds"
 ck '[ ! -e "$R/rw_data/hudnav/premount.stamp" ]' "install: stale premount stamp removed (first boot does the full check)"
 ok=1; for u in $UNITS; do [ -f "$R/etc/systemd/system/$u" ] && [ -L "$R/etc/systemd/system/multi-user.target.wants/$u" ] || ok=0; done
-ck '[ $ok = 1 ]' "install: 5 units + links (includes hudnav-premount.service)"
-ck '[ -f "$R/rw_data/hudnav/enabled" ] && [ -f "$R/rw_data/hudnav/aa-nav-enable" ]' "install: switches on"
-ck '[ -f "$R/rw_data/hudnav-bootguard/armed" ] && [ -f "$R/rw_data/hudnav-storeguard/armed" ] && [ -f "$R/rw_data/hudnav-storeguard/good/SHA256SUMS" ]' "install: both guards armed, good copy saved"
+ck '[ $ok = 1 ]' "install: 4 units + links (includes hudnav-premount.service; storeguard unit is opt-in)"
+ck '[ ! -f "$R/rw_data/hudnav/enabled" ] && [ -f "$R/rw_data/hudnav/aa-nav-enable" ] && grep -q "CAN transmission is still OFF" "$R/fake/inst.out"' "install: nav gate on, master switch (CAN TX) NOT created"
+ck '[ -f "$R/rw_data/hudnav-bootguard/armed" ] && [ ! -e "$R/rw_data/hudnav-storeguard/armed" ] && grep -q "storeguard: skipped" "$R/fake/inst.out"' "install: boot guard armed, storeguard NOT armed by default"
 inst "$R" --yes
 ck '[ "$(cat "$R/fake/inst.rc")" = 1 ] && grep -q "already exists" "$R/fake/inst.out"' "install twice -> refuse"
+: > "$R/rw_data/hudnav/enabled"
 unin "$R" ""
 ck '[ -f "$R/rw_data/hudnav/enabled" ] && grep -q "REPORT ONLY" "$R/fake/unin.out"' "uninstall: report-only changes nothing"
 unin "$R" --yes
@@ -152,6 +153,8 @@ R="$W/i4"; mkkit "$R"; : > "$R/rw_data/hudnav/cp-rg-enable"; echo v1 > "$R/rw_da
 ck '[ ! -f "$R/rw_data/hudnav/cp-rg-enable" ]' "uninstall: premount CP library gate removed"
 ck '[ ! -e "$R/rw_data/hudnav/premount.stamp" ]' "uninstall: premount stat stamp removed"
 ck '[ -f "$R/rw_data/hudnav/bin/AppProjection.aa" ]' "uninstall: kit kept"
+R="$W/i5"; mkkit "$R"; ( export HUDNAV_STOREGUARD=1; inst "$R" --yes )
+ck '[ "$(cat "$R/fake/inst.rc")" = 0 ] && [ -f "$R/rw_data/hudnav-storeguard/armed" ] && [ -f "$R/rw_data/hudnav-storeguard/good/SHA256SUMS" ]' "install: HUDNAV_STOREGUARD=1 saves and arms the settings guard"
 R="$W/i2"; mkkit "$R"; printf 'XXX' > "$R/Data/mnt-wt/shared/public/resource-table-cfg.itz"; inst "$R" --yes
 ck '[ "$(cat "$R/fake/inst.rc")" = 1 ] && [ ! -f "$R/rw_data/hudnav/enabled" ] && [ ! -f "$R/etc/systemd/system/hudnav-aa.service" ]' "install refuses on an unhealthy settings store"
 R="$W/i3"; mkkit "$R"; echo x > "$R/etc/ld.so.preload"; inst "$R" --yes
