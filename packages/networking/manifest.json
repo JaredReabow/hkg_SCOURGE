@@ -28,10 +28,10 @@
       "payload": "Page.qml",
       "prior": {
         "kind": "sha256",
-        "value": "88997d44fa8579466eb8f9615d5720e56b353782099029f5ea30bb6ea450d305"
+        "value": "b8f34d69f3cdf4032a14a9b37d1d0584f6df6b84a0115e798e460ef0fd84a072"
       },
-      "sha256": "b8f34d69f3cdf4032a14a9b37d1d0584f6df6b84a0115e798e460ef0fd84a072",
-      "size": 14971,
+      "sha256": "13d1372323cab2a1e675bb91e01172ebacde6fef3d4f1b72a096f9a9094dcbb2",
+      "size": 15532,
       "uid": 0
     },
     {
@@ -62,8 +62,8 @@
     },
     {
       "path": "Page.qml",
-      "sha256": "b8f34d69f3cdf4032a14a9b37d1d0584f6df6b84a0115e798e460ef0fd84a072",
-      "size": 14971
+      "sha256": "13d1372323cab2a1e675bb91e01172ebacde6fef3d4f1b72a096f9a9094dcbb2",
+      "size": 15532
     },
     {
       "path": "networking_icon_n.png",
@@ -91,7 +91,11 @@
   "schema": 2,
   "scope": "package",
   "services": [],
-  "system_changes": [],
+  "system_changes": [
+    {
+      "kind": "home-ui-refresh"
+    }
+  ],
   "ui": {
     "contributions": [],
     "tiles": [
@@ -113,5 +117,5 @@
     ],
     "level": "offline-only"
   },
-  "version": "0.1.3"
+  "version": "0.1.4"
 }

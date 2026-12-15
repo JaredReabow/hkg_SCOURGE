@@ -3,7 +3,7 @@
 WIP/offline-validated manager-lane package that exposes the existing curated
 Network host tile and page through the HomeScreen adapter registry.
 
-- package id: `networking` (lineage `scourge.networking`, version `0.1.3`)
+- package id: `networking` (lineage `scourge.networking`, version `0.1.4`)
 - no daemon, no services, no data directory
 - provides `ui.host.network@1`
 - installs the adapter tile at

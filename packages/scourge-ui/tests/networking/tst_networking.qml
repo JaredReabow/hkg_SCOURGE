@@ -123,6 +123,53 @@ Item {
             page.destroy()
         }
 
+        function test_wifi_sections_switch_reopen_and_stale_source() {
+            var page = makePage()
+            page.packagesUrl = baseUrl + "?case=wifi-only"
+            page.open()
+            tryVerify(function() { return page.managerState === "ok" }, 5000)
+            var loader = findChild(page, "networkingPageLoader")
+            tryVerify(function() {
+                return loader.item !== null && loader.item.label === "wifi"
+                    && loader.item.opened
+            }, 3000)
+            compare(loader.item.currentTab, 0)
+
+            // Same provider: reuse the page but re-open it for the new tab.
+            var wifiItem = loader.item
+            page.selectTab("wifi-client")
+            tryVerify(function() {
+                return loader.item === wifiItem && loader.item.currentTab === 1
+                    && loader.item.embedded && loader.item.opened
+            }, 3000)
+            page.selectTab("wifi-carplay")
+            verify(loader.item === wifiItem)
+            verify(loader.item.opened)
+            compare(loader.item.currentTab, 2)
+
+            // Reopening the host must reopen the still-loaded section.
+            page.close()
+            verify(!loader.item.opened)
+            page.open()
+            tryVerify(function() {
+                return loader.item === wifiItem && loader.item.opened
+                    && loader.item.currentTab === 2
+            }, 3000)
+
+            // Simulate a Qt version where the Loader source stringification
+            // (resolved file URL) no longer matches the relative catalog
+            // path. The host must reload and open a fresh item, not leave a
+            // closed/blank page behind.
+            page.currentSource = "file:///stale/wifi/Page.qml"
+            page.selectTab("wifi-status")
+            tryVerify(function() {
+                return loader.item !== null && loader.item !== wifiItem
+                    && loader.item.opened && loader.item.embedded
+                    && loader.item.currentTab === 0
+            }, 3000)
+            page.destroy()
+        }
+
         function test_no_networking_packages() {
             var page = makePage()
             page.packagesUrl = baseUrl + "?case=empty"

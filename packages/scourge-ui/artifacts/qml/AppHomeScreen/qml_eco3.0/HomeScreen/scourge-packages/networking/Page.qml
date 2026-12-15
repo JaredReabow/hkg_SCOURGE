@@ -52,6 +52,11 @@ Item {
     property string managerError: ""
     property var visibleTabs: []
     property string currentTabId: ""
+    // Track the source we asked the Loader to load. Comparing
+    // String(loader.source) to the relative path is not reliable across Qt
+    // versions (Qt 5.4 returns a resolved URL), which could close a page and
+    // then re-assign the same source without a reload or open.
+    property string currentSource: ""
     property bool requestBusy: false
 
     function open() {
@@ -135,10 +140,14 @@ Item {
             entry = tabEntry(currentTabId)
         }
         var source = loaderSource(entry.page)
-        if (loader.item !== null && String(loader.source) === source) {
+        if (loader.item !== null && currentSource === source) {
             configureItem(loader.item, entry)
             callOpen(loader.item)
         } else {
+            currentSource = source
+            // Clear first so re-selecting a source whose earlier load failed
+            // (loader.item === null) really reloads instead of being a no-op.
+            loader.source = ""
             loader.source = source
         }
     }
@@ -233,6 +242,7 @@ Item {
         closeCurrent()
         visibleTabs = []
         currentTabId = ""
+        currentSource = ""
         managerState = "unavailable"
         managerError = message
         loader.source = ""
