@@ -15,19 +15,24 @@ the prototype assumes so the two can meet without forking the host model.
 | Status | `wifi` | `scourge-packages/wifi/Page.qml` section 0 |
 | Client | `wifi` | `scourge-packages/wifi/Page.qml` section 1 |
 | CarPlay AP | `wifi` | `scourge-packages/wifi/Page.qml` section 2 |
-| SSH | `wifi` | `scourge-packages/wifi/Page.qml` section 3 |
+| SSH | `wifi` (fallback) | `scourge-packages/wifi/Page.qml` section 3 |
+| SSH (preferred) | `networking-ssh` | `scourge-packages/networking-ssh/Page.qml` |
 
-The list is intentionally static. Each provider owns its own daemon, config,
-service and page; this app only gives the owner one place to reach them. The
-monolithic `wifi` package provides four top-level tabs (Status, Client,
-CarPlay AP, SSH) and hides its own nested tab strip when the host sets
-`embedded=true` and the catalogued `currentTab` section. It is **not** a
-general QML plugin host: a package cannot add a tab, a URL or a QML path at
-runtime in this prototype.
+The list is intentionally static. The monolithic `wifi` core remains the sole
+owner of the radio, firewall, SSH/dropbear daemon and `/rw_data/wifi`; it
+provides four top-level tabs (Status, Client, CarPlay AP, SSH) and hides its
+own nested tab strip when the host sets `embedded=true` and the catalogued
+`currentTab` section. Additive, service-free component packages such as
+`networking-ssh` may override one tab while installed using the same fixed
+catalog; they own only their page and call the core over loopback. This app
+only gives the owner one place to reach them and is **not** a general QML
+plugin host: a package cannot add a tab, a URL or a QML path at runtime in
+this prototype.
 
 Source files:
 
 - `packages/scourge-ui/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/networking/Page.qml`
+- `packages/scourge-ui/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/networking-ssh/Page.qml`
 - `packages/scourge-ui/artifacts/qml/AppHomeScreen/qml_eco3.0/component/scourge-packages/networking/Tile.qml`
 - `packages/scourge-ui/artifacts/assets/networking/networking_icon_n.png` (99×99 tile icon)
 
@@ -53,11 +58,17 @@ The manager response never supplies a title, URL, path or QML source.
 
 Outcomes:
 
-- **Manager answers 200 with a valid array** — tabs for catalog entries whose
-  `package` id is present in the array are shown, in catalog order. One
-  installed package (`wifi`) may contribute several fixed top-level sections;
-  tabs for packages that are not installed are not created at all (not
-  disabled, not hidden placeholders).
+- **Manager answers 200 with a valid array** — each catalog entry has an
+  ordered list of reviewed package candidates; the first installed candidate
+  supplies the tab, in catalog order. This lets additive component packages
+  such as `networking-ssh` override a monolithic `wifi` section while it is
+  installed, and fall back to `wifi` when removed, without stopping or
+  uninstalling the core package. The host re-queries `/packages` on every
+  `open()`, so a removal is reconciled on the next open of Networking (it does
+  not restart AppHomeScreen or claim instantaneous removal while the page
+  remains open). One installed package (`wifi`) may contribute several fixed
+  top-level sections; tabs for packages that are not installed are not created
+  at all (not disabled, not hidden placeholders).
 - **Manager answers 200 with no catalog ids** — the page shows
   `No networking packages installed` and lists the known providers.
 - **Connection refused, non-200, malformed JSON, or 6 s timeout** — the page
@@ -198,9 +209,12 @@ it keeps "installed package" from meaning "arbitrary UI code".
 offscreen `qmltestrunner` fixture with stub vendor singletons and a loopback
 manager stub (`manager_stub.py`). It covers:
 
-- two installed providers expose two tabs and load the matching fixture
-  pages; switching tabs closes the old page and opens the new one;
-- all four catalog providers render as tabs;
+- AirPlay plus the four `wifi` sections expose five tabs; switching tabs
+  closes the old page and opens the new one;
+- the `networking-ssh` component overrides the SSH tab while installed and
+  falls back to the embedded `wifi` section when absent;
+- reopening Networking after the component disappears reconciles through a
+  fresh `/packages` request (not just a direct response injection);
 - an installed-but-uncurated package creates no tab;
 - no providers shows the useful empty state;
 - a closed manager port shows the unavailable state;
@@ -208,7 +222,7 @@ manager stub (`manager_stub.py`). It covers:
 - hostile ids (`../../evil`, `../wifi`, `carplay/Page`) leave the Loader
   source at `../airplay/Page.qml`;
 - removing the selected tab reconciles to the remaining tab;
-- the tile renders at 306×249.
+- the tile renders at 306×249 with the 99×99 icon and constrained label.
 
 It does **not** prove vendor Qt 5 behaviour, an installed `/app` layout, a
 real manager, or a car install. Those remain VM/car gates.

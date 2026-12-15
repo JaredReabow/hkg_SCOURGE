@@ -52,6 +52,13 @@ CASES: dict[str, bytes] = {
         entry("wifi", "WiFi"),
         entry("battery", "Battery"),
     ]).encode(),
+    # Component package installed alongside the monolith: SSH must prefer it.
+    "modular": json.dumps([
+        entry("airplay", "AirPlay"),
+        entry("wifi", "WiFi"),
+        entry("networking-ssh", "Networking SSH"),
+        entry("battery", "Battery"),
+    ]).encode(),
     # Manager is reachable, but no networking provider is installed.
     "empty": json.dumps([
         entry("battery", "Battery"),
@@ -70,13 +77,22 @@ CASES: dict[str, bytes] = {
 
 
 class Handler(BaseHTTPRequestHandler):
+    drop_component_requests = 0
+
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
         parsed = urlparse(self.path)
         if parsed.path != "/packages":
             self.send_error(404)
             return
         case = parse_qs(parsed.query).get("case", ["two"])[0]
-        body = CASES.get(case)
+        if case == "drop-component":
+            Handler.drop_component_requests += 1
+            rows = [entry("airplay", "AirPlay"), entry("wifi", "WiFi")]
+            if Handler.drop_component_requests == 1:
+                rows.insert(1, entry("networking-ssh", "Networking SSH"))
+            body = json.dumps(rows).encode()
+        else:
+            body = CASES.get(case)
         if body is None:
             self.send_error(404)
             return

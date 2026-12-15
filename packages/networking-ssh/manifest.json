@@ -1,0 +1,86 @@
+{
+  "adopt": [],
+  "arch": [
+    "x86_64"
+  ],
+  "class": "app",
+  "data": [],
+  "default_install": false,
+  "description": "SSH provider page for the Networking host; uses the installed wifi core capability without owning services or data.",
+  "display_name": "Networking SSH",
+  "files": [
+    {
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/networking-ssh/Page.qml",
+      "gid": 0,
+      "mode": 420,
+      "payload": "Page.qml",
+      "prior": {
+        "kind": "absent"
+      },
+      "sha256": "b441eb90406989ab7163f09f0bb6674e51d62a1a439d28281e22240dfb2032ba",
+      "size": 13257,
+      "uid": 0
+    }
+  ],
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "id": "networking-ssh",
+  "lineage": "scourge.networking-ssh",
+  "manager_min": "0.8.0",
+  "operations": [],
+  "payload": [
+    {
+      "path": "Page.qml",
+      "sha256": "b441eb90406989ab7163f09f0bb6674e51d62a1a439d28281e22240dfb2032ba",
+      "size": 13257
+    }
+  ],
+  "permissions": {
+    "micom": []
+  },
+  "protected": false,
+  "relations": {
+    "conflicts": [],
+    "provides": [],
+    "replaces": [],
+    "requires": [
+      {
+        "name": "ui.host.network",
+        "version": 1
+      },
+      {
+        "name": "wifi.radio",
+        "version": 1
+      }
+    ]
+  },
+  "removable": true,
+  "requires_reboot": false,
+  "schema": 2,
+  "scope": "package",
+  "services": [],
+  "system_changes": [
+    {
+      "kind": "home-ui-refresh"
+    }
+  ],
+  "ui": {
+    "contributions": [],
+    "tiles": []
+  },
+  "validation": {
+    "facets": [
+      {
+        "level": "offline-only",
+        "name": "adapter QML"
+      },
+      {
+        "level": "offline-only",
+        "name": "manager plan"
+      }
+    ],
+    "level": "offline-only"
+  },
+  "version": "0.1.0"
+}

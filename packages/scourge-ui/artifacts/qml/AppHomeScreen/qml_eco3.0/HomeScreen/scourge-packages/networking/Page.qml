@@ -30,11 +30,22 @@ Item {
     // The catalog is intentionally static. A manager response can only select
     // one of these entries; it can never supply a title, path or URL.
     property var catalog: [
-        { id: "airplay",     package: "airplay", title: "AirPlay",    page: "airplay", order: 10 },
-        { id: "wifi-status", package: "wifi",    title: "Status",     page: "wifi", section: 0, order: 20 },
-        { id: "wifi-client", package: "wifi",    title: "Client",     page: "wifi", section: 1, order: 30 },
-        { id: "wifi-carplay", package: "wifi",   title: "CarPlay AP", page: "wifi", section: 2, order: 40 },
-        { id: "wifi-ssh",    package: "wifi",    title: "SSH",        page: "wifi", section: 3, order: 50 }
+        { id: "airplay", title: "AirPlay", order: 10, candidates: [
+            { package: "airplay", page: "airplay" }
+        ]},
+        { id: "wifi-status", title: "Status", order: 20, candidates: [
+            { package: "wifi", page: "wifi", section: 0 }
+        ]},
+        { id: "wifi-client", title: "Client", order: 30, candidates: [
+            { package: "wifi", page: "wifi", section: 1 }
+        ]},
+        { id: "wifi-carplay", title: "CarPlay AP", order: 40, candidates: [
+            { package: "wifi", page: "wifi", section: 2 }
+        ]},
+        { id: "wifi-ssh", title: "SSH", order: 50, candidates: [
+            { package: "networking-ssh", page: "networking-ssh" },
+            { package: "wifi", page: "wifi", section: 3 }
+        ]}
     ]
 
     property string managerState: "idle"   // idle loading ok unavailable
@@ -48,6 +59,9 @@ Item {
         if (managerState === "ok" && visibleTabs.length > 0) {
             ensureSelection()
             openCurrent()
+            // Reconcile on every open so a component package removed while
+            // the host was closed falls back to its monolithic provider.
+            refresh(true)
         } else {
             refresh()
         }
@@ -58,10 +72,29 @@ Item {
         requested = false
     }
 
-    function catalogEntry(id) {
-        for (var i = 0; i < catalog.length; i++) {
-            if (catalog[i].id === id)
-                return catalog[i]
+    function tabEntry(id) {
+        for (var i = 0; i < visibleTabs.length; i++) {
+            if (visibleTabs[i].id === id)
+                return visibleTabs[i]
+        }
+        return null
+    }
+
+    function resolveEntry(tab, installed) {
+        if (!tab || !tab.candidates)
+            return null
+        for (var i = 0; i < tab.candidates.length; i++) {
+            var candidate = tab.candidates[i]
+            if (installed[candidate.package] === true) {
+                return {
+                    id: tab.id,
+                    title: tab.title,
+                    order: tab.order,
+                    package: candidate.package,
+                    page: candidate.page,
+                    section: candidate.section
+                }
+            }
         }
         return null
     }
@@ -96,10 +129,10 @@ Item {
             closeCurrent()
             return
         }
-        var entry = catalogEntry(currentTabId)
+        var entry = tabEntry(currentTabId)
         if (entry === null) {
             currentTabId = visibleTabs[0].id
-            entry = catalogEntry(currentTabId)
+            entry = tabEntry(currentTabId)
         }
         var source = loaderSource(entry.page)
         if (loader.item !== null && String(loader.source) === source) {
@@ -134,7 +167,7 @@ Item {
     }
 
     function selectTab(id) {
-        var entry = catalogEntry(id)
+        var entry = tabEntry(id)
         if (entry === null || currentTabId === id)
             return
         closeCurrent()
@@ -176,8 +209,9 @@ Item {
 
         var result = []
         for (var j = 0; j < catalog.length; j++) {
-            if (installed[catalog[j].package] === true)
-                result.push(catalog[j])
+            var resolved = resolveEntry(catalog[j], installed)
+            if (resolved !== null)
+                result.push(resolved)
         }
         result.sort(function(a, b) {
             if (a.order !== b.order) return a.order - b.order
@@ -204,11 +238,12 @@ Item {
         loader.source = ""
     }
 
-    function refresh() {
+    function refresh(quiet) {
         if (requestBusy)
             return
         requestBusy = true
-        managerState = "loading"
+        if (quiet !== true)
+            managerState = "loading"
         managerError = ""
         timeoutTimer.restart()
 
@@ -350,7 +385,7 @@ Item {
             asynchronous: false
             onLoaded: {
                 if (item !== null) {
-                    root.configureItem(item, root.catalogEntry(root.currentTabId))
+                    root.configureItem(item, root.tabEntry(root.currentTabId))
                     root.callOpen(item)
                     if (item.goHome !== undefined)
                         item.goHome.connect(root.goHome)

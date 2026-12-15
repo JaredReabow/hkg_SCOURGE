@@ -199,6 +199,64 @@ Item {
             page.destroy()
         }
 
+        function test_component_package_overrides_wifi_fallback() {
+            var page = makePage()
+            page.packagesUrl = baseUrl + "?case=modular"
+            page.open()
+            tryVerify(function() { return page.managerState === "ok" }, 5000)
+            compare(page.visibleTabs.length, 5)
+            compare(page.visibleTabs[4].id, "wifi-ssh")
+            compare(page.visibleTabs[4].page, "networking-ssh")
+            page.selectTab("wifi-ssh")
+            var loader = findChild(page, "networkingPageLoader")
+            tryVerify(function() {
+                return loader.item !== null && loader.item.label === "networking-ssh"
+            }, 3000)
+            verify(loader.item.embedded)
+            verify(loader.item.opened)
+            compare(String(loader.source), "../networking-ssh/Page.qml")
+            // Removing the component package falls back to the monolithic
+            // wifi section without removing or restarting wifi.
+            page.applyPackagesResponse('[{"id":"airplay"},{"id":"wifi"}]')
+            tryVerify(function() {
+                return loader.item !== null && loader.item.label === "wifi"
+            }, 3000)
+            compare(page.visibleTabs[4].page, "wifi")
+            compare(page.currentTabId, "wifi-ssh")
+            verify(loader.item.embedded)
+            compare(loader.item.currentTab, 3)
+            compare(String(loader.source), "../wifi/Page.qml")
+            page.destroy()
+        }
+
+        function test_component_removal_reopens_to_wifi_fallback() {
+            var page = makePage()
+            page.packagesUrl = baseUrl + "?case=drop-component"
+            page.open()
+            tryVerify(function() { return page.managerState === "ok" }, 5000)
+            compare(page.visibleTabs.length, 5)
+            compare(page.visibleTabs[4].page, "networking-ssh")
+            page.selectTab("wifi-ssh")
+            var loader = findChild(page, "networkingPageLoader")
+            tryVerify(function() {
+                return loader.item !== null && loader.item.label === "networking-ssh"
+            }, 3000)
+            page.close()
+            page.open()
+            tryVerify(function() {
+                return page.managerState === "ok"
+                    && page.visibleTabs.length === 5
+                    && page.visibleTabs[4].page === "wifi"
+            }, 5000)
+            tryVerify(function() {
+                return loader.item !== null && loader.item.label === "wifi"
+            }, 3000)
+            verify(loader.item.embedded)
+            compare(loader.item.currentTab, 3)
+            compare(String(loader.source), "../wifi/Page.qml")
+            page.destroy()
+        }
+
         function test_tile_renders() {
             var tile = tileComponent.createObject(testRoot, {"x": 0, "y": 0})
             verify(tile !== null)
