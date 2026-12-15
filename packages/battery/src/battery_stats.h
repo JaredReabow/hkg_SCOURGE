@@ -26,6 +26,7 @@ typedef struct {
     double ambient_c;
 } stats_input_t;
 
+void stats_set_curve_dir(const char *dir);
 void stats_init(const char *dir);
 void stats_tick(const stats_input_t *in);
 void stats_set_env(double ambient_c, bool ambient_valid,

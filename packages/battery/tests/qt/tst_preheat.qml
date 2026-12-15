@@ -67,6 +67,8 @@ Item {
             page.chargeModel21Source = "none"
             page.chargeModelValid = false
             page.chargeCurve = []
+            page.preheatCurve = ({})
+            page.chargeLiveCurve = ({})
             page.curveSoc = 0
             page.modelTempC = 0
             page.modelStale = false
@@ -356,16 +358,108 @@ Item {
             compare(page.markerSourceText("none", 0), "no data")
         }
 
+        function curveModelFixture() {
+            return {
+                v: 1, model_version: 5, soc_pct: 62,
+                model_soc_valid: true, model_temp_c: 7,
+                charge_model_kw: 97, charge_model_kw_21: 120,
+                charge_model_n: 80, charge_model_source: "model",
+                charge_model_21_n: 80, charge_model_21_source: "model",
+                charge_model_valid: true,
+                charge_curve: [[7, 80], [15, 110], [21, 120]],
+                eta_21c_s: 660, eta_low_s: 528, eta_high_s: 825,
+                eta_source: "model",
+                preheat_curve: {
+                    active: false, available: true, complete: true,
+                    elapsed_s: 720, start_temp_c: 12, end_temp_c: 21,
+                    start_soc_pct: 50.0, end_soc_pct: 50.0,
+                    energy_wh: 360, peak_w: 1800,
+                    points: [[0, 12, 1800, 15.0], [240, 13, 1800, 15.0],
+                             [420, 16, 1800, 15.0], [720, 21, 0, 15.0]]
+                },
+                charge_live_curve: {
+                    active: true, available: true, complete: false,
+                    elapsed_s: 600, start_temp_c: 25, end_temp_c: 27,
+                    start_soc_pct: 50.0, end_soc_pct: 58.0,
+                    energy_wh: 14000, peak_kw: 120.0,
+                    points: [[50.0, 120.0, 0, 25],
+                             [54.0, 110.0, 300, 26],
+                             [58.0, 96.0, 600, 27]]
+                }
+            }
+        }
+
+        function test_preheat_curve_parsing() {
+            page.applyModel(curveModelFixture())
+            compare(page.preheatCurveAvailable, true)
+            compare(page.preheatCurveActive, false)
+            compare(page.preheatPoints.length, 4)
+            compare(page.preheatPoints[3][1], 21)
+            verify(page.preheatCurveCaption.indexOf("Last preheat") === 0)
+            verify(page.preheatCurveCaption.indexOf("12 min") > 0)
+        }
+
+        function test_preheat_curve_edge_temperatures() {
+            var model = curveModelFixture()
+            model.preheat_curve.points = [[0, -30, 0, 15.0],
+                                          [300, 0, 0, 15.0],
+                                          [600, 55, 0, 15.0]]
+            model.preheat_curve.start_temp_c = -30
+            model.preheat_curve.end_temp_c = 55
+            page.applyModel(model)
+            compare(page.preheatCurveAvailable, true)
+            compare(page.preheatPoints[0][1], -30)
+            compare(page.preheatPoints[2][1], 55)
+            verify(page.preheatCurveCaption.indexOf("Last preheat") === 0)
+        }
+
+        function test_charge_live_curve_mode() {
+            var d = baseStatus()
+            d.charging = true
+            d.stats = {charge_kw: 96, charge_kw_valid: true,
+                       ambient_c: 15, ambient_valid: true,
+                       heat_w: 0, heat_w_valid: true, heat_trusted: false,
+                       model_version: 5, stats_sessions: 1,
+                       stats_samples: 24, stats_state: "ok"}
+            page.serviceOk = true
+            page.applyStatus(d)
+            page.applyModel(curveModelFixture())
+            compare(page.chargeLiveAvailable, true)
+            compare(page.chargeLiveMode, true)
+            compare(page.hasChargeChart, true)
+            compare(page.chargeLivePeakKw, 120.0)
+            verify(page.chargeLiveEnergyKwh > 13.9)
+            compare(page.chargeLivePoints.length, 3)
+            d.charging = false
+            page.applyStatus(d)
+            compare(page.chargeLiveMode, false)
+            compare(page.hasChargeModel, true)
+        }
+
+        function test_curves_clear_with_stale_model() {
+            page.applyModel(curveModelFixture())
+            compare(page.preheatCurveAvailable, true)
+            page.modelFetchedAt = 0
+            page.modelStale = false
+            page.applyStatus(baseStatus())
+            compare(page.modelStale, true)
+            compare(page.preheatCurveAvailable, false)
+            compare(page.chargeLiveAvailable, false)
+            compare(page.preheatPoints.length, 0)
+        }
+
         function test_stale_model_clears_snapshot() {
             page.modelFetchedAt = 0
             page.modelStale = false
             page.chargeModelKw = 97
             page.chargeCurve = [[7, 80]]
+            page.preheatCurve = ({available: true, points: [[0, 12], [60, 13]]})
             page.eta21S = 660
             page.applyStatus(baseStatus())
             compare(page.modelStale, true)
             compare(page.chargeModelKw, -1)
             compare(page.chargeCurve.length, 0)
+            compare(page.preheatCurveAvailable, false)
             compare(page.eta21S, -1)
         }
 

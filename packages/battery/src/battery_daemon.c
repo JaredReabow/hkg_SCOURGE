@@ -69,7 +69,7 @@
 
 #include "battery_stats.h"
 
-#define BATTERY_DAEMON_VERSION "2026-12-09.1"
+#define BATTERY_DAEMON_VERSION "2026-12-14.2"
 
 #define IFACE_DEFAULT "can0"
 #define HTTP_PORT 8088
@@ -295,6 +295,7 @@ static int64_t g_env_ms = 0;
 static int g_stats_fd = -1;
 static const char *g_stats_iface = "can1";
 static const char *g_stats_dir = "/rw_data/battery/stats";
+static const char *g_curve_dir = "/log_data/scourge/battery";
 static int g_door_state = DOOR_STATE_UNKNOWN;
 static bool g_door_known = false;
 static int g_door_warn = 0;
@@ -396,7 +397,8 @@ static void request_dump(const char *reason, bool manual);
 static bool dump_logs_to_usb(const char *usb_override, const char *reason);
 static void dump_child_reaped(int status);
 static void stats_export_child_reaped(int status);
-static bool write_atomic_file(const char *path, const char *data, size_t len);
+static bool write_atomic_file(const char *path, const char *data, size_t len,
+                              bool sync);
 
 static int64_t now_ms(void)
 {
@@ -1624,6 +1626,18 @@ static const char *state_name(void)
     }
 }
 
+static bool charging_effective_at(int64_t now)
+{
+    bool cable_fresh = g_cable_known &&
+                       now - g_cable_ms <= DOOR_SIGNAL_STALE_MS;
+    bool charging_fresh = cable_fresh && g_charging;
+    bool charge_fresh = g_charge_kw_valid && g_charge_kw_ms > 0 &&
+                        now - g_charge_kw_ms <= 10000;
+    bool power_charging = charge_fresh && g_charge_kw >= 5.0 &&
+                          (!cable_fresh || charging_fresh);
+    return charging_fresh || power_charging;
+}
+
 static size_t build_status(char *buf, size_t sz)
 {
     char msg[200];
@@ -1642,6 +1656,7 @@ static size_t build_status(char *buf, size_t sz)
     const char *door_reason = door_block_reason();
     bool park_fresh = g_park_known && now_ms() - g_gear_ms <= DOOR_SIGNAL_STALE_MS;
     bool cable_fresh = g_cable_known && now_ms() - g_cable_ms <= DOOR_SIGNAL_STALE_MS;
+    bool charging_effective = charging_effective_at(now_ms());
     bool batt_fresh = g_batt_valid && now_ms() - g_batt_ms <= TEMP_STALE_MS;
     bool soc_fresh = g_soc_valid && now_ms() - g_soc_ms <= TEMP_STALE_MS;
     bool door_fresh = door_state_fresh();
@@ -1735,7 +1750,7 @@ static size_t build_status(char *buf, size_t sz)
         park_fresh ? g_gear : -1,
         (cable_fresh && g_cable) ? "true" : "false",
         cable_fresh ? "true" : "false",
-        (cable_fresh && g_charging) ? "true" : "false",
+        charging_effective ? "true" : "false",
         door_state, door_state_name(), door_fresh ? "true" : "false",
         door_source(),
         door_fresh ? g_door_warn : 0, door_fresh ? g_door_opt : 0,
@@ -1758,7 +1773,53 @@ static void write_status_file(void)
 {
     char buf[8192];
     build_status(buf, sizeof(buf));
-    (void)write_atomic_file(g_status_path, buf, strlen(buf));
+    (void)write_atomic_file(g_status_path, buf, strlen(buf), false);
+}
+
+/* Stable part of /status used to decide when the on-disk mirror needs an
+ * immediate update.  Volatile age fields intentionally do not trigger it. */
+static void status_signature(char *out, size_t sz)
+{
+    int64_t now = now_ms();
+    bool park_fresh = g_park_known &&
+                      now - g_gear_ms <= DOOR_SIGNAL_STALE_MS;
+    bool cable_fresh = g_cable_known &&
+                       now - g_cable_ms <= DOOR_SIGNAL_STALE_MS;
+    bool batt_fresh = g_batt_valid && now - g_batt_ms <= TEMP_STALE_MS;
+    bool soc_fresh = g_soc_valid && now - g_soc_ms <= TEMP_STALE_MS;
+    bool door_fresh = door_state_fresh();
+    bool charging_effective = charging_effective_at(now);
+    char sj[1024];
+    stats_status_json(sj, sizeof(sj));
+    size_t off = 0;
+#define SIG_APPEND(...) do { \
+    if (off < sz) { \
+        int _n = snprintf(out + off, sz - off, __VA_ARGS__); \
+        if (_n > 0) off = ((size_t)_n >= sz - off) ? sz : off + (size_t)_n; \
+    } \
+} while (0)
+    SIG_APPEND("%d|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|",
+               (int)g_state, g_message, g_precond_raw,
+               g_precond_known ? 1 : 0, batt_fresh ? 1 : 0, g_batt_min_c,
+               soc_fresh ? 1 : 0, g_soc_raw, g_ready ? 1 : 0,
+               g_utility ? 1 : 0, g_factory_nav ? 1 : 0,
+               g_dash_override ? 1 : 0, park_fresh ? 1 : 0,
+               (park_fresh && g_park) ? 1 : 0, park_fresh ? g_gear : -1,
+               (cable_fresh && g_cable) ? 1 : 0, cable_fresh ? 1 : 0,
+               charging_effective ? 1 : 0);
+    SIG_APPEND("%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|",
+               door_fresh ? g_door_state : DOOR_STATE_UNKNOWN,
+               door_fresh ? 1 : 0, door_fresh ? g_door_warn : 0,
+               door_fresh ? g_door_opt : 0, g_door_busy ? 1 : 0,
+               g_batt_cond, g_batt_cond_known ? 1 : 0, g_home_seq,
+               g_last_app_key, g_dump_pid > 0 ? 1 : 0,
+               g_stats_export_pid > 0 ? 1 : 0, g_smack_ok ? 1 : 0);
+    SIG_APPEND("|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+               g_dump_state, g_stats_export_state, g_door_msg,
+               door_block_reason(), blocked_reason(), door_source(),
+               g_dump_message, g_stats_export_message, sj);
+#undef SIG_APPEND
+    out[off < sz ? off : sz - 1] = '\0';
 }
 
 /* ---------------- log dump to USB ---------------- */
@@ -1801,7 +1862,8 @@ static void log_cap(void)
     if (fd >= 0) close(fd);
 }
 
-static bool write_atomic_file(const char *path, const char *data, size_t len)
+static bool write_atomic_file(const char *path, const char *data, size_t len,
+                              bool sync)
 {
     char tmp[800];
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
@@ -1817,7 +1879,7 @@ static bool write_atomic_file(const char *path, const char *data, size_t len)
         }
         off += (size_t)n;
     }
-    (void)fsync(fd);
+    if (sync) (void)fsync(fd);
     close(fd);
     return rename(tmp, path) == 0;
 }
@@ -2001,6 +2063,39 @@ static void snap_cmd(FILE *f, const char *fmt, ...)
     free(out);
 }
 
+static void copy_curve_logs(const char *src_root, const char *dir)
+{
+    static const char *kinds[] = {"preheat", "charge"};
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
+        char sdir[600], ddir[800];
+        snprintf(sdir, sizeof(sdir), "%s/%s", src_root, kinds[k]);
+        DIR *d = opendir(sdir);
+        if (!d) continue;
+        snprintf(ddir, sizeof(ddir), "%s/%s", dir, kinds[k]);
+        if (mkdir(ddir, 0700) < 0 && errno != EEXIST) { closedir(d); continue; }
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            size_t nl = strlen(de->d_name);
+            if (nl < 4 || strcmp(de->d_name + nl - 4, ".sbc") != 0) continue;
+            char src[900], dst[1100];
+            snprintf(src, sizeof(src), "%s/%s", sdir, de->d_name);
+            snprintf(dst, sizeof(dst), "%s/%s", ddir, de->d_name);
+            FILE *in = fopen(src, "rb");
+            if (!in) continue;
+            FILE *out = fopen(dst, "wb");
+            if (out) {
+                char buf[4096];
+                size_t n;
+                while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
+                    if (fwrite(buf, 1, n, out) != n) break;
+                fclose(out);
+            }
+            fclose(in);
+        }
+        closedir(d);
+    }
+}
+
 static void copy_tail(const char *dir, const char *src, const char *name, long max)
 {
     FILE *in = fopen(src, "rb");
@@ -2103,7 +2198,7 @@ static void write_dump_result(const char *state, const char *dir,
              dir ? dir : "",
              message ? message : "",
              reason ? reason : "");
-    (void)write_atomic_file(path, buf, strlen(buf));
+    (void)write_atomic_file(path, buf, strlen(buf), true);
 }
 
 static void read_dump_result(char *state, size_t ssz, char *dir, size_t dsz,
@@ -2217,6 +2312,7 @@ static bool dump_logs_to_usb(const char *usb_override, const char *reason)
     copy_tail(dir, g_status_path, "status.json", 1024 * 1024);
     snprintf(src, sizeof(src), "%s/smack_expected", sd);
     copy_tail(dir, src, "smack_expected", 4096);
+    copy_curve_logs(g_curve_dir, dir);
 
     char state[800];
     snprintf(state, sizeof(state), "%s/state.txt", dir);
@@ -2299,7 +2395,7 @@ static void write_error_dump_stamp(void)
     snprintf(path, sizeof(path), "%s/last_error_dump", sd);
     char buf[32];
     snprintf(buf, sizeof(buf), "%lld\n", (long long)time(NULL));
-    (void)write_atomic_file(path, buf, strlen(buf));
+    (void)write_atomic_file(path, buf, strlen(buf), true);
 }
 
 static void request_dump(const char *reason, bool manual)
@@ -2341,6 +2437,7 @@ static void request_dump(const char *reason, bool manual)
     if (pid == 0) {
         execl("/proc/self/exe", "battery_daemon", "--dump-logs",
               "--status-file", g_status_path, "--usb", usb,
+              "--curve-dir", g_curve_dir,
               "--reason", reason ? reason : "manual", (char *)NULL);
         _exit(127);
     }
@@ -2537,7 +2634,7 @@ static void http_handle(int fd)
         query = q + 1;
     }
 
-    char body[8192];
+    char body[16384];
     const char *reply_body = body;
     int code = 200;
 
@@ -2795,7 +2892,7 @@ static void usage(const char *argv0)
             " [--session-bus-file PATH]\n"
             "       %s [--dbus-monitor PATH] [--no-session-monitor]"
             " [--retry-ms N] [--started-timeout-ms N]"
-            " [--stats-iface IFACE] [--stats-dir DIR]\n"
+            " [--stats-iface IFACE] [--stats-dir DIR] [--curve-dir DIR]\n"
             "       %s [--smack] [--micom-check] [--micom-test] [--version]\n"
             "       %s --dump-logs [--usb DIR] [--reason TEXT]"
             " [--status-file PATH]\n"
@@ -2835,6 +2932,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--dbus-monitor") && i + 1 < argc) g_dbus_monitor = argv[++i];
         else if (!strcmp(argv[i], "--stats-iface") && i + 1 < argc) g_stats_iface = argv[++i];
         else if (!strcmp(argv[i], "--stats-dir") && i + 1 < argc) g_stats_dir = argv[++i];
+        else if (!strcmp(argv[i], "--curve-dir") && i + 1 < argc) g_curve_dir = argv[++i];
         else if (!strcmp(argv[i], "--no-session-monitor")) g_session_bus_file = "";
         else if (!strcmp(argv[i], "--retry-ms") && i + 1 < argc) {
             g_start_retry_ms = atoll(argv[++i]);
@@ -2992,6 +3090,7 @@ int main(int argc, char **argv)
             }
         }
     }
+    stats_set_curve_dir(g_curve_dir);
     stats_init(g_stats_dir);
 
     fprintf(stderr, "battery_daemon: v%s, %s, http 127.0.0.1:%d\n",
@@ -2999,6 +3098,8 @@ int main(int argc, char **argv)
     fflush(stderr);
 
     int64_t last_status_write = 0;
+    int64_t last_log_cap = 0;
+    char last_status_sig[2048] = "";
     while (!g_stop) {
         struct pollfd pfd[4] = {
             {.fd = g_can_fd, .events = POLLIN},
@@ -3079,10 +3180,21 @@ int main(int argc, char **argv)
                           g_batt_min_c <= 21;
         stats_tick(&si);
 
-        if (now - last_status_write > 1000) {
+        char status_sig[2048];
+        status_signature(status_sig, sizeof(status_sig));
+        bool status_changed = strcmp(status_sig, last_status_sig) != 0;
+        /* The HTTP endpoint is the live source.  The on-disk mirror only
+         * needs immediate updates on state transitions and a slow heartbeat;
+         * this removes the old 1 Hz fsync+rename wear on /rw_data. */
+        if (last_status_write == 0 || status_changed ||
+            now - last_status_write >= 300000) {
             write_status_file();
             last_status_write = now;
+            snprintf(last_status_sig, sizeof(last_status_sig), "%s", status_sig);
+        }
+        if (now - last_log_cap >= 1000) {
             log_cap();
+            last_log_cap = now;
         }
     }
 

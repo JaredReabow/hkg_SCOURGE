@@ -52,7 +52,24 @@ Item {
             charge_model_21_n: 80, charge_model_21_source: "model",
             charge_model_valid: true, model_version: 4, charge_curve: curve,
             eta_21c_s: 660, eta_low_s: 528, eta_high_s: 825,
-            eta_source: "model"
+            eta_source: "model",
+            preheat_curve: {
+                active: false, available: true, complete: true,
+                elapsed_s: 720, start_temp_c: 12, end_temp_c: 21,
+                start_soc_pct: 50.0, end_soc_pct: 50.0,
+                energy_wh: 360, peak_w: 1800,
+                points: [[0, 12, 1800, 15.0], [240, 13, 1800, 15.0],
+                         [420, 16, 1800, 15.0], [720, 21, 0, 15.0]]
+            },
+            charge_live_curve: {
+                active: false, available: true, complete: true,
+                elapsed_s: 600, start_temp_c: 25, end_temp_c: 27,
+                start_soc_pct: 50.0, end_soc_pct: 58.0,
+                energy_wh: 14000, peak_kw: 120.0,
+                points: [[50.0, 120.0, 0, 25],
+                         [54.0, 110.0, 300, 26],
+                         [58.0, 96.0, 600, 27]]
+            }
         }
     }
 
@@ -160,7 +177,38 @@ Item {
             check = snap(page, "battery-adapter-details-day.png")
             tryVerify(check, 4000)
 
+            // Cold-soak/high-temperature edge points must stay in-range.
             page.detailsOpen = false
+            var edge = modelFixture()
+            edge.preheat_curve.active = false
+            edge.preheat_curve.available = true
+            edge.preheat_curve.elapsed_s = 600
+            edge.preheat_curve.start_temp_c = -30
+            edge.preheat_curve.end_temp_c = 55
+            edge.preheat_curve.points = [[0, -30, 0, 15.0],
+                                         [300, 0, 0, 15.0],
+                                         [600, 55, 0, 15.0]]
+            page.applyModel(edge)
+            wait(120)
+            check = snap(page, "battery-adapter-page-cold.png")
+            tryVerify(check, 4000)
+
+            // Live charge session curve on the main card.
+            var live = statusFixture()
+            live.charging = true
+            live.stats.charge_kw = 96
+            live.stats.charge_kw_valid = true
+            live.stats.ambient_c = 15
+            page.applyStatus(live)
+            var liveModel = modelFixture()
+            liveModel.charge_live_curve.active = true
+            liveModel.charge_live_curve.complete = false
+            page.applyModel(liveModel)
+            wait(120)
+            verify(page.chargeLiveMode)
+            check = snap(page, "battery-adapter-page-charging.png")
+            tryVerify(check, 4000)
+
             page.close()
             page.destroy()
         }

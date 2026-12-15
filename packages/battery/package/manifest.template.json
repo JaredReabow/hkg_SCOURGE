@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "id": "battery",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "lineage": "scourge.battery",
   "display_name": "Battery",
   "description": "Battery care, DC charge estimate, manual preconditioning and charge-door controls for the Ioniq 5 Gen5W.",
@@ -176,8 +176,8 @@
       },
       {
         "name": "battery-daemon",
-        "level": "offline-validated",
-        "note": "Host/vcan Battery app tests; car run pending."
+        "level": "vm-validated",
+        "note": "Host tests plus a compat-kernel VM with synthetic vcan frames and /env posts; synthetic VM evidence only, not car-validated."
       },
       {
         "name": "car-install",

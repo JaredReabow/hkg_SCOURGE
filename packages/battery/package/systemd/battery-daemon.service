@@ -16,7 +16,7 @@ Environment=BATTERY_CAN_SERVICE=/app/share/scourge/packages/battery/bin/CANServi
 # package manager installs them under; SmackProcessLabel is deliberately not
 # used because the vendor 4.1.27 kernel only implements /proc/attr/current and
 # systemd 225 fails with status 237/SMACK_PROCESS_LABEL.
-ExecStart=/bin/sh -c 'exec /app/share/scourge/packages/battery/bin/battery_daemon --iface can0 --port 8088 --status-file /rw_data/battery/status.json --stats-iface can1 --stats-dir /rw_data/battery/stats --micom-send /app/share/scourge/packages/battery/bin/micom-send --micom-bin /app/share/scourge/packages/battery/bin/CANService --dbus-monitor /usr/bin/dbus-monitor >> /rw_data/battery/daemon.log 2>&1'
+ExecStart=/bin/sh -c 'exec /app/share/scourge/packages/battery/bin/battery_daemon --iface can0 --port 8088 --status-file /rw_data/battery/status.json --stats-iface can1 --stats-dir /rw_data/battery/stats --curve-dir /log_data/scourge/battery --micom-send /app/share/scourge/packages/battery/bin/micom-send --micom-bin /app/share/scourge/packages/battery/bin/CANService --dbus-monitor /usr/bin/dbus-monitor >> /rw_data/battery/daemon.log 2>&1'
 Restart=always
 RestartSec=3
 

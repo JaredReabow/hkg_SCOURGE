@@ -212,7 +212,8 @@ warning codes, the paired consent audit, `Installed.trust` and the real
 `tests/test_manifest.py::test_manager_min_is_within_the_platform_floor` fails
 if the template drops below the 0.8.0 floor or claims a version the platform
 does not provide. The package remains
-offline-validated only.
+offline/VM-validated only (the 1.0.2 daemon facet has synthetic-VM evidence
+only; not car-validated).
 
 ## Unit and data
 
@@ -228,6 +229,10 @@ offline-validated only.
   over it by weakening the fresh-install prior.
 - `/rw_data/battery` is owner data: `purge_on_remove: false`. The daemon writes
   `status.json`, `daemon.log` and `stats/` there. Do not delete owner files.
+  Raw preheat/charge curve logs are written to `/log_data/scourge/battery/`
+  (unit `--curve-dir`), with 10 sessions per kind and a 4 MiB cap; they are
+  logs, not package state. `status.json` is a transition/5-minute mirror, not
+  a 1 Hz fsync loop.
 - `/app/share/scourge/packages/battery/bin/CANService` is the package-owned
   vendor-copy destination and is hash-pinned; it is not a payload member. The
   legacy installer's `/rw_data/battery/bin/CANService` stays legacy-only.

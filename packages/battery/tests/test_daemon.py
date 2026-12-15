@@ -12,6 +12,7 @@ optimistic feedback, the session-bus Home/Star monitor, and the bus sniffer.
 import glob
 import json
 import os
+from pathlib import Path
 import shutil
 import socket
 import struct
@@ -20,6 +21,10 @@ import sys
 import tempfile
 import time
 import urllib.request
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tools" / "battery"))
+import decode_curve_log  # noqa: E402
 
 IFACE = "vcan0"
 PORT = 18088
@@ -130,6 +135,8 @@ def main():
     os.chmod(stub, 0o755)
     usb_dir = tempfile.mkdtemp(prefix="battery_usb_")
     stats_dir = tempfile.mkdtemp(prefix="battery_stats_")
+    stats_dir2 = tempfile.mkdtemp(prefix="battery_stats2_")
+    curve_dir = tempfile.mkdtemp(prefix="battery_curve_")
     env = dict(os.environ, DBUS_LOG=dbus_log, DBUS_FAIL=dbus_fail,
                DBUS_DOOR_FAIL=door_fail, DBUS_CACHE_SLEEP=cache_sleep,
                BATTERY_USB_ROOT=usb_dir)
@@ -162,6 +169,7 @@ def main():
          "--micom-bin", stub,
          "--temp-hold-ms", "1000",
          "--stats-dir", stats_dir,
+         "--curve-dir", curve_dir,
          "--session-bus-file", bus_file],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
@@ -707,6 +715,7 @@ def main():
         proc2 = subprocess.Popen(
             [DAEMON, "--iface", IFACE, "--port", str(PORT2),
              "--status-file", "/tmp/battery_status2.json",
+             "--stats-dir", stats_dir2, "--curve-dir", curve_dir,
              "--micom-send", stub, "--no-session-monitor",
              "--retry-ms", "300", "--started-timeout-ms", "1500"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
@@ -827,6 +836,100 @@ def main():
         assert st["gear_raw"] == "11 22 33 05 50 00 00 00", st
         print("0x25D batt_cond + 0x036 raw gear decodes ok")
 
+        # ---- compact preheat/charge curve logs + status write rate ---
+        send(s, 0x2FC, [0x0A, 0, 10, 8, 0, 0, 0x90, 0x78])  # 10 C, 60% SoC
+        send(s, 0x326, CABLE_NONE)
+        send(s, 0x2AD, [0, 0x10, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
+        r = http("/env?ambient_c=15&heat_w=1800", "POST")
+        assert r["ok"] is True, r
+        time.sleep(0.5)
+        preheat_files = sorted(glob.glob(os.path.join(curve_dir, "preheat", "*.sbc")))
+        assert preheat_files, "no preheat curve file created"
+        preheat_path = Path(preheat_files[-1])
+        size_first = preheat_path.stat().st_size
+        time.sleep(1.5)
+        assert preheat_path.stat().st_size == size_first, \
+            "unchanged preheat hold wrote bytes"
+        # The on-disk status mirror is no longer rewritten at 1 Hz. Keep the
+        # CAN frames fresh so no legitimate freshness transition occurs.
+        send(s, 0x2FC, [0x0A, 0, 10, 8, 0, 0, 0x90, 0x78])
+        send(s, 0x326, CABLE_NONE)
+        send(s, 0x2AD, [0, 0x10, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
+        send(s, 0x3AA, DOOR_CLOSED)
+        send(s, 0x036, GEAR_PARK)
+        time.sleep(0.5)
+        st1 = os.stat("/tmp/battery_status.json")
+        for _ in range(5):
+            send(s, 0x2FC, [0x0A, 0, 10, 8, 0, 0, 0x90, 0x78])
+            send(s, 0x326, CABLE_NONE)
+            send(s, 0x2AD, [0, 0x10, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
+            send(s, 0x3AA, DOOR_CLOSED)
+            send(s, 0x036, GEAR_PARK)
+            time.sleep(0.45)
+        st2 = os.stat("/tmp/battery_status.json")
+        assert st1.st_ino == st2.st_ino and st1.st_mtime_ns == st2.st_mtime_ns, \
+            "status.json was rewritten while state was stable"
+        time.sleep(4.0)
+        assert preheat_path.stat().st_size == size_first, \
+            "5 s sample with unchanged values wrote bytes"
+        send(s, 0x2FC, [0x0A, 0, 11, 8, 0, 0, 0x90, 0x78])
+        time.sleep(5.4)
+        send(s, 0x2FC, [0x0A, 0, 12, 8, 0, 0, 0x90, 0x78])
+        time.sleep(5.4)
+        model = http("/model")
+        assert model["preheat_curve"]["active"] is True, model
+        assert model["preheat_curve"]["available"] is True, model
+        assert len(model["preheat_curve"]["points"]) >= 2, model
+        recent = [row[1] for row in model["preheat_curve"]["points"][-4:]]
+        assert 10 in recent and 11 in recent and 12 in recent, recent
+        # Finish by crossing the target temperature (preheat_end_session).
+        send(s, 0x2FC, [0x0A, 0, 22, 8, 0, 0, 0x90, 0x78])
+        time.sleep(0.6)
+        model = http("/model")
+        assert model["preheat_curve"]["active"] is False, model
+        assert model["preheat_curve"]["complete"] is True, model
+        assert model["preheat_curve"]["available"] is True, model
+        doc = decode_curve_log.decode_file(preheat_path)
+        assert doc["kind"] == "preheat", doc
+        assert doc["complete"] is True, doc
+        assert len(doc["samples"]) >= 3, doc
+        temps = [row["temp_c"] for row in doc["samples"]]
+        assert 10 in temps and 11 in temps and 12 in temps, temps
+        raw = preheat_path.read_bytes()
+        for cut in (33, 36, 40, len(raw) // 2, len(raw) - 3, len(raw) - 1):
+            torn = decode_curve_log.decode_bytes(raw[:cut])
+            assert torn["kind"] == "preheat" and torn["complete"] is False, cut
+        print("preheat curve log + change-only writes + decode ok")
+
+        # Charge session live curve (existing 0x30E kW, no new bus reads).
+        send(s, 0x2FC, [0x0A, 0, 25, 8, 0, 0, 0x90, 0x78])
+        send(s, 0x2AD, [0, 0x01, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
+        send(s, 0x30E, [0, 0, 0, 0, 0, 0, 100, 0])
+        send(s, 0x326, CABLE_CHARGING)
+        time.sleep(5.4)
+        send(s, 0x30E, [0, 0, 0, 0, 0, 0, 90, 0])
+        r = http("/env?ambient_c=15&heat_w=0", "POST")
+        assert r["ok"] is True, r
+        time.sleep(5.4)
+        model = http("/model")
+        live = model["charge_live_curve"]
+        assert live["active"] is True, live
+        assert live["available"] is True, live
+        assert len(live["points"]) >= 2, live
+        assert live["peak_kw"] >= 100.0, live
+        assert live["energy_wh"] > 0, live
+        charge_files = sorted(glob.glob(os.path.join(curve_dir, "charge", "*.sbc")))
+        assert charge_files, "no charge curve file created"
+        cdoc = decode_curve_log.decode_file(Path(charge_files[-1]))
+        assert cdoc["kind"] == "charge" and cdoc["samples"], cdoc
+        print("charge live curve log + summary ok")
+        time.sleep(0.2)
+        send(s, 0x30E, [0, 0, 0, 0, 0, 0, 0, 0])
+        send(s, 0x326, CABLE_NONE)
+        send(s, 0x2AD, [0, 0x01, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
+        send(s, 0x2FC, [0x0A, 0, 7, 8, 0, 0, 0x90, 0x9D])
+        time.sleep(0.2)
+
         # ---- conditioning-mode enable + settle ---------------------
         http("/stop", "POST")
         wait_state("idle", timeout=8)
@@ -880,6 +983,8 @@ def main():
         bus.wait(timeout=3)
         shutil.rmtree(stub_dir, ignore_errors=True)
         shutil.rmtree(bus_dir, ignore_errors=True)
+        shutil.rmtree(curve_dir, ignore_errors=True)
+        shutil.rmtree(stats_dir2, ignore_errors=True)
 
 
 if __name__ == "__main__":

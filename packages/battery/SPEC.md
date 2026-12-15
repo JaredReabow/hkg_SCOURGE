@@ -311,18 +311,26 @@ POST /logs/dump
 `v`, `model_version`, `soc_pct`, `charge_model_kw`, `charge_model_kw_21`,
 `charge_model_n`, `charge_model_source` (`model`/`nearest`/`none`),
 `charge_model_valid`, `charge_curve` (`[[temp_c, kw], ...]`, exact supported
-cells only), `eta_21c_s`, `eta_low_s`, `eta_high_s` and `eta_source`.
+cells only), `eta_21c_s`, `eta_low_s`, `eta_high_s`, `eta_source`,
+`preheat_curve` and `charge_live_curve`.  Each live-curve object carries
+`active`, `available`, `complete`, `elapsed_s`, start/end temperature/SoC,
+`energy_wh`, peak power (`peak_w` for preheat, `peak_kw` for charge) and
+decimated `points`: preheat points are `[t_s, temp_c, heat_w, ambient_c]`;
+charge points are `[soc_pct, charge_kw, t_s, temp_c]`.
 
-`/stats` returns the same statistics object without the main status fields.
-`/env` feeds the QML's factory-model heartbeat (ambient °C and battery-care
-watts) into the statistics layer; values are range-checked and stale after
-30 s.  `/stats/export` queues a background export and returns
-`{"ok":true,"state":"saving"}`; `/status` reports `stats_export_state`
-(`idle|saving|ok|error`), `stats_export_message` and `stats_export_dir` when
-the child finishes.  It is independent of `/logs/dump`.
+`/stats` returns the same statistics object without the main status fields and
+includes `curve_state` (`ok`/`error`/`disabled`).  `/env` feeds the QML's
+factory-model heartbeat (ambient °C and battery-care watts) into the statistics
+layer; values are range-checked and stale after 30 s.  `/stats/export` queues
+a background export and returns `{"ok":true,"state":"saving"}`; `/status`
+reports `stats_export_state` (`idle|saving|ok|error`), `stats_export_message`
+and `stats_export_dir` when the child finishes.  It is independent of
+`/logs/dump`.
 
-The daemon also mirrors the main JSON to `/rw_data/battery/status.json` every
-second.
+The daemon also mirrors the main JSON to `/rw_data/battery/status.json`, but
+not every second: the HTTP endpoint is the live source; the on-disk mirror is
+written at startup, on stable state transitions and a 5-minute heartbeat,
+without `fsync`.  This avoids continuous small writes on `/rw_data`.
 
 ### 5.6 Send-health semantics (VM-validated on the firmware's dbus 1.8.20)
 
@@ -390,6 +398,7 @@ Each bundle is `battery_logs_<UTC>/` on the stick and contains:
 
 - `daemon.log`, `install.log`, `restore.log`, `manifest-check.log` (last
   256 KB), `result.txt`, `status.json`, `smack_expected`
+- `preheat/` and `charge/` `.sbc` curve logs copied from `--curve-dir`
 - `state.txt`: version/reason, `uname`, mounts, date/uptime, filtered `ps`,
   `systemctl status/is-enabled battery-daemon`, `ip -details -statistics link
   show can0`, `/proc/net/can/*`, daemon/helper `SMACK64`/`SMACK64EXEC`, live
@@ -413,10 +422,33 @@ Triggers:
 Test hooks: `BATTERY_USB_ROOT`, `BATTERY_MOUNTS_FILE`,
 `BATTERY_ERROR_DUMP_THROTTLE_MS`.
 
-### 5.10 Statistics and on-device models
+### 5.10 Statistics, compact curves and on-device models
 
-Statistics are local-only under `/rw_data/battery/stats/` (override with
-`--stats-dir`).  No VIN, GPS, charger location or free text is stored.
+Model statistics are local-only under `/rw_data/battery/stats/` (override with
+`--stats-dir`); raw curve logs are separate under
+`/log_data/scourge/battery/` (override with `--curve-dir`, unit default).  No
+VIN, GPS, charger location or free text is stored.
+
+**Raw preheat/charge curves.**  A 5 s in-memory sample feeds a compact
+append-only binary log per session (`.sbc`): a 32-byte `SBCL` header, delta
+records only when a meaningful value changes or an event occurs, and a footer
+with duration, start/end temperature/SoC, energy, peak power, end reason and
+FNV-1a checksum.  Records carry `dt` as a varint from the previous record, so
+an unchanged hold adds zero bytes.  Writes are buffered (2 KiB/60 s/event) and
+flushed only when dirty; `fsync` happens at session end, never per sample, and
+files are never rewritten.  Rotation keeps at most 10 sessions per kind and
+caps the tree at 4 MiB.  The current/last session is decoded back on restart;
+the HTTP `/model` objects expose decimated points for the main-card charts.
+`tools/battery/decode_curve_log.py FILE --summary|--json` decodes files.  The
+feature adds no new CAN reads: it uses existing `0x2FC`/`0x2AD`/`0x30E`/
+`0x326`/`0x036`/`0x3AA` decode and the existing `/env` ambient + battery-care
+kW feed; dedicated ambient/heater CAN decoding is deferred to the next minor.
+
+**Preheat/charge summary.**  The preheat footer records start/end temperature,
+energy from trusted battery-care watts and peak W.  The charge footer records
+start/end SoC, integrated energy and peak kW for all charge sessions (the
+learned DC grid still uses its DC-only rule).  Charge events mark charging
+start/stop; a restart ends any open session cleanly on shutdown.
 
 **DC charge grid.**  Samples are taken while `0x326` reports charging (or
 fresh `0x30E` power stands in when the cable frame is invisible) and the
@@ -464,20 +496,24 @@ the daemon treats that feed as stale after 30 s.
 truncate is reported through `stats_state = "error"` and the durable sequence
 still prevents a duplicate fold.  `preheat_agg.bin` is rewritten atomically at
 session end/shutdown.  The model files (`charge_model.tsv`,
-`preheat_model.tsv`, `model_meta.json`) are regenerated at startup, at each
-5-minute charge checkpoint and after each session.  There is no per-sample
-file write.  A partial journal tail or aggregate is validated before it is
-merged; a torn tail is truncated to the last complete record.
+`preheat_model.tsv`, `model_meta.json`) are regenerated at startup and after
+each session; the 5-minute charge checkpoint only rewrites
+`charge.inprogress`, not the model files.  There is no per-sample model write.
+A partial journal tail or aggregate is validated before it is merged; a torn
+tail is truncated to the last complete record.  Raw curve files are decoded
+conservatively: a missing/truncated footer marks the session incomplete and
+the checksum is verified when present.
 
 **Export.**  `POST /stats/export` queues a child that writes
 `battery_stats_<UTC>/` with the aggregates, journal, both model TSVs,
-metadata, session log and a README to the USB stick.  The HTTP loop stays
-responsive; `/status` reports `stats_export_state`/`_message`/`_dir`.  The
-child remounts the stick rw and checks each required model TSV, `model_meta.json`
-and the README individually; the export is `error` unless all of them were
-written.  A missing USB mount also leaves the daemon state at `error` so the
-UI cannot erase the failure on the next poll.  This is deliberately separate
-from the diagnostic log dump.
+metadata, session log, the `preheat/` and `charge/` `.sbc` curve logs and a
+README to the USB stick.  The HTTP loop stays responsive; `/status` reports
+`stats_export_state`/`_message`/`_dir`.  The child remounts the stick rw and
+checks each required model TSV, `model_meta.json` and the README individually;
+the export is `error` unless all of them were written.  A missing USB mount
+also leaves the daemon state at `error` so the UI cannot erase the failure on
+the next poll.  This is deliberately separate from the diagnostic log dump,
+which also copies the curve logs.
 
 ## 6. QML integration
 
@@ -513,12 +549,16 @@ app bar (title, live-service dot, notices count, Details and Home) and a 24 px
 outer margin.  One full-width preheat band (228 px) holds the state chip, the
 warm-up ETA (80 px for a number, 42 px for text such as **Target reached**), the
 range, the 78 px Start/Stop button, the live battery-care power while the
-heater runs, and a pack-temperature runway (−10…30 °C with the 21 °C target and
-the projected warm-up label).  The pack temperature is shown once, on the
-runway; the lower panel does not repeat it.  Below it the DC panel (62 %) shows **Predicted now** versus
-**At 21 °C** with the absolute gain and the curve; the pack panel (38 %) lists
-state of charge against the 20 % floor, the outside temperature and the
-charge-door switch.  At 1280 the same structure narrows
+heater runs, and the pack-temperature panel.  Before the first session it is
+the static runway (−10…30 °C with the 21 °C target and projected label); once
+a current/last session curve exists it becomes the **preheat curve chart**
+(battery temperature vs elapsed time, target line, current temperature, and
+the caption with session duration and live battery-care kW).  Below it the DC panel (62 %) shows **Predicted now** versus
+**At 21 °C** with the absolute gain and the learned curve when idle; while
+charging it switches to the **live charge session** (current kW, energy
+added, peak kW, SoC range, elapsed time, power-vs-SoC curve).  The pack panel
+(38 %) lists state of charge against the 20 % floor, the outside temperature
+and the charge-door switch.  At 1280 the same structure narrows
 (DC 63 % / pack 37 %); there is no separate narrow-column layout.  The centre
 chart plots DC power against battery temperature at the current SoC, with a
 text-coloured cross at the current temperature and a success ring at 21 °C.
@@ -581,7 +621,9 @@ than a QML Park/gear check.
 |---|---|
 | battery temp, SoC, cable, charge door | daemon (I-CAN) |
 | DC charge power | daemon `0x30E` byte6 on `can1` (cached fallback), `/stats` |
-| charge curve and X/ring markers | `GET /model` (`charge_curve`, `charge_model_kw`, `charge_model_kw_21`, source/confidence) |
+| charge model curve and X/ring markers | `GET /model` (`charge_curve`, `charge_model_kw`, `charge_model_kw_21`, source/confidence) |
+| preheat curve chart | `GET /model` `preheat_curve` (`active`, `available`, `elapsed_s`, `points` `[t, temp, heat_w, ambient]`) |
+| live charge session chart and summary | `GET /model` `charge_live_curve` (`active`, `elapsed_s`, `energy_wh`, `peak_kw`, `points` `[soc, kw, t, temp]`) plus `/status` `charge_kw`/`charging` |
 | preheat ETA and rates | `/status` `stats.eta_21c_s` / `eta_low_s` / `eta_high_s` / `eta_source`; live 2 °C fallback |
 | gear / Park | `AppNModeModel.gearPosRightTxtImg` (fallback `gearPosLeftTxtImg`); the raw `signalGEAR_TYPE(int)` is cached, and the last non-empty text is kept because the model clears the display string after a gear change |
 | READY | `AppPHEVModel.vcuEvReady` |
@@ -685,17 +727,19 @@ Environment overrides used by the offline test:
 |---|---|
 | `tests/test_daemon.py` on `vcan0` | pass (0x2FC b2/b4 + transient-zero hold, micom 0x0C7 at 40 ms, 0x4E8/0x4CC cluster display, 0x4ED nav override, conditioning-mode enable/settle, unconfirmed timeout, cleanup stop burst, factory door frames 0x4A2 (arm/open/close), door gates, optimistic feedback, door send-fail not masked by dash frames, BMS 0x00 stop exit, cluster display without preheat, unknown-cable door, 0x25D batt_cond, 0x036 raw gear, session-bus Home/Star monitor, `/logs` tail, manual USB dump, error dump + 10 min rate limit, sniff, `0x30E` / `/stats` / `/env` / trust heuristic / stats export) |
 | `tests/test_stats_model.py` (host) | pass (two DC sessions → supported model, exact and nearest cells, AC session excluded, two preheat sessions → model ETA, >21 °C cutoff, cooling-step buckets, checkpoint cadence, duplicate journal/in-progress sequence skipped, torn journal tail truncated without adding samples, corrupt cell key rejected, mid-charge restart stays one session, out-of-range pack data skipped, invalid battery/SoC samples skipped, idle BMS does not reuse the live rate, required-file export success/failure, aggregate/preheat restart persistence) |
-| `tests/test_qt_preheat.py` (host Qt 6 offscreen) | pass (47 cases: preheat start/stop/READY/21 °C, optimistic/timeout affordances, factory watts, model markers and per-marker sources, ETA formatting and off-state visibility, stopping/unconfirmed-stop lockout, stopped-by-vehicle advisory, hidden-overlay heartbeat, stale-model clear, daemon-only door guardrail, stats export endpoint, layout budget at 1920/1280, header separation, honest charge-state copy when the service is down, block-reason priority over the READY gate, live heater power line, target-reached ETA copy, Details close) |
+| `tests/test_qt_preheat.py` (host Qt 6 offscreen) | pass (51 cases: preheat start/stop/READY/21 °C, optimistic/timeout affordances, factory watts, model markers and per-marker sources, ETA formatting and off-state visibility, stopping/unconfirmed-stop lockout, stopped-by-vehicle advisory, hidden-overlay heartbeat, stale-model clear, daemon-only door guardrail, stats export endpoint, layout budget at 1920/1280, header separation, honest charge-state copy when the service is down, block-reason priority over the READY gate, live heater power line, target-reached ETA copy, Details close) |
 | `tests/test_logdump.sh` | pass (bundle contents, reason, pruning to 5, no-USB failure) |
 | `tests/test_installer.sh` | pass (install, reinstall, restore, Hello, restore-after-Hello) |
 | `qmllint` (vendor Qt 5.4, 260128 VM) | syntax pass for this page layout; the visible-frame adapter and on-car deployment remain pending; host Qt 6 Quick Test compiles/loads it at 1920 and 1280 |
 | daemon `--help` on vendor 4.1.27 kernel | pass |
 | `dbus-monitor` capture of the micom call | `04 a2 08 ff ff ff df ff ff ff ff` |
 
-The page layout, the statistics/model layer and the 0x30E calibration are
-**offline-validated only**.  The 2026-12-08 preheat run remains the last
-car-validated battery behaviour; the new page and model have not yet been
-deployed to the car.
+The page layout, the statistics/model layer, the compact curve logger, the
+main-card charts and the 0x30E calibration are **offline/VM-validated only**
+(host tests plus a compat-kernel VM with synthetic vcan frames and `/env`
+posts: 118-byte preheat and 109-byte charge `.sbc` logs decoded cleanly).  The 2026-12-08 preheat run
+remains the last car-validated battery behaviour; this 1.0.2 change has not
+yet been deployed to the car.
 
 ## 10. Known limitations
 
@@ -714,8 +758,13 @@ deployed to the car.
 - The preheat ETA is a bucket integration of battery-care proxy watts, not a
   thermal model.  It is a planning aid and can be off in strong wind, after a
   cold soak, or when the pack heater cycles.
-- Statistics live under `/rw_data/battery/stats/` and are lost if that
-  partition is wiped.  Export is manual and USB-only; there is no cloud path.
+- Model statistics live under `/rw_data/battery/stats/` and are lost if that
+  partition is wiped; raw curve logs live under `/log_data/scourge/battery/`
+  and are capped/rotated (10 sessions per kind, 4 MiB total). Export is
+  manual and USB-only; there is no cloud path.
+- Raw curves log ambient/battery-care kW only while the QML `/env` heartbeat
+  runs; dedicated CAN reads for ambient, heater power or charger current are
+  deferred to the next minor version.
 - The `0x2FC` temperature byte depends on the CAN generation (byte2 on
   Gen3High, byte4 on Gen2).  The default is byte2; `--temp-byte 4` selects
   byte4.  The footer shows both bytes so one car run settles it.

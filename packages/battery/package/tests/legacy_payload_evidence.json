@@ -4,7 +4,7 @@
   "notes": "Rebuild evidence for the historical Battery payloads (P2.1a). Metadata only: no OEM bytes, no host paths, no personal data. Each artifact is reconstructed with `git show <commit>:<path>` into a disposable directory and compared against this record and package/legacy_priors.json. `in_legacy_priors` is bidirectional on purpose: a recorded prior that is missing from legacy_priors.json, or a hash that appears there without being acknowledged here, fails the test so the two records can never drift apart silently.",
   "commits": {
     "fec2db0fb11318a298d7ef8f8537ddca9d66cfcc": {
-      "label": "S1 — earlier Battery payload (pre on-device model refresh)",
+      "label": "S1 \u2014 earlier Battery payload (pre on-device model refresh)",
       "normalized_date": "2026-12-08",
       "artifacts": [
         {
@@ -104,7 +104,7 @@
       ]
     },
     "4ca7f8e3459897dddb432547bababb2d36fab0ad": {
-      "label": "S2 — current app/daemon refresh (on-device charge/preheat models)",
+      "label": "S2 \u2014 current app/daemon refresh (on-device charge/preheat models)",
       "normalized_date": "2026-12-09",
       "artifacts": [
         {
@@ -226,14 +226,14 @@
     ]
   },
   "current": {
-    "label": "current redesign — preheat decision page and switch",
+    "label": "current redesign \u2014 preheat decision page and switch",
     "normalized_date": "2026-12-10",
     "artifacts": [
       {
         "component": "BatteryPage.qml",
         "path": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml",
-        "sha256": "ccfdc89490f0cf33fb744869cc43b0064cd071dc2b4b860dc8608e51a150731d",
-        "size": 102354,
+        "sha256": "966e3d6c696c26f85cf66f7d4b2a69d7c9f724583515307b7ee667c917a6b888",
+        "size": 116638,
         "mode": "100644",
         "in_legacy_priors": true
       },

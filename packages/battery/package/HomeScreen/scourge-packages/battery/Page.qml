@@ -46,6 +46,7 @@ Item {
         outside: "Outside temperature",
         outsideHint: "From the climate controller",
         chargeTitle: "DC charge power",
+        chargeSessionTitle: "Charge session",
         predictedNow: "Predicted now",
         at21: "At 21 \u00b0C",
         learningTitle: "Learning your DC charge estimate",
@@ -192,6 +193,41 @@ Item {
     readonly property bool etaNumeric: /[0-9]/.test(warmEtaText())
     readonly property bool hasChargeModel: chargeCurve.length > 0
         || chargeModelKw >= 0 || chargeModelKw21 >= 0
+    readonly property var preheatPoints: (preheatCurve && preheatCurve.points)
+                                         ? preheatCurve.points : []
+    readonly property bool preheatCurveAvailable: preheatCurve
+        && preheatCurve.available === true && preheatPoints.length >= 2
+    readonly property bool preheatCurveActive: preheatCurve
+        && preheatCurve.active === true
+    readonly property var chargeLivePoints: (chargeLiveCurve && chargeLiveCurve.points)
+                                            ? chargeLiveCurve.points : []
+    readonly property bool chargeLiveAvailable: chargeLiveCurve
+        && chargeLiveCurve.available === true && chargeLivePoints.length >= 2
+    readonly property bool chargeLiveMode: serviceOk && charging
+        && chargeLiveAvailable
+    readonly property bool hasChargeChart: chargeLiveMode || hasChargeModel
+    readonly property string preheatCurveCaption: {
+        if (!preheatCurveAvailable) return ""
+        var text = (preheatCurveActive ? "Preheating" : "Last preheat")
+                   + " \u00b7 " + root.formatElapsed(preheatCurveElapsedS)
+        var pts = preheatPoints
+        var last = pts.length > 0 ? pts[pts.length - 1] : null
+        if (preheatCurveActive && last && last.length > 2 && last[2] > 0)
+            text += " \u00b7 " + (last[2] / 1000).toFixed(1) + " kW"
+        return text
+    }
+    readonly property real preheatCurveElapsedS: (preheatCurve
+        && typeof preheatCurve.elapsed_s === "number") ? preheatCurve.elapsed_s : 0
+    readonly property real chargeLiveElapsedS: (chargeLiveCurve
+        && typeof chargeLiveCurve.elapsed_s === "number") ? chargeLiveCurve.elapsed_s : 0
+    readonly property real chargeLiveEnergyKwh: (chargeLiveCurve
+        && typeof chargeLiveCurve.energy_wh === "number")
+        ? chargeLiveCurve.energy_wh / 1000.0 : 0
+    readonly property real chargeLivePeakKw: (chargeLiveCurve
+        && typeof chargeLiveCurve.peak_kw === "number") ? chargeLiveCurve.peak_kw : 0
+    readonly property real chargeLiveStartSoc: (chargeLiveCurve
+        && typeof chargeLiveCurve.start_soc_pct === "number")
+        ? chargeLiveCurve.start_soc_pct : 0
     // Absolute gain only: percent alone can be read as a SoC gain.
     readonly property string gainKwText: {
         if (chargeModelKw <= 0 || chargeModelKw21 < 0) return ""
@@ -241,6 +277,232 @@ Item {
     }
     function kwText(kw) {
         return kw >= 0 ? (kw + " kW") : "\u2014"
+    }
+    function formatElapsed(sec) {
+        var s = Math.max(0, Math.round(sec || 0))
+        if (s < 60) return s + " s"
+        var m = Math.floor(s / 60)
+        if (m < 60) return m + " min"
+        return Math.floor(m / 60) + " h " + ((m % 60) < 10 ? "0" : "") + (m % 60)
+    }
+
+    function paintPreheatChart(ctx, w, h) {
+        ctx.clearRect(0, 0, w, h)
+        var pts = root.preheatPoints
+        if (w < 180 || h < 90 || !pts || pts.length < 2) return
+        var padL = 48
+        var padR = 18
+        var padT = 34
+        var padB = 26
+        var cw = w - padL - padR
+        var ch = h - padT - padB
+        if (cw < 50 || ch < 30) return
+
+        var i
+        var minT = 1000
+        var maxT = -1000
+        var maxElapsed = 1
+        for (i = 0; i < pts.length; i++) {
+            var p = pts[i]
+            if (!p || p.length < 2) continue
+            if (p[1] < minT) minT = p[1]
+            if (p[1] > maxT) maxT = p[1]
+            if (p[0] > maxElapsed) maxElapsed = p[0]
+        }
+        if (minT > maxT) return
+        if (root.preheatCurveElapsedS > maxElapsed)
+            maxElapsed = root.preheatCurveElapsedS
+        var yMin = Math.floor((Math.min(minT, 21) - 2) / 2) * 2
+        var yMax = Math.ceil((Math.max(maxT, 21) + 2) / 2) * 2
+        if (yMin < -40) yMin = -40
+        if (yMax > 60) yMax = 60
+        if (yMax - yMin < 8) {
+            yMin = Math.max(-40, Math.floor((minT + maxT) / 2) - 4)
+            yMax = Math.min(60, yMin + 8)
+            if (yMax - yMin < 8) yMin = yMax - 8
+        }
+        var yStep = (yMax - yMin) > 20 ? 5 : 2
+        maxElapsed = Math.max(60, Math.ceil(maxElapsed / 60) * 60)
+
+        function xOf(t) {
+            return padL + Math.max(0, Math.min(1, t / maxElapsed)) * cw
+        }
+        function yOf(t) {
+            var f = (t - yMin) / (yMax - yMin)
+            if (f < 0) f = 0
+            if (f > 1) f = 1
+            return padT + ch - f * ch
+        }
+        var chartFamily = title.font.family
+        if (!chartFamily) chartFamily = "sans-serif"
+        ctx.font = "20px '" + chartFamily + "'"
+        ctx.lineWidth = 1
+        ctx.textAlign = "right"
+        ctx.textBaseline = "middle"
+        for (var temp = yMin; temp <= yMax; temp += yStep) {
+            var yy = yOf(temp)
+            ctx.strokeStyle = theme.divider
+            ctx.beginPath()
+            ctx.moveTo(padL, yy)
+            ctx.lineTo(padL + cw, yy)
+            ctx.stroke()
+            ctx.fillStyle = theme.muted
+            ctx.fillText(temp + "\u00b0", padL - 8, yy)
+        }
+        ctx.textAlign = "center"
+        ctx.textBaseline = "top"
+        for (var k = 0; k <= 4; k++) {
+            var tt = maxElapsed * k / 4
+            var xx = xOf(tt)
+            ctx.strokeStyle = theme.divider
+            ctx.beginPath()
+            ctx.moveTo(xx, padT)
+            ctx.lineTo(xx, padT + ch)
+            ctx.stroke()
+            ctx.fillStyle = theme.muted
+            ctx.textAlign = k === 4 ? "right" : "center"
+            ctx.fillText(k === 0 ? "0" : root.formatElapsed(tt), xx, padT + ch + 6)
+        }
+
+        var targetY = yOf(21)
+        if (targetY >= padT && targetY <= padT + ch) {
+            ctx.strokeStyle = theme.success
+            ctx.globalAlpha = 0.55
+            ctx.beginPath()
+            ctx.moveTo(padL, targetY)
+            ctx.lineTo(padL + cw, targetY)
+            ctx.stroke()
+            ctx.globalAlpha = 1
+            ctx.fillStyle = theme.success
+            ctx.textAlign = "right"
+            ctx.textBaseline = "bottom"
+            ctx.fillText("21\u00b0", padL + cw, targetY - 2)
+        }
+
+        ctx.strokeStyle = theme.accent
+        ctx.lineWidth = 3
+        ctx.lineJoin = "round"
+        ctx.lineCap = "round"
+        var started = false
+        ctx.beginPath()
+        for (i = 0; i < pts.length; i++) {
+            var q = pts[i]
+            if (!q || q.length < 2) continue
+            var px = xOf(q[0])
+            var py = yOf(q[1])
+            if (!started) {
+                ctx.moveTo(px, py)
+                started = true
+            } else {
+                ctx.lineTo(px, py)
+            }
+        }
+        ctx.stroke()
+        var last = pts[pts.length - 1]
+        if (last && last.length >= 2) {
+            ctx.fillStyle = theme.accent
+            ctx.beginPath()
+            ctx.arc(xOf(last[0]), yOf(last[1]), 5, 0, 2 * Math.PI, false)
+            ctx.fill()
+        }
+    }
+
+    function paintChargeLiveChart(ctx, w, h) {
+        ctx.clearRect(0, 0, w, h)
+        var pts = root.chargeLivePoints
+        if (w < 80 || h < 50 || !pts || pts.length < 2) return
+        var padL = 46
+        var padR = 22
+        var padT = 18
+        var padB = 30
+        var cw = w - padL - padR
+        var ch = h - padT - padB
+        if (cw < 40 || ch < 20) return
+
+        var i
+        var minS = 101
+        var maxS = -1
+        var dataMaxKw = 0
+        for (i = 0; i < pts.length; i++) {
+            var p = pts[i]
+            if (!p || p.length < 2) continue
+            if (p[0] < minS) minS = p[0]
+            if (p[0] > maxS) maxS = p[0]
+            if (p[1] > dataMaxKw) dataMaxKw = p[1]
+        }
+        if (maxS < 0) return
+        var xMin = Math.max(0, Math.floor((minS -5) / 10) * 10)
+        var xMax = Math.min(100, Math.ceil((maxS + 5) / 10) * 10)
+        if (xMax - xMin < 20) {
+            xMin = Math.max(0, xMax - 20)
+            if (xMin === 0) xMax = Math.min(100, xMin + 20)
+        }
+        var maxKw = Math.max(50, Math.ceil(dataMaxKw * 1.15 / 50) * 50)
+        if (maxKw > 250) maxKw = 250
+
+        function xOf(s) {
+            return padL + (s - xMin) / (xMax - xMin) * cw
+        }
+        function yOf(k) {
+            return padT + ch - (k / maxKw) * ch
+        }
+        var chartFamily = title.font.family
+        if (!chartFamily) chartFamily = "sans-serif"
+        ctx.font = "21px '" + chartFamily + "'"
+        ctx.lineWidth = 1
+        ctx.textBaseline = "middle"
+        ctx.textAlign = "right"
+        var yStep = maxKw <= 50 ? 25 : (maxKw <= 100 ? 50 : 100)
+        for (var kw = 0; kw <= maxKw; kw += yStep) {
+            var yy = yOf(kw)
+            ctx.strokeStyle = theme.divider
+            ctx.beginPath()
+            ctx.moveTo(padL, yy)
+            ctx.lineTo(padL + cw, yy)
+            ctx.stroke()
+            ctx.fillStyle = theme.muted
+            ctx.fillText(String(kw), padL - 8, yy)
+        }
+        ctx.textAlign = "center"
+        ctx.textBaseline = "top"
+        var xStep = (xMax - xMin) > 60 ? 20 : 10
+        for (var s = xMin; s <= xMax; s += xStep) {
+            var xx = xOf(s)
+            ctx.strokeStyle = theme.divider
+            ctx.beginPath()
+            ctx.moveTo(xx, padT)
+            ctx.lineTo(xx, padT + ch)
+            ctx.stroke()
+            ctx.fillStyle = theme.muted
+            ctx.fillText(s + "%", xx, padT + ch + 7)
+        }
+
+        ctx.strokeStyle = theme.accent
+        ctx.lineWidth = 3
+        ctx.lineCap = "round"
+        ctx.lineJoin = "round"
+        var started = false
+        ctx.beginPath()
+        for (i = 0; i < pts.length; i++) {
+            var q = pts[i]
+            if (!q || q.length < 2) continue
+            var px = xOf(q[0])
+            var py = yOf(q[1])
+            if (!started) {
+                ctx.moveTo(px, py)
+                started = true
+            } else {
+                ctx.lineTo(px, py)
+            }
+        }
+        ctx.stroke()
+        var last = pts[pts.length - 1]
+        if (last && last.length >= 2) {
+            ctx.fillStyle = theme.accent
+            ctx.beginPath()
+            ctx.arc(xOf(last[0]), yOf(last[1]), 5, 0, 2 * Math.PI, false)
+            ctx.fill()
+        }
     }
 
     // ---- daemon state (I-CAN) ----------------------------------------
@@ -326,6 +588,8 @@ Item {
     property int statsSamples: 0
     property string statsState: "ok"
     property var chargeCurve: []
+    property var preheatCurve: ({})
+    property var chargeLiveCurve: ({})
     property real curveSoc: 0
     property double modelFetchedAt: 0
 
@@ -604,6 +868,8 @@ Item {
     function clearModelSnapshot() {
         modelStale = true
         chargeCurve = []
+        preheatCurve = ({})
+        chargeLiveCurve = ({})
         curveSoc = 0
         curveSocValid = false
         modelTempC = 0
@@ -619,6 +885,7 @@ Item {
         etaHighS = -1
         etaSource = "none"
         chart.requestPaint()
+        preheatChart.requestPaint()
     }
 
     // ---- daemon I/O ---------------------------------------------------
@@ -739,9 +1006,12 @@ Item {
         if (d.eta_source) etaSource = d.eta_source
         if (typeof d.model_version === "number") modelVersion = d.model_version
         chargeCurve = d.charge_curve || []
+        preheatCurve = d.preheat_curve || ({})
+        chargeLiveCurve = d.charge_live_curve || ({})
         modelStale = false
         modelFetchedAt = Date.now()
         chart.requestPaint()
+        preheatChart.requestPaint()
     }
 
     function refreshFromFile() {
@@ -1424,6 +1694,7 @@ Item {
             // not a second card.
             Item {
                 id: runway
+                visible: !root.preheatCurveAvailable
                 x: band.width * root.bandTextShare + 12
                 y: 16
                 width: band.width * (1 - root.bandTextShare) - 36
@@ -1567,6 +1838,47 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                 }
             }
+
+            // Raw preheat curve from the daemon's compact session log.
+            // Shown in place of the static runway once a session curve exists.
+            Item {
+                id: preheatChartArea
+                visible: root.preheatCurveAvailable
+                x: runway.x
+                y: runway.y
+                width: runway.width
+                height: runway.height
+                property bool night: theme.night
+                onNightChanged: preheatChart.requestPaint()
+
+                Canvas {
+                    id: preheatChart
+                    anchors.fill: parent
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        root.paintPreheatChart(ctx, width, height)
+                    }
+                    onWidthChanged: requestPaint()
+                    onHeightChanged: requestPaint()
+                }
+
+                QText {
+                    x: 0
+                    y: 0
+                    text: root.preheatCurveCaption
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.muted
+                }
+
+                QText {
+                    anchors.right: parent.right
+                    y: -4
+                    text: root.battValid ? "Now " + root.battMin + " \u00b0C" : "--"
+                    font.pixelSize: ConstantModel.FONT_SIZE_27
+                    textBold: true
+                    color: root.tempHigh ? theme.warning : theme.text
+                }
+            }
         }
 
         // ---- DC charge power: now vs the 21 °C target -------------------
@@ -1584,7 +1896,8 @@ Item {
             QText {
                 x: 20
                 y: 16
-                text: root.strings.chargeTitle
+                text: root.chargeLiveMode ? root.strings.chargeSessionTitle
+                                          : root.strings.chargeTitle
                 font.pixelSize: ConstantModel.FONT_SIZE_33
                 color: theme.text
             }
@@ -1610,7 +1923,7 @@ Item {
 
             Item {
                 id: nowBlock
-                visible: root.hasChargeModel
+                visible: !root.chargeLiveMode && root.hasChargeModel
                 x: 20
                 y: 52
                 width: dcPanel.width * 0.40 - 24
@@ -1633,7 +1946,7 @@ Item {
             }
 
             Rectangle {
-                visible: root.hasChargeModel
+                visible: root.hasChargeChart
                 x: dcPanel.width * 0.40
                 y: 56
                 width: 1
@@ -1643,7 +1956,7 @@ Item {
 
             Item {
                 id: targetBlock
-                visible: root.hasChargeModel
+                visible: !root.chargeLiveMode && root.hasChargeModel
                 x: dcPanel.width * 0.40 + 20
                 y: 52
                 width: dcPanel.width * 0.36 - 24
@@ -1666,20 +1979,77 @@ Item {
             }
 
             Item {
+                id: liveNowBlock
+                visible: root.chargeLiveMode
+                x: 20
+                y: 52
+                width: dcPanel.width * 0.40 - 24
+                height: 74
+                QText {
+                    y: 0
+                    text: "Charging now"
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.secondary
+                }
+                QText {
+                    y: 22
+                    text: root.chargeKwValid
+                          ? root.chargeKw.toFixed(0) + " kW" : "\u2014"
+                    font.pixelSize: ConstantModel.FONT_SIZE_60
+                    textBold: true
+                    color: root.chargeKwValid ? theme.text : theme.muted
+                }
+            }
+
+            Item {
+                id: liveSummaryBlock
+                visible: root.chargeLiveMode
+                x: dcPanel.width * 0.40 + 20
+                y: 52
+                width: dcPanel.width * 0.60 - 40
+                height: 94
+                QText {
+                    width: parent.width
+                    text: "This session \u00b7 "
+                          + root.formatElapsed(root.chargeLiveElapsedS)
+                    font.pixelSize: ConstantModel.FONT_SIZE_24
+                    color: theme.secondary
+                    elide: Text.ElideRight
+                }
+                QText {
+                    y: 22
+                    text: root.chargeLiveEnergyKwh.toFixed(1) + " kWh"
+                    font.pixelSize: ConstantModel.FONT_SIZE_60
+                    textBold: true
+                    color: theme.success
+                }
+                QText {
+                    width: parent.width
+                    y: 84
+                    text: "peak " + root.chargeLivePeakKw.toFixed(0) + " kW \u00b7 "
+                          + root.chargeLiveStartSoc.toFixed(0) + "% \u2192 "
+                          + (root.socValid ? root.socPct.toFixed(0) + "%" : "--")
+                    font.pixelSize: ConstantModel.FONT_SIZE_21
+                    color: theme.muted
+                    elide: Text.ElideRight
+                }
+            }
+
+            Item {
                 id: chartArea
                 // The Canvas paints colours, so it must be told when the
                 // theme flips; the QML trees rebind on their own.
                 property bool night: theme.night
                 onNightChanged: chart.requestPaint()
                 x: 20
-                y: root.hasChargeModel ? 152 : 90
+                y: root.hasChargeChart ? (root.chargeLiveMode ? 168 : 152) : 90
                 width: parent.width - 40
                 height: parent.height - y - 20
 
                 Canvas {
                     id: chart
                     anchors.fill: parent
-                    visible: root.hasChargeModel
+                    visible: root.hasChargeChart
 
                     onPaint: {
                         var ctx = getContext("2d")
@@ -1687,6 +2057,10 @@ Item {
                         var h = height
                         ctx.clearRect(0, 0, w, h)
                         if (w < 80 || h < 50) return
+                        if (root.chargeLiveMode) {
+                            root.paintChargeLiveChart(ctx, w, h)
+                            return
+                        }
 
                         var padL = 46
                         var padR = 22
@@ -1843,7 +2217,7 @@ Item {
                 Column {
                     anchors.centerIn: parent
                     spacing: 6
-                    visible: !root.hasChargeModel
+                    visible: !root.hasChargeChart
                     QText {
                         anchors.horizontalCenter: parent.horizontalCenter
                         text: root.modelStale ? root.strings.modelUnavailable

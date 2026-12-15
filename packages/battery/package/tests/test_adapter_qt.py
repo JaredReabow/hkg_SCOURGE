@@ -92,6 +92,8 @@ def main() -> int:
                      "battery-adapter-page-narrow.png",
                      "battery-adapter-page-narrow-night.png",
                      "battery-adapter-details.png", "battery-adapter-details-day.png",
+                     "battery-adapter-page-cold.png",
+                     "battery-adapter-page-charging.png",
                      "battery-adapter-tile.png"):
             path = QT_OUT / name
             if not path.is_file() or path.stat().st_size < 1000:

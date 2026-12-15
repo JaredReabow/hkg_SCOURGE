@@ -7,6 +7,8 @@
  * fraction of a second.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +31,14 @@ static long long status_int(const char *buf, const char *key)
 {
     const char *p = strstr(buf, key);
     return p ? atoll(p + strlen(key)) : -1;
+}
+
+static void stats_init_test(const char *dir)
+{
+    char curves[700];
+    snprintf(curves, sizeof(curves), "%s/curves", dir);
+    stats_set_curve_dir(curves);
+    stats_init(dir);
 }
 
 static bool copy_path(const char *src, const char *dst)
@@ -185,7 +195,7 @@ static void corrupt_key_test(void)
         fwrite(&c, sizeof(c), 1, f);
         fclose(f);
     }
-    stats_init(dir);
+    stats_init_test(dir);
     stats_status_json(buf, sizeof(buf));
     check(strstr(buf, "\"stats_sessions\":0") != NULL,
           "corrupt cell key is not merged");
@@ -213,7 +223,7 @@ static void restart_midcharge_test(void)
     int64_t now = 1000000;
     char buf[8192];
     memset(&in, 0, sizeof(in));
-    stats_init(dir);
+    stats_init_test(dir);
     for (int i = 0; i < 36; i++) {          /* six minutes, checkpoint at 5 */
         now += 10000;
         in.now_ms = now;
@@ -226,7 +236,7 @@ static void restart_midcharge_test(void)
         in.charge_kw = 100;
         stats_tick(&in);
     }
-    stats_init(dir);                        /* simulate a mid-charge reboot */
+    stats_init_test(dir);                        /* simulate a mid-charge reboot */
     for (int i = 0; i < 3; i++) {
         now += 10000;
         in.now_ms = now;
@@ -258,7 +268,7 @@ static void out_of_range_test(void)
     int64_t now = 1000000;
     char buf[8192];
     memset(&in, 0, sizeof(in));
-    stats_init(dir);
+    stats_init_test(dir);
     for (int i = 0; i < 4; i++) {
         now += 10000;
         in.now_ms = now;
@@ -307,7 +317,7 @@ static void live_rate_idle_test(void)
     stats_input_t in;
     int64_t now = 1000000;
     char buf[8192];
-    stats_init(dir);
+    stats_init_test(dir);
     memset(&in, 0, sizeof(in));
 
     for (int temp = 10; temp <= 12; temp++)
@@ -341,7 +351,7 @@ static void checkpoint_test(void)
     int64_t now = 1000000;
     char path[700], buf[8192];
     snprintf(path, sizeof(path), "%s/charge.inprogress", dir);
-    stats_init(dir);
+    stats_init_test(dir);
 
     memset(&in, 0, sizeof(in));
     for (int i = 0; i < 36; i++) {          /* six minutes */
@@ -376,6 +386,436 @@ static void checkpoint_test(void)
     (void)system(cmd);
 }
 
+static int count_curve_files(const char *dir, const char *kind)
+{
+    char sub[700];
+    snprintf(sub, sizeof(sub), "%s/curves/%s", dir, kind);
+    DIR *d = opendir(sub);
+    if (!d) return 0;
+    int n = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        size_t len = strlen(de->d_name);
+        if (len > 4 && strcmp(de->d_name + len - 4, ".sbc") == 0) n++;
+    }
+    closedir(d);
+    return n;
+}
+
+static bool latest_curve_path(const char *dir, const char *kind,
+                              char *out, size_t outsz)
+{
+    char sub[700];
+    snprintf(sub, sizeof(sub), "%s/curves/%s", dir, kind);
+    DIR *d = opendir(sub);
+    if (!d) return false;
+    char best[128] = "";
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        size_t len = strlen(de->d_name);
+        if (len <= 4 || strcmp(de->d_name + len - 4, ".sbc") != 0) continue;
+        if (strcmp(de->d_name, best) > 0) {
+            size_t cp = len < sizeof(best) - 1 ? len : sizeof(best) - 1;
+            memcpy(best, de->d_name, cp);
+            best[cp] = '\0';
+        }
+    }
+    closedir(d);
+    if (!best[0]) return false;
+    snprintf(out, outsz, "%s/%s", sub, best);
+    return true;
+}
+
+static long latest_curve_size(const char *dir, const char *kind)
+{
+    char path[900];
+    if (!latest_curve_path(dir, kind, path, sizeof(path))) return -1;
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+    return (long)st.st_size;
+}
+
+static long curve_dir_total_size(const char *dir, const char *kind)
+{
+    char sub[700];
+    snprintf(sub, sizeof(sub), "%s/curves/%s", dir, kind);
+    DIR *d = opendir(sub);
+    if (!d) return 0;
+    long total = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        size_t len = strlen(de->d_name);
+        if (len <= 4 || strcmp(de->d_name + len - 4, ".sbc") != 0) continue;
+        char path[900];
+        snprintf(path, sizeof(path), "%s/%s", sub, de->d_name);
+        struct stat st;
+        if (stat(path, &st) == 0) total += (long)st.st_size;
+    }
+    closedir(d);
+    return total;
+}
+
+static void curve_tick(stats_input_t *in, int64_t *now, int temp, int precond,
+                       double heat, bool charging, double kw, double ambient)
+{
+    *now += 5000;
+    memset(in, 0, sizeof(*in));
+    in->now_ms = *now;
+    in->batt_valid = true;
+    in->batt_min_c = temp;
+    in->soc_valid = true;
+    in->soc_pct = 50.0;
+    in->precond_raw = precond;
+    in->heat_w_valid = true;
+    in->heat_w = heat;
+    in->heat_trusted = precond != 0;
+    in->ambient_valid = true;
+    in->ambient_c = ambient;
+    in->charging = charging;
+    in->charge_kw_valid = charging;
+    in->charge_kw = kw;
+    stats_tick(in);
+}
+
+static void curve_logging_test(void)
+{
+    char dir[] = "/tmp/battery-curve-XXXXXX";
+    if (!mkdtemp(dir)) {
+        check(false, "curve temp dir");
+        return;
+    }
+    stats_init_test(dir);
+    stats_input_t in;
+    int64_t now = 2000000;
+    memset(&in, 0, sizeof(in));
+
+    /* A 2-minute flat hold produces no new disk bytes after the baseline. */
+    curve_tick(&in, &now, 12, 0x10, 1800, false, 0, 15.0);
+    long flat_size = latest_curve_size(dir, "preheat");
+    check(flat_size > 32, "preheat curve file created");
+    for (int i = 0; i < 24; i++)
+        curve_tick(&in, &now, 12, 0x10, 1800, false, 0, 15.0);
+    check(latest_curve_size(dir, "preheat") == flat_size,
+          "unchanged preheat hold writes no new bytes");
+
+    /* Nonlinear warm-up: slow low, faster mid, slower at the top. */
+    for (int temp = 13; temp <= 21; temp++) {
+        int dwell = 12;
+        if (temp >= 15 && temp <= 17) dwell = 4;
+        if (temp == 21) dwell = 2;
+        for (int i = 0; i < dwell; i++)
+            curve_tick(&in, &now, temp, 0x10, 1800, false, 0, 15.0);
+    }
+    stats_input_t last = in;
+    for (int i = 0; i < 14; i++)
+        curve_tick(&in, &now, 21, 0x01, 0, false, 0, 15.0);
+    (void)last;
+    long curve_bytes = latest_curve_size(dir, "preheat");
+    check(curve_bytes > flat_size, "preheat curve has records after changes");
+    check(curve_bytes < 1024, "change-driven preheat curve stays compact");
+
+    char *big = malloc(32768);
+    check(big != NULL, "curve json buffer");
+    if (big) {
+        stats_model_json(big, 32768);
+        check(strstr(big, "\"preheat_curve\":{\"active\":false") != NULL,
+              "preheat curve JSON is inactive after end");
+        check(strstr(big, "\"available\":true") != NULL,
+              "preheat curve JSON is available");
+        check(strstr(big, "\"complete\":true") != NULL,
+              "preheat curve JSON is complete");
+        check(strstr(big, "\"start_temp_c\":12") != NULL,
+              "preheat curve JSON start temp");
+        check(strstr(big, "\"end_temp_c\":21") != NULL,
+              "preheat curve JSON end temp");
+        check(strstr(big, "\"peak_w\":1800") != NULL,
+              "preheat curve JSON peak power");
+        check(strstr(big, "\"points\":[[") != NULL,
+              "preheat curve JSON points");
+        stats_status_json(big, 32768);
+        check(strstr(big, "\"curve_state\":\"ok\"") != NULL,
+              "curve state reports ok");
+    }
+
+    /* The last session survives a daemon restart from /log_data (or the
+     * configured curve dir), not from /rw_data stats state. */
+    stats_shutdown();
+    stats_init_test(dir);
+    if (big) {
+        stats_model_json(big, 32768);
+        check(strstr(big, "\"preheat_curve\":{\"active\":false") != NULL &&
+              strstr(big, "\"start_temp_c\":12") != NULL,
+              "last preheat curve reloads after restart");
+    }
+
+    /* Charging curve: power vs SoC, summary energy and peak. */
+    now += 10000;
+    for (int i = 0; i < 24; i++) {
+        int temp = 25 + i / 8;
+        double soc = 50.0 + i * 0.25;
+        double kw = 120.0 - i * 1.5;
+        now += 5000;
+        memset(&in, 0, sizeof(in));
+        in.now_ms = now;
+        in.batt_valid = true;
+        in.batt_min_c = temp;
+        in.soc_valid = true;
+        in.soc_pct = soc;
+        in.precond_raw = 0;
+        in.ambient_valid = true;
+        in.ambient_c = 15.0;
+        in.charging = true;
+        in.charge_kw_valid = true;
+        in.charge_kw = kw;
+        stats_tick(&in);
+    }
+    if (big) {
+        stats_model_json(big, 32768);
+        check(strstr(big, "\"charge_live_curve\":{\"active\":true") != NULL,
+              "charge live curve active while charging");
+        check(strstr(big, "\"points\":[[") != NULL,
+              "charge live curve points present");
+    }
+    for (int i = 0; i < 14; i++) {
+        now += 5000;
+        memset(&in, 0, sizeof(in));
+        in.now_ms = now;
+        in.batt_valid = true;
+        in.batt_min_c = 27;
+        in.soc_valid = true;
+        in.soc_pct = 56.0;
+        stats_tick(&in);
+    }
+    check(count_curve_files(dir, "charge") == 1, "one charge curve file exists");
+    if (big) {
+        stats_model_json(big, 32768);
+        check(strstr(big, "\"charge_live_curve\":{\"active\":false") != NULL,
+              "charge live curve inactive after end");
+        check(strstr(big, "\"peak_kw\":120.0") != NULL,
+              "charge live curve peak power");
+        check(strstr(big, "\"energy_wh\":") != NULL,
+              "charge live curve energy summary");
+    }
+    /* A truncated footer is loaded as an incomplete curve, never a crash. */
+    char pre_path[900];
+    if (latest_curve_path(dir, "preheat", pre_path, sizeof(pre_path))) {
+        struct stat pst;
+        if (stat(pre_path, &pst) == 0 && pst.st_size > 12)
+            (void)truncate(pre_path, pst.st_size - 8);
+    }
+    stats_shutdown();
+    stats_init_test(dir);
+    if (big) {
+        stats_model_json(big, 32768);
+        check(strstr(big, "\"preheat_curve\":{\"active\":false") != NULL,
+              "truncated preheat footer still loads a curve");
+        stats_status_json(big, 32768);
+        check(strstr(big, "\"curve_state\":\"ok\"") != NULL,
+              "truncated curve does not break the logger state");
+    }
+    free(big);
+
+    /* Rotation keeps the newest 10 sessions per kind. */
+    stats_shutdown();
+    for (int n = 0; n < 11; n++) {
+        stats_init_test(dir);
+        curve_tick(&in, &now, 10, 0x10, 1800, false, 0, 15.0);
+        for (int i = 0; i < 2; i++)
+            curve_tick(&in, &now, 11, 0x10, 1800, false, 0, 15.0);
+        for (int i = 0; i < 14; i++)
+            curve_tick(&in, &now, 11, 0x01, 0, false, 0, 15.0);
+        stats_shutdown();
+    }
+    check(count_curve_files(dir, "preheat") == 10,
+          "preheat curve rotation keeps the newest ten sessions");
+    check(count_curve_files(dir, "preheat") >= 1,
+          "preheat curve rotation keeps recent sessions");
+
+    /* Starting charge sessions must not delete the preheat set. */
+    for (int n = 0; n < 11; n++) {
+        stats_init_test(dir);
+        for (int i = 0; i < 2; i++) {
+            now += 5000;
+            memset(&in, 0, sizeof(in));
+            in.now_ms = now;
+            in.batt_valid = true;
+            in.batt_min_c = 25;
+            in.soc_valid = true;
+            in.soc_pct = 50;
+            in.precond_raw = 0x01;
+            in.charging = true;
+            in.charge_kw_valid = true;
+            in.charge_kw = 100;
+            stats_tick(&in);
+        }
+        for (int i = 0; i < 14; i++) {
+            now += 5000;
+            memset(&in, 0, sizeof(in));
+            in.now_ms = now;
+            in.batt_valid = true;
+            in.batt_min_c = 25;
+            in.soc_valid = true;
+            in.soc_pct = 50;
+            stats_tick(&in);
+        }
+        stats_shutdown();
+    }
+    check(count_curve_files(dir, "charge") == 10,
+          "charge curve rotation keeps ten sessions");
+    check(count_curve_files(dir, "preheat") == 10,
+          "charge rotation does not delete preheat sessions");
+
+    stats_shutdown();
+    char cmd[700];
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
+    (void)system(cmd);
+}
+
+static void curve_energy_zero_heat_test(void)
+{
+    char dir[] = "/tmp/battery-curve-energy-XXXXXX";
+    if (!mkdtemp(dir)) {
+        check(false, "curve energy temp dir");
+        return;
+    }
+    stats_init_test(dir);
+    stats_input_t in;
+    int64_t now = 3000000;
+    memset(&in, 0, sizeof(in));
+
+    /* 500 W over 120 s must integrate to ~16.7 Wh, not round to 24 Wh. */
+    for (int i = 0; i < 25; i++)
+        curve_tick(&in, &now, 10, 0x10, 500, false, 0, 15.0);
+    for (int i = 0; i < 14; i++)
+        curve_tick(&in, &now, 10, 0x01, 0, false, 0, 15.0);
+    char *big = malloc(32768);
+    if (big) {
+        stats_model_json(big, 32768);
+        check(strstr(big, "\"energy_wh\":17") != NULL,
+              "preheat energy integrates without per-sample rounding");
+    }
+
+    /* A valid 0 W heater reading is recorded as zero, not held at 1800 W. */
+    curve_tick(&in, &now, 10, 0x10, 1800, false, 0, 15.0);
+    curve_tick(&in, &now, 10, 0x10, 1800, false, 0, 15.0);
+    curve_tick(&in, &now, 10, 0x10, 0, false, 0, 15.0);
+    if (big) {
+        stats_model_json(big, 32768);
+        check(strstr(big, "10,0,15.0]") != NULL,
+              "valid zero heat watts are recorded as zero");
+    }
+    free(big);
+    stats_shutdown();
+    char cmd[700];
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
+    (void)system(cmd);
+}
+
+static void curve_charge_invalid_kw_test(void)
+{
+    char dir[] = "/tmp/battery-curve-chg-XXXXXX";
+    if (!mkdtemp(dir)) {
+        check(false, "curve charge temp dir");
+        return;
+    }
+    stats_init_test(dir);
+    stats_input_t in;
+    int64_t now = 4000000;
+    memset(&in, 0, sizeof(in));
+    for (int i = 0; i < 4; i++) {
+        now += 5000;
+        memset(&in, 0, sizeof(in));
+        in.now_ms = now;
+        in.batt_valid = true;
+        in.batt_min_c = 25;
+        in.soc_valid = true;
+        in.soc_pct = 50;
+        in.charging = true;
+        in.charge_kw_valid = false;
+        stats_tick(&in);
+    }
+    char *big = malloc(32768);
+    if (big) {
+        stats_model_json(big, 32768);
+        check(strstr(big, "\"charge_live_curve\":{\"active\":true") != NULL,
+              "charging without valid kW still starts the raw charge curve");
+        check(count_curve_files(dir, "charge") == 1,
+              "charging without valid kW creates a charge curve file");
+    }
+    for (int i = 0; i < 14; i++) {
+        now += 5000;
+        memset(&in, 0, sizeof(in));
+        in.now_ms = now;
+        in.batt_valid = true;
+        in.batt_min_c = 25;
+        in.soc_valid = true;
+        in.soc_pct = 50;
+        stats_tick(&in);
+    }
+    if (big) {
+        stats_model_json(big, 32768);
+        check(strstr(big, "\"charge_live_curve\":{\"active\":false") != NULL,
+              "raw charge curve ends after charging stops");
+    }
+    free(big);
+    stats_shutdown();
+    char cmd[700];
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
+    (void)system(cmd);
+}
+
+static void curve_cap_test(void)
+{
+    char dir[] = "/tmp/battery-curve-cap-XXXXXX";
+    if (!mkdtemp(dir)) {
+        check(false, "curve cap temp dir");
+        return;
+    }
+    char cdir[700];
+    snprintf(cdir, sizeof(cdir), "%s/curves/preheat", dir);
+    char cmd[800];
+    snprintf(cmd, sizeof(cmd), "mkdir -p '%s'", cdir);
+    (void)system(cmd);
+    for (int i = 1; i <= 5; i++) {
+        char path[900];
+        snprintf(path, sizeof(path), "%s/0000000000001-%020d.sbc", cdir, i);
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            (void)ftruncate(fd, 1024 * 1024);
+            close(fd);
+        }
+    }
+    for (int i = 6; i <= 11; i++) {
+        char path[900];
+        snprintf(path, sizeof(path), "%s/0000000000001-%020d.sbc", cdir, i);
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            (void)write(fd, "x", 1);
+            close(fd);
+        }
+    }
+    stats_init_test(dir);
+    stats_input_t in;
+    int64_t now = 5000000;
+    memset(&in, 0, sizeof(in));
+    curve_tick(&in, &now, 10, 0x10, 1800, false, 0, 15.0);
+    for (int i = 0; i < 14; i++)
+        curve_tick(&in, &now, 10, 0x01, 0, false, 0, 15.0);
+    check(curve_dir_total_size(dir, "preheat") <= 4 * 1024 * 1024,
+          "curve pruning enforces the total byte cap");
+    char *big = malloc(32768);
+    if (big) {
+        stats_model_json(big, 32768);
+        check(strstr(big, "\"preheat_curve\":{\"active\":false") != NULL &&
+              strstr(big, "\"complete\":true") != NULL,
+              "multi-file prune does not prematurely cap the active session");
+    }
+    free(big);
+    stats_shutdown();
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
+    (void)system(cmd);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/battery-stats-test-XXXXXX";
@@ -388,7 +828,7 @@ int main(void)
     int64_t now = 1000000;
     memset(&in, 0, sizeof(in));
 
-    stats_init(dir);
+    stats_init_test(dir);
 
     dc_session(&in, &now);
     stats_status_json(buf, sizeof(buf));
@@ -403,7 +843,7 @@ int main(void)
     snprintf(ipath, sizeof(ipath), "%s/charge.inprogress", dir);
     check(copy_path(jpath, ipath), "copy journal to in-progress");
     stats_shutdown();
-    stats_init(dir);
+    stats_init_test(dir);
     stats_status_json(buf, sizeof(buf));
     check(strstr(buf, "\"stats_sessions\":1") != NULL,
           "duplicate in-progress sequence is skipped");
@@ -425,7 +865,7 @@ int main(void)
     check(stat(jpath, &js) == 0, "journal exists for partial-tail test");
     off_t journal_size = js.st_size;
     check(append_prefix(jpath, 20), "append a partial journal header");
-    stats_init(dir);
+    stats_init_test(dir);
     stats_status_json(buf, sizeof(buf));
     check(strstr(buf, "\"stats_sessions\":2") != NULL,
           "partial tail does not add a session");
@@ -530,7 +970,7 @@ int main(void)
     check(strstr(buf, "\"eta_21c_s\":0") != NULL, "22 C is already at target");
 
     stats_shutdown();
-    stats_init(dir);
+    stats_init_test(dir);
     tick(&in, &now, 10, 50, false, 0, 0x10, 1800, true);
     stats_status_json(buf, sizeof(buf));
     check(strstr(buf, "\"stats_sessions\":2") != NULL,
@@ -545,6 +985,10 @@ int main(void)
     out_of_range_test();
     live_rate_idle_test();
     checkpoint_test();
+    curve_logging_test();
+    curve_energy_zero_heat_test();
+    curve_charge_invalid_kw_test();
+    curve_cap_test();
     char cmd[600];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
     (void)system(cmd);

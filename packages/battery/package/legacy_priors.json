@@ -35,6 +35,15 @@
           "kind": "first-party-artifact",
           "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml"
         }
+      },
+      {
+        "sha256": "966e3d6c696c26f85cf66f7d4b2a69d7c9f724583515307b7ee667c917a6b888",
+        "size": 116638,
+        "mode": "0644",
+        "provenance": {
+          "kind": "first-party-artifact",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml"
+        }
       }
     ],
     "BatteryTile.qml": [

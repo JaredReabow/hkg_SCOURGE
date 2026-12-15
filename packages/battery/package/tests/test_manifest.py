@@ -78,7 +78,7 @@ class ManifestTests(unittest.TestCase):
         m = self.manifest
         self.assertEqual(m["schema"], 2)
         self.assertEqual(m["id"], "battery")
-        self.assertEqual(m["version"], "1.0.1")
+        self.assertEqual(m["version"], "1.0.2")
         self.assertEqual(m["lineage"], "scourge.battery")
         self.assertEqual(m["display_name"], "Battery")
         self.assertEqual(m["class"], "app")
