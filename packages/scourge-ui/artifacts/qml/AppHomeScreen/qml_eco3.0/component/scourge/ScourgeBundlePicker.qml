@@ -153,7 +153,7 @@ Item {
                     QText {
                         x: 14; anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - 28
-                        text: (fileIsDir ? "▸ " : "   ") + fileName
+                        text: (fileIsDir ? "› " : "   ") + fileName
                         color: fileIsDir ? theme.text : theme.muted
                         font.pixelSize: theme.fontSmall
                         elide: Text.ElideRight
