@@ -10,7 +10,7 @@ plan/apply, live capture and the desktop pull were exercised on the car
 |---|---|
 | id | `scourge-shot` |
 | lineage | `scourge.shot` |
-| version | `0.1.3` |
+| version | `0.2.1` |
 | class / scope | `task` / `package` |
 | firmware | `NE_E.EUR.S5W_L.001.001.260128` |
 | arch | `x86_64` |
@@ -41,7 +41,8 @@ tree material and are not part of the manager bundle.
 ## On-car CLI
 
 ```text
-scourge-shot [--check] [--output PATH] [--stdout | --frames]
+scourge-shot [--check] [--output PATH] [--save-dir DIR] [--max-bytes N]
+             [--no-save] [--stdout | --frames]
              [--shots N] [--interval SEC] [--timeout SEC]
              [--runtime-dir DIR] [--display NAME]
              [--screenshooter PATH] [--force] [--json]
@@ -57,16 +58,27 @@ Defaults:
   `/var/run/user/root`.
 - Screenshooter: `$SCOURGE_SCREENSHOOTER`, then
   `/usr/libexec/weston-screenshooter`, then `weston-screenshooter` on `PATH`.
-- Without `--output`, a local capture goes to
-  `/tmp/scourge-shot-<UTC>.png`.
+- Save directory defaults to `/log_data/scourge/screenshots` (override with
+  `--save-dir` or `$SCOURGE_SHOT_DIR`); `--max-bytes` defaults to 104857600
+  (100 MiB; `0` disables pruning).
+- Without `--output`, a file capture goes to
+  `<save-dir>/scourge-shot-<UTC>-<pid>.png`; bursts append `-NNN.png`.
+  `--frames`/`--stdout` also save each frame there unless `--no-save` is set.
 - Runtime/socket discovery requires a real Unix socket (`test -S`), not just
   an existing path.
 
 Validation and limits:
 
 - `--shots` is 1–120; `--interval` is 0–60; `--timeout` is 1–60 seconds.
+- `--save-dir` must be absolute and contain no whitespace;
+  `--max-bytes` is a non-negative integer ≤ 1 GiB; `--no-save` is only valid
+  with `--stdout`/`--frames`.
 - `--stdout` requires one shot; `--frames` owns stdout and cannot use
   `--output`; `--json` is only for local output or `--check`.
+- Rotation counts only `scourge-shot-*.png` in the save directory. After each
+  save, oldest files are removed until the total is ≤ `--max-bytes`; the
+  just-saved newest file is always kept, even if it alone exceeds the cap.
+  Explicit `--output` outside the save directory is not rotated.
 - PNG must be at least a 24-byte header with the PNG signature, an `IHDR`
   chunk and non-zero dimensions ≤ 32768.
 - Local writes are atomic (`mktemp` in the destination directory, copy, then
@@ -103,18 +115,25 @@ header.
 
 ```json
 {
-  "version": "0.1.3",
+  "version": "0.2.1",
   "ok": true,
   "weston_pid": "1082",
   "runtime_dir": "/run/user/root",
   "display": "wayland-0",
   "socket": "present",
-  "screenshooter": "/usr/libexec/weston-screenshooter"
+  "screenshooter": "/usr/libexec/weston-screenshooter",
+  "save_enabled": true,
+  "save_dir": "/log_data/scourge/screenshots",
+  "save_dir_present": true,
+  "save_bytes": 2823793,
+  "max_bytes": 104857600
 }
 ```
 
 `ok` is true only when a weston PID, the socket and an executable screenshooter
-are all present. The check is read-only. The desktop client always adds
+are all present. The save fields report the save directory, whether it exists,
+the bytes of `scourge-shot-*.png` in it, and the cap; the check does not create
+the directory. The check is read-only. The desktop client always adds
 `ssh_returncode`; it sets `ok` false when the SSH process exits non-zero,
 even if the remote check JSON said true, and includes `remote_stderr` on
 failure.
@@ -136,6 +155,9 @@ connection. Requirements:
   repository. Explicit outputs inside the repository are resolved to their real
   path and refused when git does not ignore them or does track them;
   `--allow-tracked` is the explicit override. Git errors fail closed.
+- Car copies: pulls save to the car's save directory by default; pass
+  `--no-save-car` for stream-only, or `--remote-save-dir` /
+  `--remote-max-bytes` to override the car directory/cap.
 - Output files are atomic `0600` (unpredictable `mkstemp` temp, fsync,
   hard-link no-clobber publish or `os.replace` with `--force`), existing
   regular files need `--force`, and symlinks or other non-regular files are

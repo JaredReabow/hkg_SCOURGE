@@ -18,7 +18,7 @@ path is WIP; see `docs/25-package-platform.md`.
 
 | Package | What | Status |
 |---|---|---|
-| [`scourge-shot`](scourge-shot/) | Live Weston UI screenshots from the car shell; `scourge-shot-put` desktop puller | Car-validated 2026-12-12 on 260128 for install/capture/pull (v0.1.3; single package; CLI used the issue-#10 dev override); host tests pass; see `scourge-shot/docs/STATUS.md` and `docs/32-car-devloop.md` |
+| [`scourge-shot`](scourge-shot/) | Live Weston UI screenshots from the car shell into `/log_data/scourge/screenshots` (100 MiB rotation); `scourge-shot-put` desktop puller | Car-validated 2026-12-15 on 260128 for install/capture/pull and rotation (v0.2.1; single package; CLI used the issue-#10 dev override); host tests pass; see `scourge-shot/docs/STATUS.md` and `docs/32-car-devloop.md` |
 
 `scourge-shot` is the current template for a manager-lane utility:
 

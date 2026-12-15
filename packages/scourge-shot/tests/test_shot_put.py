@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -46,8 +47,9 @@ class ShotPutTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.runtime = self.root / "run"
         self.out = self.root / "out"
+        self.car_save = self.root / "car-save"
         self.marker = self.root / "ssh-called"
-        for directory in (self.bin, self.runtime, self.out):
+        for directory in (self.bin, self.runtime, self.out, self.car_save):
             directory.mkdir()
         wayland = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         wayland.bind(str(self.runtime / "wayland-0"))
@@ -113,6 +115,8 @@ class ShotPutTests(unittest.TestCase):
             "--remote-bin", str(PAYLOAD),
             "--remote-runtime-dir", str(self.runtime),
             "--remote-screenshooter", str(self.shooter),
+            "--remote-save-dir", str(self.car_save),
+            "--remote-max-bytes", "104857600",
         ]
 
     def run_put(self, *args: str, env: dict[str, str] | None = None,
@@ -172,7 +176,38 @@ class ShotPutTests(unittest.TestCase):
         self.assertEqual((frame["width"], frame["height"]), (2, 1))
         self.assertEqual(output.stat().st_mode & 0o777, 0o600)
         self.assertEqual(output.read_bytes(), self.good.read_bytes())
+        self.assertEqual(
+            len(list(self.car_save.glob("scourge-shot-*.png"))), 1)
         self.assertTrue(self.marker.exists())
+
+    def test_no_save_car(self) -> None:
+        output = self.out / "nosave.png"
+        completed = self.run_put(
+            "--output", str(output), "--no-save-car")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertTrue(output.is_file())
+        self.assertEqual(list(self.car_save.glob("scourge-shot-*.png")), [])
+
+    def test_rotation_on_car(self) -> None:
+        now = time.time()
+        for index, name in enumerate((
+                "scourge-shot-old-1.png",
+                "scourge-shot-old-2.png",
+                "scourge-shot-old-3.png")):
+            path = self.car_save / name
+            path.write_bytes(b"x" * 1000)
+            stamp = now - 100 + index
+            os.utime(path, (stamp, stamp))
+        output = self.out / "rotated.png"
+        completed = self.run_put(
+            "--output", str(output),
+            "--remote-max-bytes", "2500")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertFalse((self.car_save / "scourge-shot-old-1.png").exists())
+        self.assertTrue((self.car_save / "scourge-shot-old-2.png").exists())
+        self.assertTrue((self.car_save / "scourge-shot-old-3.png").exists())
+        self.assertEqual(
+            len(list(self.car_save.glob("scourge-shot-*.png"))), 3)
 
     def test_burst_names_and_counts(self) -> None:
         base = self.out / "burst.png"
@@ -185,6 +220,8 @@ class ShotPutTests(unittest.TestCase):
         for index in range(1, 4):
             path = self.out / f"burst-{index:03d}.png"
             self.assertTrue(path.is_file(), path)
+        self.assertEqual(
+            len(list(self.car_save.glob("scourge-shot-*.png"))), 3)
 
     def test_capture_failure(self) -> None:
         output = self.out / "fail.png"
@@ -379,7 +416,10 @@ class ShotPutTests(unittest.TestCase):
         self.assertTrue(payload["ok"], payload)
         self.assertEqual(payload["ssh_returncode"], 0)
         self.assertEqual(payload["socket"], "present")
-        self.assertEqual(payload["version"], "0.1.3")
+        self.assertEqual(payload["version"], "0.2.1")
+        self.assertEqual(payload["save_dir"], str(self.car_save))
+        self.assertEqual(payload["max_bytes"], 104857600)
+        self.assertEqual(payload["save_bytes"], 0)
 
     def test_check_ssh_failure(self) -> None:
         completed = self.run_put(

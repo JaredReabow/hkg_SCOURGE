@@ -38,15 +38,15 @@ that is devloop evidence, not a supported-release validation.
 
 ---
 
-**2026-12-12 evidence.** The one-file `task` package `scourge-shot`
-(`packages/scourge-shot`, v0.1.3) was planned and applied on the owner's car
+**2026-12-15 evidence.** The one-file `task` package `scourge-shot`
+(`packages/scourge-shot`, v0.2.1) was planned and applied on the owner's car
 with the unsigned H1 consent; the car's root-mode H1 was disclosed and
-accepted for the transaction. The 0.1.0→0.1.1→0.1.2 upgrades used exact prior
-hashes; the final receipt/audit is `ok`, and live capture and desktop pull were
-validated. This is one utility package's evidence, not a general validation of
-the manager apply/repair path. The CLI also needed the issue-#10
-`SCOURGE_ASSUME_PARKED=1` development override for its local Park check; see
-`docs/32-car-devloop.md`.
+accepted for the transaction. The 0.1.x→0.2.1 upgrades used exact prior
+hashes; the final receipt/audit is `ok`, and live capture, log_data
+storage/100 MiB rotation and desktop pull were validated. This is one utility
+package's evidence, not a general validation of the manager apply/repair path.
+The CLI also needed the issue-#10 `SCOURGE_ASSUME_PARKED=1` development
+override for its local Park check; see `docs/32-car-devloop.md`.
 
 ## 1. Goals and non-goals
 
@@ -1123,7 +1123,7 @@ integration evidence, not a platform-owned package.
 | `tweaks-auto-dst` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `tweaks-ota-block` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `reboot` | `app` / `package` | one tile | port 8092 | schema-2 package implemented offline; car pending |
-| `scourge-shot` | `task` / `package` | none | on-car CLI + `scourge-shot-put` host tool | v0.1.3 single-package car install/capture/pull 2026-12-12; manager apply path remains WIP |
+| `scourge-shot` | `task` / `package` | none | on-car CLI + `scourge-shot-put` host tool; `/log_data/scourge/screenshots` 100 MiB rotation | v0.2.1 single-package car install/capture/pull/rotation 2026-12-15; manager apply path remains WIP |
 | `scourge-ui` | `platform` / `system` | one tile | none | WIP |
 | `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
 | `java` | `runtime` / `package` | none | self-contained runtime under `/rw_data/java` | USB payload lane (docs/21); not a managed schema-2 package yet |

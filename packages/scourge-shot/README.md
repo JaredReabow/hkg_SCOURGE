@@ -13,11 +13,11 @@ Two pieces:
   over SSH, validates the framed PNGs and writes them to a gitignored local
   directory.
 
-Status: **car-validated 2026-12-12 (v0.1.3)** on firmware 260128 for the
-install, on-car capture and desktop pull; see `docs/STATUS.md` for the
-receipts, hashes, upgrade trail and the temporary apply-gate note. Host tests
-pass. This is one utility package's evidence, not a general validation of the
-manager apply path.
+Status: **car-validated 2026-12-15 (v0.2.1)** on firmware 260128 for the
+install, on-car capture, log_data storage/rotation and desktop pull; see
+`docs/STATUS.md` for the receipts, hashes, upgrade trail and the temporary
+apply-gate note. Host tests pass. This is one utility package's evidence, not
+a general validation of the manager apply path.
 
 ## Install (schema-2 manager)
 
@@ -86,19 +86,35 @@ A migrated receipt's inverse may ask for its own unsigned-removal consent flags;
 ## Use on the car
 
 ```sh
-# Diagnostics only.
+# Diagnostics: compositor plus save-dir state.
 /app/share/scourge/packages/scourge-shot/bin/scourge-shot --check
 
-# One PNG.
+# One PNG in /log_data/scourge/screenshots.
+/app/share/scourge/packages/scourge-shot/bin/scourge-shot
+
+# A timed burst; frames are scourge-shot-<utc>-<pid>-001.png ... -004.png.
+/app/share/scourge/packages/scourge-shot/bin/scourge-shot \
+  --shots 4 --interval 0.5
+
+# Explicit path outside the save directory (not auto-pruned).
 /app/share/scourge/packages/scourge-shot/bin/scourge-shot --output /tmp/home.png
 
-# A timed burst; frames are /tmp/transition-001.png ... transition-004.png.
+# Override directory/cap, or stream without saving.
 /app/share/scourge/packages/scourge-shot/bin/scourge-shot \
-  --shots 4 --interval 0.5 --output /tmp/transition.png
+  --save-dir /log_data/scourge/screenshots --max-bytes 104857600
+/app/share/scourge/packages/scourge-shot/bin/scourge-shot \
+  --no-save --frames --shots 4 --interval 0.5
 ```
 
+The default directory is `/log_data/scourge/screenshots` (0700, files 0600).
+After each save, the oldest `scourge-shot-*.png` files are deleted until the
+total is at or below 100 MiB (`--max-bytes`, default 104857600; `0` disables
+pruning). The newest file is always kept, even if it alone exceeds the cap.
+`--output` outside the save directory is user-managed and not rotated.
+
 `--frames` streams framed PNGs to stdout for the desktop client; `--stdout`
-streams one raw PNG. The CLI auto-discovers the running weston's
+streams one raw PNG. Both save each frame to the save directory unless
+`--no-save` is given. The CLI auto-discovers the running weston's
 `XDG_RUNTIME_DIR`, verifies that the Wayland path is a real socket, validates
 the PNG header, refuses symlink destinations, and writes atomically through an
 unpredictable temp file with mode `0600`. A hung screenshooter is bounded by
@@ -118,11 +134,15 @@ SCOURGE_CAR_CONFIRM=1 python3 packages/scourge-shot/host/scourge-shot-put \
   --shots 4 --interval 0.5 --output captures/car-screenshots/transition.png
 ```
 
-The default output directory is `captures/car-screenshots/` (ignored). The
-client refuses unignored or tracked outputs unless `--allow-tracked`, never
-follows symlinks, fails closed if git cannot answer, and requires
-`SCOURGE_CAR_CONFIRM=1` for every real SSH connection. `--timeout` is the
-overall SSH timeout, so raise it for long bursts.
+The default desktop output directory is `captures/car-screenshots/` (ignored).
+The car also keeps every pulled frame in `/log_data/scourge/screenshots`
+(rotated at 100 MiB); pass `--no-save-car` to stream only, or
+`--remote-save-dir` / `--remote-max-bytes` to override. `--check` reports the
+car `save_dir`/`save_bytes`/`max_bytes`. The client refuses unignored or
+tracked outputs unless `--allow-tracked`, never follows symlinks, fails closed
+if git cannot answer, and requires `SCOURGE_CAR_CONFIRM=1` for every real SSH
+connection. `--timeout` is the overall SSH timeout, so raise it for long
+bursts.
 `--check` reports the car-side state without capturing; `--dry-run` prints the
 exact SSH command.
 
@@ -134,8 +154,10 @@ exact SSH command.
   temp next to the requested output for the atomic publish, and the output
   itself. The scratch and sibling temps are removed on exit or signal.
 - Screenshots can contain the owner profile avatar, contact names, map
-  locations, Bluetooth names and media metadata. Keep them under
-  `captures/` (ignored), never commit them, and review before sharing.
+  locations, Bluetooth names and media metadata. Car copies live in root-only
+  `/log_data/scourge/screenshots` (0700/0600) and rotate at 100 MiB; local
+  pulls stay under `captures/` (ignored). Never commit them, and review before
+  sharing.
 - The desktop client keeps host-key checking on; a host-key mismatch is a
   stop, not a prompt to disable verification.
 

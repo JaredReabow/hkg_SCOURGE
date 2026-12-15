@@ -33,7 +33,7 @@ class ManifestTests(unittest.TestCase):
         manifest = json.loads((ROOT / "manifest.json").read_text())
         self.assertEqual(manifest["schema"], 2)
         self.assertEqual(manifest["id"], "scourge-shot")
-        self.assertEqual(manifest["version"], "0.1.3")
+        self.assertEqual(manifest["version"], "0.2.1")
         self.assertEqual(manifest["manager_min"], "0.7.0")
         self.assertEqual(manifest["class"], "task")
         self.assertEqual(manifest["scope"], "package")

@@ -6,12 +6,14 @@
 # scourge-shot - capture the running Weston UI to PNG from the car shell.
 #
 # Read-only capture: this starts the stock weston-screenshooter client against
-# the live compositor. It never restarts, kills or reconfigures weston, and it
-# writes only to its own temporary directory plus the requested output path.
+# the live compositor. It never restarts, kills or reconfigures weston. It
+# writes to a private /tmp scratch directory and saves screenshots under the
+# log_data partition (default /log_data/scourge/screenshots), pruning oldest
+# package-owned PNGs when the directory exceeds 100 MiB.
 set -u
 
 PROG=scourge-shot
-VERSION=0.1.3
+VERSION=0.2.1
 SHOTS=1
 INTERVAL=0.5
 TIMEOUT=15
@@ -19,6 +21,10 @@ MODE=file
 OUTPUT=
 FORCE=0
 JSON=0
+SAVE=1
+SAVE_DIR=${SCOURGE_SHOT_DIR:-/log_data/scourge/screenshots}
+MAX_BYTES=104857600
+SAVE_STREAM=0
 RUNTIME_DIR=
 DISPLAY=
 SCREENSHOOTER=
@@ -39,8 +45,13 @@ Usage: scourge-shot [options]
 Capture the live Weston UI to PNG over SSH.
 
 Options:
-  --check                 report weston/socket/screenshooter state, do not capture
-  --output PATH           write the PNG to PATH (default: /tmp/scourge-shot-<utc>.png)
+  --check                 report weston/socket/screenshooter/save-dir state, do not capture
+  --output PATH           write the PNG to PATH (default: <save-dir>/scourge-shot-<utc>-<pid>.png)
+  --save-dir DIR          screenshot directory on the log_data partition
+                          (default: /log_data/scourge/screenshots)
+  --max-bytes N           prune oldest scourge-shot-*.png above N bytes
+                          (default: 104857600 = 100 MiB; 0 disables pruning)
+  --no-save               stream only (--stdout/--frames); do not save to --save-dir
   --stdout                write one raw PNG to stdout
   --frames                write framed PNGs to stdout:
                           SCOURGE_SHOT <index> <size>\n<bytes>
@@ -54,6 +65,11 @@ Options:
   --json                  JSON metadata (local output or --check)
   --version               print the version
   -h, --help              show this help
+
+File capture saves directly to --output (default: the log_data directory).
+--stdout/--frames still save each frame to --save-dir unless --no-save is given.
+After every save, oldest scourge-shot-*.png files in --save-dir are deleted
+until the total is at or below --max-bytes.
 
 Exit codes: 0 ok, 2 usage, 3 capture/check failure, 4 invalid PNG/output.
 EOF
@@ -91,6 +107,25 @@ while [ "$#" -gt 0 ]; do
             ;;
         --output=*)
             OUTPUT=${1#*=}
+            ;;
+        --save-dir)
+            need_value "$@"
+            SAVE_DIR=$2
+            shift
+            ;;
+        --save-dir=*)
+            SAVE_DIR=${1#*=}
+            ;;
+        --max-bytes)
+            need_value "$@"
+            MAX_BYTES=$2
+            shift
+            ;;
+        --max-bytes=*)
+            MAX_BYTES=${1#*=}
+            ;;
+        --no-save)
+            SAVE=0
             ;;
         --stdout)
             [ "$MODE" = file ] || [ "$MODE" = stdout ] || die 2 "--stdout cannot be combined with --frames/--check"
@@ -212,6 +247,20 @@ if [ -n "$OUTPUT" ]; then
             ;;
     esac
 fi
+if [ "$SAVE" -eq 0 ] && [ "$MODE" = file ]; then
+    die 2 "--no-save is only valid with --stdout/--frames"
+fi
+case "$SAVE_DIR" in
+    /*) ;;
+    *) die 2 "--save-dir must be an absolute path: $SAVE_DIR" ;;
+esac
+_save_nospace=$(printf '%s' "$SAVE_DIR" | tr -d '[:space:]')
+[ "$_save_nospace" = "$SAVE_DIR" ] || \
+    die 2 "--save-dir must not contain whitespace"
+case "$MAX_BYTES" in
+    ''|*[!0-9]*) die 2 "--max-bytes must be a non-negative integer" ;;
+esac
+[ "$MAX_BYTES" -le 1073741824 ] || die 2 "--max-bytes must be <= 1 GiB"
 
 weston_pid() {
     if command -v pidof >/dev/null 2>&1; then
@@ -275,6 +324,18 @@ discover_runtime() {
     return 0
 }
 
+dir_bytes() {
+    _dir=$1
+    _total=0
+    [ -d "$_dir" ] || { printf '0\n'; return 0; }
+    for _f in "$_dir"/scourge-shot-*.png; do
+        [ -f "$_f" ] || continue
+        _size=$(wc -c < "$_f" 2>/dev/null) || continue
+        _total=$((_total + _size))
+    done
+    printf '%s\n' "$_total"
+}
+
 WESTON_PID=$(weston_pid)
 discover_screenshooter
 discover_runtime
@@ -306,16 +367,26 @@ CHECK_OK=1
 [ "$SOCKET_STATE" = present ] || CHECK_OK=0
 [ "$SHOOTER_STATE" = present ] || CHECK_OK=0
 
+SAVE_DIR_PRESENT=no
+[ -d "$SAVE_DIR" ] && SAVE_DIR_PRESENT=yes
+SAVE_BYTES=0
+[ "$SAVE_DIR_PRESENT" = yes ] && SAVE_BYTES=$(dir_bytes "$SAVE_DIR")
+
 if [ "$MODE" = check ]; then
     if [ "$JSON" = 1 ]; then
-        printf '{"version":"%s","ok":%s,"weston_pid":"%s","runtime_dir":"%s","display":"%s","socket":"%s","screenshooter":"%s"}\n' \
+        printf '{"version":"%s","ok":%s,"weston_pid":"%s","runtime_dir":"%s","display":"%s","socket":"%s","screenshooter":"%s","save_enabled":%s,"save_dir":"%s","save_dir_present":%s,"save_bytes":%s,"max_bytes":%s}\n' \
             "$VERSION" \
             "$([ "$CHECK_OK" = 1 ] && echo true || echo false)" \
             "$(json_escape "$WESTON_PID")" \
             "$(json_escape "$RUNTIME_DIR")" \
             "$(json_escape "$DISPLAY")" \
             "$SOCKET_STATE" \
-            "$(json_escape "$SCREENSHOOTER")"
+            "$(json_escape "$SCREENSHOOTER")" \
+            "$([ "$SAVE" = 1 ] && echo true || echo false)" \
+            "$(json_escape "$SAVE_DIR")" \
+            "$([ "$SAVE_DIR_PRESENT" = yes ] && echo true || echo false)" \
+            "$SAVE_BYTES" \
+            "$MAX_BYTES"
     else
         printf 'version=%s\n' "$VERSION"
         printf 'weston_pid=%s\n' "${WESTON_PID:-missing}"
@@ -323,6 +394,11 @@ if [ "$MODE" = check ]; then
         printf 'display=%s\n' "$DISPLAY"
         printf 'socket=%s\n' "$SOCKET_STATE"
         printf 'screenshooter=%s (%s)\n' "${SCREENSHOOTER:-missing}" "$SHOOTER_STATE"
+        printf 'save_enabled=%s\n' "$([ "$SAVE" = 1 ] && echo yes || echo no)"
+        printf 'save_dir=%s\n' "$SAVE_DIR"
+        printf 'save_dir_present=%s\n' "$SAVE_DIR_PRESENT"
+        printf 'save_bytes=%s\n' "$SAVE_BYTES"
+        printf 'max_bytes=%s\n' "$MAX_BYTES"
         printf 'status=%s\n' "$([ "$CHECK_OK" = 1 ] && echo ok || echo error)"
     fi
     [ "$CHECK_OK" = 1 ] || exit 3
@@ -437,9 +513,53 @@ capture_one() {
 }
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null || echo unknown)
+OUTPUT_DEFAULT=0
 if [ -z "$OUTPUT" ] && [ "$MODE" = file ]; then
-    OUTPUT="/tmp/scourge-shot-$stamp.png"
+    OUTPUT="$SAVE_DIR/scourge-shot-$stamp-$$.png"
+    OUTPUT_DEFAULT=1
 fi
+
+ensure_save_dir() {
+    [ -d "$SAVE_DIR" ] || mkdir -p "$SAVE_DIR" 2>/dev/null || return 1
+    [ -d "$SAVE_DIR" ] && [ -w "$SAVE_DIR" ] || return 1
+    return 0
+}
+
+prune_shots() {
+    _dir=$1
+    _max=$2
+    _keep=${3:-}
+    [ "$_max" -gt 0 ] || return 0
+    [ -d "$_dir" ] || return 0
+    _total=0
+    for _f in "$_dir"/scourge-shot-*.png; do
+        [ -f "$_f" ] || continue
+        _size=$(wc -c < "$_f" 2>/dev/null) || continue
+        _total=$((_total + _size))
+    done
+    [ "$_total" -le "$_max" ] && return 0
+    for _f in $(ls -1tr "$_dir"/scourge-shot-*.png 2>/dev/null); do
+        [ -f "$_f" ] || continue
+        if [ -n "$_keep" ] && [ "$_f" = "$_keep" ]; then
+            continue
+        fi
+        _size=$(wc -c < "$_f" 2>/dev/null) || continue
+        rm -f "$_f" || return 1
+        _total=$((_total - _size))
+        [ "$_total" -le "$_max" ] && break
+    done
+    return 0
+}
+
+save_frame_dest() {
+    _i=$1
+    _base="$SAVE_DIR/scourge-shot-$stamp-$$"
+    if [ "$SHOTS" -eq 1 ]; then
+        printf '%s.png\n' "$_base"
+    else
+        printf '%s-%03d.png\n' "$_base" "$_i"
+    fi
+}
 
 frame_dest() {
     _i=$1
@@ -515,6 +635,13 @@ write_frame() {
     return 0
 }
 
+if [ "$SAVE" = 1 ] && { [ "$MODE" = stdout ] || [ "$MODE" = frames ]; }; then
+    SAVE_STREAM=1
+fi
+if [ "$SAVE_STREAM" = 1 ] || { [ "$MODE" = file ] && [ "$OUTPUT_DEFAULT" = 1 ]; }; then
+    ensure_save_dir || die 4 "cannot create or write save directory: $SAVE_DIR"
+fi
+
 overall=0
 i=1
 while [ "$i" -le "$SHOTS" ]; do
@@ -529,9 +656,29 @@ while [ "$i" -le "$SHOTS" ]; do
         [ "$i" -le "$SHOTS" ] && sleep "$INTERVAL"
         continue
     fi
+    STREAM_SRC=$FRAME_SRC
+    if [ "$SAVE_STREAM" = 1 ]; then
+        save_dest=$(save_frame_dest "$i") || save_dest=
+        if ! write_frame "$FRAME_SRC" "$save_dest"; then
+            overall=4
+            if [ "$MODE" = frames ]; then
+                printf 'SCOURGE_SHOT_FAIL %s 4\n' "$i"
+            fi
+            rm -f "$FRAME_SRC"
+            FRAME_SRC=
+            i=$((i + 1))
+            [ "$i" -le "$SHOTS" ] && sleep "$INTERVAL"
+            continue
+        fi
+        if ! prune_shots "$SAVE_DIR" "$MAX_BYTES" "$save_dest"; then
+            err "warning: failed to prune $SAVE_DIR"
+            overall=4
+        fi
+        STREAM_SRC=$save_dest
+    fi
     case "$MODE" in
         stdout)
-            if ! cat "$FRAME_SRC"; then
+            if ! cat "$STREAM_SRC"; then
                 err "failed to write the PNG stream"
                 overall=3
                 break
@@ -543,7 +690,7 @@ while [ "$i" -le "$SHOTS" ]; do
                 overall=3
                 break
             fi
-            if ! cat "$FRAME_SRC"; then
+            if ! cat "$STREAM_SRC"; then
                 err "failed to write the PNG stream"
                 overall=3
                 break
@@ -554,6 +701,13 @@ while [ "$i" -le "$SHOTS" ]; do
             if ! write_frame "$FRAME_SRC" "$dest"; then
                 overall=4
             else
+                _dest_dir=$(dirname "$dest")
+                if [ "$_dest_dir" = "$SAVE_DIR" ] && [ "$MAX_BYTES" -gt 0 ]; then
+                    if ! prune_shots "$SAVE_DIR" "$MAX_BYTES" "$dest"; then
+                        err "warning: failed to prune $SAVE_DIR"
+                        overall=4
+                    fi
+                fi
                 if [ "$JSON" = 1 ]; then
                     _frag=$(printf '{"path":"%s","size":%s,"width":%s,"height":%s}' \
                         "$(json_escape "$dest")" "$SIZE" "$W" "$H")

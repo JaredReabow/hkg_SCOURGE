@@ -13,7 +13,7 @@ CLI="$ROOT/payload/bin/scourge-shot"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/scourge-shot-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-mkdir -p "$TMP/bin" "$TMP/run" "$TMP/out" "$TMP/cli-tmp"
+mkdir -p "$TMP/bin" "$TMP/run" "$TMP/out" "$TMP/cli-tmp" "$TMP/save"
 python3 - "$TMP/run/wayland-0" <<'PY'
 import socket
 import sys
@@ -69,7 +69,8 @@ export FAKE_SHOT_MODE=ok
 export TMPDIR="$TMP/cli-tmp"
 
 run() {
-    "$CLI" --runtime-dir "$TMP/run" --screenshooter "$TMP/screenshooter" "$@"
+    "$CLI" --runtime-dir "$TMP/run" --screenshooter "$TMP/screenshooter" \
+        --save-dir "$TMP/save" "$@"
 }
 
 fail() {
@@ -88,7 +89,7 @@ expect_rc() {
 }
 
 # Version/help and usage rejections.
-run --version | grep -qx "scourge-shot 0.1.3" || fail "version"
+run --version | grep -qx "scourge-shot 0.2.1" || fail "version"
 run --help | grep -q -- "--frames" || fail "help"
 expect_rc 2 run --shots 0
 expect_rc 2 run --shots 121
@@ -99,25 +100,31 @@ expect_rc 2 run --frames --output "$TMP/out/x.png"
 expect_rc 2 run --json --frames
 expect_rc 2 run --output "$TMP/out/x.png" --check
 expect_rc 2 run --check --shots 2
+expect_rc 2 run --no-save --output "$TMP/out/x.png"
+expect_rc 2 run --save-dir relative/path --frames
+expect_rc 2 run --max-bytes nope
 
 # Check reports the fake compositor/socket/shooter as healthy.
 check=$(run --check)
 printf '%s\n' "$check" | grep -qx "status=ok" || fail "check status"
 printf '%s\n' "$check" | grep -qx "socket=present" || fail "check socket"
+printf '%s\n' "$check" | grep -qx "save_dir=$TMP/save" || fail "check save_dir"
+printf '%s\n' "$check" | grep -qx "save_dir_present=yes" || fail "check save dir"
+printf '%s\n' "$check" | grep -qx "max_bytes=104857600" || fail "check max_bytes"
 check_json=$(run --check --json)
 printf '%s\n' "$check_json" | python3 -c '
 import json, sys
 data = json.load(sys.stdin)
 assert data["ok"] is True, data
 assert data["socket"] == "present", data
-assert data["version"] == "0.1.3", data
+assert data["version"] == "0.2.1", data
 ' || fail "check json"
 
 # A healthy custom runtime without the socket is a check failure (rc 3).
 mkdir -p "$TMP/empty-run"
 set +e
 "$CLI" --check --runtime-dir "$TMP/empty-run" --screenshooter "$TMP/screenshooter" \
-    >"$TMP/check-empty.txt" 2>&1
+    --save-dir "$TMP/save" >"$TMP/check-empty.txt" 2>&1
 rc=$?
 set -e
 [ "$rc" -eq 3 ] || fail "missing socket should be rc=3, got $rc"
@@ -248,6 +255,51 @@ PY
 # Raw stdout is exactly one PNG.
 run --stdout >"$TMP/raw.png"
 cmp "$TMP/raw.png" "$TMP/good.png" || fail "raw stdout differs"
+
+# Framed streams save to the log_data-style directory unless --no-save.
+stream_save="$TMP/stream-save"
+mkdir -p "$stream_save"
+run --save-dir "$stream_save" --frames --shots 2 --interval 0 \
+    >"$TMP/saved-frames.bin"
+saved_count=$(find "$stream_save" -maxdepth 1 -name 'scourge-shot-*.png' | wc -l)
+[ "$saved_count" -eq 2 ] || fail "stream save count=$saved_count"
+nosave="$TMP/nosave"
+mkdir -p "$nosave"
+run --save-dir "$nosave" --no-save --frames --shots 1 >/dev/null
+[ -z "$(find "$nosave" -mindepth 1 -print -quit)" ] || fail "--no-save wrote files"
+
+# 100 MiB-style pruning: oldest package PNGs go first.
+rot="$TMP/rotate"
+mkdir -p "$rot"
+python3 - "$rot" <<'PY'
+import os
+import sys
+import time
+root = sys.argv[1]
+now = time.time()
+for index, name in enumerate((
+        "scourge-shot-old-1.png",
+        "scourge-shot-old-2.png",
+        "scourge-shot-old-3.png")):
+    path = os.path.join(root, name)
+    with open(path, "wb") as handle:
+        handle.write(b"x" * 1000)
+    stamp = now - 100 + index
+    os.utime(path, (stamp, stamp))
+PY
+run --save-dir "$rot" --max-bytes 2500 --frames --shots 1 >/dev/null
+[ ! -e "$rot/scourge-shot-old-1.png" ] || fail "oldest screenshot was not pruned"
+[ -e "$rot/scourge-shot-old-2.png" ] || fail "pruning removed too much"
+[ -e "$rot/scourge-shot-old-3.png" ] || fail "pruning removed too much"
+rot_count=$(find "$rot" -maxdepth 1 -name 'scourge-shot-*.png' | wc -l)
+[ "$rot_count" -eq 3 ] || fail "rotation count=$rot_count"
+
+# Even when a single new screenshot exceeds the cap, keep the new file.
+rot_keep="$TMP/rotate-keep"
+mkdir -p "$rot_keep"
+run --save-dir "$rot_keep" --max-bytes 1 --frames --shots 1 >/dev/null
+keep_count=$(find "$rot_keep" -maxdepth 1 -name 'scourge-shot-*.png' | wc -l)
+[ "$keep_count" -eq 1 ] || fail "newest screenshot was not kept"
 
 # Failure modes leave no output and no temporary directories behind.
 expect_rc 3 env FAKE_SHOT_MODE=fail "$CLI" --runtime-dir "$TMP/run" \

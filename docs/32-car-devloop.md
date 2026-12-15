@@ -2,10 +2,11 @@
 
 TARGET: Ioniq 5 Gen5W_L, firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
 
-Status: **car-validated 2026-12-12 (v0.1.3)** for the `scourge-shot` package
-install, on-car capture and desktop pull on the target car. The package-manager
-apply/repair path is still WIP generally; this is one utility package's
-evidence, recorded in `packages/scourge-shot/docs/STATUS.md`.
+Status: **car-validated 2026-12-15 (v0.2.1)** for the `scourge-shot` package
+install, on-car capture, log_data storage/rotation and desktop pull on the
+target car. The package-manager apply/repair path is still WIP generally; this
+is one utility package's evidence, recorded in
+`packages/scourge-shot/docs/STATUS.md`.
 
 ## Why
 
@@ -35,6 +36,15 @@ It is a small POSIX-sh CLI that runs the stock
 tile, no service, no unit and no `/rw_data` file. The desktop half,
 `packages/scourge-shot/host/scourge-shot-put`, is a repository tool; it is not
 installed on the car.
+
+Screenshots are saved on the log-data partition under
+`/log_data/scourge/screenshots` (mode 0700, files 0600). The directory keeps at
+most 100 MiB of `scourge-shot-*.png`: after each save, the oldest files are
+deleted until the total is at or below the cap. The just-saved newest file is
+always kept, even if it alone exceeds the cap. Use `--save-dir` for another
+directory and `--max-bytes` for a different cap (`0` disables pruning);
+`--output` outside the save directory is user-managed and not part of the
+rotation.
 
 The package is removable through the manager's normal approval flow:
 
@@ -100,23 +110,31 @@ install used it for the CLI only, with the car parked and off-road.
 ```sh
 SHOT=/app/share/scourge/packages/scourge-shot/bin/scourge-shot
 
-# Diagnostics: weston PID, runtime dir, socket, screenshooter.
+# Diagnostics: weston/socket/screenshooter plus the save directory and bytes.
 "$SHOT" --check
 
-# One PNG.
+# One PNG in /log_data/scourge/screenshots (the 100 MiB-capped directory).
+"$SHOT"
+
+# A timed burst; frames are scourge-shot-<utc>-<pid>-001.png ... -004.png.
+"$SHOT" --shots 4 --interval 0.5
+
+# An explicit path outside the save directory is not auto-pruned.
 "$SHOT" --output /tmp/home.png
 
-# A timed burst; frames are /tmp/transition-001.png ... transition-004.png.
-"$SHOT" --shots 4 --interval 0.5 --output /tmp/transition.png
+# Override the directory/cap, or stream without saving.
+"$SHOT" --save-dir /log_data/scourge/screenshots --max-bytes 104857600
+"$SHOT" --no-save --frames --shots 4 --interval 0.5
 ```
 
 `--frames` streams framed PNGs to stdout for the desktop puller; `--stdout`
-streams one raw PNG. The CLI auto-discovers the running weston's
+streams one raw PNG. Both still save each frame to the save directory unless
+`--no-save` is given. The CLI auto-discovers the running weston's
 `XDG_RUNTIME_DIR`, checks that `wayland-0` is a real socket, validates the PNG
 header, refuses symlink destinations, and writes atomically through an
 unpredictable temp file in the destination directory with mode `0600`. Its
-`/tmp` scratch directory and any active screenshooter are cleaned up on exit or
-signal.
+private `/tmp` scratch directory and any active screenshooter are cleaned up on
+exit or signal.
 
 ## Use from the desktop
 
@@ -145,6 +163,10 @@ Defaults:
 
 - Output lands under `captures/car-screenshots/` (gitignored), named
   `car-<UTC>.png`, with `-NNN` suffixes for bursts.
+- The car also keeps each pulled frame in `/log_data/scourge/screenshots`
+  (rotated at 100 MiB) unless `--no-save-car` is passed. Use
+  `--remote-save-dir` / `--remote-max-bytes` to override the car directory or
+  cap; `--check` reports the car `save_dir`/`save_bytes`/`max_bytes`.
 - The client uses strict host-key checking, `BatchMode`, and the profile's
   host/port/jump; CLI options override the profile.
 - `--dry-run` prints the exact SSH command without connecting; `--check` is a
@@ -185,8 +207,9 @@ vendor QML parser, the logs or the install receipt.
   weston. A client failure cannot take down the compositor; a weston crash
   still triggers the MICOM watchdog (see `docs/ui/deployment-modes.md`), so do
   not fuzz the compositor.
-- The CLI writes only a private `/tmp` scratch directory and the requested
-  output. The desktop client writes only its local output path.
+- The CLI writes a private `/tmp` scratch directory, a transient sibling temp,
+  the requested output and the save directory (`/log_data/scourge/screenshots`
+  by default). The desktop client writes only its local output path.
 - Screenshots can contain the owner profile avatar, contact names, map
   locations, Bluetooth names and media metadata. Keep them under the
   gitignored `captures/` tree, never commit them, and review before sharing.
@@ -198,32 +221,45 @@ vendor QML parser, the logs or the install receipt.
 | Symptom | Check |
 |---|---|
 | `--check` reports `socket=missing` | `pgrep weston`; `/proc/<pid>/environ`; `/run/user/root/wayland-0`; the display may be asleep |
-| PNG is valid but black | the display is off/asleep; capture still worked (0.1.3 saw a 5,794-byte 1920x720 black frame) |
+| PNG is valid but black | the display is off/asleep; capture still worked |
 | `screenshooter=missing` | `/usr/libexec/weston-screenshooter` exists on 260128; use `--screenshooter` for another rootfs |
+| `save_dir_present=no` or cannot create save dir | `/log_data` mount/permissions/df; use `--save-dir` for another directory |
+| Save directory over 100 MiB | only `scourge-shot-*.png` in `--save-dir` count; the newest is always kept, and `--max-bytes` can be lowered/raised |
 | `not parked: vehicle state is stale` | issue #10 development override; see the Park-gate note above |
 | `output exists` | rerun with `--force` after reviewing the existing file |
 | `refusing to write ... repository` | write under `captures/` or use `--allow-tracked` deliberately |
 | Host-key mismatch | stop; verify the pinned car/Pi fingerprint; never disable host-key checking |
-| `SSH capture failed` | check the Pi USB link (`usb0`, UDC, ARP, port 2224) and the package's `--check` output |
+| `SSH capture failed` | check the Pi USB link (`usb0`, UDC, ARP, configured port) and the package's `--check` output |
 
-## Evidence (2026-12-12)
+## Evidence (2026-12-15)
 
-- Firmware 260128; weston PID 1083; `/run/user/root/wayland-0`.
-- Final 0.1.3 plan `plan-f791d32593630a7f`; apply transaction
-  `scourge-shot-1797090041-12742-0`; one file replaced from the exact 0.1.2
+- Firmware 260128; weston PID 1084; `/run/user/root/wayland-0`; SSH port 2225
+  through the Pi jump host.
+- Final 0.2.1 plan `plan-938362c9e4e9cb97`; apply transaction
+  `scourge-shot-1797324626-9806-0`; one file replaced from the exact 0.2.0
   prior hash. The installed payload hash matches the source payload; the car
   used the upgrade-bundle manifest variant (exact prior), while the committed
-  manifest is the fresh-install variant.
-- Release trail: 0.1.0 initial install, 0.1.1 review-fix upgrade, 0.1.2
-  BusyBox-safe interval fix, 0.1.3 second-review safety fixes. The 0.1.3
-  apply also recorded the car's root-mode H1 (the owner's manager setting,
-  unchanged by this package) next to the unsigned-bundle H1.
-- `scourge-shot --check`: `status=ok`.
-- 0.1.3 capture: 1920x720, 5,794 bytes, display off (black frame); the
-  3-frame burst at 0.3 s matched. Earlier live-UI evidence from the same
-  capture path: the 0.1.2 EV settings screen at 1920x720, 160,360 bytes.
-- Desktop pull over the Pi jump host with strict host keys. Screenshots stayed
-  local and gitignored; no OEM or personal image is committed.
+  manifest is the fresh-install variant. The apply recorded the car's
+  root-mode H1 (the owner's manager setting, unchanged by this package) next
+  to the unsigned-bundle H1.
+- Default save directory `/log_data/scourge/screenshots` (0700): after the
+  pulls it held 4 files / 2,823,793 bytes, under the 104,857,600-byte cap.
+- `scourge-shot --check`: `status=ok`, save directory present, max_bytes
+  104857600.
+- Live capture: the 0.2.1 host pull is the SCOURGE Diagnostics screen at
+  1920x720, 182,139 bytes; earlier 0.2.0 frames were 879,897 / 880,699 bytes.
+- Rotation test on the car: three 400,000-byte `scourge-shot-old-*.png` files
+  plus a new capture with `--max-bytes 1500000` pruned the two oldest and kept
+  the newest; a `--max-bytes 1` test kept the just-saved file. The default
+  100 MiB cap was exercised with three 40,000,000-byte files plus a new
+  capture: the oldest was pruned and the remaining total was 80,188,866 bytes,
+  under 104,857,600.
+- Release trail: 0.1.0 initial; 0.1.1 review fixes; 0.1.2 BusyBox-safe
+  interval; 0.1.3 second-review safety fixes; 0.2.0 log_data storage/rotation;
+  0.2.1 keep-newest fix.
+- Desktop pulls stayed under gitignored `captures/car-screenshots/`; car
+  copies live in the root-only log_data directory. No OEM or personal image is
+  committed.
 
 ## See also
 
