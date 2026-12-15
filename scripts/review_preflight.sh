@@ -173,6 +173,12 @@ wifi_tests() {
         python3 -m unittest discover -s tests -q
 }
 
+package_tests() {
+    cd "$ROOT"
+    python3 -m unittest discover -s packages/networking-ssh/tests -q
+    python3 -m unittest discover -s packages/net-tools/tests -q
+}
+
 vm_scenarios() {
     cd "$ROOT/tools/vm"
     SCOURGE_MANAGER_BIN_DIR="$ROOT/packages/manager/out/bin" \
@@ -234,6 +240,7 @@ step "tweaks core" tweaks_core
 step "tweaks bridge" tweaks_bridge
 step "tweaks host QML" tweaks_qml
 step "wifi package" wifi_tests
+step "package tests" package_tests
 step "adapter gate" adapter_gate
 step "adapter real registry" adapter_real_registry
 step "scourge UI" ui_gate

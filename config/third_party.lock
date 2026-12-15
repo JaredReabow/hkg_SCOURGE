@@ -46,6 +46,20 @@ license   = MIT-like (fetched at package build time, never committed)
 version   = DROPBEAR_2024.86   # pin at build; record the built binary sha256
 used_for  = packages/wifi static-musl SSH server (build_dropbear.sh)
 
+[openssh]
+url       = https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-9.7p1.tar.gz
+license   = OpenSSH BSD-style (fetched at package build time, never committed)
+version   = 9.7p1
+files.openssh-9.7p1.tar.gz.sha256 = 490426f766d82a2763fcacd8d83ea3d70798750c7bd2aff2e57dc5660f773ffd
+used_for  = packages/net-tools static sftp client, sftp-server and ssh transport
+
+[gnu-wget]
+url       = https://ftp.gnu.org/gnu/wget/wget-1.24.5.tar.gz
+license   = GPL-3.0-or-later (fetched at package build time, never committed)
+version   = 1.24.5
+files.wget-1.24.5.tar.gz.sha256 = fa2dc35bab5184ecbc46a9ef83def2aaaa3f4c9f3c97d4bd19dcb07d4da637de
+used_for  = packages/net-tools static wget front-end
+
 [tzdata]
 url       = https://data.iana.org/time-zones/
 license   = public domain
