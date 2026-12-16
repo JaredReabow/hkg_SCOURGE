@@ -45,6 +45,9 @@ Item {
         { id: "wifi-ssh", title: "SSH", order: 50, candidates: [
             { package: "networking-ssh", page: "networking-ssh" },
             { package: "wifi", page: "wifi", section: 3 }
+        ]},
+        { id: "netbridge", title: "Pi Netbridge", order: 70, candidates: [
+            { package: "netbridge", page: "netbridge" }
         ]}
     ]
 

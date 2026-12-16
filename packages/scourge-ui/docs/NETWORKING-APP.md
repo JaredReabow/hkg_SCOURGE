@@ -17,6 +17,11 @@ the prototype assumes so the two can meet without forking the host model.
 | CarPlay AP | `wifi` | `scourge-packages/wifi/Page.qml` section 2 |
 | SSH | `wifi` (fallback) | `scourge-packages/wifi/Page.qml` section 3 |
 | SSH (preferred) | `networking-ssh` | `scourge-packages/networking-ssh/Page.qml` |
+| Pi Netbridge | `netbridge` | `scourge-packages/netbridge/Page.qml` |
+
+The Pi Netbridge tab is added by the `netbridge` package (default order 70,
+after SSH and clear of AirPlay's order 60); it polls and toggles the loopback
+`netbridge-daemon` on port 8097 and disappears when the package is removed.
 
 The list is intentionally static. The monolithic `wifi` core remains the sole
 owner of the radio, firewall, SSH/dropbear daemon and `/rw_data/wifi`; it
@@ -33,6 +38,7 @@ Source files:
 
 - `packages/scourge-ui/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/networking/Page.qml`
 - `packages/scourge-ui/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/networking-ssh/Page.qml`
+- `packages/scourge-ui/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/netbridge/Page.qml`
 - `packages/scourge-ui/artifacts/qml/AppHomeScreen/qml_eco3.0/component/scourge-packages/networking/Tile.qml`
 - `packages/scourge-ui/artifacts/assets/networking/networking_icon_n.png` (99×99 tile icon)
 
@@ -224,6 +230,8 @@ manager stub (`manager_stub.py`). It covers:
   stale case simulates Qt 5.4's resolved-URL mismatch that caused blank panes);
 - the `networking-ssh` component overrides the SSH tab while installed and
   falls back to the embedded `wifi` section when absent;
+- the `netbridge` plugin adds the Pi Netbridge tab when installed, opens its
+  page and removes only its own tab when uninstalled;
 - reopening Networking after the component disappears reconciles through a
   fresh `/packages` request (not just a direct response injection);
 - an installed-but-uncurated package creates no tab;
@@ -250,9 +258,10 @@ Screenshots are written to `/tmp/opencode/networking-qt/` by default
 ## 8. Open items / blockers
 
 - **Package ids are reconciled for the owner build.** The catalog maps
-  `airplay` plus the four sections of the monolithic `wifi` package; the old
-  standalone `carplay`/`ssh` ids are intentionally not mapped because those
-  providers are owned by `wifi` on this unit.
+  `airplay`, the four sections of the monolithic `wifi` package, and the
+  `netbridge` plugin's Pi Netbridge tab; the old standalone `carplay`/`ssh`
+  ids are intentionally not mapped because those providers are owned by `wifi`
+  on this unit.
 - **Adapter host and schema 2 are not in this branch.** `ScourgePage.qml`,
   the adapter Loader and `patch_advanced.py` live in the package-platform WIP.
   This branch only carries the new Networking prototype; it does not wire the

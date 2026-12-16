@@ -42,6 +42,7 @@ mkdir -p \
     "$WORK/HomeScreen/scourge-packages/airplay" \
     "$WORK/HomeScreen/scourge-packages/wifi" \
     "$WORK/HomeScreen/scourge-packages/networking-ssh" \
+    "$WORK/HomeScreen/scourge-packages/netbridge" \
     "$WORK/component/scourge-packages/networking/common" \
     "$WORK/component/scourge-packages/networking/assets" \
     "$OUT"
@@ -66,6 +67,8 @@ cp "$HERE/fixtures/wifi/Page.qml" \
     "$WORK/HomeScreen/scourge-packages/wifi/Page.qml"
 cp "$HERE/fixtures/networking-ssh/Page.qml" \
     "$WORK/HomeScreen/scourge-packages/networking-ssh/Page.qml"
+cp "$HERE/fixtures/netbridge/Page.qml" \
+    "$WORK/HomeScreen/scourge-packages/netbridge/Page.qml"
 
 # Rewrite the vendor imports for the Qt 6 host fixture. The relative Loader
 # path ("../<page>/Page.qml") is deliberately preserved: it is the same path
@@ -130,6 +133,7 @@ for name in (
     "networking-wifi-sections.png",
     "networking-empty.png",
     "networking-unavailable.png",
+    "networking-netbridge.png",
     "networking-tile.png",
 ):
     path = out / name

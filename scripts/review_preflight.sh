@@ -176,6 +176,10 @@ wifi_tests() {
 package_tests() {
     cd "$ROOT"
     python3 -m unittest discover -s packages/networking-ssh/tests -q
+    python3 packages/netbridge/tests/test_daemon.py
+    python3 packages/netbridge/tests/test_manifest.py
+    python3 packages/netbridge/tests/test_manager_paths.py
+    sh packages/netbridge/tests/test_page_qml.sh
     python3 -m unittest discover -s packages/net-tools/tests -q
 }
 

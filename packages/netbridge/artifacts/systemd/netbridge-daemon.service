@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=SCOURGE Pi Netbridge daemon (Ioniq 5 Gen5W)
+ConditionPathExists=/app/share/scourge/packages/netbridge/bin/netbridge_daemon
+After=local-fs.target wifi-daemon.service
+
+[Service]
+Type=simple
+Environment=PATH=/bin:/sbin:/usr/bin:/usr/sbin
+ExecStart=/bin/sh -c 'mkdir -p /rw_data/netbridge && exec /app/share/scourge/packages/netbridge/bin/netbridge_daemon --port 8097 --rw-dir /rw_data/netbridge >> /rw_data/netbridge/daemon.log 2>&1'
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

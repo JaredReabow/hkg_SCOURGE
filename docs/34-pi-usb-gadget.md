@@ -231,9 +231,12 @@ not proof of a successful BlueLink transaction (docs/bluelink).
 it installs `netbridge-daemon.service` on `127.0.0.1:8097` and
 `HomeScreen/scourge-packages/netbridge/Page.qml`; the `networking` 0.1.6
 package (0.1.5 on the car before upgrade) carries the fixed catalog entry for
-the `Pi Netbridge` tab. The package is deployed on the owner car (2026-12-16)
-with the daemon API, route/DNS state and package files verified; the visual
-tab/car-reboot check remains the owner gate. The package supersedes the
+the `Pi Netbridge` tab. The 0.1.0 daemon and earlier page are deployed on the
+owner car (2026-12-16) with the daemon API, route/DNS state and package files
+verified. The revised 0.1.1 Page.qml (default loopback port 8097 so vendor Qt
+file-read restrictions cannot leave the page at defaults) is pending
+deployment while the car is offline. The visual tab/car-reboot check remains
+the owner gate. The package supersedes the
 standalone `/rw_data/pi-gadget/opi-car-net` watcher: stop/disable that manual
 `opi-car-net.service` before installing `netbridge`.
 

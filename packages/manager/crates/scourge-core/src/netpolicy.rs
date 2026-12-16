@@ -176,6 +176,17 @@ pub const INVENTORY: &[ApprovedListener] = &[
         rationale: "Reboot control plane; loopback only",
     },
     ApprovedListener {
+        owner: "scourge.netbridge",
+        unit: "netbridge-daemon.service",
+        executable: "/app/share/scourge/packages/netbridge/bin/netbridge_daemon",
+        protocol: "tcp",
+        interface: "lo",
+        address: "127.0.0.1",
+        port: 8097,
+        scope: ListenScope::Loopback,
+        rationale: "Pi Netbridge status/control API; loopback only",
+    },
+    ApprovedListener {
         owner: "scourge.airplay",
         unit: "airplay-receiver.service",
         executable: "/app/share/scourge/packages/airplay/bin/airplay-receiver",
@@ -1292,7 +1303,7 @@ mod tests {
         assert!(text.contains("iifname \"lo\" accept"), "{text}");
         assert!(text.contains("iifname \"wlan0\" tcp dport 7100 accept"), "{text}");
         assert!(text.contains("iifname != \"lo\" tcp dport"), "{text}");
-        for port in ["8091", "8092", "8094", "8095", "8096"] {
+        for port in ["8091", "8092", "8094", "8095", "8096", "8097"] {
             assert!(text.contains(port), "missing drop for {port}: {text}");
         }
         assert!(text.contains("udp dport 5353 accept"), "{text}");

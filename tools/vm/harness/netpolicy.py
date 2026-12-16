@@ -45,6 +45,7 @@ LOOPBACK_ONLY_PORTS = {
     ("tcp", 8094): "scourged package manager",
     ("tcp", 8095): "scourge-term root terminal",
     ("tcp", 8096): "airplay status/policy API",
+    ("tcp", 8097): "Pi Netbridge status/control API",
 }
 
 V4_LOOPBACK = re.compile(r"^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$")

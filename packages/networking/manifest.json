@@ -27,11 +27,16 @@
       "mode": 420,
       "payload": "Page.qml",
       "prior": {
-        "kind": "sha256",
-        "value": "b8f34d69f3cdf4032a14a9b37d1d0584f6df6b84a0115e798e460ef0fd84a072"
+        "kind": "any_of",
+        "values": [
+          "b8f34d69f3cdf4032a14a9b37d1d0584f6df6b84a0115e798e460ef0fd84a072",
+          "13d1372323cab2a1e675bb91e01172ebacde6fef3d4f1b72a096f9a9094dcbb2",
+          "389e3b5fead5ac75787a7d9162b73a36dfa2538bba80b9e167a63a08b4e45f7b",
+          "e68ed1e38c64df3ea633db47fd86614547d9f54cc4f77b6a41be44414a2fb04e"
+        ]
       },
-      "sha256": "13d1372323cab2a1e675bb91e01172ebacde6fef3d4f1b72a096f9a9094dcbb2",
-      "size": 15532,
+      "sha256": "8a9aa1660889575622bec8cbf44ef28494490a19ed6c471cc80a023db2208e4d",
+      "size": 15675,
       "uid": 0
     },
     {
@@ -62,8 +67,8 @@
     },
     {
       "path": "Page.qml",
-      "sha256": "13d1372323cab2a1e675bb91e01172ebacde6fef3d4f1b72a096f9a9094dcbb2",
-      "size": 15532
+      "sha256": "8a9aa1660889575622bec8cbf44ef28494490a19ed6c471cc80a023db2208e4d",
+      "size": 15675
     },
     {
       "path": "networking_icon_n.png",
@@ -117,5 +122,5 @@
     ],
     "level": "offline-only"
   },
-  "version": "0.1.4"
+  "version": "0.1.6"
 }

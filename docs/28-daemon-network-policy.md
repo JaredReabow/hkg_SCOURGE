@@ -37,6 +37,7 @@ ruleset by declaring more.
 | `scourge.manager` | `scourge-term.service` | `/app/share/scourge/bin/scourge-term` | tcp | `lo` | `127.0.0.1` | 8095 | loopback |
 | `scourge.tweaks` | `tweaks-core.service` | `.../tweaks-core/bin/tweaks-core` | tcp | `lo` | `127.0.0.1` | 8091 | loopback |
 | `scourge.reboot` | `reboot-daemon.service` | `.../reboot/bin/reboot_daemon` | tcp | `lo` | `127.0.0.1` | 8092 | loopback |
+| `scourge.netbridge` | `netbridge-daemon.service` | `.../netbridge/bin/netbridge_daemon` | tcp | `lo` | `127.0.0.1` | 8097 | loopback |
 | `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-receiver` | tcp | `lo` | `127.0.0.1` | 8096 | loopback |
 | `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-receiver` | tcp | `wlan0` | `0.0.0.0` | 7100 | **lan** |
 | `scourge.airplay` | `airplay-owner-override.service` | `.../airplay-owner-override/bin/airplay-receiver` | tcp | `lo` | `127.0.0.1` | 8096 | loopback |

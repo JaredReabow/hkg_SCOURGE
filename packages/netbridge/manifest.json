@@ -1,0 +1,130 @@
+{
+  "schema": 2,
+  "id": "netbridge",
+  "version": "0.1.1",
+  "class": "app",
+  "scope": "package",
+  "lineage": "scourge.netbridge",
+  "display_name": "Pi Netbridge",
+  "description": "Manage and monitor Pi Netbridge routing, DNS and USB link.",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.8.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "bin/netbridge_daemon",
+      "sha256": "8493bb6697c6b60cf57aac38fe8bc1607d7526e8d2cbc7f4bbe12a3acac904e1",
+      "size": 1103352
+    },
+    {
+      "path": "systemd/netbridge-daemon.service",
+      "sha256": "5e2565a760fb8be146ffa45e4c516238a7df7183acb90f86862a9d010d986ef4",
+      "size": 621
+    },
+    {
+      "path": "qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/netbridge/Page.qml",
+      "sha256": "c09b115ecb5b72495b38842d044f7cacd914c76b060bc4956d7f4d0d7423201c",
+      "size": 16197
+    }
+  ],
+  "files": [
+    {
+      "payload": "bin/netbridge_daemon",
+      "destination": "/app/share/scourge/packages/netbridge/bin/netbridge_daemon",
+      "sha256": "8493bb6697c6b60cf57aac38fe8bc1607d7526e8d2cbc7f4bbe12a3acac904e1",
+      "size": 1103352,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/netbridge-daemon.service",
+      "destination": "/etc/systemd/system/netbridge-daemon.service",
+      "sha256": "5e2565a760fb8be146ffa45e4c516238a7df7183acb90f86862a9d010d986ef4",
+      "size": 621,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/netbridge/Page.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/netbridge/Page.qml",
+      "sha256": "c09b115ecb5b72495b38842d044f7cacd914c76b060bc4956d7f4d0d7423201c",
+      "size": 16197,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [
+    {
+      "unit": "netbridge-daemon.service",
+      "enable": true,
+      "start": "try",
+      "listen": [
+        {
+          "protocol": "tcp",
+          "address": "127.0.0.1",
+          "port": 8097,
+          "scope": "loopback"
+        }
+      ]
+    }
+  ],
+  "permissions": {
+    "micom": []
+  },
+  "data": [
+    {
+      "path": "/rw_data/netbridge",
+      "purge_on_remove": false
+    }
+  ],
+  "relations": {
+    "provides": [],
+    "requires": [
+      {
+        "name": "ui.host.network",
+        "version": 1
+      }
+    ],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [
+    {
+      "kind": "home-ui-refresh"
+    }
+  ],
+  "adopt": [],
+  "ui": {
+    "tiles": [],
+    "contributions": []
+  },
+  "validation": {
+    "level": "offline-only",
+    "facets": [
+      "daemon HTTP/control tests",
+      "adapter QML",
+      "manager plan"
+    ]
+  }
+}

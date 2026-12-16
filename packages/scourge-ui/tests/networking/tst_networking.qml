@@ -304,6 +304,34 @@ Item {
             page.destroy()
         }
 
+        function test_netbridge_plugin_adds_tab() {
+            var page = makePage()
+            page.packagesUrl = baseUrl + "?case=netbridge"
+            page.open()
+            tryVerify(function() { return page.managerState === "ok" }, 5000)
+            compare(page.visibleTabs.length, 6)
+            compare(page.visibleTabs[5].id, "netbridge")
+            compare(page.visibleTabs[5].title, "Pi Netbridge")
+            compare(page.visibleTabs[5].page, "netbridge")
+            page.selectTab("netbridge")
+            var loader = findChild(page, "networkingPageLoader")
+            tryVerify(function() {
+                return loader.item !== null && loader.item.label === "netbridge"
+            }, 3000)
+            verify(loader.item.embedded)
+            verify(loader.item.opened)
+            compare(String(loader.source), "../netbridge/Page.qml")
+            wait(50)
+            capture(page, outDir + "/networking-netbridge.png")
+            // Removing the plugin removes only its tab and falls back cleanly.
+            page.applyPackagesResponse('[{"id":"airplay"},{"id":"wifi"}]')
+            tryVerify(function() {
+                return page.visibleTabs.length === 5
+                    && page.currentTabId === "airplay"
+            }, 3000)
+            page.destroy()
+        }
+
         function test_tile_renders() {
             var tile = tileComponent.createObject(testRoot, {"x": 0, "y": 0})
             verify(tile !== null)

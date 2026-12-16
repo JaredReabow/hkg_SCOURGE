@@ -59,6 +59,12 @@ CASES: dict[str, bytes] = {
         entry("networking-ssh", "Networking SSH"),
         entry("battery", "Battery"),
     ]).encode(),
+    # Pi Netbridge plugin installed alongside AirPlay + WiFi: adds its tab.
+    "netbridge": json.dumps([
+        entry("airplay", "AirPlay"),
+        entry("wifi", "WiFi"),
+        entry("netbridge", "Pi Netbridge"),
+    ]).encode(),
     # Manager is reachable, but no networking provider is installed.
     "empty": json.dumps([
         entry("battery", "Battery"),
