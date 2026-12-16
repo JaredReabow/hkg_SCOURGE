@@ -33,8 +33,8 @@ def main() -> int:
         errors.append("manifest lineage is not scourge.netbridge")
     if manifest.get("class") != "app" or manifest.get("scope") != "package":
         errors.append("manifest class/scope is not app/package")
-    if manifest.get("version") != "0.1.1":
-        errors.append("manifest version is not 0.1.1")
+    if manifest.get("version") != "0.1.4":
+        errors.append("manifest version is not 0.1.4")
     if manifest.get("services") != [{
         "unit": "netbridge-daemon.service",
         "enable": True,
@@ -123,21 +123,33 @@ def main() -> int:
     fresh = build()
     if fresh != manifest:
         raise SystemExit("fresh bundle manifest differs from committed manifest")
-    upgrade = build("--upgrade-0.1.0")
-    got = {f["payload"]: f.get("prior") for f in upgrade["files"]}
-    want = {
-        "bin/netbridge_daemon":
-            {"kind": "sha256", "value":
-             "8493bb6697c6b60cf57aac38fe8bc1607d7526e8d2cbc7f4bbe12a3acac904e1"},
-        "systemd/netbridge-daemon.service":
-            {"kind": "sha256", "value":
-             "5e2565a760fb8be146ffa45e4c516238a7df7183acb90f86862a9d010d986ef4"},
-        "qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/netbridge/Page.qml":
-            {"kind": "sha256", "value":
-             "217c89dd9626d2cb7cdb384c358f51d29c8057293c5abdf55f5188c2e7e3f3e8"},
-    }
-    if got != want:
-        raise SystemExit(f"upgrade bundle priors differ: {got}")
+    for flag, page_prior, daemon_prior in (
+        ("--upgrade-0.1.0",
+         "217c89dd9626d2cb7cdb384c358f51d29c8057293c5abdf55f5188c2e7e3f3e8",
+         "8493bb6697c6b60cf57aac38fe8bc1607d7526e8d2cbc7f4bbe12a3acac904e1"),
+        ("--upgrade-0.1.1",
+         "c09b115ecb5b72495b38842d044f7cacd914c76b060bc4956d7f4d0d7423201c",
+         "8493bb6697c6b60cf57aac38fe8bc1607d7526e8d2cbc7f4bbe12a3acac904e1"),
+        ("--upgrade-0.1.2",
+         "c09b115ecb5b72495b38842d044f7cacd914c76b060bc4956d7f4d0d7423201c",
+         "804c22e008d94c859e849406844d4ac104fa2a7ab0bf199414273a81e11bf965"),
+        ("--upgrade-0.1.3",
+         "c09b115ecb5b72495b38842d044f7cacd914c76b060bc4956d7f4d0d7423201c",
+         "ebf859b13321dfecbc0e3f903f2ab0e1a5e3ca5d385af505fd8716513ed25c42"),
+    ):
+        upgrade = build(flag)
+        got = {f["payload"]: f.get("prior") for f in upgrade["files"]}
+        want = {
+            "bin/netbridge_daemon":
+                {"kind": "sha256", "value": daemon_prior},
+            "systemd/netbridge-daemon.service":
+                {"kind": "sha256", "value":
+                 "5e2565a760fb8be146ffa45e4c516238a7df7183acb90f86862a9d010d986ef4"},
+            "qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/netbridge/Page.qml":
+                {"kind": "sha256", "value": page_prior},
+        }
+        if got != want:
+            raise SystemExit(f"{flag} upgrade bundle priors differ: {got}")
     build()
     print("PASS: netbridge manifest, payload and Page.qml contract (+ fresh/upgrade bundles)")
     return 0

@@ -1,16 +1,25 @@
 # Pi Netbridge package (`netbridge`) — schema 2
 
-**Status: WIP — offline/offline-Qt validated. The 0.1.0 daemon and earlier
-page were deployed on the owner car 2026-12-16 with daemon API, route/DNS and
-package files verified; the revised 0.1.1 Page.qml hotfix defaults the HTTP
-port to 8097 and is pending deployment while the car is offline. Visual tab
-confirmation and car-reboot persistence remain pending.** The standalone
+**Status: WIP — offline/offline-Qt validated and partially car-validated.
+The 0.1.1 Page.qml hotfix (HTTP port default 8097) and the 0.1.3 daemon
+(dangling `/etc/resolv.conf -> /tmp/resolv.conf` symlink resolution,
+managed-backup cleanup, BUILD_ID) were applied on the owner car 2026-12-16.
+After a full car reboot the daemon reports build 0.1.3, `service_mode=pi`,
+usb0 up, the Pi route active and DNS `10.55.0.1/1.1.1.1/8.8.8.8`; removing
+`/tmp/resolv.conf` and restarting the daemon recreated it through the
+dangling symlink and `nslookup` resolved via 10.55.0.1. The installed
+Networking tab was opened on the car and visually showed Active/Enabled,
+`usb0 up`, `Pi reachable: yes`, the DNS list and mounted USB storage (no
+"Service unavailable"). 0.1.4 hardens `restore_resolv()` so a stale managed
+backup can never delete a live non-managed resolv.conf, and makes symlink
+loops/over-long chains fail safely instead of overwriting a link; 0.1.4
+car deployment and the live toggle check remain pending.** The standalone
 `tools/pi-gadget` Pi/recovery/routing lane is separately recorded in
 `docs/34-pi-usb-gadget.md`.
 
 Provider plugin for the Networking app (`ui.host.network@1`):
 
-- package id `netbridge` (lineage `scourge.netbridge`, version `0.1.1`)
+- package id `netbridge` (lineage `scourge.netbridge`, version `0.1.4`)
 - installs the Pi Netbridge page at
   `/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/netbridge/Page.qml`
 - installs the loopback-only daemon `netbridge-daemon.service` on
@@ -55,15 +64,22 @@ sh packages/netbridge/tests/test_page_qml.sh    # direct Qt page test
 sh packages/netbridge/scripts/build_bundle.sh
 # For a car that already has netbridge 0.1.0 installed:
 sh packages/netbridge/scripts/build_bundle.sh --upgrade-0.1.0
+# For a car with netbridge 0.1.1/0.1.2/0.1.3 installed:
+sh packages/netbridge/scripts/build_bundle.sh --upgrade-0.1.1
+sh packages/netbridge/scripts/build_bundle.sh --upgrade-0.1.2
+sh packages/netbridge/scripts/build_bundle.sh --upgrade-0.1.3
 ```
 
 The committed `manifest.json` is the fresh-install variant (`prior: absent`
 for every file). The bundle is written to `packages/netbridge/out/bundle/netbridge`;
-`--upgrade-0.1.0` patches only the generated bundle manifest with the exact
-0.1.0 prior hashes (daemon, unit, and the earlier `Page.qml`).
+`--upgrade-0.1.X` patches only the generated bundle manifest with the exact
+prior hashes for that deployed version (daemon, unit, and `Page.qml`).
 
 Deploy it with the manager's owner/unsigned devloop flow (docs/32, using the
-`--upgrade-0.1.0` bundle when upgrading the car):
+matching `--upgrade-0.1.X` bundle when upgrading the car). On the owner car
+the manager apply replaced the daemon binary without restarting an already
+running `netbridge-daemon`, so restart the unit and verify `/status` reports
+the new `build` before relying on the upgrade:
 
 ```sh
 scourge-pkg plan /tmp/netbridge-bundle --allow-unsigned --json

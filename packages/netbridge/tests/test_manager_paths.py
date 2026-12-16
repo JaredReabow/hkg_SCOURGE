@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Manager plan coverage for clean netbridge 0.1.1 install and 0.1.0 upgrade."""
+"""Manager plan coverage for clean netbridge 0.1.4 install and 0.1.0/0.1.1 upgrades."""
 from __future__ import annotations
 
 import hashlib
@@ -54,14 +54,16 @@ class ManagerPathTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="netbridge-paths-")
         self.root = Path(self.tmp.name)
         self.fresh = self.copy_bundle(())
-        self.upgrade = self.copy_bundle(("--upgrade-0.1.0",))
+        self.upgrade010 = self.copy_bundle(("--upgrade-0.1.0",))
+        self.upgrade011 = self.copy_bundle(("--upgrade-0.1.1",))
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
     def copy_bundle(self, args: tuple[str, ...]) -> Path:
         src = build(args)
-        dst = self.root / ("upgrade" if args else "fresh")
+        name = "fresh" if not args else "-".join(a.lstrip("-") for a in args)
+        dst = self.root / name
         shutil.copytree(src, dst)
         return dst
 
@@ -113,21 +115,52 @@ class ManagerPathTests(unittest.TestCase):
         fx = self.fixture("clean")
         plan = fx.plan(self.fresh, allow_unsigned=True)
         self.assertEqual(plan["id"], "netbridge")
-        self.assertEqual(plan["version"], "0.1.1")
+        self.assertEqual(plan["version"], "0.1.4")
         destinations = {entry["destination"] for entry in plan["files"]}
         self.assertEqual(len(destinations), 3, plan["files"])
 
     def test_010_upgrade_bundle_plans_over_deployed_files(self) -> None:
-        fx = self.fixture("upgrade")
+        fx = self.fixture("upgrade010")
         self.install_010_files(fx, self.fresh)
-        plan = fx.plan(self.upgrade, allow_unsigned=True)
-        self.assertEqual(plan["version"], "0.1.1")
+        plan = fx.plan(self.upgrade010, allow_unsigned=True)
+        self.assertEqual(plan["version"], "0.1.4")
         page = [entry for entry in plan["files"]
                 if entry["destination"].endswith("/netbridge/Page.qml")]
         self.assertEqual(len(page), 1, plan["files"])
         self.assertEqual(page[0]["expected"], "sha256:217c89dd9626")
         self.assertEqual(page[0]["result"],
                          "c09b115ecb5b72495b38842d044f7cacd914c76b060bc4956d7f4d0d7423201c")
+
+    def test_011_upgrade_bundle_plans_over_deployed_files(self) -> None:
+        fx = self.fixture("upgrade011")
+        self.install_010_files(fx, self.fresh)
+        # Put the 0.1.1 Page.qml (current artifact) in place; daemon and unit
+        # from the fresh bundle are idempotent no-ops at the target bytes.
+        manifest = json.loads((self.fresh / "manifest.json").read_text())
+        for spec in manifest["files"]:
+            dest = fx.destination(spec["destination"])
+            if spec["payload"].endswith("Page.qml"):
+                dest.write_bytes(PAGE.read_bytes())
+        plan = fx.plan(self.upgrade011, allow_unsigned=True)
+        self.assertEqual(plan["version"], "0.1.4")
+        # The deployed 0.1.1 Page bytes equal the 0.1.4 target Page bytes, so
+        # the Page must not appear as a mutation.
+        page = [entry for entry in plan.get("files", [])
+                if entry["destination"].endswith("/netbridge/Page.qml")]
+        self.assertEqual(page, [], plan.get("files", []))
+
+    def test_011_upgrade_bundle_refuses_unknown_daemon_hash(self) -> None:
+        fx = self.fixture("refuse011")
+        self.install_010_files(fx, self.fresh)
+        manifest = json.loads((self.fresh / "manifest.json").read_text())
+        for spec in manifest["files"]:
+            dest = fx.destination(spec["destination"])
+            if spec["payload"].endswith("Page.qml"):
+                dest.write_bytes(PAGE.read_bytes())
+            elif spec["payload"].endswith("netbridge_daemon"):
+                dest.write_bytes(b"not the 0.1.1 daemon")
+        with self.assertRaises(AssertionError):
+            fx.plan(self.upgrade011, allow_unsigned=True)
 
     def test_fresh_bundle_refuses_existing_010_files(self) -> None:
         fx = self.fixture("refuse")

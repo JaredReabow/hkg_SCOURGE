@@ -1,7 +1,7 @@
 # netbridge SPEC
 
 - Package: `netbridge`, schema 2, class `app`, scope `package`, lineage
-  `scourge.netbridge`, version `0.1.1`.
+  `scourge.netbridge`, version `0.1.4`.
 - Provider page: `HomeScreen/scourge-packages/netbridge/Page.qml`; the
   Networking host's reviewed catalog maps tab `netbridge` ("Pi Netbridge") to
   it when package id `netbridge` is installed.
@@ -22,7 +22,12 @@
   fallback; never flushes non-default routes. DNS: `10.55.0.1`, `1.1.1.1`,
   `8.8.8.8`.
 - Validation: offline daemon tests + offline Qt 6 page test; manager plan
-  gate; not car-validated as a managed package until a car run is recorded.
+  gate. 0.1.3 was applied on the owner car 2026-12-16 and verified across a
+  car reboot (daemon build 0.1.3, `service_mode=pi`, managed DNS, Pi Netbridge
+  tab visible with Active/Enabled, usb0 up, Pi reachable, DNS and storage).
+  0.1.4 (stale managed-backup restore safety and symlink-loop/chain refusal)
+  is offline-validated; its car deployment and live toggle check are pending.
 - Clean-install manifests use `prior: absent`; `scripts/build_bundle.sh
-  --upgrade-0.1.0` generates the upgrade bundle with the deployed 0.1.0
-  prior hashes without changing the committed fresh-install manifest.
+  --upgrade-0.1.0|0.1.1|0.1.2|0.1.3` generates the upgrade bundle with the
+  matching deployed prior hashes without changing the committed fresh-install
+  manifest.

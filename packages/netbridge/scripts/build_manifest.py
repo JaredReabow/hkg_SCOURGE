@@ -60,7 +60,7 @@ def build_manifest() -> dict:
     return {
         "schema": 2,
         "id": "netbridge",
-        "version": "0.1.1",
+        "version": "0.1.4",
         "class": "app",
         "scope": "package",
         "lineage": "scourge.netbridge",

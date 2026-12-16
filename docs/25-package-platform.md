@@ -1128,7 +1128,7 @@ integration evidence, not a platform-owned package.
 | `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
 | `java` | `runtime` / `package` | none | self-contained runtime under `/rw_data/java` | USB payload lane (docs/21); not a managed schema-2 package yet |
 | `airplay` | `app` / `package` | one tile (adapter) | receiver + helpers | Future; separate workstream |
-| `netbridge` | `app` / `package` | Networking page tab | port 8097 | schema-2 provider plugin + daemon (0.1.1); 0.1.0 daemon/earlier page deployed on owner car 2026-12-16 (API/route/DNS verified); 0.1.1 Page.qml port-fix hotfix pending deploy while car offline; visual tab/car-reboot pending |
+| `netbridge` | `app` / `package` | Networking page tab | port 8097 | schema-2 provider plugin + daemon (0.1.4); 0.1.3 applied on owner car 2026-12-16 and verified after car reboot (API/route/DNS, Pi Netbridge tab visually showing Active/usb0/DNS/storage); 0.1.4 review-hardening (stale managed-backup restore safety, symlink-loop/chain refusal) offline-validated, car deploy and live toggle check pending |
 | Network host | `app` / `package` | Network tabs/pages | per provider | fixed reviewed catalog; `netbridge` adds the Pi Netbridge tab |
 
 No package-manager path is **generally** car-validated; the single-package

@@ -41,7 +41,7 @@
 #define PI_IFACE "usb0"
 #define FALLBACK_METRIC 400
 #define REQUEST_TIMEOUT_MS 2000
-#define BUILD_ID "0.1.0"
+#define BUILD_ID "0.1.4"
 
 static char g_rw[512] = DEFAULT_RW_DIR;
 static char g_ip_cmd[512] = DEFAULT_IP_COMMAND;
@@ -434,57 +434,144 @@ static int restore_routes(void)
     return 0;
 }
 
-static const char *resolv_target(char *out, size_t n)
+static int resolv_is_managed(const char *text)
 {
-    char resolved[PATH_MAX];
-    if (realpath(g_resolv, resolved) != NULL) {
-        snprintf(out, n, "%s", resolved);
-    } else {
-        snprintf(out, n, "%s", g_resolv);
+    return strstr(text, "# Managed by netbridge") != NULL;
+}
+
+/* Resolve g_resolv to its writable target. realpath() alone fails for a
+ * dangling symlink: on the head unit /etc/resolv.conf -> /tmp/resolv.conf
+ * and the tmpfs target may not exist yet at boot. Following the link
+ * manually keeps the write off the read-only /etc directory. Returns -1 for
+ * a symlink loop, an over-long chain or an unreadable link so callers never
+ * overwrite a symlink (or the wrong file) through a truncated path. */
+static int resolv_target(char *out, size_t n)
+{
+    char cur[PATH_MAX];
+    if (snprintf(cur, sizeof(cur), "%s", g_resolv) >= (int)sizeof(cur))
+        return -1;
+    for (int depth = 0; depth <= 8; depth++) {
+        struct stat lst;
+        if (lstat(cur, &lst) != 0) {
+            if (errno == ENOENT) {
+                if (snprintf(out, n, "%s", cur) >= (int)n) return -1;
+                return 0;
+            }
+            return -1;
+        }
+        if (!S_ISLNK(lst.st_mode)) {
+            char resolved[PATH_MAX];
+            if (realpath(cur, resolved) != NULL) {
+                if (snprintf(out, n, "%s", resolved) >= (int)n) return -1;
+                return 0;
+            }
+            if (snprintf(out, n, "%s", cur) >= (int)n) return -1;
+            return 0;
+        }
+        if (depth == 8) return -1;
+        char link[PATH_MAX];
+        ssize_t len = readlink(cur, link, sizeof(link) - 1);
+        if (len <= 0) return -1;
+        link[len] = 0;
+        char next[PATH_MAX];
+        if (link[0] == '/') {
+            if (snprintf(next, sizeof(next), "%s", link) >= (int)sizeof(next))
+                return -1;
+        } else {
+            char dir[PATH_MAX];
+            if (snprintf(dir, sizeof(dir), "%s", cur) >= (int)sizeof(dir))
+                return -1;
+            char *slash = strrchr(dir, '/');
+            if (slash) *slash = 0;
+            else snprintf(dir, sizeof(dir), ".");
+            int used = snprintf(next, sizeof(next), "%s/%s", dir, link);
+            if (used < 0 || (size_t)used >= sizeof(next)) return -1;
+        }
+        if (snprintf(cur, sizeof(cur), "%s", next) >= (int)sizeof(cur))
+            return -1;
     }
-    return out;
+    return -1;
 }
 
 static void write_resolv(void)
 {
     char target[PATH_MAX];
-    resolv_target(target, sizeof(target));
+    if (resolv_target(target, sizeof(target)) != 0) {
+        snprintf(g_last_error, sizeof(g_last_error), "cannot resolve resolv.conf");
+        return;
+    }
     char backup[PATH_MAX];
     snprintf(backup, sizeof(backup), "%s", g_resolv_backup);
-    struct stat st;
-    if (stat(backup, &st) != 0) {
-        char orig[4096];
-        if (read_text_file(target, orig, sizeof(orig)) == 0) {
-            /* Preserve the pre-managed file once per boot; /run is tmpfs. */
-            (void)write_text_atomic(backup, orig, 0644);
-        }
-    }
     static const char wanted[] =
         "# Managed by netbridge (Pi first, public DNS fallbacks)\n"
         "nameserver 10.55.0.1\n"
         "nameserver 1.1.1.1\n"
         "nameserver 8.8.8.8\n";
     char cur[4096];
-    if (read_text_file(target, cur, sizeof(cur)) == 0 && !strcmp(cur, wanted))
+    int had_cur = read_text_file(target, cur, sizeof(cur)) == 0;
+    int managed = had_cur && resolv_is_managed(cur);
+
+    struct stat st;
+    if (stat(backup, &st) == 0) {
+        char prev[4096];
+        if (read_text_file(backup, prev, sizeof(prev)) == 0 &&
+            resolv_is_managed(prev))
+            unlink(backup);
+    }
+    if (!managed && stat(backup, &st) != 0 && had_cur) {
+        /* Preserve the pre-managed file once per boot; /run is tmpfs. */
+        (void)write_text_atomic(backup, cur, 0644);
+    }
+    if (had_cur && !strcmp(cur, wanted))
         return;
     if (write_text_atomic(target, wanted, 0644) != 0) {
         snprintf(g_last_error, sizeof(g_last_error), "cannot write resolv.conf");
     }
 }
 
-static void restore_resolv(void)
+static int restore_resolv(void)
 {
     char backup[PATH_MAX];
     snprintf(backup, sizeof(backup), "%s", g_resolv_backup);
-    struct stat st;
-    if (stat(backup, &st) != 0) return;
     char target[PATH_MAX];
-    resolv_target(target, sizeof(target));
-    char orig[4096];
-    if (read_text_file(backup, orig, sizeof(orig)) == 0) {
-        (void)write_text_atomic(target, orig, 0644);
+    if (resolv_target(target, sizeof(target)) != 0) {
+        snprintf(g_last_error, sizeof(g_last_error), "cannot resolve resolv.conf");
+        return -1;
+    }
+    char cur[4096];
+    int managed = read_text_file(target, cur, sizeof(cur)) == 0 &&
+                  resolv_is_managed(cur);
+    struct stat st;
+    if (stat(backup, &st) == 0) {
+        char orig[4096];
+        if (read_text_file(backup, orig, sizeof(orig)) != 0) {
+            snprintf(g_last_error, sizeof(g_last_error),
+                     "cannot read resolv.conf backup");
+            return -1;
+        }
+        if (!resolv_is_managed(orig)) {
+            if (write_text_atomic(target, orig, 0644) != 0) {
+                snprintf(g_last_error, sizeof(g_last_error),
+                         "cannot restore resolv.conf");
+                return -1;
+            }
+            unlink(backup);
+            return 0;
+        }
+        /* A backup made by an older netbridge build may itself contain our
+         * managed text. Never restore it over a live non-managed file:
+         * discard the stale backup and only remove our own DNS file. */
         unlink(backup);
     }
+    /* No pre-managed file existed before netbridge took over (for example
+     * a dangling /tmp/resolv.conf at boot). Remove only our own file so a
+     * disable/stop does not leave Pi DNS behind. */
+    if (managed && unlink(target) != 0 && errno != ENOENT) {
+        snprintf(g_last_error, sizeof(g_last_error),
+                 "cannot remove managed resolv.conf");
+        return -1;
+    }
+    return 0;
 }
 
 static int read_nameservers(const char *path, char names[][64], int max, int *count)
@@ -702,10 +789,12 @@ static void reconcile(void)
         if (apply_routes() == 0) write_resolv();
     } else {
         int restore_err = restore_routes();
-        restore_resolv();
+        int resolv_err = restore_resolv();
         if (restore_err != 0) {
             snprintf(g_last_error, sizeof(g_last_error),
                      "could not restore cellular routes");
+        } else if (resolv_err != 0) {
+            /* restore_resolv() recorded the specific failure. */
         } else {
             g_last_error[0] = 0;
         }
