@@ -140,3 +140,33 @@ sh tests/networking/test_networking_qml.sh
 
 The test is offline Qt 6 only; vendor Qt 5, the adapter host, the schema-2
 manager and the car remain pending.
+
+## Alpha AltUI (platform-managed grid prototype)
+
+`scripts/patch_altui.py` injects the alpha **AltUI** launcher tile and a
+platform-managed Home grid overlay into either the stock AppHomeScreen host
+(authentic VM) or the SCOURGE advanced/adapter-patched host (car). The QML
+lives in `component/scourge-altui/`:
+
+- `AltUITile.qml` — temporary launcher tile (stock VM host: Home page 2 last cell; adapter host: next allocated free slot, so it cannot overlap a package/OEM tile).
+- `AltUIPage.qml` — overlay at y=90, h=630, z=2200; two app-grid pages, no
+  widget page; stock status bar/background stay visible. On the adapter host it
+  also instantiates `AdapterRegistry`/`AdapterLayout`/`AdapterLane` for the
+  manager-published package tiles and the legacy `ScourgeTile` at the host's
+  `firstEmptySlot(0)` (delegating activation to the host page hosts); the stock
+  VM host leaves those disabled (`adapterHostEnabled` false).
+- `AltUIGrid.qml` — enumerates `AllMenuPage1Display`/`2Display` and reloads on
+  the host model-update signals, preserves one grid cell per OEM model row
+  (invisible/dummy rows stay blank), supports `hiddenOemIds` and
+  `managedTiles` (defaults empty for visual equivalence), and uses the stock
+  `QMenuItemNoDrag` delegate and `EVT_MAIN_LIST_ITEMCLICKED` event.
+- `AltUIHomeTile.qml` — return tile (page 2, last cell) that closes AltUI to
+  stock Home.
+
+Home/Star steering-wheel handling: QML cannot see the hardware key; AltUI
+closes on `AppHomeModel.buttonSKHomeClicked`/`buttonBackClicked`, foreground
+and screen changes, and polls the existing car daemons' `home_seq` counter
+(`http://127.0.0.1:8088/status`, fallback `:8091/status`) with independent
+seeded baselines. In the VM the same polling is exercised with a local
+`home_seq` stub. `build_overlay.sh` runs `patch_altui.py` after
+`patch_adapter.py`; `tests/test_patcher.sh` covers both stock and adapter hosts.

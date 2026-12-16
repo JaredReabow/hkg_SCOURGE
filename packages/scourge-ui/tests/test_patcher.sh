@@ -9,7 +9,8 @@ HERE=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
 ADAPTER="$HERE/artifacts/qml/AppHomeScreen/qml_eco3.0/component/scourge-adapter"
 STOCK="$ROOT/packages/battery/backup/hello/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml"
-[ -f "$STOCK" ] || { echo "fixture QML missing" >&2; exit 1; }
+REAL_STOCK="$ROOT/packages/wifi/base/stock/HomeScreen/QHMI_HomeScreenMain_Advanced.qml"
+[ -f "$STOCK" ] && [ -f "$REAL_STOCK" ] || { echo "fixture QML missing" >&2; exit 1; }
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/scourge-ui.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 python3 "$HERE/scripts/make_icons.py" >/dev/null
@@ -151,3 +152,77 @@ if python3 "$HERE/scripts/patch_adapter.py" "$TMP/pinned-ok.qml" \
 fi
 
 echo "PASS: adapter patcher idempotent, preserves CRLF, keeps the source pin verifiable, rejects unknown stock, a wrong build pin and mixed line endings"
+
+# Alpha AltUI patcher: works on both the stock VM host and the adapter-patched
+# car host, is idempotent, and leaves the legacy/adapter checks intact.
+python3 "$HERE/scripts/patch_altui.py" "$REAL_STOCK" "$TMP/stock-altui.qml" >/dev/null
+python3 "$HERE/scripts/patch_altui.py" "$TMP/stock-altui.qml" "$TMP/stock-altui-2.qml" >/dev/null
+cmp "$TMP/stock-altui.qml" "$TMP/stock-altui-2.qml" || {
+    echo "FAIL: AltUI patcher is not idempotent on authentic stock QML" >&2
+    exit 1
+}
+python3 "$HERE/scripts/patch_altui.py" "$TMP/advanced-adapter.qml" "$TMP/advanced-altui.qml" >/dev/null
+python3 "$HERE/scripts/patch_altui.py" "$TMP/advanced-altui.qml" "$TMP/advanced-altui-2.qml" >/dev/null
+cmp "$TMP/advanced-altui.qml" "$TMP/advanced-altui-2.qml" || {
+    echo "FAIL: AltUI patcher is not idempotent on adapter host" >&2
+    exit 1
+}
+python3 - "$TMP/stock-altui.qml" "$TMP/advanced-altui.qml" <<'PY'
+import sys
+from pathlib import Path
+stock = Path(sys.argv[1]).read_text()
+adapter = Path(sys.argv[2]).read_text()
+for name, text in (("stock", stock), ("adapter", adapter)):
+    assert text.count('import "../component/scourge-altui"') == 1, name
+    assert text.count("property bool altUiOpen: false") == 1, name
+    assert text.count("AltUIPage {") == 1, name
+    assert text.count("visible: !root.altUiOpen") == 1, name
+    assert "onAltUiOpenChanged:" in text, name
+    assert "indicatorGroup.visible = true" in text, name
+    assert "onCloseRequested: root.altUiOpen = false" in text, name
+assert stock.count("AltUITile {") == 1, stock.count("AltUITile {")
+assert stock.count("// SCOURGE_ALTUI_V1") == 2, stock.count("// SCOURGE_ALTUI_V1")
+assert "x: menuPage2.x + (k_nbrOfColumns - 1) * k_itemWidth" in stock
+import re
+assert adapter.count("AltUITile {") == 3, adapter.count("AltUITile {")
+assert adapter.count("// SCOURGE_ALTUI_V1") == 4, adapter.count("// SCOURGE_ALTUI_V1")
+# hello fixture: HelloTile ordinal 0, ScourgeTile ordinal 1 -> AltUI ordinal 2.
+for page in (1, 2, 3):
+    assert re.search(r"AltUITile \{\s*id: altUiTile" + str(page)
+                     + r"\s*\n\s*property var slot: root\.firstEmptySlot\(2\)",
+                     adapter), page
+assert "id: altUiTile" in adapter and adapter.count("id: altUiTile") == 3
+assert "// SCOURGE_ADAPTER_V1" in adapter
+assert adapter.count("adapterHostEnabled: true") == 1
+assert "scourgeSlot: firstEmptySlot(1)" in adapter
+assert "onScourgeRequested:" in adapter and "adapterPageHost.open(entry)" in adapter
+assert "adapterHostEnabled: true" not in stock
+assert "startHideIndicator()" in stock and "startHideIndicator()" in adapter
+PY
+if [ -x "$QML_LINT" ]; then
+    if ! "$QML_LINT" --bare --import disable "$TMP/advanced-altui.qml" >"$TMP/lint-altui.txt" 2>&1; then
+        cat "$TMP/lint-altui.txt" >&2
+        echo "FAIL: qmllint rejected the AltUI-patched Advanced QML" >&2
+        exit 1
+    fi
+fi
+# CRLF stock host must remain CRLF and refused anchors must stop.
+python3 - "$REAL_STOCK" "$TMP/stock-crlf.qml" <<'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+Path(sys.argv[2]).write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+PY
+python3 "$HERE/scripts/patch_altui.py" "$TMP/stock-crlf.qml" "$TMP/stock-crlf-out.qml" >/dev/null
+python3 - "$TMP/stock-crlf-out.qml" <<'PY'
+import sys
+from pathlib import Path
+data = Path(sys.argv[1]).read_bytes()
+assert b"\r\n" in data and b"\n" not in data.replace(b"\r\n", b"")
+PY
+sed 's/id: homepage/id: homepageMissing/' "$REAL_STOCK" > "$TMP/no-homepage.qml"
+if python3 "$HERE/scripts/patch_altui.py" "$TMP/no-homepage.qml" "$TMP/no-homepage-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: AltUI patcher accepted QML without the homepage anchor" >&2
+    exit 1
+fi
+echo "PASS: AltUI patcher works on stock and adapter hosts, idempotent, preserves CRLF, rejects unknown anchors"
