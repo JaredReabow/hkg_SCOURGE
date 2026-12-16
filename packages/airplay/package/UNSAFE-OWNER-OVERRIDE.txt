@@ -7,11 +7,13 @@
 #
 #     "video_policy": "always"
 #
-# That makes the receiver keep decoding and showing AirPlay video while the
-# vehicle is moving. It deliberately bypasses the stock driving lockout and
-# the default park-only gate. It exists only for an owner who has explicitly
-# accepted the safety and legal responsibility, on their own vehicle.
+# Park gating is removed from AirPlay by owner order (2026-12-16); the normal
+# "airplay" package also ships ungated and is the recommended path. This
+# separate variant exists only to keep the historical Rust receiver, its own
+# data tree and standalone tile, and retains its historical UNSAFE
+# classification for the platform's hard/H1 consent gate. It exists only for
+# an owner who has explicitly accepted the safety and legal responsibility, on
+# their own vehicle.
 #
-# Do not install this variant on a vehicle you do not own. Do not enable it
-# while driving. Check local law before use. The normal "airplay" package is
-# the park-only variant and should be preferred.
+# Do not install this variant on a vehicle you do not own. Check local law and
+# safety before enabling video while driving.

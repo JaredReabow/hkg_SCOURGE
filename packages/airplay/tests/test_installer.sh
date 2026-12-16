@@ -65,8 +65,8 @@ for f in "$AIRPLAY_RW_DIR/bin/airplay-receiver" "$AIRPLAY_RW_DIR/bin/airplay-hel
          "$AIRPLAY_RW_DIR/config.json" "$AIRPLAY_SERVICE"; do
     [ -f "$f" ] || { echo "missing after install: $f" >&2; exit 1; }
 done
-grep -q '"video_policy": "park_only"' "$AIRPLAY_RW_DIR/config.json" || {
-    echo "default policy is not park_only" >&2
+grep -q '"video_policy": "always"' "$AIRPLAY_RW_DIR/config.json" || {
+    echo "default policy does not disable the park gate" >&2
     exit 1
 }
 grep -q 'AIRPLAY_PAYLOAD_260128' \
@@ -78,6 +78,11 @@ grep -q 'AIRPLAY_PAYLOAD_260128' \
     echo "AirPlayPage was not installed" >&2
     exit 1
 }
+if grep -Eq 'setPolicy|Park only|audioFrames|policyOverrideAllowed|confirmAlways' \
+        "$TMP/qml/qml_eco3.0/HomeScreen/AirPlayPage.qml"; then
+    echo "legacy AirPlayPage still carries Park/policy or fake audio frames" >&2
+    exit 1
+fi
 [ -f "$TMP/qml/airplay/airplay_icon_n.png" ] || {
     echo "AirPlay icon was not installed" >&2
     exit 1
@@ -117,12 +122,12 @@ grep -q 'ui=already' "$TMP/usb/run_stuff_result.txt" || {
 # A preserved config must be reflected in the result, not reported as defaults.
 sed -e 's/"port": 7100/"port": 7123/' \
     -e 's/"surface_id": 4020/"surface_id": 4021/' \
-    -e 's/"video_policy": "park_only"/"video_policy": "always"/' \
+    -e 's/"video_policy": "always"/"video_policy": "park_only"/' \
     -e 's/"pin": null/"pin": 3939/' \
     "$AIRPLAY_RW_DIR/config.json" > "$TMP/config.custom"
 cp "$TMP/config.custom" "$AIRPLAY_RW_DIR/config.json"
 sh "$ROOT/scripts/run_stuff.sh"
-for expected in 'port=7123' 'surface=4021' 'policy=always' 'pin=3939'; do
+for expected in 'port=7123' 'surface=4021' 'policy=park_only' 'pin=3939'; do
     grep -q "$expected" "$TMP/usb/run_stuff_result.txt" || {
         echo "result does not report preserved $expected" >&2
         cat "$TMP/usb/run_stuff_result.txt" >&2

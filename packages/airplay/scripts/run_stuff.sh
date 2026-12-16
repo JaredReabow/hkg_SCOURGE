@@ -320,7 +320,7 @@ set_exec_label "$BIN_DIR/airplay-helper"
 if [ ! -f "$CONFIG" ]; then
     io_copy "$PAYLOAD/config/airplay.json.example" "$CONFIG" || fail "config copy failed"
     chmod 0600 "$CONFIG" 2>/dev/null || true
-    log "installed default config (no PIN, park-only policy)"
+    log "installed default config (no PIN, ungated/always policy)"
 else
     log "preserved existing config: $CONFIG"
 fi

@@ -9,7 +9,7 @@
       "purge_on_remove": false
     }
   ],
-  "description": "Experimental AirPlay mirroring receiver. Park-only by default. The separate airplay-owner-override package is the explicit unsafe video-while-driving variant.",
+  "description": "Experimental AirPlay mirroring receiver on the Networking AirPlay tab. Park gating removed: the receiver runs when explicitly started; default Off at boot. The separate airplay-owner-override package is the legacy Rust variant.",
   "display_name": "AirPlay",
   "files": [],
   "firmware": [

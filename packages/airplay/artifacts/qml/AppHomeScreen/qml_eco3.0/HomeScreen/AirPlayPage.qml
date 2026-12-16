@@ -18,16 +18,10 @@ Item {
     property bool serviceOk: false
     property string state: "unknown"
     property string mdnsState: "unknown"
-    property string policy: "park_only"
     property bool videoActive: false
     property bool audioActive: false
     property int videoFrames: 0
-    property int audioFrames: 0
-    property bool park: false
-    property bool parkKnown: false
-    property bool policyOverrideAllowed: false
     property string lastError: ""
-    property bool confirmAlways: false
     property int retries: 0
 
     visible: requested && !atOtherApp
@@ -36,12 +30,10 @@ Item {
 
     function open() {
         requested = true
-        confirmAlways = false
         refresh()
     }
     function close() {
         requested = false
-        confirmAlways = false
     }
 
     Connections {
@@ -60,17 +52,8 @@ Item {
             videoActive = data.video_active === true
             audioActive = data.audio_active === true
             videoFrames = data.video_frames || 0
-            audioFrames = data.audio_frames || 0
             lastError = data.last_error || ""
             if (data.mdns && data.mdns.state) mdnsState = data.mdns.state
-            policyOverrideAllowed = data.policy_override_allowed === true
-            if (data.park) {
-                park = data.park.park === true
-                parkKnown = data.park.park_known === true
-                policy = data.park.policy || "park_only"
-            } else if (data.video_policy) {
-                policy = data.video_policy
-            }
             retries = 0
         } catch (error) {
             serviceOk = false
@@ -105,22 +88,6 @@ Item {
         xhr.send()
     }
 
-    function setPolicy(value) {
-        var xhr = new XMLHttpRequest()
-        xhr.onreadystatechange = function() {
-            if (xhr.readyState !== XMLHttpRequest.DONE) return
-            if (xhr.status === 200) {
-                policy = value
-                confirmAlways = false
-                refresh()
-            } else {
-                lastError = "policy update failed"
-            }
-        }
-        xhr.open("POST", "http://127.0.0.1:8096/set?policy=" + value)
-        xhr.send()
-    }
-
     Timer {
         interval: 1000
         repeat: true
@@ -139,7 +106,7 @@ Item {
         id: panel
         anchors.centerIn: parent
         width: Math.min(parent.width - 160, 1280)
-        height: Math.min(parent.height - 80, 560)
+        height: Math.min(parent.height - 80, 480)
         radius: 10
         color: "#151b20"
         border.color: "#3a4650"
@@ -166,7 +133,7 @@ Item {
         QText {
             id: stateLine
             x: 44
-            y: 96
+            y: 110
             text: root.serviceOk
                   ? (root.state === "streaming"
                      ? "Streaming" + (root.videoActive ? " video" : "") + (root.audioActive ? " audio" : "")
@@ -178,145 +145,41 @@ Item {
 
         QText {
             x: 44
-            y: 146
-            text: "Mirror: " + (root.videoActive ? "active" : "idle")
+            y: 170
+            text: "Video: " + (root.videoActive ? "active" : "idle")
                   + "   Audio: " + (root.audioActive ? "active" : "idle")
-                  + "   Frames: " + root.videoFrames + "/" + root.audioFrames
+                  + "   Video frames: " + root.videoFrames
             font.pixelSize: 22
             color: "#a8b6c0"
         }
 
         QText {
             x: 44
-            y: 184
-            text: "Park signal: " + (root.parkKnown ? (root.park ? "Park" : "not Park") : "unknown")
-                  + "   mDNS: " + root.mdnsState
+            y: 214
+            text: "mDNS: " + root.mdnsState
             font.pixelSize: 22
             color: "#a8b6c0"
         }
 
         QText {
             x: 44
-            y: 234
-            text: "Video policy"
-            font.pixelSize: 24
-            color: "#ffffff"
-        }
-
-        Rectangle {
-            id: parkButton
-            x: 44
-            y: 270
-            width: 260
-            height: 58
-            radius: 6
-            color: root.policy === "park_only" ? "#2f6b4f" : "#26313a"
-            border.color: "#4d5d68"
-            QText {
-                anchors.centerIn: parent
-                text: "Park only"
-                font.pixelSize: 24
-                color: "#ffffff"
-            }
-            MouseArea {
-                anchors.fill: parent
-                onClicked: root.setPolicy("park_only")
-            }
-        }
-
-        Rectangle {
-            id: alwaysButton
-            visible: root.policyOverrideAllowed
-            x: 320
-            y: 270
-            width: 310
-            height: 58
-            radius: 6
-            color: root.policy === "always" ? "#8a5a1a" : "#26313a"
-            border.color: "#4d5d68"
-            QText {
-                anchors.centerIn: parent
-                text: "Allow while driving"
-                font.pixelSize: 24
-                color: "#ffffff"
-            }
-            MouseArea {
-                anchors.fill: parent
-                onClicked: {
-                    if (root.policy === "always") root.setPolicy("park_only")
-                    else root.confirmAlways = true
-                }
-            }
-        }
-
-        QText {
-            x: 44
-            y: 342
+            y: 276
             width: panel.width - 88
             wrapMode: Text.WordWrap
-            text: root.policy === "always"
-                  ? "Owner override active. The stock head unit keeps video off while driving; this setting bypasses that. Check local law and do not use it as a driver distraction."
-                  : "Video is blocked unless the Battery daemon reports a fresh Park state. Unknown or stale status fails closed."
+            text: "On the iPhone: Control Center > Screen Mirroring > IONIQ5 AirPlay. Check local law and safety before using video while driving."
             font.pixelSize: 21
-            color: root.policy === "always" ? "#f0b35a" : "#a8b6c0"
+            color: "#a8b6c0"
         }
 
         QText {
             x: 44
-            y: 420
+            y: 370
             width: panel.width - 88
             wrapMode: Text.WordWrap
             text: root.lastError !== "" ? "Last error: " + root.lastError
-                  : "On the iPhone: Control Center > Screen Mirroring > IONIQ5 AirPlay."
+                  : "Use the Networking AirPlay tab to Start or Stop the receiver."
             font.pixelSize: 21
             color: root.lastError !== "" ? "#d97a6a" : "#8fa0ab"
-        }
-
-        Rectangle {
-            id: confirmPanel
-            visible: root.confirmAlways
-            anchors.fill: parent
-            color: "#0b0f13"
-            opacity: 0.98
-            radius: 10
-            QText {
-                x: 44
-                y: 60
-                width: parent.width - 88
-                wrapMode: Text.WordWrap
-                text: "Allow AirPlay video while driving?"
-                font.pixelSize: 34
-                color: "#ffffff"
-            }
-            QText {
-                x: 44
-                y: 120
-                width: parent.width - 88
-                wrapMode: Text.WordWrap
-                text: "The stock system locks video while the vehicle is moving. This is an explicit owner override; it can distract the driver and may be illegal where you drive."
-                font.pixelSize: 24
-                color: "#f0b35a"
-            }
-            Rectangle {
-                x: 44
-                y: 260
-                width: 240
-                height: 60
-                radius: 6
-                color: "#26313a"
-                QText { anchors.centerIn: parent; text: "Cancel"; font.pixelSize: 24; color: "#ffffff" }
-                MouseArea { anchors.fill: parent; onClicked: root.confirmAlways = false }
-            }
-            Rectangle {
-                x: 304
-                y: 260
-                width: 300
-                height: 60
-                radius: 6
-                color: "#8a3a1a"
-                QText { anchors.centerIn: parent; text: "Confirm override"; font.pixelSize: 24; color: "#ffffff" }
-                MouseArea { anchors.fill: parent; onClicked: root.setPolicy("always") }
-            }
         }
 
         Rectangle {

@@ -316,7 +316,11 @@ fn control_inner(
     // package state is read, and contention keeps the manager's existing body.
     let _guard = crate::guard::MutationGuard::acquire(paths, "service")?;
 
-    let parked = if req.action == Action::Start {
+    // The AirPlay feature is unconditionally On/Off at the owner's request;
+    // its runtime-control Start is not gated on a fresh Park state. Other
+    // runtime-controlled packages keep the fail-closed vehicle gate.
+    let airplay = req.id == "airplay" || req.id == "airplay-owner-override";
+    let parked = if req.action == Action::Start && !airplay {
         match vehicle::check_park(paths) {
             Ok(status) => status.parked,
             Err(refusal) => return Err(Refusal::ParkRequired(refusal.to_string()).into()),
@@ -1385,8 +1389,33 @@ exit 0
     }
 
     #[test]
-    fn park_blocks_start_but_not_stop() {
+    fn park_blocks_non_airplay_start_but_not_stop() {
         let root = unique("park");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        receipt(&paths, "demo", "demo.service", true, true, true)
+            .save(&paths)
+            .unwrap();
+        let script = fake_systemctl(&root, "normal");
+        let engine = engine(&paths, &script);
+        unpark(&paths);
+
+        let error = control_with(&paths, &engine, &start("demo"), &limits()).unwrap_err();
+        let refusal = refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 403);
+        assert_eq!(refusal.code(), "park_required");
+        assert!(audit_lines(&paths).is_empty(), "Park refuses before the receipt hop");
+
+        // Stop is not Park-gated, even though the receipt has the grant.
+        let outcome = control_with(&paths, &engine, &stop("demo"), &limits()).unwrap();
+        assert_eq!(outcome.active, Some(false));
+        assert_eq!(audit_lines(&paths).len(), 1);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn airplay_start_is_not_park_gated() {
+        let root = unique("park-airplay");
         let paths = Paths::for_test(&root);
         paths.ensure_dirs().unwrap();
         receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
@@ -1396,15 +1425,9 @@ exit 0
         let engine = engine(&paths, &script);
         unpark(&paths);
 
-        let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
-        let refusal = refusal_of(&error).expect("typed refusal");
-        assert_eq!(refusal.status(), 403);
-        assert_eq!(refusal.code(), "park_required");
-        assert!(audit_lines(&paths).is_empty(), "Park refuses before the receipt hop");
-
-        // Stop is not Park-gated, even though the receipt has the grant.
-        let outcome = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap();
-        assert_eq!(outcome.active, Some(false));
+        let started = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap();
+        assert!(started.changed);
+        assert_eq!(started.active, Some(true));
         assert_eq!(audit_lines(&paths).len(), 1);
         fs::remove_dir_all(&root).ok();
     }

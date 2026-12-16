@@ -441,10 +441,10 @@ class ScpkgTest(unittest.TestCase):
         self.assertTrue(self.required_targets(self.normal).issubset(normal_targets))
         self.assertTrue(self.required_targets(self.override).issubset(override_targets))
 
-    def test_normal_config_is_park_only(self) -> None:
+    def test_normal_config_has_no_park_gate(self) -> None:
         config = json.loads(self.normal_members[f"payload/{self.paths(self.normal)['config']}"])
-        self.assertEqual(config["video_policy"], "park_only")
-        self.assertIs(config["allow_policy_override"], False)
+        self.assertEqual(config["video_policy"], "always")
+        self.assertIs(config["allow_policy_override"], True)
         self.assertEqual(config["data_dir"], "/rw_data/airplay")
         self.assertEqual(config["helper_path"],
                          "/app/share/scourge/packages/airplay/bin/airplay-helper")
@@ -498,12 +498,22 @@ class ScpkgTest(unittest.TestCase):
         # The manager's /service route refuses a body without approval, so
         # the consent field must be in the send() argument itself.
         post = page.split("function postService", 1)[1]
-        post = post.split("function setPolicy", 1)[0]
+        post = post.split("function refresh", 1)[0]
         send = post.split("xhr.send(", 1)[1]
         send = send.split(")", 1)[0]
         self.assertIn('"approve":true', send)
         # No shell-out path at all, whatever the verb.
         self.assertNotIn("systemctl", page)
+        # Park gating is removed from the packaged page: no Park/policy
+        # controls or legacy setter remain, and the detail line does not show
+        # a fabricated audio-frame denominator.
+        self.assertNotIn("setPolicy", page)
+        self.assertNotIn("Park only", page)
+        self.assertNotIn("Video policy", page)
+        detail = page.split("function detailText()", 1)[1]
+        detail = detail.split("function metaText()", 1)[0]
+        self.assertNotIn("audioFrames", detail)
+        self.assertNotIn("audioFrames", page)
         # An unrecognised state is never mapped to On.
         remote = page.split("function remotePhase()", 1)[1]
         remote = remote.split("function applyStatus", 1)[0]
@@ -521,9 +531,9 @@ class ScpkgTest(unittest.TestCase):
             f"payload/{self.paths(self.normal)['config']}"])
         override = json.loads(self.override_members[
             f"payload/{self.paths(self.override)['config']}"])
-        self.assertEqual(normal["video_policy"], "park_only")
+        self.assertEqual(normal["video_policy"], "always")
         self.assertEqual(override["video_policy"], "always")
-        self.assertIs(normal["allow_policy_override"], False)
+        self.assertIs(normal["allow_policy_override"], True)
         self.assertIs(override["allow_policy_override"], True)
         self.assertEqual(normal["data_dir"], "/rw_data/airplay")
         self.assertEqual(override["data_dir"], "/rw_data/airplay-owner-override")

@@ -5,8 +5,9 @@
 # the first-party supervisor; WIP, car validation pending). The manifest
 # declares the unit disabled and inactive (enable:false, start omitted) and
 # grants runtime_control:true. The page controls it through the manager's
-# receipt-authoritative /service with approve:true; Start is Park/verify-gated,
-# Stop is receipt/guard/systemd gated, and the page never calls systemctl.
+# receipt-authoritative /service with approve:true; Park gating is removed
+# (AirPlay Start skips the fresh Park check), Stop is receipt/guard/systemd
+# gated, and the page never calls systemctl.
 #
 # The manager's netpolicy is nft-based and this image has no nft, so the unit
 # owns the iptables rules for exactly the ports the manifest declares:

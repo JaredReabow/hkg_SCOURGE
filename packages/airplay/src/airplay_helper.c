@@ -3,7 +3,16 @@
 // TARGET: Gen5W_L 260128. Small vendor-side helper for the AirPlay receiver:
 //   airplay-helper mdns <config>  register _airplay/_raop with the vendor mdnsd
 //   airplay-helper fg <surface>   request the ivi foreground for a surface
-//   airplay-helper home           return foreground to AppHomeScreen (id 11)
+//   airplay-helper home [APP_ID]  return foreground to AppHomeScreen
+//
+// Car observation (2026-12-16): the mfxsink surface 4020 is created by
+// gst-launch in the gstreamer window pool, not on the display-plane list that
+// iwm_request_fg(1, ...) searches. The vendor window manager treats display
+// index -1 as "search all windows"; iwm_request_fg(-1, 4020) raises the video
+// where display indexes 0..4 silently leave the window behind Home. The
+// AppHomeScreen window's app_id string is "AppHomeScreen" (env APPID=11 is an
+// ApplicationManager id, not a window app_id): iwm_request_fg_with_app_id(1,
+// "AppHomeScreen") restores Home after surface 4020 is destroyed.
 //
 // It is deliberately dynamically linked against the vendor glibc, libdns_sd
 // and libivi-window-manager-api: the static-musl Rust daemon cannot load those
@@ -385,16 +394,23 @@ static int run_fg(const char *surface_text) {
         fprintf(stderr, "iwm_init returned %d\n", init);
         return 1;
     }
-    int result = iwm_request_fg(1, (unsigned int)surface);
+    /* Display index -1 searches every window in the ivi window manager.
+     * Display indexes 0..4 do not find the mfxsink surface created by
+     * gst-launch in the gstreamer pool (car-observed 2026-12-16). */
+    int result = iwm_request_fg(-1, (unsigned int)surface);
     iwm_deinit();
     if (result != 1) {
-        fprintf(stderr, "iwm_request_fg(%ld) returned %d\n", surface, result);
+        fprintf(stderr, "iwm_request_fg(-1, %ld) returned %d\n", surface,
+                result);
         return 1;
     }
     return 0;
 }
 
 static int run_home(const char *app_id) {
+    if (app_id == NULL || app_id[0] == '\0') {
+        app_id = "AppHomeScreen";
+    }
     int init = iwm_init(0);
     if (init != 1) {
         fprintf(stderr, "iwm_init returned %d\n", init);
@@ -434,7 +450,7 @@ int main(int argc, char **argv) {
             usage(argv[0]);
             return 2;
         }
-        return run_home(argc == 3 ? argv[2] : "11");
+        return run_home(argc == 3 ? argv[2] : "AppHomeScreen");
     }
     usage(argv[0]);
     return 2;

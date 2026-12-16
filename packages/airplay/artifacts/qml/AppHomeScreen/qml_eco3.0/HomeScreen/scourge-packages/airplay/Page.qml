@@ -73,11 +73,7 @@ Item {
     property bool videoActive: false
     property bool audioActive: false
     property int videoFrames: 0
-    property int audioFrames: 0
     property string mdnsState: "unknown"
-    property bool park: false
-    property bool parkKnown: false
-    property string policy: "park_only"
     property string remoteError: ""
     property string localError: ""
     property string failedAction: "refresh"
@@ -93,9 +89,6 @@ Item {
     property bool goHomeEmitted: false
     property string confirmMode: ""         // "" | "start" | "stop"
 
-    readonly property bool policyAlways: policy === "always"
-    property bool policyOverrideAllowed: false
-    property bool policyConfirm: false
     readonly property bool stopNeedsConfirm: videoActive || audioActive
                                              || remoteState === "streaming"
     readonly property bool canStart: phase !== "starting"
@@ -198,9 +191,7 @@ Item {
     function remotePhase() {
         // "Streaming" needs media progress, not merely an opened child. A
         // pipeline that opened but has not decoded a frame is On/ready.
-        if (remoteState === "streaming"
-                || (videoActive && videoFrames > 0)
-                || (audioActive && audioFrames > 0))
+        if (remoteState === "streaming" || (videoActive && videoFrames > 0))
             return "streaming"
         if (remoteState === "off" || remoteState === "stopped"
                 || remoteState === "inactive")
@@ -239,24 +230,8 @@ Item {
         audioActive = data.audio_active === true
         videoFrames = (typeof data.video_frames === "number")
                       ? data.video_frames : 0
-        audioFrames = (typeof data.audio_frames === "number")
-                      ? data.audio_frames : 0
         mdnsState = (data.mdns && typeof data.mdns.state === "string")
                     ? data.mdns.state : "unknown"
-        policyOverrideAllowed = data.policy_override_allowed === true
-        if (data.park && typeof data.park === "object") {
-            park = data.park.park === true
-            parkKnown = data.park.park_known === true
-            policy = (typeof data.park.policy === "string"
-                      && data.park.policy !== "")
-                     ? data.park.policy : "park_only"
-        } else {
-            park = false
-            parkKnown = false
-            policy = (typeof data.video_policy === "string"
-                      && data.video_policy !== "")
-                     ? data.video_policy : "park_only"
-        }
         remoteError = (typeof data.last_error === "string")
                       ? data.last_error : ""
 
@@ -449,27 +424,6 @@ Item {
                  + '","approve":true}')
     }
 
-    function setPolicy(value) {
-        if (httpBase.length === 0) {
-            fail("Package config unavailable", "refresh")
-            return
-        }
-        var xhr = new XMLHttpRequest()
-        xhr.onreadystatechange = function() {
-            if (xhr.readyState !== XMLHttpRequest.DONE)
-                return
-            if (xhr.status === 200) {
-                policy = value
-                policyConfirm = false
-                refresh()
-            } else {
-                fail("Policy update failed", "refresh")
-            }
-        }
-        xhr.open("POST", root.httpBase + "/set?policy=" + value)
-        xhr.send()
-    }
-
     // ---- status polling ----------------------------------------------
     function refresh() {
         if (!requested || refreshBusy)
@@ -544,18 +498,18 @@ Item {
         if (phase === "stopping") return "Waiting for the receiver to stop."
         if (phase === "error" || phase === "unknown")
             return "The receiver state is not confirmed."
+        // UxPlay decodes audio inside its own process, so the supervisor
+        // has no honest audio-frame counter. Show the real video RTP frame
+        // count and only the audio state instead of a permanent "/ 0".
         return "Video " + (videoActive ? "active" : "idle")
                + "   \u00b7   Audio " + (audioActive ? "active" : "idle")
-               + "   \u00b7   Frames " + videoFrames + " / " + audioFrames
+               + "   \u00b7   Video frames " + videoFrames
     }
 
-    function parkText() {
-        var p = parkKnown ? (park ? "parked" : "not parked") : "unknown"
+    function metaText() {
         var src = statusOnline ? (statusSource === "file" ? "cached" : "live")
                                : "unavailable"
         return "mDNS " + mdnsState
-               + "   \u00b7   Park " + p
-               + "   \u00b7   Policy " + (policyAlways ? "always" : "park only")
                + "   \u00b7   Status " + src
     }
 
@@ -625,42 +579,10 @@ Item {
             elide: Text.ElideRight
         }
 
-        // Reserved slot: the banner must not shift the whole page when the
-        // packaged policy is "always". Embedded pages collapse it unless the
-        // owner override banner is actually shown.
-        Item {
-            id: bannerSlot
-            x: 0
-            y: root.embedded ? (root.policyAlways ? 48 : 0) : 110
-            width: parent.width
-            height: root.embedded ? (root.policyAlways ? 64 : 0) : 64
-            visible: !root.embedded || root.policyAlways
-
-            Rectangle {
-                anchors.fill: parent
-                visible: root.policyAlways
-                radius: 8
-                color: "#8a5a1a"
-                border.color: "#d5e2ea"
-                border.width: 1
-
-                QText {
-                    x: 24
-                    width: parent.width - 48
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "OWNER OVERRIDE - video continues while driving"
-                    font.pixelSize: 33
-                    textBold: true
-                    color: "#ffffff"
-                    elide: Text.ElideRight
-                }
-            }
-        }
-
         Rectangle {
             id: statusPanel
             x: 0
-            y: root.embedded ? (root.policyAlways ? 116 : 48) : 190
+            y: root.embedded ? 48 : 190
             width: parent.width
             height: 250
             radius: 10
@@ -693,7 +615,7 @@ Item {
                 x: 36
                 y: 104
                 width: parent.width - 72
-                text: root.parkText()
+                text: root.metaText()
                 font.pixelSize: 24
                 color: "#a8b6c0"
                 elide: Text.ElideRight
@@ -712,50 +634,11 @@ Item {
                 elide: Text.ElideRight
             }
 
-            Rectangle {
-                id: policyButton
-                visible: root.policyOverrideAllowed && root.errorText() === ""
-                x: 36
-                y: 188
-                width: Math.min(parent.width - 72, 430)
-                height: 44
-                radius: 6
-                color: root.policyAlways ? "#8a5a1a" : "#26313a"
-                border.color: "#4d5d68"
-                border.width: 1
-
-                QText {
-                    anchors.centerIn: parent
-                    width: parent.width - 20
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.policyAlways
-                          ? "Owner override ON - tap for park-only"
-                          : (root.policyConfirm
-                             ? "Tap again: allow while driving"
-                             : "Allow while driving (owner override)")
-                    font.pixelSize: 21
-                    color: "#ffffff"
-                    elide: Text.ElideRight
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: {
-                        if (root.policyAlways) {
-                            root.setPolicy("park_only")
-                        } else if (root.policyConfirm) {
-                            root.setPolicy("always")
-                        } else {
-                            root.policyConfirm = true
-                        }
-                    }
-                }
-            }
         }
 
         Row {
             x: 0
-            y: root.embedded ? (root.policyAlways ? 376 : 310) : 466
+            y: root.embedded ? 310 : 466
             spacing: 44
 
             Rectangle {
@@ -868,7 +751,7 @@ Item {
         }
 
         QText {
-            y: root.embedded ? (root.policyAlways ? 466 : 400) : 566
+            y: root.embedded ? 400 : 566
             width: parent.width
             text: "On the iPhone: Control Center > Screen Mirroring > IONIQ5 AirPlay."
             font.pixelSize: root.embedded ? 20 : 24

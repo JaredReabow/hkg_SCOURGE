@@ -8,25 +8,36 @@ security-reduction warning). The main `airplay` bundle is a page provider for
 the split Networking tab (no standalone HomeScreen tile; manifest
 `ui.tiles: []`) and runs UxPlay 1.73.7 under the first-party `airplay-supervisor`;
 the owner-override bundle keeps the historical Rust receiver, its standalone
-tile and explicit `always` policy. Runtime control is implemented receipt-first: the page posts
-`{"id","action","approve":true}` to the manager's loopback `/service`, Start
-requires a matching `service_specs` grant plus a fresh Park/verify decision,
-Stop requires the receipt/guard/systemd but not Park, and each action is
+tile and legacy classification. Park gating is removed from AirPlay (owner
+order, 2026-12-16): runtime Start is not gated on vehicle/Park state, the
+page has no Park/policy controls, and config defaults are
+`video_policy=always`, `allow_policy_override=true`. A parked-car bench
+session on 2026-12-16 exercised the normal package on the car (see
+`docs/CAR-SESSION-20261216.md`) and found and fixed foreground, return-Home,
+rotation and silent-audio issues in the supervisor/helper; those follow-up
+fixes are offline-validated only and need a car re-test. Runtime control is
+implemented receipt-first:
+the page posts `{"id","action","approve":true}` to the manager's loopback
+`/service`, Start requires a matching `service_specs` grant, Stop requires the
+receipt/guard/systemd, and each action is
 bounded to roughly 10 s. Removal refuses a running declared unit and sweeps
 stale `*.wants` links. The adapter host and packaged AirPlay page/tile suite are
 exercised offline (Qt 6, not vendor Qt 5); the main real manager-registry gate
 covers the Tweaks/Battery/Reboot packages rather than AirPlay. A temp-FS
 lifecycle test applies and removes the real bundles, checks default Off and
-owner H1, and rolls back a failed apply. Car apply/rollback and all car behavior
-remain unvalidated. The curated Networking tab host is offline Qt 6 only, so
-this is offline-validated only; nothing here is car-validated.
+owner H1, and rolls back a failed apply. The car bench session installed,
+started, and removed the normal package (owner observation, not a structured
+round); the follow-up fixes above are not yet car-validated, and owner
+apply/rollback and reboot behavior remain unvalidated. The curated Networking
+tab host is offline Qt 6 only as a test gate; the rightmost AirPlay tab was
+car-observed.
 
 ## Variants
 
 | Bundle | id | Policy | Safety |
 |---|---|---|---|
-| `airplay-0.1.0.scpkg` | `airplay` | `park_only` | Default, fail closed |
-| `airplay-owner-override-0.1.0.scpkg` | `airplay-owner-override` | `always` | **UNSAFE** owner override |
+| `airplay-0.1.0.scpkg` | `airplay` | ungated (`always`) | Default Off at boot; park gating removed |
+| `airplay-owner-override-0.1.0.scpkg` | `airplay-owner-override` | ungated (`always`) | legacy Rust receiver variant; historical classification retained |
 
 Both variants have class `app`, scope `package` and manager minimum `0.9.0`.
 The normal package has lineage `scourge.airplay`; the unsafe variant has
@@ -37,8 +48,8 @@ explicit replacement and therefore a manager Hard warning, not a coexistence
 case.
 
 The normal bundle registers no standalone HomeScreen tile: its `Page.qml` is
-loaded as the AirPlay tab by the split Networking host (fixed reviewed catalog,
-`../airplay/Page.qml`). It ships `airplay-supervisor`, `airplay-firewall.sh`
+loaded as the rightmost AirPlay tab (after SSH) by the split Networking host
+(fixed reviewed catalog, `../airplay/Page.qml`). It ships `airplay-supervisor`, `airplay-firewall.sh`
 and the pinned UxPlay 1.73.7 binary as `airplay-receiver`. The owner-override
 bundle retains the old Rust receiver and its standalone tile.
 
@@ -55,14 +66,18 @@ package does not self-certify or downgrade that warning.
 - While Off, no AirPlay process, listener, firewall rule or mDNS/WiFi-mode
   change exists at boot or at install time; the owner explicitly starts it.
 - The main unit runs `airplay-supervisor`, which owns the loopback
-  `127.0.0.1:8096` `/status` and `/set` control API, the Park gate, UxPlay and
-  a separate vendor `gst-launch-1.0` display child fed by `-vrtp` on loopback
-  UDP 5000 (`mfxdecode live-mode=true ! ... ! mfxsink`, fixed 1920x720). The
-  display child is strictly behind the Park gate: it is not started while the
-  gate blocks and is killed if a fresh Battery status closes the gate; the
-  configured policy is always `effective_video_policy`, so a normal config
-  claiming `always` remains `park_only`. On shutdown the supervisor removes
-  `status.json` so no cached On/Streaming mirror remains.
+  `127.0.0.1:8096` `/status` control API and UxPlay. A loopback RTP proxy
+  forwards `-vrtp` from `127.0.0.1:5000` to `127.0.0.1:5001`; the separate
+  vendor `gst-launch-1.0` display child listens on 5001
+  (`mfxdecode live-mode=true ! ... ! mfxsink`, fixed 1920x720) and runs only
+  while an AirPlay client is connected. The helper raises surface 4020 with
+  `iwm_request_fg(-1, 4020)` and restores `AppHomeScreen` after stop or
+  disconnect. On a rotation/SPS change, or when the RTP stream stalls for
+  2.5 s, the supervisor restarts the display child and replays packets buffered
+  from the latest SPS. UxPlay runs with `-vsync no` (`alsasink sync=false`,
+  UxPlay still resamples to 48 kHz S16LE for `media_mixer`). AirPlay has no
+  Park gate: none of this consults Battery/vehicle state. On shutdown the
+  supervisor removes `status.json` so no cached On/Streaming mirror remains.
   `airplay-firewall.sh start` in `ExecStartPre` opens exactly TCP/UDP 7100-7102
   on `wlan0`, and `ExecStopPost` removes those rules; the vendor `mdnsd` on
   UDP 5353 is never touched and is only ordered after. Optional
@@ -75,9 +90,9 @@ package does not self-certify or downgrade that warning.
   starting) and sets `runtime_control:true`. The Networking-hosted page posts
   `{"id","action","approve":true}` to the manager's loopback `/service`; it
   never calls `systemctl`. The route is receipt-authoritative: only the exact
-  owned unit is selectable, Start requires the stored grant and a fresh
-  Park/verify decision, and Stop is not Park-gated but still requires the
-  receipt, mutation guard and systemd. The manager bounds each action and
+  owned unit is selectable, Start requires the stored grant (AirPlay is exempt
+  from the manager's fresh Park check), and Stop still requires the receipt,
+  mutation guard and systemd. The manager bounds each action and
   returns 503 `service_start_timeout`/`service_stop_timeout` with "not
   confirmed"; the page currently renders any non-200 (including that 503) as
   "Package manager control unavailable", and its own 20 s bound reports
@@ -91,12 +106,13 @@ package does not self-certify or downgrade that warning.
 - Every reboot returns to Off because runtime Start does not enable the unit.
   Removal refuses a running declared unit, stops file-only units, and sweeps
   stale `*.wants` links inside the transaction.
-- The normal package cannot select `always`: `allow_policy_override` is false
-  and `/set?policy=always` is refused. The owner-override bundle installs the
-  `UNSAFE-OWNER-OVERRIDE.txt` marker. On first start the owner variant seeds
-  `/rw_data/airplay-owner-override/config.json` with `always`, its own helper
-  paths and its own data directory; an existing owner config is preserved and
-  the marker still owns the gate.
+- Park gating is removed: the normal config ships `video_policy=always` and
+  `allow_policy_override=true`; the supervisor does not consult Battery Park
+  state before starting the display; manager `/service` Start skips the fresh
+  Park check for `airplay` and `airplay-owner-override`. The legacy
+  owner-override bundle installs the `UNSAFE-OWNER-OVERRIDE.txt` marker and
+  seeds its own `/rw_data/airplay-owner-override/config.json`, helper paths and
+  data directory; an existing config is preserved.
 
 ## Lifecycle evidence (offline, not car)
 
@@ -205,9 +221,11 @@ declared port in a grant must be covered, with the supervisor row on
   videoscale add-borders=true ! mfxsink`), always fitted/letterboxed into a
   fixed 1920x720 surface; there is no native or stretch mode. The
   owner-override/legacy Rust receiver keeps its own `fdsrc`/helper pipeline.
-- Audio: the main path configures UxPlay's `alsasink device=media_mixer`; the
-  owner-override Rust helper feeds raw AAC-ELD through `airplay-audio`. No
-  audible car audio result exists yet.
+- Audio: the main path configures UxPlay's `alsasink device=media_mixer` with
+  `-vsync no` (`sync=false` after the 2026-12-16 car session found the
+  synchronised path silent); the owner-override Rust helper feeds raw AAC-ELD
+  through `airplay-audio`. No audible car audio result exists yet; the
+  `-vsync no` fix is car re-test pending.
 - The historical owner-override rust-airplay receiver advertises RAOP `cn=3`
   (AAC-ELD) via its pinned vendored patch; ALAC/audio-only AirPlay is
   unsupported there. UxPlay is the main receiver; ALAC/audio-only, HLS, H.265,
@@ -268,7 +286,12 @@ manager adoption path needs an exact inventory and is not in this draft.
 - `test_scpkg.py`: 23 checks pass (manifest shape, per-file prior, payload/file
   hashes/modes, distinct variant paths, service/unit, no legacy payload,
   deterministic build, Ed25519 envelope).
-- Manager tests: 344 core library, 33 scourged library and 24 Python manager
+- AirPlay Rust unit tests: 14 lib + 14 receiver + 6 supervisor (RTP payload/SPS
+  parsing, replay/rotation restart state, UxPlay/display argument vectors
+  including `-vsync no` and display port 5001). The helper rebuild gate passes;
+  the 2026-12-16 car session observations are recorded in
+  `docs/CAR-SESSION-20261216.md`.
+- Manager tests: 345 core library, 33 scourged library and 24 Python manager
   harness checks pass.
 - `test_package_qml.sh`: 16 Qt 6 offscreen checks, including the 1280x630 and
   1920x630 page render, Start/Stop request bodies with `approve:true`, Stop
@@ -280,10 +303,10 @@ manager adoption path needs an exact inventory and is not in this draft.
   bundles, deterministically. The pinned evidence is the fixture-payload plan
   in `docs/plan-evidence.json` (fixed stand-in binaries;
   `tests/test_plan_evidence.py` recomputes it): normal `plan_id`
-  `plan-91a84cd22b207b94`, `plan_sha256`
-  `91a84cd22b207b940d6281528c4994e6e5e56634ff4fccf164eb53e34687d5c3`
-  writes 13 files; owner `plan_id` `plan-a67702fa753cda7c`, `plan_sha256`
-  `a67702fa753cda7c1e4bfb807bbc0cfc9fc561c96c2a3940582e2d76d22939d5`
+  `plan-9db1403690efa3e4`, `plan_sha256`
+  `9db1403690efa3e4023c29361497bfba2509596b21563ae1c3f1ccfab8f86d25`
+  writes 13 files; owner `plan_id` `plan-563535c64580229d`, `plan_sha256`
+  `563535c64580229dccd04a4eda39fb5c359db481b846450abc0a5713663a9c2a`
   writes 12 files. Both emit `unsigned-bundle` hard/H1 (the smoke bundle is
   unsigned), `missing-car-evidence` soft and `validation-not-car` soft
   warnings; the owner plan also emits `package-ui` hard and
@@ -341,18 +364,19 @@ manager adoption path needs an exact inventory and is not in this draft.
   The remaining owner-override gaps are car evidence (including owner-override
   car classification) and vendor Qt 5.4 evidence. The package does not
   self-certify the warning, and the owner bundle stays WIP.
-- Real vendor evidence: UxPlay supervisor start/stop and the complete vendor
-  `-vrtp` display pipeline on the car; optional PIN legacy sender; exact
-  TCP/UDP 7100-7102 firewall behavior and CarPlay coexistence while Off/On;
-  audio to `media_mixer`; aspect-correct fixed 1920x720 surface and rotation;
-  and for the owner/legacy Rust lane, AAC-ELD to PCM and the exact ALSA
-  route.
+- Real vendor evidence: the 2026-12-16 car session observed the normal
+  package start/stop (manager route), rightmost tab, portrait video, exact
+  firewall rules, and no residual process/listener after stop/removal. Still
+  pending on the car: the follow-up foreground/return-Home/rotation/audio
+  fixes, optional PIN legacy sender, CarPlay coexistence while Off/On, audible
+  audio through `media_mixer`, aspect-correct fixed 1920x720 rotation, and for
+  the owner/legacy Rust lane AAC-ELD to PCM and the exact ALSA route.
 - The manager `/service` endpoint is 8094. The receiver example config
   declares `http_bind: 127.0.0.1:8096`; the package page reads that config and
   does not embed the port.
 - Schema-2 manager tests cover plan, exact receipt authority, `/service`
-  Start/Stop (`approve:true`, Start Park/verify, bounded deadline), removal
-  safety, wants sweep and service state. The temp-FS lifecycle covers
+  Start/Stop (`approve:true`, bounded deadline; AirPlay Start exempt from the
+  Park check), removal safety, wants sweep and service state. The temp-FS lifecycle covers
   apply/remove/default Off/H1/rollback. Still pending: car apply/rollback,
   default-Off-after-reboot on the car, real systemd behavior, and
   legacy-conflict cleanup. The static bundle tests cover

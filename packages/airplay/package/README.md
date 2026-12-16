@@ -1,27 +1,30 @@
 # AirPlay schema-2 package scaffolding (WIP, draft)
 
-**Status: offline-validated scaffolding. Manager 0.9.0 supports the schema-2
-plan/apply/remove path. Both bundles produce a successful `plan` (the normal
-bundle has the unsigned-smoke hard/H1 and soft warnings; the owner bundle adds
-package-UI hard and the `airplay-owner-override` hard/H1), and the temp-FS
-lifecycle tests exercise apply, default Off, the owner H1 gate, removal and
-rollback over the real bundles (`tools/vm/tests/test_airplay_package_lifecycle.py`,
-3 tests, fake systemctl). Runtime service control is implemented:
-`POST /service` is receipt-authoritative, requires `approve:true`, gates Start
-on Park/verify, allows Stop with the receipt/guard/systemd, and bounds the
-action. The main `airplay` bundle registers no standalone HomeScreen tile: its
-page is the AirPlay tab provider for the split Networking host (`ui.tiles: []`,
-page `embedded` property) and its receiver is UxPlay 1.73.7 under the
-first-party `airplay-supervisor` with an exact TCP/UDP 7100-7102 firewall
-script. The owner-override bundle keeps the historical Rust receiver and its
-standalone tile. The adapter contract is covered offline by the 15-test Qt 6
-fixture suite and the 16-check packaged AirPlay page/tile suite; the real manager
-registry test covers main's Tweaks/Battery/Reboot packages, not AirPlay; the
-vendor Qt 5 host is unproven. The supervisor keeps the display child behind
-the Park gate and uses `effective_video_policy`; the package page requires live
-HTTP status (a cached mirror never promotes a cold page to On). Nothing here is car-validated; do not deploy
-these bundles to a vehicle as a finished package.** The normal legacy USB lane
-remains `packages/airplay/scripts/build_payload.sh` until the package-platform
+**Status: WIP / offline-validated, with a 2026-12-16 parked-car bench session
+on the normal bundle (owner observation; test package removed). Manager 0.9.0
+supports the schema-2 plan/apply/remove path. Both bundles produce a successful
+`plan` (the normal bundle has the unsigned-smoke hard/H1 and soft warnings; the
+owner bundle adds package-UI hard and the `airplay-owner-override` hard/H1),
+and the temp-FS lifecycle tests exercise apply, default Off, the owner H1 gate,
+removal and rollback over the real bundles
+(`tools/vm/tests/test_airplay_package_lifecycle.py`, 3 tests, fake systemctl).
+Runtime service control is implemented: `POST /service` is
+receipt-authoritative, requires `approve:true`, allows Stop with the
+receipt/guard/systemd, and bounds the action; AirPlay is exempt from the
+manager's fresh Park/verify Start gate. The main `airplay` bundle registers no
+standalone HomeScreen tile: its page is the AirPlay tab provider for the split
+Networking host (`ui.tiles: []`, page `embedded` property) and its receiver is
+UxPlay 1.73.7 under the first-party `airplay-supervisor` with an exact TCP/UDP
+7100-7102 firewall script. The owner-override bundle keeps the historical Rust
+receiver and its standalone tile. The adapter contract is covered offline by
+the 15-test Qt 6 fixture suite and the 16-check packaged AirPlay page/tile
+suite; the real manager registry test covers main's Tweaks/Battery/Reboot
+packages, not AirPlay; the vendor Qt 5 host is unproven. The page requires live
+HTTP status (a cached mirror never promotes a cold page to On). The follow-up
+foreground, return-Home, rotation and audio fixes from the 2026-12-16 session are
+offline-validated only and need a car re-test; do not deploy these bundles to
+a vehicle as a finished package.** The normal legacy USB lane remains
+`packages/airplay/scripts/build_payload.sh` until the package-platform
 workstream validates car install/rollback, signing and UI hosting.
 
 This directory holds the source manifests, config examples, and variant-specific
@@ -30,13 +33,13 @@ two schema-2 `.scpkg` bundles:
 
 | Bundle | id | Policy | Safety |
 |---|---|---|---|
-| `airplay-<version>.scpkg` | `airplay` | `video_policy=park_only` | Default, fail-closed; UxPlay + supervisor; Networking tab |
-| `airplay-owner-override-<version>.scpkg` | `airplay-owner-override` | `video_policy=always` | **UNSAFE** owner override; Rust receiver + standalone tile |
+| `airplay-<version>.scpkg` | `airplay` | ungated (`always`) | Default Off at boot; UxPlay + supervisor; Networking tab |
+| `airplay-owner-override-<version>.scpkg` | `airplay-owner-override` | ungated (`always`) | legacy Rust receiver variant; **UNSAFE** historical classification; standalone tile |
 
-The normal package has lineage `scourge.airplay`; the unsafe variant has
-lineage `scourge.airplay.owner-override`, its own id, adapter paths, unit and
-`/rw_data/airplay-owner-override` data. They declare a hard conflict with each
-other, so only one can be installed at a time. The owner bundle declares
+The normal package has lineage `scourge.airplay`; the unsupported owner variant
+has lineage `scourge.airplay.owner-override`, its own id, adapter paths, unit
+and `/rw_data/airplay-owner-override` data. They declare a hard conflict with
+each other, so only one can be installed at a time. The owner bundle declares
 `provides: airplay.owner-override@1` and a hard conflict with
 `airplay.park-only@1`; the platform classifies that capability as the
 `airplay-owner-override` hard/H1 warning, and the package does not
@@ -87,7 +90,7 @@ and `tests/test_scpkg.py` together; do not add a bridge.
 The main bundle ships `Tile.qml` and its assets as part of the shared adapter
 contract fixtures, but the manifest registers no tile (`ui.tiles: []`), so no
 standalone HomeScreen tile appears; its `Page.qml` is the Networking AirPlay
-tab. The owner-override bundle keeps the standalone tile.
+tab (rightmost after SSH). The owner-override bundle keeps the standalone tile.
 
 `/rw_data/airplay` is preserved and never removed by the package. The normal
 receiver seeds `/rw_data/airplay/config.json` on first start; the package
@@ -124,20 +127,35 @@ mDNS/WiFi-mode change at boot. `ExecStartPre`/`ExecStopPost` run
 `airplay-firewall.sh start|stop` to open/remove exactly TCP/UDP 7100-7102 on
 `wlan0`; the vendor `mdnsd` (UDP 5353) is untouched. The page calls the
 manager's receipt-authoritative `/service` with `approve:true`; Start requires
-the stored grant and a fresh Park/verify decision, Stop is not Park-gated but
-still requires the receipt/guard/systemd, and the action is bounded. Both
-manifests declare their listeners as `services[].listen` requests: the normal
-package loopback `tcp/127.0.0.1:8096` (supervisor) plus TCP/UDP 7100-7102 on
-`wlan0` (UxPlay receiver), the owner override loopback `tcp/127.0.0.1:8096`
-plus `tcp/7100` on `wlan0`. The declaration is a request only; the manager's
-net policy enforces it (`docs/28`), requires every declared grant port and
-keeps the supervisor's 8096 row loopback-only. The package does not patch the
-shared HomeScreen QML; the adapter host owns tile placement and the Networking
-host owns the page Loader. The legacy USB installer keeps its own
+the stored grant (AirPlay is exempt from the fresh Park check), Stop still
+requires the receipt/guard/systemd, and the action is bounded. Both manifests
+declare their listeners as `services[].listen` requests: the normal package
+loopback `tcp/127.0.0.1:8096` (supervisor) plus TCP/UDP 7100-7102 on `wlan0`
+(UxPlay receiver), the owner override loopback `tcp/127.0.0.1:8096` plus
+`tcp/7100` on `wlan0`. The declaration is a request only; the manager's net
+policy enforces it (`docs/28`), requires every declared grant port and keeps
+the supervisor's 8096 row loopback-only. The package does not patch the shared
+HomeScreen QML; the adapter host owns tile placement and the Networking host
+owns the page Loader. The legacy USB installer keeps its own
 `artifacts/systemd/airplay-receiver.legacy.service` copy so its `/rw_data`
 layout and enable-at-boot behaviour are not changed by this package unit. The
 owner-override package uses its own package, adapter, unit and
 `/rw_data/airplay-owner-override` paths.
+
+## Runtime path (2026-12-16 fixes)
+
+The main `airplay-supervisor` owns UxPlay and a loopback RTP proxy
+(`127.0.0.1:5000` ingest, `127.0.0.1:5001` display). The vendor `gst-launch-1.0`
+display child runs only while an AirPlay client is connected. It is raised with
+`airplay-helper fg <surface>` (which calls `iwm_request_fg(-1, surface)`); on
+disconnect/stop the supervisor restores `AppHomeScreen` through
+`airplay-helper home AppHomeScreen`. The proxy buffers RTP from the latest SPS,
+restarts the display child on SPS/rotation change or a 2.5 s stream stall, and
+replays the buffered packets to the fresh child. UxPlay runs with `-vsync no`
+so its `alsasink device=media_mixer` uses `sync=false`. These fixes are
+offline-validated (Rust unit tests, helper rebuild, QML/package suites) and need
+the next car session to confirm video rotation and audible audio. See
+`docs/CAR-SESSION-20261216.md`.
 
 ## Build
 
@@ -163,50 +181,49 @@ python3 packages/airplay/scripts/build_scpkg.py \
 python3 packages/airplay/scripts/build_scpkg.py --allow-unsigned
 ```
 
-Outputs go to `packages/airplay/out/scpkg/` (gitignored):
-`<id>-<version>.scpkg` plus a `.sha256` sidecar. Each archive contains
-`manifest.json`, `payload/`, and, when signed, `manifest.sig`. The Ed25519
-signature covers the exact bytes of `manifest.json`; there is no committed key
-or trust root here.
-
-`build_scpkg.py` builds missing outputs by invoking `build_uxplay.sh`,
-`build_rust.sh` and `build_helper.sh`. `--no-build` reuses existing
-`build/uxplay` for the normal receiver, `build/airplay-receiver` for the owner
-override, `build/airplay-supervisor` and `build/airplay-helper`, and (if
-present) `build/airplay-audio`. The `AIRPLAY_RECEIVER_BIN`,
-`AIRPLAY_OWNER_RECEIVER_BIN`, `AIRPLAY_SUPERVISOR_BIN`,
-`AIRPLAY_HELPER_BIN` and `AIRPLAY_AUDIO_BIN` environment variables override
-those paths for tests.
+`packages/airplay/scripts/build_scpkg.py` builds missing outputs via
+`build_uxplay.sh`, `build_rust.sh` and `build_helper.sh`; `--no-build` reuses
+existing `build/uxplay`, `build/airplay-receiver`, `build/airplay-supervisor`
+and `build/airplay-helper`. Outputs go to `packages/airplay/out/scpkg/` as
+`<id>-<version>.scpkg` plus a `.sha256` sidecar. The archive contains
+`manifest.json`, `payload/` and, when signed, `manifest.sig` covering the exact
+manifest bytes; no key material is committed.
 
 ## Test
 
 ```sh
 python3 packages/airplay/tests/test_scpkg.py
+python3 packages/airplay/tests/test_plan_evidence.py --pkg-bin packages/manager/out/bin/scourge-pkg
+bash packages/airplay/tests/test_installer.sh
 ```
 
-The 23 checks build both variants unsigned with fake binaries and check the
-manifest shape, destination paths, service semantics, config policy, variant
-relations, absence of legacy installer files/references, archive layout, and
-an ephemeral Ed25519 signature round trip.
+`test_scpkg.py` has 23 checks over the draft manifest shape, destination paths,
+variant relations, service semantics, config policy, absence of legacy
+installer files/references, archive layout, and an ephemeral Ed25519 round
+trip. `test_plan_evidence.py` pins the fixture-payload plan hashes in
+`docs/plan-evidence.json`. The supervisor unit tests cover RTP SPS/marker
+parsing, replay/rotation restart state and UxPlay/display argument vectors;
+the packaged page/control suite has 16 Qt 6 offscreen checks.
 
 ## Known blockers
 
 - Manager 0.9.0 plans, applies and removes the package and provides
-  receipt-authoritative `/service` Start/Stop with `approve:true`, Start
-  Park/verify, Stop receipt/guard/systemd and a bounded deadline. Apply/remove,
-  default Off, the owner H1 gate and rollback are exercised offline in a temp
-  FS with fake systemctl; car apply/rollback, real systemd and trust-store key
-  distribution remain deliverables.
-- The adapter spike is on main; the offline Qt 6 adapter host (15 tests) and
-  packaged AirPlay page suite pass, but the real-registry test covers main's
-  Tweaks/Battery/Reboot packages rather than AirPlay, and the vendor Qt 5
-  adapter and car remain unproven.
+  receipt-authoritative `/service` Start/Stop with `approve:true`, bounded
+  deadline and AirPlay's Start Park-check exemption. Apply/remove, default Off,
+  the owner H1 gate and rollback are exercised offline in a temp FS with fake
+  systemctl; car install/removal was exercised on 2026-12-16 with the normal
+  bundle (factory-side remove because the 0.9.0 CLI hit systemd 225's
+  `is-active` `unknown` state for an inactive static unit). Owner bundle car
+  classification and rollback remain pending.
+- The offline Qt 6 adapter host (15 tests) and packaged AirPlay page suite pass;
+  the real-registry test covers main's Tweaks/Battery/Reboot packages rather
+  than AirPlay; vendor Qt 5.4 adapter evidence remains pending.
 - The owner override is platform-classified hard/H1 and needs `--confirm-h1`
   at apply. It stays WIP for car evidence and owner-override car
   classification; do not install it as a finished package.
 - The page reads the receiver HTTP bind from the package config
   (`http_bind`, 8096); the manager `/service` endpoint is 8094 and is not
   embedded in the page config.
-- No car evidence exists for the Networking AirPlay tab, supervisor/firewall
-  start/stop, adapter tile/page, service runtime control, or the owner
-  override. Keep this work WIP.
+- The follow-up foreground, return-Home, rotation and audio fixes have not been re-tested
+  on the car; audio audibility, rotation recovery, CarPlay coexistence while
+  Off/On, and structured car validation remain open. Keep this work WIP.

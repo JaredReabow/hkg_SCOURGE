@@ -14,32 +14,37 @@ car. Car-blocked items are the P0 list for the structured validation round.
 - [ ] Always-fit video: confirm the `videoscale add-borders=true` path keeps the
       hardware buffer path and creates a 1920x720 surface 4020; measure CPU and
       rotation/reconfiguration behaviour.
-- [ ] `iwm_request_fg(1, 4020)` brings the surface forward; `home` returns.
+- [ ] Car re-test the 2026-12-16 foreground/home fixes: `iwm_request_fg(-1,
+      4020)` raises surface 4020 (display indexes 0..4 did not); `home` uses
+      app_id `AppHomeScreen` (not `11`) and restores Home after stop.
 - [ ] `_airplay._tcp`/`_raop._tcp` via the vendor mdnsd are visible to an
       iPhone; CarPlay's 7000 record remains intact.
 - [ ] Confirm AP/client firewall permits TCP 7100 and UDP 5353 (and multicast
       output); `airplay-firewall.sh` now owns exact TCP/UDP 7100-7102 rules on
       `wlan0` only while the normal unit is started and removes them on stop;
       car verification remains pending.
-- [ ] Audio through `media_mixer` (or `default`); establish volume/sync. Current
-      helper path is silent; see the PCM/tone isolation above.
-- [ ] Park gate reads a trusted vehicle state; fail-closed. The normal package
-      has no override; the owner-override package exposes `always` only after
-      the platform Park contract is defined.
+- [ ] Car re-test audio with `-vsync no` (`alsasink sync=false`); the
+      2026-12-16 session opened the `media_mixer`/PCM2 dmix path and heard no
+      audio. Confirm audibility of a direct `alsasink device=media_mixer` tone
+      and of a real AAC-ELD mirror; see `docs/CAR-SESSION-20261216.md`.
+- [x] Park gating removed from AirPlay by owner order (2026-12-16):
+      `video_policy=always`, `allow_policy_override=true`, page has no
+      Park/policy controls, manager `/service` Start skips the Park check for
+      AirPlay. Legacy Rust owner-override plumbing remains historical.
 - [ ] Reconnect, long session, ignition cycle, Home/standby/camera.
 - [ ] Latency, CPU, dropped frames, thermal.
 - [ ] Restore after a firmware update; `/rw_data` preservation.
-- [ ] Networking AirPlay tab Start/Stop (one On/Off control), default Off
-      after reboot, no AirPlay process/listener/firewall rule/mDNS/WiFi change
-      at boot while Off, and CarPlay unaffected when Off; Home-key behavior on
-      the real QML base. Also verify the owner-override standalone tile.
-- [ ] Car: manager apply/rollback of these bundles and UxPlay supervisor
-      start/stop/display/firewall behavior. The offline temp-FS lifecycle
-      covers apply/remove, default Off, owner H1 and rollback (3 tests, fake
-      systemctl); manager 0.9.0 provides plan/install/remove and
-      receipt-authoritative `/service` Start/Stop. Car manager is older than
-      0.9.0, so a compatibility bundle is test-only. No car apply/rollback
-      claim.
+- [ ] Car re-test the 2026-12-16 foreground, return-Home, rotation and audio fixes and
+      CarPlay coexistence while Off/On; the session verified the rightmost tab,
+      one On/Off manager `/service` control, default Off, exact firewall rules
+      and clean stop/removal. Handle the 0.9.0 CLI remove quirk (`systemctl
+      is-active` returns `unknown` on systemd 225 for an inactive static unit).
+- [x] Car (2026-12-16 bench): manager 0.9.0 applied the normal package,
+      stayed default Off, started/stopped through `/service`, opened only
+      TCP/UDP 7100-7102 on `wlan0`, and removed cleanly via the factory CLI.
+      Portrait video worked after manual `iwm_request_fg(-1, 4020)`. Still
+      pending: owner apply/rollback, reboot behavior, rotation and audio fixes and
+      structured validation.
 - [ ] Owner-override car classification: the platform emits the offline hard/H1
       warning, but the car-specific classification and consent path remain
       unvalidated.
@@ -49,7 +54,8 @@ car. Car-blocked items are the P0 list for the structured validation round.
 - [x] Pin `rust-airplay` and vendor the crate tree.
 - [x] Static-musl receiver build and link gate.
 - [x] Vendor dynamic helper build and GLIBC 2.25 gate.
-- [x] Park gate unit tests.
+- [x] Park gate unit tests (legacy plumbing retained for the owner/legacy
+      lane; Park gating removed from the main AirPlay path 2026-12-16).
 - [x] LOAS/ADTS unit vectors and vendor AAC-LC decode.
 - [x] HTTP status/policy endpoint and host smoke.
 - [x] Host installer/restore sandbox, including manifest-tamper refusal, effective-config reporting, and the QML tile/overlay patch.
@@ -60,7 +66,8 @@ car. Car-blocked items are the P0 list for the structured validation round.
       container, static OpenSSL/libplist, vendor GStreamer, GLIBC <= 2.25 and
       rootfs DT_NEEDED gates; notices/source availability recorded.
 - [x] AirPlay supervisor (`airplay-supervisor`) host smoke: loopback status,
-      Park gate, policy refusal, status mirror, clean SIGTERM/no children.
+      status mirror, clean SIGTERM/no children; Rust unit tests added for RTP
+      SPS/marker parsing, rotation and replay state and UxPlay/display args.
 - [x] Main package Networking tab provider (`ui.tiles: []`, `embedded` page)
       and owner-override standalone tile preserved.
 - [x] Chroot + `tvpipe` protocol session with UxPlay (30.3 fps, 131 decoded
@@ -88,7 +95,9 @@ car. Car-blocked items are the P0 list for the structured validation round.
 - [x] Package manifest/SPDX/OEM/refs/ignore gates.
 - [x] Restore manifest gate and writable-root ordering; tampered-manifest test.
 - [x] Composer order after Wifi1b/migrate; combo regression test.
-- [x] Park gate in flush/resume; focus retry after mfxsink surface creation.
+- [x] Legacy Park gate in flush/resume; focus retry after mfxsink surface
+      creation. Main AirPlay foreground now uses display index -1 and restores
+      `AppHomeScreen`; see `docs/CAR-SESSION-20261216.md`.
 - [x] mDNS readiness handshake, helper-exit status, default fallback off.
 - [x] QML stock-hash/known-marker guard; UI refresh and headless removal.
 - [x] Loopback-only HTTP bind + loopback Host check; config mode 0600.
