@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+const forecastFixture = `{"utc_offset_seconds":39600,"current":{"time":"2026-12-15T12:00","temperature_2m":21.4,"relative_humidity_2m":61,"weather_code":3,"wind_speed_10m":17.2},"daily":{"time":["2026-12-15","2026-12-16","2026-12-17"],"temperature_2m_max":[24,25,22],"temperature_2m_min":[15,16,14],"precipitation_probability_max":[20,30,45]}}`
+
+func testService(t *testing.T, handler http.Handler) (*weatherService, *httptest.Server) {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	svc := newWeatherService(server.Client())
+	svc.endpoint = server.URL
+	t.Cleanup(server.Close)
+	return svc, server
+}
+
+func TestCoordinatesRejectInvalidAndOutOfRange(t *testing.T) {
+	for _, query := range []string{"", "?lat=-33.8", "?lat=-33.8&lon=151&extra=x", "?lat=NaN&lon=151", "?lat=-33.8&lon=Inf", "?lat=-8.9&lon=151", "?lat=-33.8&lon=160.1"} {
+		r := httptest.NewRequest("GET", "/weather"+query, nil)
+		if _, _, err := parseCoordinates(r); err == nil {
+			t.Errorf("accepted invalid query %q", query)
+		}
+	}
+	lat, lon, err := parseCoordinates(httptest.NewRequest("GET", "/weather?lat=-45&lon=110", nil))
+	if err != nil || lat != -45 || lon != 110 {
+		t.Fatalf("valid boundary coordinates rejected: %v", err)
+	}
+}
+
+func TestServiceMapsAndCachesForecastForTenMinutes(t *testing.T) {
+	calls := 0
+	svc, _ := testService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Query().Get("timezone") != "auto" || r.URL.Query().Get("forecast_days") != "3" {
+			t.Errorf("unexpected upstream query: %s", r.URL.RawQuery)
+		}
+		fmt.Fprint(w, forecastFixture)
+	}))
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+	first, fresh := svc.weather(context.Background(), -33.8, 151.2)
+	if !fresh || first.Stale || first.Current == nil || len(first.Daily) != 3 {
+		t.Fatalf("bad first forecast: %+v", first)
+	}
+	if first.Current.WindKmh != 17.2 || first.Current.ObservationTime != "2026-12-15T12:00:00+11:00" || first.Daily[2].RainChancePct != 45 || first.Daily[0].Date != "2026-12-15" {
+		t.Fatalf("bad mapped weather: %+v", first)
+	}
+	if !strings.Contains(first.Source, "Open-Meteo") || strings.Contains(first.Source, "Hyundai") {
+		t.Fatalf("bad source attribution: %s", first.Source)
+	}
+	_, fresh = svc.weather(context.Background(), -33.8, 151.2)
+	if !fresh || calls != 1 {
+		t.Fatalf("fresh cache missed: fresh=%v calls=%d", fresh, calls)
+	}
+	now = now.Add(cacheTTL)
+	_, fresh = svc.weather(context.Background(), -33.8, 151.2)
+	if !fresh || calls != 2 {
+		t.Fatalf("expired cache not refreshed: fresh=%v calls=%d", fresh, calls)
+	}
+}
+
+func TestObservationTimeUsesOffsetAndRequiresValidOffset(t *testing.T) {
+	negative := -5 * 60 * 60
+	invalidOffsets := []*int{nil}
+	tooLarge, withSeconds := 25*60*60, 30
+	invalidOffsets = append(invalidOffsets, &tooLarge, &withSeconds)
+	for _, tc := range []struct {
+		name   string
+		local  string
+		offset *int
+		want   string
+	}{
+		{name: "Sydney daylight offset", local: "2026-12-15T12:00", offset: intPointer(11 * 60 * 60), want: "2026-12-15T12:00:00+11:00"},
+		{name: "negative offset", local: "2026-12-15T12:00", offset: &negative, want: "2026-12-15T12:00:00-05:00"},
+		{name: "missing offset", local: "2026-12-15T12:00", offset: invalidOffsets[0], want: ""},
+		{name: "out of range offset", local: "2026-12-15T12:00", offset: invalidOffsets[1], want: ""},
+		{name: "sub-minute offset", local: "2026-12-15T12:00", offset: invalidOffsets[2], want: ""},
+		{name: "malformed timestamp", local: "not-a-time", offset: intPointer(0), want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := observationTime(tc.local, tc.offset); got != tc.want {
+				t.Fatalf("observationTime(%q, %v) = %q, want %q", tc.local, tc.offset, got, tc.want)
+			}
+		})
+	}
+}
+
+func intPointer(value int) *int { return &value }
+
+func TestUpstreamFailureIsExplicitAndStale(t *testing.T) {
+	fail := false
+	svc, _ := testService(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail {
+			http.Error(w, "offline", http.StatusBadGateway)
+			return
+		}
+		fmt.Fprint(w, forecastFixture)
+	}))
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+	_, fresh := svc.weather(context.Background(), -33.8, 151.2)
+	if !fresh {
+		t.Fatal("initial fetch failed")
+	}
+	fail, now = true, now.Add(cacheTTL)
+	stale, fresh := svc.weather(context.Background(), -33.8, 151.2)
+	if fresh || !stale.Stale || stale.Error == "" || stale.Current == nil {
+		t.Fatalf("failed refresh was not explicitly stale: %+v fresh=%v", stale, fresh)
+	}
+	missing, fresh := svc.weather(context.Background(), -34, 150)
+	if fresh || !missing.Stale || missing.Current != nil || missing.Error == "" {
+		t.Fatalf("uncached failure not unavailable: %+v", missing)
+	}
+}
+
+func TestResponseBodyCap(t *testing.T) {
+	svc, _ := testService(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, strings.Repeat("x", maxBodyBytes+1)) }))
+	response, fresh := svc.weather(context.Background(), -33.8, 151.2)
+	if fresh || !response.Stale || response.Current != nil {
+		t.Fatalf("oversized body accepted: %+v", response)
+	}
+}
+
+func TestPartialUpstreamPayloadIsUnavailable(t *testing.T) {
+	svc, _ := testService(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"current":{"time":"2026-12-15T12:00"},"daily":{"time":["2026-12-15"]}}`)
+	}))
+	response, fresh := svc.weather(context.Background(), -33.8, 151.2)
+	if fresh || !response.Stale || response.Current != nil {
+		t.Fatalf("partial payload presented as fresh: %+v", response)
+	}
+}
+
+func TestListenerAddressIsIPv4LoopbackOnly(t *testing.T) {
+	host, port, err := net.SplitHostPort(listenAddress)
+	if err != nil || host != "127.0.0.1" || port != "48768" {
+		t.Fatalf("listener must stay on IPv4 loopback: %q (%v)", listenAddress, err)
+	}
+}
+
+func TestHTTPContractAndInvalidInputDoesNotFetch(t *testing.T) {
+	calls := 0
+	svc, _ := testService(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls++; fmt.Fprint(w, forecastFixture) }))
+	h := weatherHandler(svc)
+	invalid := httptest.NewRecorder()
+	h.ServeHTTP(invalid, httptest.NewRequest("GET", "/weather?lat=0&lon=0", nil))
+	if invalid.Code != http.StatusBadRequest || calls != 0 {
+		t.Fatalf("invalid input: status=%d upstream calls=%d", invalid.Code, calls)
+	}
+	health := httptest.NewRecorder()
+	h.ServeHTTP(health, httptest.NewRequest("GET", "/health", nil))
+	if health.Code != http.StatusOK || !strings.Contains(health.Body.String(), version) {
+		t.Fatalf("health contract failed: %d %s", health.Code, health.Body.String())
+	}
+}
