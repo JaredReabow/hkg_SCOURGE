@@ -365,6 +365,20 @@ Item {
         onWheel: wheel.accepted = true
     }
 
+    // A page may dismiss itself through its own Close/Home action (for
+    // example Networking/Battery set requested = false) instead of the
+    // optional closeRequested signal. Close the host as well so its input
+    // shield/background cannot outlive the page. Host-driven close() clears
+    // root.requested before pageLifecycleClose(), so this is idempotent.
+    Connections {
+        target: loader.item
+        ignoreUnknownSignals: true
+        onRequestedChanged: {
+            if (root.requested && loader.item && loader.item.requested === false)
+                root.close()
+        }
+    }
+
     Loader {
         id: loader
         anchors.fill: parent

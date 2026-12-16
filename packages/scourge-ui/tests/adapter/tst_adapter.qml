@@ -686,6 +686,22 @@ Item {
             resetHome()
         }
 
+        function test_10b_page_local_close_closes_host() {
+            resetHome()
+            setSources("registry-contract.json", "layout-contract.json", 20)
+            home.currentPage = 1
+
+            // Networking/Battery hide their own page through close() without
+            // emitting closeRequested. The host must close too, not leave its
+            // dark background and input shield on screen.
+            var page = openTiled(home.lane1, 0)
+            compare(home.pageHost.requested, true)
+            compare(page.requested, true)
+            page.close()
+            tryCompare(home.pageHost, "requested", false, 5000)
+            compare(home.pageHost.visible, false)
+        }
+
         function test_11_layout_pages_mismatch_fails_closed() {
             resetHome()
             baseSources()
