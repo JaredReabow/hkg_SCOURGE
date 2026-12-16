@@ -11,12 +11,15 @@ the prototype assumes so the two can meet without forking the host model.
 
 | Tab label | Package id | Loaded page / section |
 |---|---|---|
-| AirPlay | `airplay` | `scourge-packages/airplay/Page.qml` |
 | Status | `wifi` | `scourge-packages/wifi/Page.qml` section 0 |
 | Client | `wifi` | `scourge-packages/wifi/Page.qml` section 1 |
 | CarPlay AP | `wifi` | `scourge-packages/wifi/Page.qml` section 2 |
 | SSH | `wifi` (fallback) | `scourge-packages/wifi/Page.qml` section 3 |
 | SSH (preferred) | `networking-ssh` | `scourge-packages/networking-ssh/Page.qml` |
+| AirPlay | `airplay` | `scourge-packages/airplay/Page.qml` |
+
+AirPlay is intentionally the rightmost tab (order 60, after SSH); Status is the
+default first tab when the topology has WiFi sections installed.
 
 The list is intentionally static. The monolithic `wifi` core remains the sole
 owner of the radio, firewall, SSH/dropbear daemon and `/rw_data/wifi`; it
@@ -125,6 +128,14 @@ same provider reuses the loaded page and only updates `currentTab`; switching
 to another provider closes and unloads the previous page. The section value is
 a reviewed catalog literal, never manager data.
 
+The host tracks the relative Loader source it requested in `currentSource`
+instead of comparing `String(loader.source)` to the catalog path: Qt 5.4
+returns a resolved file URL for the Loader's `url` property, so that
+comparison could close the page and then re-assign the same source without a
+reload or `open()` (leaving a blank pane). Re-selecting the same source reuses
+the loaded item and calls `configureItem`/`open`; a stale tracked source or a
+null item clears and reassigns `loader.source` so a fresh item really loads.
+
 The host calls `open()` after load and on reopen, calls `close()` before
 switching tabs or closing Networking, and connects `goHome` to the host's
 `goHome` signal. If a provider only exposes `requested` (legacy bootstrap),
@@ -211,6 +222,9 @@ manager stub (`manager_stub.py`). It covers:
 
 - AirPlay plus the four `wifi` sections expose five tabs; switching tabs
   closes the old page and opens the new one;
+- switching among sections of the same `wifi` provider, closing and reopening
+  the host, and a deliberately stale tracked source all open the page (the
+  stale case simulates Qt 5.4's resolved-URL mismatch that caused blank panes);
 - the `networking-ssh` component overrides the SSH tab while installed and
   falls back to the embedded `wifi` section when absent;
 - reopening Networking after the component disappears reconciles through a

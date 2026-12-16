@@ -182,9 +182,10 @@ neither 8096 nor a variant data path.
 The Networking host at
 `packages/scourge-ui/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/networking/Page.qml`
 queries `GET /packages`, intersects the installed ids with its reviewed fixed
-catalog (`{id: "airplay", package: "airplay", page: "airplay"}` and the WiFi
-fallbacks), and loads only `../<catalog-page>/Page.qml`; a manager response can
-never supply a QML path. See `packages/scourge-ui/docs/NETWORKING-APP.md`.
+catalog (WiFi Status/Client/CarPlay AP/SSH sections followed by AirPlay as the
+rightmost tab, order 60 after SSH) and loads only `../<catalog-page>/Page.qml`;
+a manager response can never supply a QML path. See
+`packages/scourge-ui/docs/NETWORKING-APP.md`.
 
 Both manifests declare their listeners to the manager as `services[].listen`
 requests: the owner override keeps `tcp/127.0.0.1:8096` loopback plus
@@ -310,12 +311,13 @@ manager adoption path needs an exact inventory and is not in this draft.
   not AirPlay; the AirPlay owner-override tile markers are checked by
   `test_scpkg.py` and the packaged page/tile contract is checked by
   `test_package_qml.sh`. Neither is vendor Qt 5 or the car.
-- Networking host: 13 Qt 6 offscreen QML cases (11 test functions plus
+- Networking host: 14 Qt 6 offscreen QML cases (12 test functions plus
   init/cleanup) over the curated fixed-catalog host. The tests load fixture
   provider pages (including the `airplay` fixture as `../airplay/Page.qml`)
-  and assert `embedded`/geometry on the WiFi component fixture; the packaged
-  AirPlay page and its `embedded` marker are covered by
-  `test_package_qml.sh`/`test_scpkg.py`, not vendor Qt 5 or the car.
+  and assert the AirPlay tab is rightmost after SSH plus `embedded`/geometry
+  on the WiFi component fixture; the packaged AirPlay page and its `embedded`
+  marker are covered by `test_package_qml.sh`/`test_scpkg.py`, not vendor Qt 5
+  or the car.
 - Lifecycle: 3 temp-FS tests (apply/remove, default Off, owner H1, rollback);
   see the lifecycle section. No car apply/rollback claim.
 - Audio parser (P5a): 15 host tests over the strict u32-LE dump walk and

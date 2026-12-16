@@ -68,7 +68,7 @@ car. Car-blocked items are the P0 list for the structured validation round.
 - [x] Manager 0.9.0 receipt-authoritative `/service` Start/Stop, removal
       safety/wants/state (offline manager tests: 344 core, 33 scourged,
       24 harness).
-- [x] Networking curated fixed-catalog host: 13 QML cases over fixture
+- [x] Networking curated fixed-catalog host: 14 QML cases over fixture
       providers; catalog maps `airplay` to `../airplay/Page.qml` and sets
       `embedded`/geometry. Main package manifest has `ui.tiles: []`; packaged
       page/owner tile suite covers the real QML (offline Qt 6; not vendor Qt 5).
@@ -139,7 +139,7 @@ car. Car-blocked items are the P0 list for the structured validation round.
 
 - [x] Networking host reads `GET /packages`, intersects installed ids with a
       curated fixed catalog, and loads only `../<catalog-page>/Page.qml`; main
-      AirPlay is the `airplay` tab provider (13 QML cases; offline Qt 6).
+      AirPlay is the `airplay` tab provider, rightmost after SSH (14 QML cases; offline Qt 6).
 - [x] Networking docs updated to the registry host.
 - [ ] Vendor mDNS/registry behavior on the car (P0).
 

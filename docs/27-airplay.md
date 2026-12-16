@@ -23,7 +23,7 @@ See `packages/airplay/docs/STATUS.md`, `CAR-VALIDATION.md` and `TODO.md`.
 
 Offline evidence at this checkpoint: manager 0.9.0 with 344 core, 33 scourged
 and 24 harness checks; 14 plan-evidence checks; 23 package checks; 16 packaged
-QML checks; 15 adapter-host checks; Networking 13 QML cases; 3 temp-FS
+QML checks; 15 adapter-host checks; Networking 14 QML cases; 3 temp-FS
 lifecycle tests; 23 Python + 28 Rust netpolicy tests; 15 audio-parser tests
 (P5a). The full `tools/vm` suite is 774 tests with the reviewed 4F+2E
 (environment-dependent). None of this is a car result.

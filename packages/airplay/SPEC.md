@@ -127,7 +127,7 @@ currently renders any non-200 as "Package manager control unavailable"; its
 own 20 s bound says "Start/Stop timed out". Missing or
 unknown receiver state renders **Unknown**, never On, and a missing/refusing
 route reports "Package manager control unavailable"; the page never calls
-`systemctl`. Offline evidence covers the Networking host (13 Qt 6 QML cases),
+`systemctl`. Offline evidence covers the Networking host (14 Qt 6 QML cases; AirPlay rightmost after SSH),
 the packaged page/owner tile contract (16 Qt 6 checks), the adapter suite (15
 Qt 6 tests) and the 3 temp-FS lifecycle tests
 (apply/remove/default-Off/H1/rollback); the real manager registry test covers

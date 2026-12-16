@@ -73,7 +73,7 @@ override/legacy USB lanes.
 | HTTP policy trust | PASS | — | — | — | loopback-only bind + loopback Host check; local API is root-equivalent |
 | M3 tile/overlay runtime | — | — | — | — | car-pending |
 | Schema-2 package scaffold | PASS (23) | — | — | — | draft manifests, two variants, build/sign scripts, unsigned smoke bundles |
-| Networking tab host | PASS (Qt 6 offscreen, 13 QML cases) | — | — | — | fixed reviewed catalog reads `GET /packages`; tests load fixture providers including the `airplay` fixture as `../airplay/Page.qml` and assert `embedded`/geometry on the WiFi component fixture; not vendor Qt 5 |
+| Networking tab host | PASS (Qt 6 offscreen, 14 QML cases) | — | — | — | fixed reviewed catalog reads `GET /packages`; tests load fixture providers including the `airplay` fixture as `../airplay/Page.qml` (rightmost tab, after SSH) and assert `embedded`/geometry on the WiFi component fixture; not vendor Qt 5 |
 | Packaged AirPlay page | PASS (Qt 6 offscreen, 16) | — | — | — | 1280/630 and 1920/630 render, Start/Stop `approve:true` bodies, Stop-wait/`goHome`, unknown honesty, cold-page cached-mirror regression, owner tile contract; not vendor Qt 5 |
 | Adapter host contract | PASS (Qt 6 offscreen, 15) | — | — | — | fixture registry; subtitle/glyph preservation, manifest-owned `qml_generation`, page host/close and adapter-owned tile geometry; not vendor Qt 5 |
 | Real manager registry | PASS (1 test / 5 QML; temp FS) | — | — | — | covers main's Tweaks/Battery/Reboot packages, not AirPlay; AirPlay main page is a Networking tab provider and the owner tile markers are checked by `test_scpkg.py`; not the car |

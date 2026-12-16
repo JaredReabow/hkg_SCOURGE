@@ -30,9 +30,6 @@ Item {
     // The catalog is intentionally static. A manager response can only select
     // one of these entries; it can never supply a title, path or URL.
     property var catalog: [
-        { id: "airplay", title: "AirPlay", order: 10, candidates: [
-            { package: "airplay", page: "airplay" }
-        ]},
         { id: "wifi-status", title: "Status", order: 20, candidates: [
             { package: "wifi", page: "wifi", section: 0 }
         ]},
@@ -45,6 +42,10 @@ Item {
         { id: "wifi-ssh", title: "SSH", order: 50, candidates: [
             { package: "networking-ssh", page: "networking-ssh" },
             { package: "wifi", page: "wifi", section: 3 }
+        ]},
+        // AirPlay is deliberately the rightmost tab, after SSH.
+        { id: "airplay", title: "AirPlay", order: 60, candidates: [
+            { package: "airplay", page: "airplay" }
         ]}
     ]
 
@@ -52,6 +53,11 @@ Item {
     property string managerError: ""
     property var visibleTabs: []
     property string currentTabId: ""
+    // Track the source we asked the Loader to load. Comparing
+    // String(loader.source) to the relative path is not reliable across Qt
+    // versions (Qt 5.4 returns a resolved URL), which could close a page and
+    // then re-assign the same source without a reload or open.
+    property string currentSource: ""
     property bool requestBusy: false
 
     function open() {
@@ -135,10 +141,14 @@ Item {
             entry = tabEntry(currentTabId)
         }
         var source = loaderSource(entry.page)
-        if (loader.item !== null && String(loader.source) === source) {
+        if (loader.item !== null && currentSource === source) {
             configureItem(loader.item, entry)
             callOpen(loader.item)
         } else {
+            currentSource = source
+            // Clear first so re-selecting a source whose earlier load failed
+            // (loader.item === null) really reloads instead of being a no-op.
+            loader.source = ""
             loader.source = source
         }
     }
@@ -233,6 +243,7 @@ Item {
         closeCurrent()
         visibleTabs = []
         currentTabId = ""
+        currentSource = ""
         managerState = "unavailable"
         managerError = message
         loader.source = ""
