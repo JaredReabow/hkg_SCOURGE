@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[NetDev]
+Name=br0
+Kind=bridge
+
+[Bridge]
+STP=no

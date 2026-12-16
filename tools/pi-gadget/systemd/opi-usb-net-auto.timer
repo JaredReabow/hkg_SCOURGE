@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=Re-evaluate Orange Pi USB0 network mode
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=15s
+AccuracySec=1s
+Unit=opi-usb-net-auto.service
+
+[Install]
+WantedBy=timers.target

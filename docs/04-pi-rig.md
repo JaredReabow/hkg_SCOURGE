@@ -1,5 +1,10 @@
 # 04 — The Pi rig (provision, deploy, arm)
 
+> For the Orange Pi Zero 2W USB gadget used for regular car network/SSH
+> access plus the recovery mass-storage volume, see
+> [docs/34](34-pi-usb-gadget.md). This document covers the separate
+> Raspberry Pi Zero 2W TOCTOU rig.
+
 TARGET: Ioniq 5 Gen5W_L (Linux), firmware 260128 (EU). Rig: Raspberry Pi
 Zero 2 W in USB-gadget mode. All Pi host/user values live in
 `config/paths.local.env` (`PI_HOST`, `PI_USER`, `PI_DIR`).

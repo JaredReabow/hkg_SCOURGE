@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=Route head unit through Orange Pi USB link (Pi default, cellular fallback)
+After=local-fs.target wifi-daemon.service
+Wants=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/rw_data/pi-gadget/opi-car-net watch
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

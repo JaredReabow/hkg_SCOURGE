@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Match]
+Name=wlan0
+
+[Network]
+DHCP=ipv4
+ConfigureWithoutCarrier=yes
+IPv6AcceptRA=no
+
+[DHCPv4]
+RouteMetric=600

@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# opi-status - quick status for the Orange Pi USB gadget / network.
+set -u
+
+echo "host:   $(hostname)"
+echo "kernel: $(uname -r)"
+echo "uptime: $(uptime -p 2>/dev/null || uptime)"
+echo
+echo "USB gadget:"
+/usr/local/sbin/opi-usb-gadget status 2>/dev/null | sed 's/^/  /'
+echo
+echo "Network mode: $(cat /run/opi-usb-net.state 2>/dev/null || echo none)"
+echo "ip_forward: $(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo unknown)"
+ip -br addr show 2>/dev/null | sed 's/^/  /'
+echo "routes:"
+ip -4 route show 2>/dev/null | sed 's/^/  /'
+echo
+echo "Wi-Fi:"
+/usr/sbin/iw dev 2>/dev/null | sed 's/^/  /'
+/usr/sbin/rfkill list 2>/dev/null | sed 's/^/  /'
+sudo -n wpa_cli -i wlan0 status 2>/dev/null | sed 's/^/  /'
+echo
+echo "USB devices:"
+lsusb 2>/dev/null | sed 's/^/  /'
+echo
+echo "Services:"
+for s in opi-usb-gadget.service opi-usb-net-auto.timer dnsmasq.service \
+         avahi-daemon.service ssh.service wpa_supplicant@wlan0.service; do
+    printf '  %-38s %s\n' "$s" "$(systemctl is-active "$s" 2>/dev/null || true)"
+done

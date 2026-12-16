@@ -1,0 +1,228 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# opi-usb-net - choose bridge or NAT for the USB0 gadget.
+#
+# bridge: br0 = usb0 + wired uplink (eth0/eth1).  The head unit gets a plain
+#         Ethernet port on the house LAN (DHCP or a static address).
+# nat:    usb0 = 10.55.0.1/24, dnsmasq DHCP, masquerade to wlan0.  The head
+#         unit gets 10.55.0.x and reaches the internet via the Pi.
+set -u
+
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo -- "$0" "$@"
+fi
+
+CONF=/etc/opi-usb-net.conf
+STATE=/run/opi-usb-net.state
+NETDIR=/etc/systemd/network
+PROFILEDIR=/etc/opi-usb-net
+NAT_CONF=/etc/nftables-opi-nat.conf
+
+log() {
+    echo "opi-usb-net: $*" >&2
+    logger -t opi-usb-net -- "$*" 2>/dev/null || true
+}
+
+load_conf() {
+    # shellcheck disable=SC1090
+    [ -r "$CONF" ] && . "$CONF"
+    : "${AUTO:=0}"
+    : "${MODE:=nat}"
+    : "${UPLINK:=auto}"
+}
+
+nat_healthy() {
+    ip -4 addr show dev usb0 2>/dev/null | grep -q '10\.55\.0\.1/24' || return 1
+    nft list table ip opi_nat >/dev/null 2>&1 || return 1
+    systemctl is-active --quiet dnsmasq.service 2>/dev/null || return 1
+    return 0
+}
+
+bridge_healthy() {
+    [ -e /sys/class/net/br0 ] || return 1
+    return 0
+}
+
+wait_if() {
+    n=0
+    while [ "$n" -lt 20 ]; do
+        [ -e "/sys/class/net/$1" ] && return 0
+        n=$((n + 1))
+        sleep 0.5
+    done
+    return 1
+}
+
+link_up() {
+    if command -v ethtool >/dev/null 2>&1; then
+        ethtool "$1" 2>/dev/null | grep -q 'Link detected: yes'
+    else
+        [ "$(cat "/sys/class/net/$1/carrier" 2>/dev/null || echo 0)" = 1 ]
+    fi
+}
+
+detect_uplink() {
+    for i in eth0 eth1; do
+        [ -e "/sys/class/net/$i" ] || continue
+        if link_up "$i"; then
+            echo "$i"
+            return 0
+        fi
+    done
+    return 1
+}
+
+install_nat() {
+    rm -f "$NETDIR/10-opi-br0.netdev" \
+          "$NETDIR/20-opi-br0.network" \
+          "$NETDIR/30-opi-usb0.network" \
+          "$NETDIR/30-opi-uplink.network"
+    install -m 0644 "$PROFILEDIR/nat/20-opi-usb0.network" "$NETDIR/20-opi-usb0.network"
+    if ! systemctl restart systemd-networkd; then
+        rm -f "$STATE"
+        log "systemd-networkd restart failed"
+        return 1
+    fi
+    if ! sysctl -q -w net.ipv4.ip_forward=1; then
+        rm -f "$STATE"
+        log "could not enable ip_forward"
+        return 1
+    fi
+    nft delete table ip opi_nat 2>/dev/null || true
+    if ! nft -f "$NAT_CONF"; then
+        rm -f "$STATE"
+        log "nft load failed"
+        return 1
+    fi
+    systemctl enable dnsmasq.service >/dev/null 2>&1 || true
+    if ! systemctl restart dnsmasq.service 2>/dev/null; then
+        rm -f "$STATE"
+        log "dnsmasq start failed"
+        return 1
+    fi
+    echo "mode=nat uplink=none" > "$STATE"
+    log "NAT mode: usb0 10.55.0.1/24, Wi-Fi uplink"
+}
+
+install_bridge() {
+    uplink=$1
+    systemctl stop dnsmasq.service 2>/dev/null || true
+    rm -f "$NETDIR/20-opi-usb0.network"
+    install -m 0644 "$PROFILEDIR/bridge/10-opi-br0.netdev" "$NETDIR/10-opi-br0.netdev"
+    install -m 0644 "$PROFILEDIR/bridge/20-opi-br0.network" "$NETDIR/20-opi-br0.network"
+    install -m 0644 "$PROFILEDIR/bridge/30-opi-usb0.network" "$NETDIR/30-opi-usb0.network"
+    sed "s/@UPLINK@/$uplink/g" "$PROFILEDIR/bridge/30-opi-uplink.network.in" \
+        > "$NETDIR/30-opi-uplink.network"
+    chmod 0644 "$NETDIR/30-opi-uplink.network"
+    if ! systemctl restart systemd-networkd; then
+        rm -f "$STATE"
+        log "systemd-networkd restart failed"
+        return 1
+    fi
+    nft delete table ip opi_nat 2>/dev/null || true
+    echo "mode=bridge uplink=$uplink" > "$STATE"
+    log "bridge mode: br0 = usb0 + $uplink"
+}
+
+apply_current() {
+    if ! wait_if usb0; then
+        log "usb0 not present yet"
+        return 0
+    fi
+
+    if [ "$AUTO" = "1" ]; then
+        if up=$(detect_uplink); then
+            wanted="mode=bridge uplink=$up"
+            if [ -r "$STATE" ] && [ "$(cat "$STATE")" = "$wanted" ] && bridge_healthy; then
+                return 0
+            fi
+            install_bridge "$up" || true
+        else
+            wanted="mode=nat uplink=none"
+            if [ -r "$STATE" ] && [ "$(cat "$STATE")" = "$wanted" ] && nat_healthy; then
+                return 0
+            fi
+            install_nat || true
+        fi
+        return 0
+    fi
+
+    case "$MODE" in
+        nat)
+            wanted="mode=nat uplink=none"
+            if [ -r "$STATE" ] && [ "$(cat "$STATE")" = "$wanted" ] && nat_healthy; then
+                return 0
+            fi
+            install_nat || true
+            ;;
+        bridge)
+            up=$UPLINK
+            [ "$up" = auto ] && up=$(detect_uplink || true)
+            if [ -z "${up:-}" ]; then
+                log "bridge requested but no wired uplink has link"
+                return 0
+            fi
+            wanted="mode=bridge uplink=$up"
+            if [ -r "$STATE" ] && [ "$(cat "$STATE")" = "$wanted" ] && bridge_healthy; then
+                return 0
+            fi
+            install_bridge "$up" || true
+            ;;
+        *)
+            log "invalid MODE=$MODE"
+            ;;
+    esac
+}
+
+status() {
+    echo "config:"
+    sed 's/^/  /' "$CONF" 2>/dev/null
+    echo "state: $(cat "$STATE" 2>/dev/null || echo none)"
+    echo "addresses:"
+    ip -br addr show 2>/dev/null | sed 's/^/  /'
+    echo "bridge:"
+    bridge link show 2>/dev/null | sed 's/^/  /'
+    echo "dnsmasq: $(systemctl is-active dnsmasq.service 2>/dev/null || true)"
+    echo "networkd: $(systemctl is-active systemd-networkd.service 2>/dev/null || true)"
+}
+
+case "${1:-auto}" in
+    auto)
+        load_conf
+        apply_current
+        ;;
+    enable-auto)
+        load_conf
+        sed -i 's/^AUTO=.*/AUTO=1/' "$CONF"
+        load_conf
+        apply_current
+        ;;
+    nat)
+        load_conf
+        sed -i 's/^AUTO=.*/AUTO=0/; s/^MODE=.*/MODE=nat/' "$CONF"
+        load_conf
+        install_nat
+        ;;
+    bridge)
+        load_conf
+        up=${2:-$UPLINK}
+        [ "$up" = auto ] && up=$(detect_uplink || true)
+        if [ -z "${up:-}" ]; then
+            echo "no wired uplink with link" >&2
+            exit 1
+        fi
+        sed -i 's/^AUTO=.*/AUTO=0/; s/^MODE=.*/MODE=bridge/; s/^UPLINK=.*/UPLINK='"$up"'/' "$CONF"
+        install_bridge "$up"
+        ;;
+    state)
+        cat "$STATE" 2>/dev/null || true
+        ;;
+    status)
+        status
+        ;;
+    *)
+        echo "usage: $0 {auto|enable-auto|nat|bridge [iface]|state|status}" >&2
+        exit 2
+        ;;
+esac

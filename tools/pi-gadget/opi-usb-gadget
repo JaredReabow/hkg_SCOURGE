@@ -1,0 +1,284 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# opi-usb-gadget - configfs USB gadget for the Orange Pi Zero 2W.
+#
+# USB0 is the MUSB peripheral port.  The head unit is the USB host and sees a
+# CDC-ECM Ethernet adapter, an optional CDC-ACM serial port, and an optional
+# mass-storage recovery volume.
+set -u
+
+CONF=/etc/opi-usb-gadget.conf
+G=/sys/kernel/config/usb_gadget/opi
+
+log() {
+    echo "opi-usb-gadget: $*" >&2
+    logger -t opi-usb-gadget -- "$*" 2>/dev/null || true
+}
+
+load_conf() {
+    [ -r "$CONF" ] || { log "missing $CONF"; exit 1; }
+    # shellcheck disable=SC1090
+    . "$CONF"
+    : "${MODE:=net+serial+storage}"
+    : "${VID:=0x1d6b}"
+    : "${PID:=0x0104}"
+    : "${MANUFACTURER:=Orange Pi}"
+    : "${PRODUCT:=USB Ethernet}"
+    : "${SERIAL:=opi-zero2w}"
+    : "${CONFIG_DESC:=CDC ECM + CDC ACM + Mass Storage}"
+    : "${MAX_POWER:=250}"
+    : "${DEV_ADDR:=02:4f:50:49:00:01}"
+    : "${HOST_ADDR:=02:4f:50:49:00:02}"
+    : "${STORAGE_IMAGE:=/var/lib/opi-gadget/recovery-empty.img}"
+    : "${STORAGE_READONLY:=0}"
+    : "${UDC_WAIT:=30}"
+}
+
+wait_udc() {
+    i=0
+    while [ "$i" -lt "$UDC_WAIT" ]; do
+        if [ -n "$(ls /sys/class/udc 2>/dev/null)" ]; then
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 1
+    done
+    return 1
+}
+
+teardown() {
+    if [ -d "$G" ]; then
+        if [ -e "$G/UDC" ]; then
+            echo "" > "$G/UDC" 2>/dev/null || true
+        fi
+        for cfg in "$G"/configs/*; do
+            [ -d "$cfg" ] || continue
+            for l in "$cfg"/*; do
+                [ -L "$l" ] && rm -f "$l"
+            done
+            rmdir "$cfg/strings/0x409" 2>/dev/null || true
+            rmdir "$cfg" 2>/dev/null || true
+        done
+        for f in "$G"/functions/*; do
+            [ -d "$f" ] || continue
+            case "$(basename "$f")" in
+                mass_storage*)
+                    rmdir "$f/lun.0" 2>/dev/null || true
+                    ;;
+            esac
+            rmdir "$f" 2>/dev/null || true
+        done
+        rmdir "$G/strings/0x409" 2>/dev/null || true
+        rmdir "$G" 2>/dev/null || true
+    fi
+    systemctl stop serial-getty@ttyGS0.service 2>/dev/null || true
+}
+
+create_base() {
+    mkdir -p "$G"
+    echo "$VID" > "$G/idVendor"
+    echo "$PID" > "$G/idProduct"
+    echo 0x0200 > "$G/bcdUSB"
+    echo 0x0100 > "$G/bcdDevice"
+    echo 0x02 > "$G/bDeviceClass"
+    echo 0x00 > "$G/bDeviceSubClass"
+    echo 0x00 > "$G/bDeviceProtocol"
+
+    mkdir -p "$G/strings/0x409"
+    printf '%s' "$MANUFACTURER" > "$G/strings/0x409/manufacturer"
+    printf '%s' "$PRODUCT" > "$G/strings/0x409/product"
+    printf '%s' "$SERIAL" > "$G/strings/0x409/serialnumber"
+
+    mkdir -p "$G/configs/c.1/strings/0x409"
+    printf '%s' "$CONFIG_DESC" > "$G/configs/c.1/strings/0x409/configuration"
+    echo "$MAX_POWER" > "$G/configs/c.1/MaxPower"
+}
+
+set_config_desc() {
+    printf '%s' "$1" > "$G/configs/c.1/strings/0x409/configuration"
+}
+
+add_ecm() {
+    mkdir -p "$G/functions/ecm.usb0"
+    echo "$DEV_ADDR" > "$G/functions/ecm.usb0/dev_addr"
+    echo "$HOST_ADDR" > "$G/functions/ecm.usb0/host_addr"
+    ln -sf "$G/functions/ecm.usb0" "$G/configs/c.1/ecm.usb0"
+}
+
+add_rndis() {
+    mkdir -p "$G/functions/rndis.usb0"
+    echo "$DEV_ADDR" > "$G/functions/rndis.usb0/dev_addr"
+    echo "$HOST_ADDR" > "$G/functions/rndis.usb0/host_addr"
+    ln -sf "$G/functions/rndis.usb0" "$G/configs/c.1/rndis.usb0"
+}
+
+add_acm() {
+    mkdir -p "$G/functions/acm.usb0"
+    ln -sf "$G/functions/acm.usb0" "$G/configs/c.1/acm.usb0"
+}
+
+add_storage() {
+    if [ ! -f "$STORAGE_IMAGE" ]; then
+        log "storage image missing: $STORAGE_IMAGE"
+        return 1
+    fi
+    mkdir -p "$G/functions/mass_storage.usb0"
+    echo "${STORAGE_READONLY:-0}" > "$G/functions/mass_storage.usb0/lun.0/ro"
+    echo 0 > "$G/functions/mass_storage.usb0/lun.0/cdrom"
+    echo 1 > "$G/functions/mass_storage.usb0/lun.0/removable"
+    echo 1 > "$G/functions/mass_storage.usb0/lun.0/nofua"
+    echo "$STORAGE_IMAGE" > "$G/functions/mass_storage.usb0/lun.0/file"
+    echo 1 > "$G/functions/mass_storage.usb0/stall"
+    ln -sf "$G/functions/mass_storage.usb0" "$G/configs/c.1/mass_storage.usb0"
+}
+
+bind_udc() {
+    udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+    [ -n "$udc" ] || { log "no UDC found"; return 1; }
+    echo "$udc" > "$G/UDC" || return 1
+    log "bound to UDC $udc"
+}
+
+start_mode() {
+    mode=$1
+    teardown
+    create_base
+    case "$mode" in
+        net)
+            set_config_desc "CDC ECM"
+            add_ecm
+            ;;
+        net-rndis)
+            set_config_desc "RNDIS"
+            add_rndis
+            ;;
+        serial)
+            set_config_desc "CDC ACM"
+            add_acm
+            ;;
+        net+serial)
+            set_config_desc "CDC ECM + CDC ACM"
+            add_ecm
+            add_acm
+            ;;
+        net+storage)
+            set_config_desc "CDC ECM + Mass Storage"
+            add_ecm
+            add_storage || return 1
+            ;;
+        net+serial+storage)
+            set_config_desc "CDC ECM + CDC ACM + Mass Storage"
+            add_ecm
+            add_acm
+            add_storage || return 1
+            ;;
+        *)
+            log "unknown mode $mode"
+            return 1
+            ;;
+    esac
+    bind_udc || return 1
+    case "$mode" in
+        serial|net+serial|net+serial+storage)
+            systemctl start serial-getty@ttyGS0.service 2>/dev/null || true
+            ;;
+    esac
+    return 0
+}
+
+start_with_fallback() {
+    wanted=$1
+    case "$wanted" in
+        net+serial+storage)
+            attempts="net+serial+storage net+storage net+serial serial"
+            ;;
+        net+storage)
+            attempts="net+storage net+serial serial"
+            ;;
+        net+serial)
+            attempts="net+serial serial"
+            ;;
+        net|net-rndis)
+            attempts="$wanted serial"
+            ;;
+        serial)
+            attempts="serial"
+            ;;
+        *)
+            log "invalid MODE=$wanted"
+            return 1
+            ;;
+    esac
+    for mode in $attempts; do
+        if [ "$mode" != "$wanted" ]; then
+            log "$wanted failed; trying fallback mode $mode"
+        fi
+        if start_mode "$mode"; then
+            if [ "$mode" != "$wanted" ]; then
+                log "started fallback mode $mode instead of $wanted"
+            else
+                log "started mode $mode"
+            fi
+            return 0
+        fi
+    done
+    log "all gadget modes failed"
+    return 1
+}
+
+start() {
+    load_conf
+    # configfs functions do not auto-load; request them explicitly.
+    modprobe libcomposite 2>/dev/null || true
+    modprobe usb_f_ecm 2>/dev/null || true
+    modprobe usb_f_acm 2>/dev/null || true
+    modprobe usb_f_rndis 2>/dev/null || true
+    modprobe usb_f_mass_storage 2>/dev/null || true
+    modprobe sunxi 2>/dev/null || true
+    modprobe musb_hdrc 2>/dev/null || true
+    mountpoint -q /sys/kernel/config || \
+        mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
+    if ! wait_udc; then
+        log "UDC did not appear after ${UDC_WAIT}s"
+        exit 1
+    fi
+    start_with_fallback "$MODE"
+}
+
+stop() {
+    teardown
+    log "stopped"
+}
+
+status() {
+    load_conf
+    echo "MODE=$MODE"
+    echo "UDC=$(cat "$G/UDC" 2>/dev/null || echo none)"
+    echo "interfaces:"
+    ip -br link 2>/dev/null | grep -E 'usb|br0|eth|wlan' || true
+    echo "config:"
+    ls -l "$G/configs/c.1" 2>/dev/null || true
+    if [ -d "$G/functions/mass_storage.usb0" ]; then
+        echo "mass_storage:"
+        for attr in file ro removable nofua; do
+            printf '  %s=%s\n' "$attr" \
+                "$(cat "$G/functions/mass_storage.usb0/lun.0/$attr" 2>/dev/null || true)"
+        done
+    fi
+    if [ -x /usr/local/sbin/opi-recovery ]; then
+        echo "recovery:"
+        /usr/local/sbin/opi-recovery status 2>/dev/null | sed 's/^/  /' || true
+    fi
+}
+
+case "${1:-start}" in
+    start) start ;;
+    stop) stop ;;
+    status) status ;;
+    wait-udc) load_conf; wait_udc ;;
+    *)
+        echo "usage: $0 {start|stop|status|wait-udc}" >&2
+        exit 2
+        ;;
+esac

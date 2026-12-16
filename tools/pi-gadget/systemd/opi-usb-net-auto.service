@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=Configure USB0 gadget networking (bridge or NAT)
+After=opi-usb-gadget.service systemd-networkd.service
+Wants=opi-usb-gadget.service
+ConditionPathExists=/etc/opi-usb-net.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/opi-usb-net auto
+TimeoutStartSec=90
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

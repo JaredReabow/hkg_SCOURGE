@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# opi-usb-mode - switch the USB0 gadget profile.
+set -u
+
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo -- "$0" "$@"
+fi
+
+CONF=/etc/opi-usb-gadget.conf
+
+case "${1:-status}" in
+    net|net-rndis|serial|net+serial|net+storage|net+serial+storage)
+        sed -i "s/^MODE=.*/MODE=\"$1\"/" "$CONF"
+        systemctl restart opi-usb-gadget.service
+        systemctl start opi-usb-net-auto.service 2>/dev/null || true
+        echo "USB gadget mode: $1"
+        ;;
+    off)
+        systemctl stop opi-usb-gadget.service
+        echo "USB gadget stopped (re-enable at boot with: systemctl enable opi-usb-gadget.service)"
+        ;;
+    status)
+        /usr/local/sbin/opi-usb-gadget status
+        ;;
+    *)
+        echo "usage: $0 {net|net-rndis|serial|net+serial|net+storage|net+serial+storage|off|status}" >&2
+        exit 2
+        ;;
+esac

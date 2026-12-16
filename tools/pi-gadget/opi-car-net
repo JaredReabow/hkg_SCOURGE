@@ -1,0 +1,292 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# opi-car-net - route the head unit through the Orange Pi USB link.
+#
+# apply   make the Pi (10.55.0.1 on usb0) the lowest-metric default while
+#         preserving the cellular default as a metric-400 fallback and
+#         leaving ConnMan's specific host routes untouched; set resolv.conf
+#         to Pi DNS with 1.1.1.1 and 8.8.8.8 as fallbacks.
+# restore remove the Pi default and restore the cellular default.
+# status  show the relevant routes, DNS and Pi reachability.
+# watch   reconcile in a loop (for a systemd service).
+set -u
+
+RESOLV=${OPI_CAR_RESOLV:-/etc/resolv.conf}
+BACKUP=${OPI_CAR_RESOLV_BACKUP:-/run/opi-car-net.resolv.orig}
+PI_IP=10.55.0.1
+IFACE=usb0
+FALLBACK_METRIC=400
+DNS_LINES="nameserver 10.55.0.1
+nameserver 1.1.1.1
+nameserver 8.8.8.8"
+
+log() { printf 'opi-car-net: %s\n' "$*" >&2; }
+need_root() {
+    if [ "$(id -u)" -ne 0 ] && [ "${OPI_CAR_NET_ASSUME_ROOT:-0}" != "1" ]; then
+        echo "opi-car-net: must run as root on the head unit" >&2
+        exit 1
+    fi
+}
+
+pi_link_ok() {
+    ip route 2>/dev/null | grep -q "10.55.0.0/24 dev $IFACE" || return 1
+    ping -c 1 -W 1 "$PI_IP" >/dev/null 2>&1
+}
+
+route_gw() {
+    printf '%s\n' "$1" | sed -n 's/.* via \([^ ]*\) dev .*/\1/p'
+}
+
+route_dev() {
+    printf '%s\n' "$1" | sed -n 's/.* dev \([^ ]*\).*/\1/p'
+}
+
+route_metric() {
+    printf '%s\n' "$1" | sed -n 's/.* metric \([0-9][0-9]*\).*/\1/p' | {
+        read -r rm_metric || rm_metric=0
+        [ -n "$rm_metric" ] || rm_metric=0
+        printf '%s\n' "$rm_metric"
+    }
+}
+
+# Print "gw dev metric" for the best non-usb0 default route, preferring
+# the lowest metric.
+cell_default() {
+    cd_routes=$(ip route 2>/dev/null | grep '^default ' || true)
+    cd_best=""
+    cd_best_metric=""
+    cd_old_ifs=$IFS
+    IFS='
+'
+    for cd_line in $cd_routes; do
+        cd_gw=$(route_gw "$cd_line")
+        cd_dev=$(route_dev "$cd_line")
+        cd_metric=$(route_metric "$cd_line")
+        [ -n "$cd_gw" ] || continue
+        [ -n "$cd_dev" ] || continue
+        [ "$cd_dev" = "$IFACE" ] && continue
+        if [ -z "$cd_best_metric" ] || [ "$cd_metric" -lt "$cd_best_metric" ]; then
+            cd_best="$cd_gw $cd_dev $cd_metric"
+            cd_best_metric=$cd_metric
+        fi
+    done
+    IFS=$cd_old_ifs
+    printf '%s\n' "$cd_best"
+}
+
+has_default() {
+    hd_gw=$1
+    hd_dev=$2
+    hd_metric=$3
+    hd_routes=$(ip route 2>/dev/null | grep '^default ' || true)
+    hd_old_ifs=$IFS
+    IFS='
+'
+    for hd_line in $hd_routes; do
+        hd_lgw=$(route_gw "$hd_line")
+        hd_ldev=$(route_dev "$hd_line")
+        hd_lmetric=$(route_metric "$hd_line")
+        if [ "$hd_lgw" = "$hd_gw" ] && [ "$hd_ldev" = "$hd_dev" ] && \
+           [ "$hd_lmetric" = "$hd_metric" ]; then
+            IFS=$hd_old_ifs
+            return 0
+        fi
+    done
+    IFS=$hd_old_ifs
+    return 1
+}
+
+metric_of_pi_default() {
+    mp_routes=$(ip route 2>/dev/null | grep '^default ' || true)
+    mp_best=""
+    mp_old_ifs=$IFS
+    IFS='
+'
+    for mp_line in $mp_routes; do
+        mp_gw=$(route_gw "$mp_line")
+        mp_dev=$(route_dev "$mp_line")
+        mp_metric=$(route_metric "$mp_line")
+        if [ "$mp_gw" = "$PI_IP" ] && [ "$mp_dev" = "$IFACE" ]; then
+            if [ -z "$mp_best" ] || [ "$mp_metric" -lt "$mp_best" ]; then
+                mp_best=$mp_metric
+            fi
+        fi
+    done
+    IFS=$mp_old_ifs
+    printf '%s\n' "$mp_best"
+}
+
+remove_stale_fallbacks() {
+    rs_want_gw=$1
+    rs_want_dev=$2
+    rs_routes=$(ip route 2>/dev/null | grep '^default ' || true)
+    rs_old_ifs=$IFS
+    IFS='
+'
+    for rs_line in $rs_routes; do
+        rs_gw=$(route_gw "$rs_line")
+        rs_dev=$(route_dev "$rs_line")
+        rs_metric=$(route_metric "$rs_line")
+        [ -n "$rs_gw" ] || continue
+        [ -n "$rs_dev" ] || continue
+        [ "$rs_dev" = "$IFACE" ] && continue
+        [ "$rs_metric" = "$FALLBACK_METRIC" ] || continue
+        if [ "$rs_gw" != "$rs_want_gw" ] || [ "$rs_dev" != "$rs_want_dev" ]; then
+            ip route del default via "$rs_gw" dev "$rs_dev" metric "$FALLBACK_METRIC" 2>/dev/null || true
+        fi
+    done
+    IFS=$rs_old_ifs
+}
+
+apply_route() {
+    ar_link_gw=$(cell_default)
+    if [ -n "$ar_link_gw" ]; then
+        set -- $ar_link_gw
+        ar_gw=$1
+        ar_dev=$2
+        ar_metric=$3
+        remove_stale_fallbacks "$ar_gw" "$ar_dev"
+        if [ "$ar_metric" != "$FALLBACK_METRIC" ]; then
+            if ! has_default "$ar_gw" "$ar_dev" "$FALLBACK_METRIC"; then
+                ip route add default via "$ar_gw" dev "$ar_dev" metric "$FALLBACK_METRIC" || {
+                    log "failed to add cellular fallback via $ar_gw dev $ar_dev"
+                    return 1
+                }
+            fi
+        fi
+    fi
+    ip route replace default via "$PI_IP" dev "$IFACE" metric 0 || {
+        log "failed to set Pi default via $PI_IP on $IFACE"
+        return 1
+    }
+    return 0
+}
+
+restore_route() {
+    # Remove the Pi default if present.
+    while [ -n "$(metric_of_pi_default)" ]; do
+        ip route del default via "$PI_IP" dev "$IFACE" 2>/dev/null || break
+    done
+    rr_cell=$(cell_default)
+    if [ -z "$rr_cell" ]; then
+        return 0
+    fi
+    set -- $rr_cell
+    rr_gw=$1
+    rr_dev=$2
+    # Drop any metric-400 fallback we added, then restore metric-0 cellular.
+    ip route del default via "$rr_gw" dev "$rr_dev" metric "$FALLBACK_METRIC" 2>/dev/null || true
+    ip route replace default via "$rr_gw" dev "$rr_dev" || \
+        ip route add default via "$rr_gw" dev "$rr_dev" 2>/dev/null || true
+}
+
+resolve_path() {
+    p=$1
+    i=0
+    while [ -L "$p" ] && [ "$i" -lt 10 ]; do
+        target=$(readlink "$p" 2>/dev/null) || break
+        case "$target" in
+            /*) p=$target ;;
+            *) p=$(dirname "$p")/$target ;;
+        esac
+        i=$((i + 1))
+    done
+    printf '%s\n' "$p"
+}
+
+write_resolv() {
+    target=$(resolve_path "$RESOLV")
+    if [ ! -e "$BACKUP" ] && [ -r "$target" ]; then
+        cp "$target" "$BACKUP" 2>/dev/null || true
+    fi
+    tmp="${target}.opi-car-net.tmp"
+    {
+        printf '# Managed by opi-car-net (Pi first, public DNS fallbacks)\n'
+        printf '%s\n' "$DNS_LINES"
+    } > "$tmp" 2>/dev/null || {
+        rm -f "$tmp"
+        log "cannot write $target"
+        return 1
+    }
+    if [ -e "$target" ] && cmp -s "$tmp" "$target"; then
+        rm -f "$tmp"
+        return 0
+    fi
+    cat "$tmp" > "$target" 2>/dev/null || {
+        rm -f "$tmp"
+        log "cannot update $target"
+        return 1
+    }
+    rm -f "$tmp"
+}
+
+restore_resolv() {
+    if [ -r "$BACKUP" ]; then
+        cat "$BACKUP" > "$RESOLV" 2>/dev/null || true
+        rm -f "$BACKUP"
+    fi
+}
+
+apply_all() {
+    apply_route || return 1
+    write_resolv || return 1
+}
+
+restore_all() {
+    restore_route
+    restore_resolv
+}
+
+status() {
+    echo "usb0:"
+    ip route 2>/dev/null | grep "dev $IFACE" | sed 's/^/  /' || true
+    echo "pi_reachable: $(pi_link_ok && echo yes || echo no)"
+    echo "default routes:"
+    ip route 2>/dev/null | grep '^default' | sed 's/^/  /' || true
+    echo "specific routes preserved:"
+    ip route 2>/dev/null | grep -v '^default' | sed 's/^/  /' || true
+    echo "resolv.conf:"
+    sed 's/^/  /' "$RESOLV" 2>/dev/null || true
+}
+
+watch() {
+    last=""
+    while :; do
+        if pi_link_ok; then
+            apply_all >/dev/null 2>&1 || true
+            now="pi"
+        else
+            restore_all >/dev/null 2>&1 || true
+            now="fallback"
+        fi
+        if [ "$now" != "$last" ]; then
+            log "state=$now"
+            last=$now
+        fi
+        sleep 2
+    done
+}
+
+case "${1:-status}" in
+    apply)
+        need_root
+        pi_link_ok || { log "Pi is not reachable on $IFACE"; exit 1; }
+        apply_all
+        ;;
+    restore)
+        need_root
+        restore_all
+        ;;
+    status)
+        status
+        ;;
+    watch)
+        need_root
+        watch
+        ;;
+    *)
+        echo "usage: $0 {apply|restore|status|watch}" >&2
+        exit 2
+        ;;
+esac
