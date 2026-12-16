@@ -1,0 +1,263 @@
+// SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package main implements a small loopback-only proxy for the public NSW
+// Live Traffic incident feed. It deliberately exposes only a compact,
+// sanitized subset of the upstream GeoJSON.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	version          = "0.1.2"
+	defaultSourceURL = "https://data.livetraffic.com/traffic/hazards/incident-open.json"
+	maxBodyBytes     = 2 << 20
+	maxIncidents     = 100
+	cacheTTL         = 120 * time.Second
+	fetchTimeout     = 45 * time.Second
+)
+
+var tagsRE = regexp.MustCompile(`<[^>]*>`)
+
+type incident struct {
+	ID        string  `json:"id"`
+	Category  string  `json:"category"`
+	Title     string  `json:"title"`
+	Road      string  `json:"road"`
+	Suburb    string  `json:"suburb"`
+	Advice    string  `json:"advice"`
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
+type incidentsResponse struct {
+	Source        string     `json:"source"`
+	LastPublished string     `json:"lastPublished"`
+	Stale         bool       `json:"stale"`
+	Incidents     []incident `json:"incidents"`
+}
+
+type healthResponse struct {
+	Version       string `json:"version"`
+	FeedFresh     bool   `json:"feedFresh"`
+	LastPublished string `json:"lastPublished,omitempty"`
+}
+
+type trafficFeed struct {
+	LastPublished int64         `json:"lastPublished"`
+	Features      []feedFeature `json:"features"`
+}
+
+type feedFeature struct {
+	ID       json.RawMessage `json:"id"`
+	Geometry struct {
+		Coordinates []float64 `json:"coordinates"`
+	} `json:"geometry"`
+	Properties struct {
+		MainCategory string `json:"mainCategory"`
+		DisplayName  string `json:"displayName"`
+		AdviceA      string `json:"adviceA"`
+		AdviceB      string `json:"adviceB"`
+		AdviceC      string `json:"adviceC"`
+		Roads        []struct {
+			MainStreet  string `json:"mainStreet"`
+			CrossStreet string `json:"crossStreet"`
+			Suburb      string `json:"suburb"`
+		} `json:"roads"`
+	} `json:"properties"`
+}
+
+type cachedFeed struct {
+	Response  incidentsResponse
+	FetchedAt time.Time
+}
+
+type trafficService struct {
+	sourceURL string
+	client    *http.Client
+	now       func() time.Time
+
+	mu        sync.RWMutex
+	refreshMu sync.Mutex
+	cache     cachedFeed
+}
+
+func newTrafficService(source string) (*trafficService, error) {
+	if strings.TrimSpace(source) == "" {
+		source = defaultSourceURL
+	}
+	u, err := url.Parse(source)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return nil, errors.New("traffic source must be an absolute HTTPS URL")
+	}
+	return &trafficService{
+		sourceURL: u.String(),
+		client:    &http.Client{Timeout: fetchTimeout},
+		now:       time.Now,
+	}, nil
+}
+
+func (s *trafficService) fetch(ctx context.Context) (incidentsResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.sourceURL, nil)
+	if err != nil {
+		return incidentsResponse{}, fmt.Errorf("build traffic request: %w", err)
+	}
+	req.Header.Set("Accept", "application/geo+json, application/json")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return incidentsResponse{}, fmt.Errorf("fetch traffic feed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return incidentsResponse{}, fmt.Errorf("traffic feed returned HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+	if err != nil {
+		return incidentsResponse{}, fmt.Errorf("read traffic feed: %w", err)
+	}
+	if len(body) > maxBodyBytes {
+		return incidentsResponse{}, errors.New("traffic feed exceeds 2 MiB limit")
+	}
+	return parseFeed(body)
+}
+
+func (s *trafficService) incidents(ctx context.Context) (incidentsResponse, bool, error) {
+	now := s.now()
+	if c, ok := s.freshCache(now); ok {
+		return c.Response, true, nil
+	}
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	if c, ok := s.freshCache(s.now()); ok {
+		return c.Response, true, nil
+	}
+	response, err := s.fetch(ctx)
+	if err != nil {
+		return s.staleResponse(), false, err
+	}
+	s.mu.Lock()
+	s.cache = cachedFeed{Response: response, FetchedAt: s.now()}
+	s.mu.Unlock()
+	return response, true, nil
+}
+
+func (s *trafficService) freshCache(now time.Time) (cachedFeed, bool) {
+	s.mu.RLock()
+	c := s.cache
+	s.mu.RUnlock()
+	if c.FetchedAt.IsZero() || now.Sub(c.FetchedAt) >= cacheTTL {
+		return cachedFeed{}, false
+	}
+	return c, true
+}
+
+func (s *trafficService) staleResponse() incidentsResponse {
+	s.mu.RLock()
+	c := s.cache
+	s.mu.RUnlock()
+	if c.FetchedAt.IsZero() {
+		return incidentsResponse{Source: s.sourceURL, Stale: true, Incidents: []incident{}}
+	}
+	stale := c.Response
+	stale.Stale = true
+	stale.Incidents = []incident{}
+	return stale
+}
+
+func (s *trafficService) health() healthResponse {
+	if c, ok := s.freshCache(s.now()); ok {
+		return healthResponse{Version: version, FeedFresh: true, LastPublished: c.Response.LastPublished}
+	}
+	return healthResponse{Version: version, FeedFresh: false}
+}
+
+func parseFeed(body []byte) (incidentsResponse, error) {
+	var feed trafficFeed
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if err := dec.Decode(&feed); err != nil {
+		return incidentsResponse{}, fmt.Errorf("decode traffic feed: %w", err)
+	}
+	if feed.LastPublished <= 0 {
+		return incidentsResponse{}, errors.New("traffic feed has no valid lastPublished timestamp")
+	}
+	lastPublished := time.UnixMilli(feed.LastPublished).UTC().Format(time.RFC3339)
+	items := make([]incident, 0, min(len(feed.Features), maxIncidents))
+	for _, feature := range feed.Features {
+		if len(items) == maxIncidents {
+			break
+		}
+		if len(feature.Geometry.Coordinates) < 2 {
+			continue
+		}
+		longitude, latitude := feature.Geometry.Coordinates[0], feature.Geometry.Coordinates[1]
+		if latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 {
+			continue
+		}
+		road, suburb := "", ""
+		if len(feature.Properties.Roads) > 0 {
+			r := feature.Properties.Roads[0]
+			road = cleanText(strings.TrimSpace(strings.TrimSpace(r.MainStreet+" / "+r.CrossStreet)), 160)
+			suburb = cleanText(r.Suburb, 100)
+		}
+		advice := strings.Join(nonEmpty([]string{feature.Properties.AdviceA, feature.Properties.AdviceB, feature.Properties.AdviceC}), "; ")
+		items = append(items, incident{
+			ID:        cleanText(rawID(feature.ID), 64),
+			Category:  cleanText(feature.Properties.MainCategory, 80),
+			Title:     cleanText(feature.Properties.DisplayName, 180),
+			Road:      road,
+			Suburb:    suburb,
+			Advice:    cleanText(advice, 240),
+			Latitude:  latitude,
+			Longitude: longitude,
+		})
+	}
+	return incidentsResponse{Source: "Transport for NSW Live Traffic", LastPublished: lastPublished, Stale: false, Incidents: items}, nil
+}
+
+func nonEmpty(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = cleanText(value, 240)
+		if value != "" && !strings.EqualFold(value, "null") {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+func cleanText(value string, limit int) string {
+	value = tagsRE.ReplaceAllString(html.UnescapeString(value), " ")
+	value = strings.Join(strings.Fields(value), " ")
+	if len(value) > limit {
+		value = value[:limit]
+		for !utf8.ValidString(value) {
+			value = value[:len(value)-1]
+		}
+	}
+	return value
+}
+
+func rawID(raw json.RawMessage) string {
+	var value string
+	if json.Unmarshal(raw, &value) == nil {
+		return value
+	}
+	return strings.TrimSpace(string(raw))
+}
