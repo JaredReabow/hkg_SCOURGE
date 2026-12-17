@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -88,5 +89,82 @@ func TestParseFeedCapsOutputAndRejectsMissingTimestamp(t *testing.T) {
 	}
 	if len(got.Incidents) != maxIncidents {
 		t.Fatalf("expected %d incidents, got %d", maxIncidents, len(got.Incidents))
+	}
+}
+
+const londonFixture = `[
+  {"id":"TIMS-1","category":"Works","location":"<b>A40</b> &amp; Westway","currentUpdate":"Expect delays","lastModifiedTime":"2026-12-17T07:16:34Z","geography":{"type":"Point","coordinates":[-0.17,51.52]}},
+  {"id":"outside","lastModifiedTime":"2026-12-16T07:16:34Z","geography":{"type":"Point","coordinates":[151.2,-33.8]}}
+]`
+
+func TestLondonParser(t *testing.T) {
+	got, err := parseLondonFeed([]byte("\xef\xbb\xbf" + londonFixture))
+	if err != nil || len(got.Incidents) != 1 || got.LastPublished != "2026-12-17T07:16:34Z" {
+		t.Fatalf("unexpected London feed: %+v, %v", got, err)
+	}
+	if i := got.Incidents[0]; i.ID != "TIMS-1" || i.Title != "A40 & Westway" || i.Latitude != 51.52 || i.Longitude != -0.17 {
+		t.Fatalf("unexpected London disruption: %+v", i)
+	}
+	for _, invalid := range []string{"null", "{}", "[] trailing"} {
+		if _, err := parseLondonFeed([]byte(invalid)); err == nil {
+			t.Errorf("accepted invalid TfL feed %q", invalid)
+		}
+	}
+	empty, err := parseLondonFeed([]byte("[]"))
+	if err != nil || empty.Incidents == nil || len(empty.Incidents) != 0 || empty.LastPublished != "" {
+		t.Fatalf("unexpected empty feed: %+v, %v", empty, err)
+	}
+}
+
+func TestLocationRoutesIsolateCachesAndBoundLondonFailures(t *testing.T) {
+	var londonCalls atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/london" {
+			if londonCalls.Add(1) > 1 {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, londonFixture)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	defer upstream.Close()
+
+	now := time.Now()
+	newService := func(path string) *trafficService {
+		t.Helper()
+		service, err := newTrafficService(upstream.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.client = upstream.Client()
+		service.now = func() time.Time { return now }
+		return service
+	}
+	nsw, london := newService("/nsw"), newService("/london")
+	london.parse = parseLondonFeed
+	london.retryInterval = cacheTTL
+	mux := trafficMux(nsw, london)
+
+	check := func(query string, status int, bodyContains string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/incidents"+query, nil))
+		if rec.Code != status || !strings.Contains(rec.Body.String(), bodyContains) {
+			t.Fatalf("%q got HTTP %d and body %s", query, rec.Code, rec.Body)
+		}
+	}
+	check("", 200, "Transport for NSW Live Traffic")
+	check("?location=london", 200, "Transport for London")
+	check("?location=nsw", 200, "Transport for NSW Live Traffic")
+	check("?location=london", 200, "TIMS-1")
+	check("?location=uk", 400, "location must be nsw or london")
+	now = now.Add(cacheTTL)
+	check("?location=london", 503, `"stale":true`)
+	check("?location=london", 503, `"incidents":[]`)
+	check("", 200, "Transport for NSW Live Traffic")
+	if got := londonCalls.Load(); got != 2 {
+		t.Fatalf("expected one successful and one failed TfL request, got %d", got)
 	}
 }

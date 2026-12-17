@@ -24,11 +24,34 @@ func main() {
 		}
 		port = parsed
 	}
+	london, err := newTrafficService(tflSourceURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+	london.parse = parseLondonFeed
+	london.retryInterval = cacheTTL
+	mux := trafficMux(service, london)
+	addr := "127.0.0.1:" + strconv.Itoa(port)
+	log.Printf("SCOURGE live traffic %s listening on %s", version, addr)
+	log.Fatal(http.ListenAndServe(addr, mux))
+}
+
+func trafficMux(nsw, london *trafficService) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, service.health())
+		writeJSON(w, http.StatusOK, nsw.health())
 	})
 	mux.HandleFunc("GET /incidents", func(w http.ResponseWriter, r *http.Request) {
+		var service *trafficService
+		switch r.URL.Query().Get("location") {
+		case "", "nsw":
+			service = nsw
+		case "london":
+			service = london
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "location must be nsw or london"})
+			return
+		}
 		response, fresh, fetchErr := service.incidents(r.Context())
 		if fetchErr != nil || !fresh {
 			if fetchErr != nil {
@@ -42,9 +65,7 @@ func main() {
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		http.NotFound(w, nil)
 	})
-	addr := "127.0.0.1:" + strconv.Itoa(port)
-	log.Printf("SCOURGE live traffic %s listening on %s", version, addr)
-	log.Fatal(http.ListenAndServe(addr, mux))
+	return mux
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

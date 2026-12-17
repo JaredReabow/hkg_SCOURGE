@@ -1,8 +1,7 @@
-# NSW Traffic app source (work in progress)
+# Traffic app source (work in progress)
 
 **Target:** Ioniq 5 Gen5W_L, firmware `NE_E.EUR.S5W_L.001.001.260128`.
-This directory contains a first-party Go proxy for the public NSW incident
-feed and a standalone Qt Quick 2.0 page. It is independent of Hyundai's
+This directory contains a first-party Go proxy for public NSW incidents and London road disruptions and a standalone Qt Quick 2.0 page. It is independent of Hyundai's
 authenticated live traffic service and does not feed incidents into AppNavi.
 No manifest, service unit, or Home adapter is supplied yet, so this is not an
 installable managed package.

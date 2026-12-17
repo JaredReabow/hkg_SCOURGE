@@ -25,9 +25,26 @@ Item {
     property string publishedAt: ""
     property double lastRequestAt: 0
     property int requestSerial: 0
+    property string location: "nsw"
     property var incidents: []
     property int refreshMinimumMs: 10000
-    readonly property string uiVersion: "0.1.1"
+    readonly property string uiVersion: "0.2.0"
+
+    readonly property string locationLabel: location === "london" ? "London" : "NSW"
+    readonly property string defaultSource: location === "london" ? "Transport for London" : "Transport for NSW Live Traffic"
+
+    onLocationChanged: {
+        requestSerial++
+        cancelRequest()
+        incidents = []
+        sourceName = defaultSource
+        publishedAt = ""
+        hasResponse = false
+        stale = true
+        lastRequestAt = 0
+        message = "Traffic feed has not been refreshed."
+        if (requested && visible) refresh(true)
+    }
 
     function validLoopbackEndpoint() {
         return (serviceHost === "127.0.0.1" || serviceHost === "localhost" || serviceHost === "::1")
@@ -85,6 +102,7 @@ Item {
             throw new Error("The traffic service returned an invalid incident list.")
 
         var rows = []
+        var london = location === "london"
         var limit = Math.min(payload.incidents.length, 100)
         for (var i = 0; i < limit; ++i) {
             var item = payload.incidents[i]
@@ -96,8 +114,8 @@ Item {
                 road: safeText(item.road, "Road details unavailable", 100),
                 suburb: safeText(item.suburb, "Location unavailable", 80),
                 advice: safeText(item.advice, "Check official traffic information before travel.", 180),
-                latitude: validCoordinate(item.latitude, -45, -9) ? item.latitude : null,
-                longitude: validCoordinate(item.longitude, 110, 160) ? item.longitude : null
+                latitude: validCoordinate(item.latitude, london ? 51.25 : -45, london ? 51.75 : -9) ? item.latitude : null,
+                longitude: validCoordinate(item.longitude, london ? -0.6 : 110, london ? 0.4 : 160) ? item.longitude : null
             })
         }
         return rows
@@ -121,7 +139,7 @@ Item {
         var xhr = new XMLHttpRequest()
         activeRequest = xhr
         loading = true
-        message = "Refreshing NSW traffic incidents…"
+        message = "Refreshing " + locationLabel + " traffic incidents…"
         lastRequestAt = now
 
         xhr.onreadystatechange = function() {
@@ -141,20 +159,20 @@ Item {
                 var nextRows = parseIncidents(payload)
                 var serverStale = payload.stale === true
                 incidents = nextRows
-                sourceName = safeText(payload.source, "Transport for NSW", 90)
-                publishedAt = safeText(payload.lastPublished, "Publication time unavailable", 48)
+                sourceName = safeText(payload.source, defaultSource, 90)
+                publishedAt = safeText(payload.lastPublished, "Update time unavailable", 48)
                 hasResponse = true
                 stale = serverStale
                 message = serverStale
                          ? "Feed data is stale. Check the source before relying on it."
-                         : (nextRows.length ? nextRows.length + " NSW incidents" : "No open incidents reported.")
+                         : (nextRows.length ? nextRows.length + " " + locationLabel + " incidents" : "No open incidents reported.")
             } catch (e) {
                 stale = true
                 message = "Traffic service response could not be read."
             }
         }
 
-        xhr.open("GET", serviceBase + "/incidents")
+        xhr.open("GET", serviceBase + "/incidents?location=" + encodeURIComponent(location))
         xhr.send()
         timeoutTimer.restart()
     }
@@ -214,11 +232,37 @@ Item {
                 color: "#F5F6F8"; font.pixelSize: 27; font.bold: true
             }
             Text {
-                x: 480; anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - 880
-                text: root.loading ? "Updating public NSW incident feed…" : root.message
+                anchors.left: locationButtons.right; anchors.leftMargin: 20
+                anchors.right: refreshButton.left; anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.message
                 color: root.loading ? "#51B8E8" : root.stale ? "#E7B84C" : "#C7CBD2"
                 font.pixelSize: 20; elide: Text.ElideRight
+            }
+
+            Row {
+                id: locationButtons
+                x: 400
+                spacing: 8
+                anchors.verticalCenter: parent.verticalCenter
+                Repeater {
+                    model: ["nsw", "london"]
+                    Rectangle {
+                        width: 105; height: 58; radius: 9
+                        color: locationMouse.pressed ? "#294A60" : root.location === modelData ? "#22394A" : "#292B31"
+                        border.color: root.location === modelData ? "#E7B84C" : "#686B74"
+                        Text {
+                            anchors.centerIn: parent
+                            text: modelData === "london" ? "London" : "NSW"
+                            color: "white"; font.pixelSize: 21
+                        }
+                        MouseArea {
+                            id: locationMouse
+                            anchors.fill: parent
+                            onClicked: root.location = modelData
+                        }
+                    }
+                }
             }
 
             Rectangle {
@@ -258,7 +302,7 @@ Item {
             Text {
                 x: 280; anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - 300
-                text: root.hasResponse ? ("Published: " + root.publishedAt) : "No successful traffic response yet"
+                text: root.hasResponse ? ((root.location === "london" ? "Latest update: " : "Published: ") + root.publishedAt) : "No successful traffic response yet"
                 color: "#D0D2D8"; font.pixelSize: 17; elide: Text.ElideRight
             }
         }
@@ -340,7 +384,7 @@ Item {
             Text {
                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - 310; height: parent.height
-                text: "Source: " + root.sourceName + "  ·  NSW public incident feed  ·  Separate from Hyundai Bluelink/AppNavi traffic"
+                text: "Source: " + root.sourceName + "  ·  " + root.locationLabel + " public incident feed"
                 color: "#8F949E"; font.pixelSize: 15; elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter; textFormat: Text.PlainText
             }

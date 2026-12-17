@@ -27,6 +27,15 @@ class TrafficPageTest(unittest.TestCase):
         self.assertIn("By github.com/JaredReabow", PAGE)
         self.assertIn("y: parent.height - 48", PAGE)
 
+    def test_location_selector_clears_previous_results_and_uses_local_route(self):
+        self.assertIn('model: ["nsw", "london"]', PAGE)
+        self.assertIn("onClicked: root.location = modelData", PAGE)
+        self.assertIn('"/incidents?location=" + encodeURIComponent(location)', PAGE)
+        switch = PAGE.split("onLocationChanged: {", 1)[1].split("}", 1)[0]
+        self.assertLess(switch.index("requestSerial++"), switch.index("cancelRequest()"))
+        self.assertLess(switch.index("incidents = []"), switch.index("refresh(true)"))
+        self.assertIn('location === "london" ? "Transport for London"', PAGE)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Package main implements a small loopback-only proxy for the public NSW
-// Live Traffic incident feed. It deliberately exposes only a compact,
-// sanitized subset of the upstream GeoJSON.
+// Package main serves sanitized public road disruptions for NSW and London over loopback.
 package main
 
 import (
@@ -24,8 +22,9 @@ import (
 )
 
 const (
-	version          = "0.1.2"
+	version          = "0.2.0"
 	defaultSourceURL = "https://data.livetraffic.com/traffic/hazards/incident-open.json"
+	tflSourceURL     = "https://api.tfl.gov.uk/Road/all/Disruption?stripContent=true"
 	maxBodyBytes     = 2 << 20
 	maxIncidents     = 100
 	cacheTTL         = 120 * time.Second
@@ -88,9 +87,12 @@ type cachedFeed struct {
 }
 
 type trafficService struct {
-	sourceURL string
-	client    *http.Client
-	now       func() time.Time
+	sourceURL     string
+	client        *http.Client
+	now           func() time.Time
+	parse         func([]byte) (incidentsResponse, error)
+	retryInterval time.Duration
+	nextAttempt   time.Time // guarded by refreshMu
 
 	mu        sync.RWMutex
 	refreshMu sync.Mutex
@@ -109,6 +111,7 @@ func newTrafficService(source string) (*trafficService, error) {
 		sourceURL: u.String(),
 		client:    &http.Client{Timeout: fetchTimeout},
 		now:       time.Now,
+		parse:     parseFeed,
 	}, nil
 }
 
@@ -119,7 +122,8 @@ func (s *trafficService) fetch(ctx context.Context) (incidentsResponse, error) {
 	if err != nil {
 		return incidentsResponse{}, fmt.Errorf("build traffic request: %w", err)
 	}
-	req.Header.Set("Accept", "application/geo+json, application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "SCOURGE-Traffic/"+version)
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return incidentsResponse{}, fmt.Errorf("fetch traffic feed: %w", err)
@@ -135,7 +139,7 @@ func (s *trafficService) fetch(ctx context.Context) (incidentsResponse, error) {
 	if len(body) > maxBodyBytes {
 		return incidentsResponse{}, errors.New("traffic feed exceeds 2 MiB limit")
 	}
-	return parseFeed(body)
+	return s.parse(body)
 }
 
 func (s *trafficService) incidents(ctx context.Context) (incidentsResponse, bool, error) {
@@ -148,7 +152,18 @@ func (s *trafficService) incidents(ctx context.Context) (incidentsResponse, bool
 	if c, ok := s.freshCache(s.now()); ok {
 		return c.Response, true, nil
 	}
+	if s.now().Before(s.nextAttempt) {
+		return s.staleResponse(), false, nil
+	}
+	// Keep the shared London refresh running when the page switches locations.
+	// fetch applies its own timeout.
+	if s.retryInterval > 0 {
+		ctx = context.WithoutCancel(ctx)
+	}
 	response, err := s.fetch(ctx)
+	if s.retryInterval > 0 {
+		s.nextAttempt = s.now().Add(s.retryInterval)
+	}
 	if err != nil {
 		return s.staleResponse(), false, err
 	}
@@ -207,7 +222,7 @@ func parseFeed(body []byte) (incidentsResponse, error) {
 			continue
 		}
 		longitude, latitude := feature.Geometry.Coordinates[0], feature.Geometry.Coordinates[1]
-		if latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 {
+		if latitude < -45 || latitude > -9 || longitude < 110 || longitude > 160 {
 			continue
 		}
 		road, suburb := "", ""
