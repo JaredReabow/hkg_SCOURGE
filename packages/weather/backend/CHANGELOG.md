@@ -1,5 +1,12 @@
 # Weather backend changelog
 
+## 0.1.6 — 2026-12-17
+
+- Accept valid global coordinates for selected-city forecasts.
+- Add 18 selectable cities across Australia, the UK, USA, Canada, Germany, and France.
+- Save the selected city across page restarts and add an offline-built managed bundle draft.
+- Vehicle installation and manager parsing remain unverified.
+
 ## 0.1.4 — 2026-12-17
 
 - Add a bounded Open-Meteo forecast proxy, cache, health endpoint, and fixture tests.
