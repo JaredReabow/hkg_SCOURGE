@@ -29,6 +29,15 @@ class WeatherPageTest(unittest.TestCase):
         self.assertIn("By github.com/JaredReabow", PAGE)
         self.assertIn("y: parent.height - 26", PAGE)
 
+    def test_city_selection_drives_forecast_and_is_saved(self):
+        self.assertIn("import Qt.labs.settings 1.0", PAGE)
+        self.assertIn('category: "scourge-weather"', PAGE)
+        self.assertIn("savedLocation.cityIndex = index", PAGE)
+        self.assertIn("selectedCity", PAGE)
+        self.assertIn('"/weather?lat="', PAGE)
+        for country in ("AU", "UK", "US", "CA", "DE", "FR"):
+            self.assertIn("· " + country + '"', PAGE)
+
 
 if __name__ == "__main__":
     unittest.main()

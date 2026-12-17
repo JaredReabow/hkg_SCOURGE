@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 import QtQuick 2.0
+import Qt.labs.settings 1.0
 
 Item {
     id: root
@@ -23,25 +24,44 @@ Item {
     property string fetchedAt: ""
     property double lastRequestAt: 0
     property int requestSerial: 0
-    property int cityIndex: 0
+    property int cityIndex: savedLocation.cityIndex >= 0 && savedLocation.cityIndex < cities.length ? savedLocation.cityIndex : 0
     property int refreshMinimumMs: 10000
     property bool firstHttpRetryUsed: false
     property bool retryPending: false
     property var activeRequest: null
     property var current: ({ temperatureC: null, humidityPct: null, weatherCode: null, windKmh: null, observationTime: "" })
     property var days: []
-    readonly property string uiVersion: "0.1.4"
+    readonly property string uiVersion: "0.1.6"
+
+    // The selection survives closing the page and restarting Home. Keep the
+    // setting as an index into the fixed public city list; invalid old values
+    // fall back to Sydney rather than producing an undefined forecast request.
+    Settings {
+        id: savedLocation
+        category: "scourge-weather"
+        property int cityIndex: 0
+    }
 
     // City-only sampling keeps this page independent of vehicle location.
     property var cities: [
-        { name: "Sydney", lat: -33.8688, lon: 151.2093 },
-        { name: "Melbourne", lat: -37.8136, lon: 144.9631 },
-        { name: "Brisbane", lat: -27.4698, lon: 153.0251 },
-        { name: "Perth", lat: -31.9505, lon: 115.8605 },
-        { name: "Adelaide", lat: -34.9285, lon: 138.6007 },
-        { name: "Canberra", lat: -35.2809, lon: 149.1300 },
-        { name: "Hobart", lat: -42.8821, lon: 147.3272 },
-        { name: "Darwin", lat: -12.4634, lon: 130.8456 }
+        { name: "Sydney · AU", lat: -33.8688, lon: 151.2093 },
+        { name: "Melbourne · AU", lat: -37.8136, lon: 144.9631 },
+        { name: "Brisbane · AU", lat: -27.4698, lon: 153.0251 },
+        { name: "Perth · AU", lat: -31.9505, lon: 115.8605 },
+        { name: "Adelaide · AU", lat: -34.9285, lon: 138.6007 },
+        { name: "Canberra · AU", lat: -35.2809, lon: 149.1300 },
+        { name: "Hobart · AU", lat: -42.8821, lon: 147.3272 },
+        { name: "Darwin · AU", lat: -12.4634, lon: 130.8456 },
+        { name: "London · UK", lat: 51.5072, lon: -0.1276 },
+        { name: "Manchester · UK", lat: 53.4808, lon: -2.2426 },
+        { name: "New York · US", lat: 40.7128, lon: -74.0060 },
+        { name: "Los Angeles · US", lat: 34.0522, lon: -118.2437 },
+        { name: "Toronto · CA", lat: 43.6532, lon: -79.3832 },
+        { name: "Vancouver · CA", lat: 49.2827, lon: -123.1207 },
+        { name: "Berlin · DE", lat: 52.5200, lon: 13.4050 },
+        { name: "Munich · DE", lat: 48.1351, lon: 11.5820 },
+        { name: "Paris · FR", lat: 48.8566, lon: 2.3522 },
+        { name: "Lyon · FR", lat: 45.7640, lon: 4.8357 }
     ]
     readonly property var selectedCity: cities[cityIndex]
 
@@ -142,7 +162,8 @@ Item {
         if (index < 0 || index >= cities.length || index === cityIndex) return
         requestSerial++
         cancelRequest()
-        cityIndex = index; hasResponse = false; current = ({ temperatureC: null, humidityPct: null, weatherCode: null, windKmh: null, observationTime: "" }); days = []
+        cityIndex = index; savedLocation.cityIndex = index
+        hasResponse = false; current = ({ temperatureC: null, humidityPct: null, weatherCode: null, windKmh: null, observationTime: "" }); days = []
         stale = true; message = "Selected " + selectedCity.name + ". Refresh to load its forecast."; refresh(true)
     }
     function condition(code) {
@@ -180,9 +201,9 @@ Item {
             Text { x: 24; anchors.verticalCenter: parent.verticalCenter; text: "SCOURGE  /  WEATHER"; color: "#F5F6F8"; font.pixelSize: 27; font.bold: true }
             Text { x: 410; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 900; text: root.loading ? "Updating public forecast…" : root.message; color: root.loading || root.retryPending ? "#51B8E8" : root.stale ? "#E7B84C" : "#C7CBD2"; font.pixelSize: 20; elide: Text.ElideRight }
             Rectangle {
-                width: 190; height: 52; radius: 9; anchors.right: refreshButton.left; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
+                width: 230; height: 52; radius: 9; anchors.right: refreshButton.left; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
                 color: selectMouse.pressed ? "#294A60" : "#22394A"; border.color: "#429AC7"
-                Text { anchors.centerIn: parent; text: root.selectedCity.name + "  v"; color: "white"; font.pixelSize: 21; font.bold: true }
+                Text { anchors.centerIn: parent; text: root.selectedCity.name + "  v"; color: "white"; font.pixelSize: 18; font.bold: true }
                 MouseArea { id: selectMouse; anchors.fill: parent; onClicked: cityPopup.visible = !cityPopup.visible }
             }
             Rectangle {
@@ -199,14 +220,14 @@ Item {
             }
         }
         Rectangle {
-            id: cityPopup; visible: false; z: 5; x: parent.width - 466; y: 68; width: 190; height: 8 * 38 + 8; radius: 8; color: "#24262C"; border.color: "#429AC7"
+            id: cityPopup; visible: false; z: 5; x: parent.width - 506; y: 68; width: 230; height: root.cities.length * 29 + 8; radius: 8; color: "#24262C"; border.color: "#429AC7"
             Column {
                 anchors.fill: parent; anchors.margins: 4; spacing: 0
                 Repeater {
                     model: root.cities
                     delegate: Rectangle {
-                        width: cityPopup.width - 8; height: 37; radius: 5; color: root.cityIndex === index ? "#294A60" : cityMouse.pressed ? "#383940" : "transparent"
-                        Text { anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter; text: modelData.name; color: "#F5F6F8"; font.pixelSize: 18 }
+                        width: cityPopup.width - 8; height: 29; radius: 5; color: root.cityIndex === index ? "#294A60" : cityMouse.pressed ? "#383940" : "transparent"
+                        Text { anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter; text: modelData.name; color: "#F5F6F8"; font.pixelSize: 16 }
                         MouseArea { id: cityMouse; anchors.fill: parent; onClicked: { cityPopup.visible = false; root.selectCity(index) } }
                     }
                 }
@@ -264,7 +285,7 @@ Item {
         }
         Rectangle {
             id: footer; x: 0; y: parent.height - 26; width: parent.width; height: 22; color: "transparent"
-            Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 310; height: parent.height; text: "Source: Open-Meteo  ·  Australian city forecast  ·  Not live vehicle location"; color: "#8F949E"; font.pixelSize: 15; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter; textFormat: Text.PlainText }
+            Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 310; height: parent.height; text: "Source: Open-Meteo  ·  Selected city forecast  ·  Not live vehicle location"; color: "#8F949E"; font.pixelSize: 15; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter; textFormat: Text.PlainText }
             Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: 290; height: parent.height; text: "By github.com/JaredReabow"; color: "#8F949E"; font.pixelSize: 15; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; textFormat: Text.PlainText }
         }
     }

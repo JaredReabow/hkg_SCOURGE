@@ -1,0 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <circle cx="64" cy="54" r="23" fill="#E6BB55"/>
+  <path d="M27 91c0-13 10-23 23-23 8-18 35-16 40 3 13-1 22 8 22 20H27z" fill="#429AC7"/>
+</svg>

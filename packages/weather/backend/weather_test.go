@@ -26,14 +26,14 @@ func testService(t *testing.T, handler http.Handler) (*weatherService, *httptest
 }
 
 func TestCoordinatesRejectInvalidAndOutOfRange(t *testing.T) {
-	for _, query := range []string{"", "?lat=-33.8", "?lat=-33.8&lon=151&extra=x", "?lat=NaN&lon=151", "?lat=-33.8&lon=Inf", "?lat=-8.9&lon=151", "?lat=-33.8&lon=160.1"} {
+	for _, query := range []string{"", "?lat=-33.8", "?lat=-33.8&lon=151&extra=x", "?lat=NaN&lon=151", "?lat=-33.8&lon=Inf", "?lat=-90.1&lon=151", "?lat=51.5&lon=180.1"} {
 		r := httptest.NewRequest("GET", "/weather"+query, nil)
 		if _, _, err := parseCoordinates(r); err == nil {
 			t.Errorf("accepted invalid query %q", query)
 		}
 	}
-	lat, lon, err := parseCoordinates(httptest.NewRequest("GET", "/weather?lat=-45&lon=110", nil))
-	if err != nil || lat != -45 || lon != 110 {
+	lat, lon, err := parseCoordinates(httptest.NewRequest("GET", "/weather?lat=51.5072&lon=-0.1276", nil))
+	if err != nil || lat != 51.5072 || lon != -0.1276 {
 		t.Fatalf("valid boundary coordinates rejected: %v", err)
 	}
 }
@@ -154,7 +154,7 @@ func TestHTTPContractAndInvalidInputDoesNotFetch(t *testing.T) {
 	svc, _ := testService(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls++; fmt.Fprint(w, forecastFixture) }))
 	h := weatherHandler(svc)
 	invalid := httptest.NewRecorder()
-	h.ServeHTTP(invalid, httptest.NewRequest("GET", "/weather?lat=0&lon=0", nil))
+	h.ServeHTTP(invalid, httptest.NewRequest("GET", "/weather?lat=91&lon=0", nil))
 	if invalid.Code != http.StatusBadRequest || calls != 0 {
 		t.Fatalf("invalid input: status=%d upstream calls=%d", invalid.Code, calls)
 	}

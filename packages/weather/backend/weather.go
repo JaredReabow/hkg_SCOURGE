@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	version         = "0.1.4"
+	version         = "0.1.6"
 	forecastURL     = "https://api.open-meteo.com/v1/forecast"
 	maxBodyBytes    = 64 << 10
 	maxCacheEntries = 32
@@ -236,12 +236,12 @@ func parseCoordinates(r *http.Request) (float64, float64, error) {
 		return 0, 0, errors.New("lat and lon are required")
 	}
 	lat, err := strconv.ParseFloat(latText, 64)
-	if err != nil || math.IsNaN(lat) || math.IsInf(lat, 0) || lat < -45 || lat > -9 {
-		return 0, 0, errors.New("lat must be a decimal from -45 to -9")
+	if err != nil || math.IsNaN(lat) || math.IsInf(lat, 0) || lat < -90 || lat > 90 {
+		return 0, 0, errors.New("lat must be a decimal from -90 to 90")
 	}
 	lon, err := strconv.ParseFloat(lonText, 64)
-	if err != nil || math.IsNaN(lon) || math.IsInf(lon, 0) || lon < 110 || lon > 160 {
-		return 0, 0, errors.New("lon must be a decimal from 110 to 160")
+	if err != nil || math.IsNaN(lon) || math.IsInf(lon, 0) || lon < -180 || lon > 180 {
+		return 0, 0, errors.New("lon must be a decimal from -180 to 180")
 	}
 	return lat, lon, nil
 }
