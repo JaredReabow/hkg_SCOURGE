@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=SCOURGE UI-ready gate for deferred background services (WIP)
+After=ApplicationLauncher.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=30
+ExecStart=/bin/sh /app/share/scourge/packages/tweaks-debloat-ui-gate/bin/ui-ready-gate.sh
+
+[Install]
+WantedBy=multi-user.target

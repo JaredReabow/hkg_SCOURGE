@@ -1012,5 +1012,71 @@ Item {
             verify(page.controls === before)
             destroyPage(page)
         }
+
+        function test_dlt_dynamic_options_and_metadata() {
+            var page = makePage("/registry/tweaks.json?case=dlt")
+            tryVerify(function() { return page.registryState === "ok" }, 5000)
+            tryVerify(function() { return page.stateRevision !== "" }, 5000)
+            compare(page.countText, "2 settings")
+            compare(page.dynamicOptions["dlt.context"].length, 2)
+            var contextRow = rowFor(page, "dlt.context")
+            verify(contextRow !== null)
+            verify(contextRow.height > 108)
+            var meta = findChild(contextRow, "tweaksRowMeta")
+            verify(meta !== null)
+            verify(meta.visible)
+            verify(meta.text.indexOf("Context of main dlt system manager") >= 0)
+            verify(meta.text.indexOf("Level: Warning (3)") >= 0)
+            verify(meta.text.indexOf("Log footprint:") >= 0)
+            scrollToRow(page, contextRow)
+            var contextValue = findChild(controlFor(page, "dlt.context").item,
+                                         "tweaksSelectValue")
+            verify(contextValue !== null)
+            verify(contextValue.text.indexOf("Context of main dlt system manager") >= 0)
+            mouseClick(controlFor(page, "dlt.context").item)
+            tryVerify(function() { return page.pickerControl !== null }, 3000)
+            wait(100)
+            compare(page.pickerLevel, "options")
+            compare(page.pickerOptions.length, 2)
+            verify(findChild(page, "tweaksPickerOptionText-SYS:AP2") !== null)
+            capture(testRoot, outDir + "/dlt-context.png")
+            mouseClick(findChild(page, "tweaksPickerOption-SYS:AP2"))
+            tryVerify(function() { return page.pickerControl === null })
+            tryVerify(function() {
+                return page.values["dlt.context"] === "SYS:AP2"
+            }, 5000)
+            tryVerify(function() {
+                return !page.rowBusy("dlt.context")
+            }, 5000)
+            // The page refreshes both DLT controls after a successful apply:
+            // the level follows the newly selected context and metadata updates.
+            tryVerify(function() { return page.values["dlt.level"] === 5 }, 5000)
+            tryVerify(function() {
+                return rowFor(page, "dlt.context").control !== null
+                       && page.metaFor("dlt.context").indexOf("Secondary context") >= 0
+                       && findChild(controlFor(page, "dlt.context").item,
+                                    "tweaksSelectValue").text
+                          .indexOf("Secondary context") >= 0
+            }, 5000)
+            scrollToRow(page, rowFor(page, "dlt.level"))
+            mouseClick(controlFor(page, "dlt.level").item)
+            tryVerify(function() { return page.pickerControl !== null }, 3000)
+            wait(100)
+            compare(page.pickerOptions.length, 7)
+            // The picker scrolled to the selected level (5); bring row 2 back.
+            findChild(page, "tweaksPickerList").contentY = 0
+            wait(50)
+            mouseClick(findChild(page, "tweaksPickerOption-2"))
+            tryVerify(function() { return page.pickerControl === null })
+            tryVerify(function() {
+                return page.values["dlt.level"] === 2
+            }, 5000)
+            tryVerify(function() {
+                return !page.rowBusy("dlt.level")
+            }, 5000)
+            var requests = fetchState().requests
+            verify(requests.length >= 2)
+            destroyPage(page)
+        }
     }
 }

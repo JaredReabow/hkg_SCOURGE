@@ -1,0 +1,74 @@
+{
+  "contract": "ui.contributions@1",
+  "schema": 1,
+  "host": "tweaks",
+  "host_abi": "ui.host.tweaks@1",
+  "package": "tweaks-dlt",
+  "type": "control",
+  "controls": [
+    {
+      "id": "dlt.context",
+      "kind": "select",
+      "title": "DLT context",
+      "description": "Inspect or change the selected DLT logging context.",
+      "group": "Diagnostics",
+      "order": 10,
+      "default": "none",
+      "allow_driving": true,
+      "options": [
+        {
+          "id": "none",
+          "label": "No DLT contexts"
+        }
+      ],
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    },
+    {
+      "id": "dlt.level",
+      "kind": "select",
+      "title": "DLT log level",
+      "description": "Set runtime level for the selected DLT context.",
+      "group": "Diagnostics",
+      "order": 20,
+      "default": "4",
+      "allow_driving": true,
+      "options": [
+        {
+          "id": "0",
+          "label": "0 Off"
+        },
+        {
+          "id": "1",
+          "label": "1 Fatal"
+        },
+        {
+          "id": "2",
+          "label": "2 Error"
+        },
+        {
+          "id": "3",
+          "label": "3 Warning"
+        },
+        {
+          "id": "4",
+          "label": "4 Info"
+        },
+        {
+          "id": "5",
+          "label": "5 Debug"
+        },
+        {
+          "id": "6",
+          "label": "6 Verbose"
+        }
+      ],
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    }
+  ]
+}

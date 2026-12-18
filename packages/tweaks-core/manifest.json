@@ -1,10 +1,10 @@
 {
   "schema": 2,
   "id": "tweaks-core",
-  "version": "0.1.0",
+  "version": "0.2.4",
   "class": "runtime",
   "display_name": "SCOURGE Tweaks core backend",
-  "description": "Privileged Tweaks backend on 127.0.0.1:8091; sole writer of /rw_data/tweaks.",
+  "description": "Privileged Tweaks backend on 127.0.0.1:8091; authority for /rw_data/tweaks and the debloat helper state tree under docs/25 \u00a72.6.1.",
   "firmware": [
     "NE_E.EUR.S5W_L.001.001.260128"
   ],
@@ -19,8 +19,8 @@
   "payload": [
     {
       "path": "bin/tweaks-core",
-      "sha256": "7d98023259d610a71690b53036146553c6ca9995cf5aa087d7185f470d992413",
-      "size": 1153696
+      "sha256": "5d93cfe44fbd1c0297e829f3917cff47528e5cb16ed14f84d0868a4d9e1ccc30",
+      "size": 1166928
     },
     {
       "path": "bin/wrandr",
@@ -31,19 +31,24 @@
       "path": "systemd/tweaks-core.service",
       "sha256": "61d9ba9e28bda19f52912e947484ab28a20670082b48c2bd6e0425c7e6de1d4a",
       "size": 586
+    },
+    {
+      "path": "lib/debloat-lib.sh",
+      "sha256": "fc7c3b2e7fccc909f82827edaa634a1621f3523ef04b046e5bfad27ffb318654",
+      "size": 19152
     }
   ],
   "files": [
     {
       "payload": "bin/tweaks-core",
       "destination": "/app/share/scourge/packages/tweaks-core/bin/tweaks-core",
-      "sha256": "7d98023259d610a71690b53036146553c6ca9995cf5aa087d7185f470d992413",
-      "size": 1153696,
+      "sha256": "5d93cfe44fbd1c0297e829f3917cff47528e5cb16ed14f84d0868a4d9e1ccc30",
+      "size": 1166928,
       "mode": 493,
       "uid": 0,
       "gid": 0,
       "prior": {
-        "kind": "absent"
+        "kind": "installed"
       }
     },
     {
@@ -55,7 +60,7 @@
       "uid": 0,
       "gid": 0,
       "prior": {
-        "kind": "absent"
+        "kind": "installed"
       }
     },
     {
@@ -63,6 +68,18 @@
       "destination": "/etc/systemd/system/tweaks-core.service",
       "sha256": "61d9ba9e28bda19f52912e947484ab28a20670082b48c2bd6e0425c7e6de1d4a",
       "size": 586,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "installed"
+      }
+    },
+    {
+      "payload": "lib/debloat-lib.sh",
+      "destination": "/app/share/scourge/packages/tweaks-core/lib/debloat-lib.sh",
+      "sha256": "fc7c3b2e7fccc909f82827edaa634a1621f3523ef04b046e5bfad27ffb318654",
+      "size": 19152,
       "mode": 420,
       "uid": 0,
       "gid": 0,

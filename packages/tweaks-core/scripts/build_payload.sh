@@ -30,6 +30,7 @@ cp src/wrandr_wrapper "$OUT/payload/bin/wrandr"
 [ -f src/tweaks_persist ] && cp src/tweaks_persist "$OUT/payload/bin/tweaks_persist"
 cp artifacts/systemd/tweaks-core.service "$OUT/payload/systemd/"
 cp "$ROOT/../common/install_io.sh" "$OUT/payload/lib/" 2>/dev/null || true
+[ -f "$ROOT/lib/debloat-lib.sh" ] && install -m 644 "$ROOT/lib/debloat-lib.sh" "$OUT/payload/lib/debloat-lib.sh"
 chmod 755 "$OUT/payload/bin/tweaks-core" "$OUT/payload/bin/wrandr"
 [ -f "$OUT/payload/bin/tweaks_persist" ] && chmod 755 "$OUT/payload/bin/tweaks_persist"
 ( cd "$OUT" && find payload -type f -print0 | sort -z | xargs -0 md5sum > manifest.md5 )

@@ -13,6 +13,16 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
   fields without adding contract surface. One group header is rendered per
   `group`, with the owning package id at the right; actions live in
   `Diagnostics`, and `night-mode.release` carries `danger: true`.
+- Runtime GET `/control/<id>` hints (no `ui.contributions@1` schema change):
+  an optional `options` array is kept per control and preferred by the select
+  picker and the select button label over descriptor static fallback options;
+  an optional multi-line
+  `metadata` string is rendered under a row's extra line (row height grows,
+  no hint/error/locked change). After a successful `dlt.context` or
+  `dlt.level` apply the page refreshes both DLT controls so level and metadata
+  update together. `Tile.qml` and `ControlRow.qml` import `"."` so the
+  directory `qmldir` `TweaksText` singleton resolves on the car Qt 5.4.1 and
+  in the offline Qt 6 test tree.
 - Reads the manager-derived docs/26 registry and the installed timezone
   catalog under `/rw_data/scourge/packages/<id>/ui/`. The manager registry
   `state_revision` is the apply handshake; the core's `/control`
@@ -103,3 +113,8 @@ focus and input shield and provides a fallback background.
 
 - The host tile and its ten controls carry `allow_driving: true`; the host
   does not park-lock the page. Migration/install remains parked-gated.
+
+
+- The Tweaks page group order includes `Debloat` between `Updates` and
+  `Diagnostics`; debloat plugin toggles use the standard contribution row
+  delegate (no package QML or host patch beyond this order entry).

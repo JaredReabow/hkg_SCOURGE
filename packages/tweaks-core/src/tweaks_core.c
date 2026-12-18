@@ -54,6 +54,8 @@
 #define DEFAULT_OFFLINE_STATUS "/update/offline_status"
 #define DEFAULT_SESSION_BUS_FILE "/tmp/session_appmgr"
 #define DEFAULT_DBUS_SEND "/usr/bin/dbus-send"
+#define DEFAULT_DLT_CONTROL "/usr/bin/dlt-control"
+#define DEFAULT_DLT_LOG_DIR "/log_data/dltlog"
 /* Battery's micom CAN helper: a copy of the vendor dbus-send installed under
  * the whitelisted basename CANService. The vendor micom drops CAN sends from
  * any other executable name (see battery docs/MICOM_WHITELIST.md). */
@@ -132,6 +134,8 @@ typedef struct {
     char dbus_send_path[MAX_PATH];
     char can_service[MAX_PATH];
     char xdg_runtime_dir[MAX_PATH];
+    char dlt_control_path[MAX_PATH];
+    char dlt_log_dir[MAX_PATH];
     char reboot_command[MAX_PATH];
     int reboot_wdt_ms;
 } config_t;
@@ -893,6 +897,9 @@ static void load_config(void)
              DEFAULT_SESSION_BUS_FILE);
     snprintf(cfg.dbus_send_path, sizeof(cfg.dbus_send_path), "%s", DEFAULT_DBUS_SEND);
     snprintf(cfg.can_service, sizeof(cfg.can_service), "%s", DEFAULT_CAN_SERVICE);
+    snprintf(cfg.dlt_control_path, sizeof(cfg.dlt_control_path), "%s",
+             DEFAULT_DLT_CONTROL);
+    snprintf(cfg.dlt_log_dir, sizeof(cfg.dlt_log_dir), "%s", DEFAULT_DLT_LOG_DIR);
     snprintf(cfg.xdg_runtime_dir, sizeof(cfg.xdg_runtime_dir), "%s",
              DEFAULT_XDG_RUNTIME_DIR);
     snprintf(cfg.reboot_command, sizeof(cfg.reboot_command), "%s",
@@ -970,6 +977,10 @@ static void load_config(void)
             snprintf(cfg.dbus_send_path, sizeof(cfg.dbus_send_path), "%s", v);
         else if (!strcmp(k, "can_service"))
             snprintf(cfg.can_service, sizeof(cfg.can_service), "%s", v);
+        else if (!strcmp(k, "dlt_control_path"))
+            snprintf(cfg.dlt_control_path, sizeof(cfg.dlt_control_path), "%s", v);
+        else if (!strcmp(k, "dlt_log_dir"))
+            snprintf(cfg.dlt_log_dir, sizeof(cfg.dlt_log_dir), "%s", v);
         else if (!strcmp(k, "xdg_runtime_dir"))
             snprintf(cfg.xdg_runtime_dir, sizeof(cfg.xdg_runtime_dir), "%s", v);
         else if (!strcmp(k, "reboot_command"))
@@ -1005,6 +1016,12 @@ static void load_config(void)
     if (!cfg.reboot_command[0])
         snprintf(cfg.reboot_command, sizeof(cfg.reboot_command), "%s",
                  DEFAULT_REBOOT_COMMAND);
+    if (!cfg.dlt_control_path[0])
+        snprintf(cfg.dlt_control_path, sizeof(cfg.dlt_control_path), "%s",
+                 DEFAULT_DLT_CONTROL);
+    if (!cfg.dlt_log_dir[0])
+        snprintf(cfg.dlt_log_dir, sizeof(cfg.dlt_log_dir), "%s",
+                 DEFAULT_DLT_LOG_DIR);
 }
 
 static void save_config(void)
@@ -1039,6 +1056,8 @@ static void save_config(void)
              "session_bus_file=%s\n"
              "dbus_send_path=%s\n"
              "can_service=%s\n"
+             "dlt_control_path=%s\n"
+             "dlt_log_dir=%s\n"
              "xdg_runtime_dir=%s\n"
              "reboot_command=%s\n"
              "reboot_wdt_ms=%d\n",
@@ -1050,15 +1069,16 @@ static void save_config(void)
              cfg.ota_block, cfg.wrandr_path, cfg.persist_helper, cfg.tzdata_dir,
              cfg.zones_file, cfg.tzdata_version_file, cfg.offline_status_path,
              cfg.session_bus_file, cfg.dbus_send_path, cfg.can_service,
-             cfg.xdg_runtime_dir,
+             cfg.dlt_control_path, cfg.dlt_log_dir, cfg.xdg_runtime_dir,
              cfg.reboot_command, cfg.reboot_wdt_ms);
     write_atomic(path, data);
 }
 
-/* Drain output through EOF, and reap exactly once. Child exit is not EOF:
- * the final stdout block may still be in the pipe after waitpid succeeds. */
-static int capture_helper(char *const argv[], char *out, size_t out_size,
-                          int timeout_ms)
+/* Run a fixed exe/argv (no shell), capture stdout+stderr, drain through EOF
+ * and reap exactly once. Child exit is not EOF: the final stdout block may
+ * still be in the pipe after waitpid succeeds. */
+static int capture_command(const char *exe, char *const argv[], char *out,
+                           size_t out_size, int timeout_ms)
 {
     int pipefd[2];
     pid_t pid;
@@ -1066,8 +1086,10 @@ static int capture_helper(char *const argv[], char *out, size_t out_size,
     int status = 0, reaped = 0, eof = 0, overflow = 0, timed_out = 0;
     int64_t deadline = mono_ms() + timeout_ms;
 
+    if (!out_size)
+        return -1;
     out[0] = 0;
-    if (access(cfg.persist_helper, X_OK) < 0)
+    if (access(exe, X_OK) < 0)
         return -1;
     if (pipe2(pipefd, O_CLOEXEC) < 0)
         return -1;
@@ -1082,7 +1104,7 @@ static int capture_helper(char *const argv[], char *out, size_t out_size,
         dup2(pipefd[1], STDERR_FILENO);
         close(pipefd[0]);
         close(pipefd[1]);
-        execv(cfg.persist_helper, argv);
+        execv(exe, argv);
         _exit(127);
     }
     close(pipefd[1]);
@@ -1123,6 +1145,24 @@ static int capture_helper(char *const argv[], char *out, size_t out_size,
         poll(&pfd, 1, 20);
     }
     close(pipefd[0]);
+    if (!reaped && timed_out) {
+        /* Give helpers a short chance to run cleanup traps (for example
+         * remounting / read-only) before the hard kill. */
+        kill(pid, SIGTERM);
+        for (int i = 0; i < 100; i++) {
+            pid_t r = waitpid(pid, &status, WNOHANG);
+            if (r == pid) {
+                reaped = 1;
+                break;
+            }
+            if (r < 0 && errno != EINTR) {
+                status = -1;
+                reaped = 1;
+                break;
+            }
+            usleep(20000);
+        }
+    }
     if (!reaped) {
         kill(pid, SIGKILL);
         while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
@@ -1130,6 +1170,12 @@ static int capture_helper(char *const argv[], char *out, size_t out_size,
     out[used] = 0;
     return !timed_out && !overflow && status >= 0 &&
            WIFEXITED(status) && WEXITSTATUS(status) == 0 ? (int)used : -1;
+}
+
+static int capture_helper(char *const argv[], char *out, size_t out_size,
+                          int timeout_ms)
+{
+    return capture_command(cfg.persist_helper, argv, out, out_size, timeout_ms);
 }
 
 static int run_persist_helper(char *out, size_t out_size)
@@ -3225,6 +3271,454 @@ static int apply_config_key(const char *k, const char *v)
 }
 
 
+/* --- DLT runtime log levels (tweaks-dlt) --------------------------------
+ * dlt-control talks to the running dlt-daemon over its local socket. Level
+ * changes are runtime-only: dlt-daemon resets them on restart and this daemon
+ * never edits /rw_data/dlt/dlt.conf. Offline footprints come from the newest
+ * .dlt files in cfg.dlt_log_dir, opened read-only.
+ */
+#define DLT_MAX_CONTEXTS 96
+#define DLT_CONTEXT_ID_LEN 16
+#define DLT_APID_LEN 8
+#define DLT_CTID_LEN 8
+#define DLT_DESC_LEN 128
+#define DLT_LOGINFO_TTL_MS 1500
+#define DLT_SIZE_TTL_MS 30000
+#define DLT_SIZE_MAX_FILES 32
+#define DLT_NAME_LEN 256
+
+typedef struct {
+    char id[DLT_CONTEXT_ID_LEN];   /* "APID:CTID" */
+    char apid[DLT_APID_LEN];
+    char ctid[DLT_CTID_LEN];
+    char app_desc[DLT_DESC_LEN];
+    char desc[DLT_DESC_LEN];
+    int level;
+    int trace;
+} dlt_ctx_t;
+
+typedef struct {
+    dlt_ctx_t items[DLT_MAX_CONTEXTS];
+    int count;
+    int valid;
+    int64_t loaded_ms;
+    char selected[DLT_CONTEXT_ID_LEN];   /* runtime memory only */
+    char size_id[DLT_CONTEXT_ID_LEN];
+    int size_valid;
+    int64_t size_loaded_ms;
+    long size_bytes;
+    long size_messages;
+    int size_files;
+    int size_have_logs;
+} dlt_runtime_t;
+
+static dlt_runtime_t dlt;
+
+static const char *dlt_level_label(int level)
+{
+    switch (level) {
+    case 0: return "Off";
+    case 1: return "Fatal";
+    case 2: return "Error";
+    case 3: return "Warning";
+    case 4: return "Info";
+    case 5: return "Debug";
+    case 6: return "Verbose";
+    default: return "Unknown";
+    }
+}
+
+static void dlt_trim_field(const char *src, size_t len, char *out, size_t size)
+{
+    size_t start = 0, end = len;
+    if (!size)
+        return;
+    while (start < end &&
+           (src[start] == ' ' || src[start] == '\t' || src[start] == '\0'))
+        start++;
+    while (end > start &&
+           (src[end - 1] == ' ' || src[end - 1] == '\t' || src[end - 1] == '\0'))
+        end--;
+    if (end - start >= size)
+        end = start + size - 1;
+    memcpy(out, src + start, end - start);
+    out[end - start] = 0;
+}
+
+static int dlt_small_int(const char *s, size_t len, int *out)
+{
+    int value = 0, digits = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == ' ' || c == '\0')
+            continue;
+        if (c < '0' || c > '9')
+            return 0;
+        if (digits >= 3)
+            return 0;
+        value = value * 10 + (c - '0');
+        digits++;
+    }
+    if (!digits)
+        return 0;
+    *out = value;
+    return 1;
+}
+
+/* Parse `dlt-control -u -j localhost`:
+ *   Get log info:
+ *   APID: SYS DLT System Manager
+ *    MGR  2  0 Context of main dlt system manager
+ * App id is the %4s field at chars 5..8, description from char 10; context
+ * CTID is chars 0..3, level chars 5..6, trace chars 8..9, description from
+ * char 11. Malformed/short lines are skipped without failing the rest. */
+static int dlt_parse_loginfo(const char *text, dlt_ctx_t *items, int max)
+{
+    int count = 0;
+    char app[DLT_APID_LEN] = "";
+    char app_desc[DLT_DESC_LEN] = "";
+    const char *p = text;
+
+    while (p && *p) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        char line[512];
+        if (len >= sizeof(line))
+            len = sizeof(line) - 1;
+        memcpy(line, p, len);
+        line[len] = 0;
+        while (len > 0 &&
+               (line[len - 1] == '\r' || line[len - 1] == '\n' ||
+                line[len - 1] == ' '))
+            line[--len] = 0;
+
+        if (!strncmp(line, "APID:", 5)) {
+            size_t id_len = len > 5 ? (len - 5 > 4 ? 4 : len - 5) : 0;
+            dlt_trim_field(line + 5, id_len, app, sizeof(app));
+            if (app[0] && len > 10)
+                dlt_trim_field(line + 10, len - 10, app_desc, sizeof(app_desc));
+            else
+                app_desc[0] = 0;
+        } else if (app[0] && len >= 11 && line[4] == ' ' &&
+                   line[7] == ' ' && line[10] == ' ') {
+            int level = 0, trace = 0;
+            char ctid[DLT_CTID_LEN];
+            if (!dlt_small_int(line + 5, 2, &level) ||
+                !dlt_small_int(line + 8, 2, &trace))
+                goto next_line;
+            dlt_trim_field(line, 4, ctid, sizeof(ctid));
+            if (!ctid[0])
+                goto next_line;
+            if (count < max) {
+                dlt_ctx_t *c = &items[count];
+                memset(c, 0, sizeof(*c));
+                snprintf(c->apid, sizeof(c->apid), "%s", app);
+                snprintf(c->ctid, sizeof(c->ctid), "%s", ctid);
+                snprintf(c->app_desc, sizeof(c->app_desc), "%s", app_desc);
+                if (len > 11)
+                    dlt_trim_field(line + 11, len - 11, c->desc,
+                                   sizeof(c->desc));
+                snprintf(c->id, sizeof(c->id), "%s:%s", c->apid, c->ctid);
+                c->level = level;
+                c->trace = trace;
+                count++;
+            }
+        }
+next_line:
+        p = eol ? eol + 1 : NULL;
+    }
+    return count;
+}
+
+static void dlt_load_contexts(int force)
+{
+    int64_t now = mono_ms();
+    dlt_ctx_t parsed[DLT_MAX_CONTEXTS];
+    int count = 0;
+
+    if (!force && dlt.valid && now >= dlt.loaded_ms &&
+        now - dlt.loaded_ms < DLT_LOGINFO_TTL_MS)
+        return;
+    char out[16384];
+    char *argv[] = {cfg.dlt_control_path, "-u", "-j", "localhost", NULL};
+    if (capture_command(cfg.dlt_control_path, argv, out, sizeof(out), 3000) >= 0)
+        count = dlt_parse_loginfo(out, parsed, DLT_MAX_CONTEXTS);
+    if (count > 0)
+        memcpy(dlt.items, parsed, (size_t)count * sizeof(dlt_ctx_t));
+    dlt.count = count;
+    dlt.valid = 1;
+    dlt.loaded_ms = now;
+}
+
+/* Stored selection if it still exists, else default to the first available
+ * context. Runtime memory only; never written to config.conf or dlt.conf. */
+static int dlt_selected_index(int force)
+{
+    dlt_load_contexts(force);
+    for (int i = 0; i < dlt.count; i++) {
+        if (dlt.selected[0] && !strcmp(dlt.selected, dlt.items[i].id))
+            return i;
+    }
+    if (dlt.count > 0) {
+        snprintf(dlt.selected, sizeof(dlt.selected), "%s", dlt.items[0].id);
+        return 0;
+    }
+    dlt.selected[0] = 0;
+    return -1;
+}
+
+static int dlt_name_cmp(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+/* Scan one DLT storage file, summing messages whose APID/CTID match.
+ * Record = 16-byte storage header (magic DLT\x01) + message; message length
+ * is big-endian uint16 at message+2; APID at message+18..21, CTID at +22..25;
+ * the next record starts at message + message_length. */
+static int dlt_scan_file(const char *path, const char *want_apid,
+                         const char *want_ctid, long *bytes_sum,
+                         long *messages_sum)
+{
+    static const unsigned char magic[4] = {'D', 'L', 'T', 0x01};
+    unsigned char hdr[16], meta[26];
+    FILE *f = fopen(path, "rb");
+    off_t size;
+    off_t off = 0;
+
+    if (!f)
+        return 0;
+    if (fseeko(f, 0, SEEK_END) != 0 || (size = ftello(f)) < 0) {
+        fclose(f);
+        return 0;
+    }
+    while (off >= 0 && off + 16 + 26 <= size) {
+        if (fseeko(f, off, SEEK_SET) != 0 ||
+            fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr))
+            break;
+        if (memcmp(hdr, magic, sizeof(magic)) != 0)
+            break;
+        off_t msg = off + 16;
+        if (fseeko(f, msg, SEEK_SET) != 0 ||
+            fread(meta, 1, sizeof(meta), f) != sizeof(meta))
+            break;
+        unsigned msg_len = ((unsigned)meta[2] << 8) | (unsigned)meta[3];
+        if (msg_len < 26 || (off_t)msg_len > size - msg)
+            break;
+        char apid[DLT_APID_LEN], ctid[DLT_CTID_LEN];
+        dlt_trim_field((const char *)meta + 18, 4, apid, sizeof(apid));
+        dlt_trim_field((const char *)meta + 22, 4, ctid, sizeof(ctid));
+        if (!strcmp(apid, want_apid) && !strcmp(ctid, want_ctid)) {
+            *bytes_sum += (long)msg_len;
+            (*messages_sum)++;
+        }
+        off = msg + (off_t)msg_len;
+    }
+    fclose(f);
+    return 1;
+}
+
+static void dlt_compute_footprint(const char *apid, const char *ctid,
+                                  long *bytes_out, long *messages_out,
+                                  int *files_out, int *have_logs_out)
+{
+    DIR *d;
+    struct dirent *de;
+    char (*names)[DLT_NAME_LEN];
+    size_t cap = 64, n = 0;
+
+    *bytes_out = 0;
+    *messages_out = 0;
+    *files_out = 0;
+    *have_logs_out = 0;
+    d = opendir(cfg.dlt_log_dir);
+    if (!d)
+        return;
+    names = malloc(cap * sizeof(*names));
+    if (!names) {
+        closedir(d);
+        return;
+    }
+    while ((de = readdir(d)) != NULL) {
+        size_t len = strlen(de->d_name);
+        if (len <= 4 || len >= DLT_NAME_LEN ||
+            strcmp(de->d_name + len - 4, ".dlt") != 0)
+            continue;
+        if (n == cap) {
+            size_t next_cap = cap * 2;
+            char (*grown)[DLT_NAME_LEN] =
+                realloc(names, next_cap * sizeof(*names));
+            if (!grown)
+                break;
+            names = grown;
+            cap = next_cap;
+        }
+        memcpy(names[n], de->d_name, len + 1);
+        n++;
+    }
+    closedir(d);
+    if (n == 0) {
+        free(names);
+        return;
+    }
+    qsort(names, n, sizeof(*names), dlt_name_cmp);
+    size_t start = n > DLT_SIZE_MAX_FILES ? n - DLT_SIZE_MAX_FILES : 0;
+    int sampled = 0;
+    for (size_t i = start; i < n; i++) {
+        char path[MAX_PATH];
+        snprintf(path, sizeof(path), "%s/%s", cfg.dlt_log_dir, names[i]);
+        if (dlt_scan_file(path, apid, ctid, bytes_out, messages_out))
+            sampled++;
+    }
+    *files_out = sampled;
+    *have_logs_out = sampled > 0 ? 1 : 0;
+    free(names);
+}
+
+static void dlt_format_bytes(long bytes, char *out, size_t size)
+{
+    if (bytes < 1024)
+        snprintf(out, size, "%ld B", bytes);
+    else if (bytes < 1024L * 1024)
+        snprintf(out, size, "%.1f KB", (double)bytes / 1024.0);
+    else if (bytes < 1024L * 1024 * 1024)
+        snprintf(out, size, "%.1f MB",
+                 (double)bytes / (1024.0 * 1024.0));
+    else
+        snprintf(out, size, "%.1f GB",
+                 (double)bytes / (1024.0 * 1024.0 * 1024.0));
+}
+
+static void dlt_footprint_line(const dlt_ctx_t *c, char *out, size_t size)
+{
+    int64_t now = mono_ms();
+    int reuse = dlt.size_valid && now >= dlt.size_loaded_ms &&
+                now - dlt.size_loaded_ms < DLT_SIZE_TTL_MS &&
+                !strcmp(dlt.size_id, c->id);
+    if (!reuse) {
+        long bytes = 0, messages = 0;
+        int files = 0, have_logs = 0;
+        dlt_compute_footprint(c->apid, c->ctid, &bytes, &messages, &files,
+                              &have_logs);
+        snprintf(dlt.size_id, sizeof(dlt.size_id), "%s", c->id);
+        dlt.size_bytes = bytes;
+        dlt.size_messages = messages;
+        dlt.size_files = files;
+        dlt.size_have_logs = have_logs;
+        dlt.size_valid = 1;
+        dlt.size_loaded_ms = now;
+    }
+    if (!dlt.size_have_logs) {
+        snprintf(out, size, "Log footprint: unavailable (no offline logs)");
+        return;
+    }
+    char amount[64];
+    dlt_format_bytes(dlt.size_bytes, amount, sizeof(amount));
+    snprintf(out, size, "Log footprint: %s in %ld messages (%d files sampled)",
+             amount, dlt.size_messages, dlt.size_files);
+}
+
+static void dlt_build_options_json(char *out, size_t size)
+{
+    dlt_load_contexts(0);
+    if (dlt.count <= 0) {
+        snprintf(out, size, "[{\"id\":\"none\",\"label\":\"No DLT contexts\"}]");
+        return;
+    }
+    size_t used = 0;
+    if (size)
+        used = (size_t)snprintf(out, size, "[");
+    for (int i = 0; i < dlt.count && used + 1 < size; i++) {
+        const dlt_ctx_t *c = &dlt.items[i];
+        char id_json[64], label[DLT_DESC_LEN + 32], label_json[DLT_DESC_LEN * 3];
+        json_escape(c->id, id_json, sizeof(id_json));
+        const char *desc = c->desc[0] ? c->desc
+                           : (c->app_desc[0] ? c->app_desc : "");
+        if (desc[0])
+            snprintf(label, sizeof(label), "%s — %.96s", c->id, desc);
+        else
+            snprintf(label, sizeof(label), "%s", c->id);
+        json_escape(label, label_json, sizeof(label_json));
+        used += (size_t)snprintf(out + used, size - used,
+                                 "%s{\"id\":\"%s\",\"label\":\"%s\"}",
+                                 i ? "," : "", id_json, label_json);
+        if (used >= size) {
+            used = size - 1;
+            break;
+        }
+    }
+    snprintf(out + used, size - used, "]");
+}
+
+static void dlt_build_metadata(char *out, size_t size)
+{
+    int idx = dlt_selected_index(0);
+    if (idx < 0) {
+        snprintf(out, size, "No DLT contexts available");
+        return;
+    }
+    const dlt_ctx_t *c = &dlt.items[idx];
+    char footprint[256], detail[2 * DLT_DESC_LEN + 16];
+    dlt_footprint_line(c, footprint, sizeof(footprint));
+    if (c->desc[0] && c->app_desc[0])
+        snprintf(detail, sizeof(detail), "%s — %s", c->desc, c->app_desc);
+    else if (c->desc[0])
+        snprintf(detail, sizeof(detail), "%s", c->desc);
+    else if (c->app_desc[0])
+        snprintf(detail, sizeof(detail), "%s", c->app_desc);
+    else
+        snprintf(detail, sizeof(detail), "(no description)");
+    snprintf(out, size,
+             "%s:%s — %s\nLevel: %s (%d), trace: %s\n%s",
+             c->apid, c->ctid, detail, dlt_level_label(c->level), c->level,
+             c->trace ? "on" : "off", footprint);
+}
+
+static int dlt_control_apply(const char *id, const char *value)
+{
+    if (!strcmp(id, "dlt.context")) {
+        dlt_load_contexts(1);
+        int target = -1;
+        for (int i = 0; i < dlt.count; i++) {
+            if (!strcmp(dlt.items[i].id, value)) {
+                target = i;
+                break;
+            }
+        }
+        if (target < 0)
+            return -2;
+        if (dlt.selected[0] &&
+            !strcmp(dlt.selected, dlt.items[target].id))
+            return 2;
+        snprintf(dlt.selected, sizeof(dlt.selected), "%s",
+                 dlt.items[target].id);
+        dlt.size_valid = 0;
+        bump_state_rev();
+        return 1;
+    }
+    if (!strcmp(id, "dlt.level")) {
+        int level = 0;
+        if (!parse_int_range(value, 0, 6, &level))
+            return -2;
+        int idx = dlt_selected_index(0);
+        if (idx < 0)
+            return -2;
+        dlt_ctx_t *c = &dlt.items[idx];
+        if (c->level == level)
+            return 2;
+        char lvl[8], out[256];
+        snprintf(lvl, sizeof(lvl), "%d", level);
+        char *argv[] = {cfg.dlt_control_path, "-u", "-l", lvl,
+                        "-a", c->apid, "-c", c->ctid, "localhost", NULL};
+        if (capture_command(cfg.dlt_control_path, argv, out, sizeof(out), 3000) < 0)
+            return -2;
+        c->level = level;
+        bump_state_rev();
+        return 1;
+    }
+    return -2;
+}
+
 /* --- docs/26 control API (TS2) -----------------------------------------
  * The host sends stable control ids; the core maps them to the existing
  * config keys. Actions are added with the host in TS3/TS4.
@@ -3258,6 +3752,336 @@ static void bump_state_rev(void)
     save_state_rev();
 }
 
+/* --- debloat Tweaks plugins ---------------------------------------------
+ * Seven persistent, default-active debloat plugins contribute ordinary
+ * docs/26 toggle controls under group Debloat. State and exact restore
+ * snapshots live under the core-owned /rw_data/tweaks/debloat/<short>/ tree;
+ * each plugin owns its apply/restore helper under its package namespace.
+ * Core reconciles installed package presence so a default-active plugin takes
+ * effect when installed and a removed package restores its originals via the
+ * runtime copy kept in the state tree.
+ */
+typedef struct {
+    const char *id;
+    const char *shortname;
+    const char *package;
+} debloat_plugin_t;
+
+static const debloat_plugin_t DEBLOAT_PLUGINS[] = {
+    {"debloat.preload.enabled", "preload", "tweaks-debloat-preload"},
+    {"debloat.dlt-throttle.enabled", "dlt-throttle", "tweaks-debloat-dlt-throttle"},
+    {"debloat.home-qml.enabled", "home-qml", "tweaks-debloat-home-qml"},
+    {"debloat.plugin-trim.enabled", "plugin-trim", "tweaks-debloat-plugin-trim"},
+    {"debloat.smack-cache.enabled", "smack-cache", "tweaks-debloat-smack-cache"},
+    {"debloat.ui-gate.enabled", "ui-gate", "tweaks-debloat-ui-gate"},
+    {"debloat.systemd-tune.enabled", "systemd-tune", "tweaks-debloat-systemd-tune"},
+    {NULL, NULL, NULL},
+};
+
+static char g_target_root[MAX_PATH] = "";
+static int64_t g_last_debloat_reconcile_ms = 0;
+static int64_t g_debloat_retry_after[8];
+
+static void target_path(char *out, size_t size, const char *absolute)
+{
+    if (g_target_root[0])
+        snprintf(out, size, "%s%s", g_target_root, absolute);
+    else
+        snprintf(out, size, "%s", absolute);
+}
+
+static void debloat_core_log(const char *fmt, ...)
+{
+    char path[MAX_PATH], line[1024];
+    struct stat st;
+    va_list ap;
+    int n;
+    target_path(path, sizeof(path), "/log_data/debloat-core.log");
+    char dir[MAX_PATH];
+    snprintf(dir, sizeof(dir), "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash) {
+        *slash = 0;
+        if (dir[0])
+            mkdir_p(dir);
+    }
+    va_start(ap, fmt);
+    n = snprintf(line, sizeof(line), "%lu debloat-core ", (unsigned long)time(NULL));
+    if (n < 0)
+        n = 0;
+    if ((size_t)n < sizeof(line))
+        vsnprintf(line + n, sizeof(line) - (size_t)n, fmt, ap);
+    va_end(ap);
+    size_t len = strlen(line);
+    if (len < sizeof(line) - 1) {
+        line[len++] = '\n';
+        line[len] = 0;
+    }
+    if (stat(path, &st) == 0 && st.st_size > 32768)
+        unlink(path);
+    FILE *f = fopen(path, "a");
+    if (f) {
+        fputs(line, f);
+        fclose(f);
+    }
+}
+
+static int debloat_plugin_installed(const debloat_plugin_t *plugin)
+{
+    char path[MAX_PATH], helper[MAX_PATH];
+    snprintf(path, sizeof(path),
+             "/app/share/scourge/packages/%s/bin/debloat-apply.sh",
+             plugin->package);
+    target_path(helper, sizeof(helper), path);
+    return access(helper, R_OK) == 0;
+}
+
+static void debloat_state_path(const debloat_plugin_t *plugin,
+                               const char *leaf, char *out, size_t size)
+{
+    if (leaf && leaf[0])
+        snprintf(out, size, "%s/debloat/%s/%s", cfg.rw_dir,
+                 plugin->shortname, leaf);
+    else
+        snprintf(out, size, "%s/debloat/%s", cfg.rw_dir, plugin->shortname);
+}
+
+static int debloat_state_get(const debloat_plugin_t *plugin, char *state,
+                             size_t size)
+{
+    char path[MAX_PATH], buf[64];
+    debloat_state_path(plugin, "state", path, sizeof(path));
+    if (read_file(path, buf, sizeof(buf)) <= 0)
+        return 0;
+    if (!strcmp(buf, "on")) {
+        if (size > 2)
+            snprintf(state, size, "on");
+        return 1;
+    }
+    if (!strcmp(buf, "off")) {
+        if (size > 3)
+            snprintf(state, size, "off");
+        return 1;
+    }
+    return -1;
+}
+
+static int debloat_enabled(const debloat_plugin_t *plugin)
+{
+    char state[8];
+    int got = debloat_state_get(plugin, state, sizeof(state));
+    if (got > 0)
+        return strcmp(state, "off") != 0;
+    return 1; /* default active */
+}
+
+static int debloat_state_write(const debloat_plugin_t *plugin, int enabled)
+{
+    char dir[MAX_PATH], path[MAX_PATH];
+    debloat_state_path(plugin, NULL, dir, sizeof(dir));
+    if (mkdir_p(dir) != 0)
+        return -1;
+    chmod(dir, 0700);
+    debloat_state_path(plugin, "state", path, sizeof(path));
+    return write_atomic(path, enabled ? "on\n" : "off\n");
+}
+
+static int debloat_run_action(const debloat_plugin_t *plugin,
+                              const char *action, int runtime_copy)
+{
+    char helper[MAX_PATH], out[2048];
+    if (runtime_copy) {
+        debloat_state_path(plugin, "apply.sh", helper, sizeof(helper));
+    } else {
+        char rel[MAX_PATH];
+        snprintf(rel, sizeof(rel),
+                 "/app/share/scourge/packages/%s/bin/debloat-apply.sh",
+                 plugin->package);
+        target_path(helper, sizeof(helper), rel);
+    }
+    if (access(helper, R_OK) != 0) {
+        debloat_core_log("helper missing for %s: %s", plugin->shortname, helper);
+        return -1;
+    }
+    char *argv[] = {"/bin/sh", helper, (char *)action, NULL};
+    int rc = capture_command("/bin/sh", argv, out, sizeof(out), 180000);
+    if (rc < 0) {
+        debloat_core_log("helper failed %s %s: %.240s", plugin->shortname,
+                         action, out);
+        return -1;
+    }
+    return 0;
+}
+
+static void debloat_remove_tree(const char *path)
+{
+    DIR *d = opendir(path);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+                continue;
+            char child[MAX_PATH];
+            snprintf(child, sizeof(child), "%s/%s", path, de->d_name);
+            struct stat st;
+            if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode))
+                debloat_remove_tree(child);
+            else
+                unlink(child);
+        }
+        closedir(d);
+    }
+    rmdir(path);
+}
+
+static int debloat_snap_exists(const char *state_dir)
+{
+    char snap[MAX_PATH];
+    snprintf(snap, sizeof(snap), "%s/snap", state_dir);
+    DIR *d = opendir(snap);
+    if (!d)
+        return 0;
+    int found = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") && strcmp(de->d_name, "..")) {
+            found = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static void debloat_reconcile(int force)
+{
+    int64_t now = mono_ms();
+    if (!force && now - g_last_debloat_reconcile_ms < 1000)
+        return;
+    g_last_debloat_reconcile_ms = now;
+    for (size_t idx = 0; DEBLOAT_PLUGINS[idx].id; idx++) {
+        const debloat_plugin_t *plugin = &DEBLOAT_PLUGINS[idx];
+        if (!force && now < g_debloat_retry_after[idx])
+            continue;
+        char state_dir[MAX_PATH], applied_path[MAX_PATH], state_path[MAX_PATH];
+        debloat_state_path(plugin, NULL, state_dir, sizeof(state_dir));
+        debloat_state_path(plugin, "applied", applied_path, sizeof(applied_path));
+        debloat_state_path(plugin, "state", state_path, sizeof(state_path));
+        int installed = debloat_plugin_installed(plugin);
+        int has_state = access(state_path, F_OK) == 0;
+        int applied = access(applied_path, F_OK) == 0;
+        if (installed) {
+            if (!has_state && !applied) {
+                if (debloat_run_action(plugin, "enable", 0) == 0) {
+                    debloat_state_write(plugin, 1);
+                    g_debloat_retry_after[idx] = 0;
+                    debloat_core_log("default-active enabled %s",
+                                     plugin->shortname);
+                } else {
+                    /* Keep the default-active state (no state file) so the
+                     * partial-install race or a transient failure retries,
+                     * never persisting `off`. */
+                    g_debloat_retry_after[idx] = mono_ms() + 2000;
+                    debloat_core_log("default-active enable failed %s; will retry",
+                                     plugin->shortname);
+                }
+            } else if (!has_state && applied) {
+                debloat_state_write(plugin, 1);
+                g_debloat_retry_after[idx] = 0;
+            } else if (has_state) {
+                int on = debloat_enabled(plugin);
+                if (on && !applied) {
+                    if (debloat_run_action(plugin, "enable", 0) == 0) {
+                        g_debloat_retry_after[idx] = 0;
+                    } else {
+                        g_debloat_retry_after[idx] = mono_ms() + 2000;
+                        debloat_core_log("enable reconcile failed %s; will retry",
+                                         plugin->shortname);
+                    }
+                } else if (!on && applied) {
+                    if (debloat_run_action(plugin, "disable", 0) != 0) {
+                        g_debloat_retry_after[idx] = mono_ms() + 2000;
+                        debloat_core_log("disable reconcile failed %s; will retry",
+                                         plugin->shortname);
+                    }
+                }
+            }
+        } else if (access(state_dir, F_OK) == 0) {
+            if (debloat_snap_exists(state_dir)) {
+                /* Any snapshot (including a partial enable whose applied
+                 * marker was never written) must restore through the runtime
+                 * copy before its tree is removed. */
+                char runtime[MAX_PATH];
+                debloat_state_path(plugin, "apply.sh", runtime, sizeof(runtime));
+                if (access(runtime, R_OK) != 0 ||
+                    debloat_run_action(plugin, "disable", 1) != 0) {
+                    debloat_core_log("uninstall restore failed %s; keeping snapshot",
+                                     plugin->shortname);
+                    continue;
+                }
+            }
+            debloat_remove_tree(state_dir);
+            g_debloat_retry_after[idx] = 0;
+            debloat_core_log("cleaned state for removed %s",
+                             plugin->shortname);
+        }
+    }
+}
+static const debloat_plugin_t *debloat_find(const char *id)
+{
+    for (const debloat_plugin_t *plugin = DEBLOAT_PLUGINS;
+         plugin->id; plugin++) {
+        if (!strcmp(plugin->id, id))
+            return plugin;
+    }
+    return NULL;
+}
+
+static int debloat_control_current(const char *id, char *out, size_t size)
+{
+    const debloat_plugin_t *plugin = debloat_find(id);
+    if (!plugin)
+        return 0;
+    snprintf(out, size, "%s", debloat_enabled(plugin) ? "true" : "false");
+    return 1;
+}
+
+static int debloat_control_apply(const char *id, const char *value)
+{
+    const debloat_plugin_t *plugin = debloat_find(id);
+    if (!plugin)
+        return 0;
+    int parsed = parse_bool(value);
+    if (parsed < 0)
+        return -2;
+    int current = debloat_enabled(plugin);
+    if (current == parsed)
+        return 2;
+    if (parsed && !debloat_plugin_installed(plugin)) {
+        debloat_core_log("cannot enable uninstalled %s", plugin->shortname);
+        return -2;
+    }
+    char action[16];
+    snprintf(action, sizeof(action), "%s", parsed ? "enable" : "disable");
+    if (debloat_run_action(plugin, action, 0) != 0)
+        return -2;
+    if (debloat_state_write(plugin, parsed) != 0) {
+        debloat_core_log("state write failed %s", plugin->shortname);
+        return -2;
+    }
+    for (size_t i = 0; DEBLOAT_PLUGINS[i].id; i++) {
+        if (&DEBLOAT_PLUGINS[i] == plugin) {
+            g_debloat_retry_after[i] = 0;
+            break;
+        }
+    }
+    if (!parsed)
+        debloat_reconcile(0);
+    bump_state_rev();
+    debloat_core_log("toggle %s=%d", plugin->shortname, parsed);
+    return 1;
+}
+
 static const char *control_key(const char *id)
 {
     if (!strcmp(id, "night-mode.cluster")) return "cluster_fix";
@@ -3273,6 +4097,8 @@ static const char *control_key(const char *id)
 
 static int control_current(const char *id, char *out, size_t size)
 {
+    if (!strncmp(id, "debloat.", 8))
+        return debloat_control_current(id, out, size);
     if (!strcmp(id, "night-mode.cluster"))
         snprintf(out, size, "%s", cfg.cluster_fix ? "true" : "false");
     else if (!strcmp(id, "night-mode.projection"))
@@ -3292,6 +4118,20 @@ static int control_current(const char *id, char *out, size_t size)
     }
     else if (!strcmp(id, "ota-block.enabled"))
         snprintf(out, size, "%s", cfg.ota_block ? "true" : "false");
+    else if (!strcmp(id, "dlt.context")) {
+        int idx = dlt_selected_index(0);
+        if (idx < 0) {
+            snprintf(out, size, "\"none\"");
+        } else {
+            char escaped[64];
+            json_escape(dlt.selected, escaped, sizeof(escaped));
+            snprintf(out, size, "\"%s\"", escaped);
+        }
+    }
+    else if (!strcmp(id, "dlt.level")) {
+        int idx = dlt_selected_index(0);
+        snprintf(out, size, "%d", idx < 0 ? 0 : dlt.items[idx].level);
+    }
     else
         return 0;
     return 1;
@@ -3302,6 +4142,10 @@ static int control_apply(const char *id, const char *value)
     const char *key = control_key(id);
     char before[256], after[256];
     int parsed;
+    if (!strncmp(id, "debloat.", 8))
+        return debloat_control_apply(id, value);
+    if (!strcmp(id, "dlt.context") || !strcmp(id, "dlt.level"))
+        return dlt_control_apply(id, value);
     if (!key || !control_current(id, before, sizeof(before)))
         return 0;
     if (!strcmp(id, "auto-dst.zone")) {
@@ -3649,7 +4493,7 @@ static void bridge_apply(int fd, const char *body)
 {
     char host[32], id[128], revision[64], value_raw[512], value[512];
     char capability[4096], nonce[64], cap_host[32], cap_id[128];
-    char mint[8192], redeem[9216], response[MAX_BUF], escaped[512];
+    char mint[8192], redeem[9216], response[MAX_BUF];
     char out[1024], current[256], error_message[512], error_code[64];
     long cap_rev = 0, expiry = 0;
     int status = 0, run = 0, have_run = 0, have_value = 0, applied = 0;
@@ -3793,12 +4637,13 @@ static void bridge_apply(int fd, const char *body)
             bridge_error(fd, 400, "invalid-value", "the control rejected that value");
             return;
         }
+        /* control_current() already returns a JSON literal (booleans, numbers
+         * or an escaped/string-quoted value), so insert it once, unescaped. */
         control_current(id, current, sizeof(current));
-        json_escape(current, escaped, sizeof(escaped));
         snprintf(out, sizeof(out),
                  "{\"ok\":true,\"id\":\"%s\",\"value\":%s,\"status\":\"%s\","
                  "\"state_revision\":\"%s\",\"core_rev\":%lu}\n",
-                 id, escaped, applied == 2 ? "unchanged" : "applied", revision,
+                 id, current, applied == 2 ? "unchanged" : "applied", revision,
                  g_state_rev);
     }
     trace_msg("bridge apply id=%s core_rev=%lu status=%s", id, g_state_rev,
@@ -3838,7 +4683,7 @@ static ssize_t read_http_request(int fd, char *buf, size_t size)
 
 static void handle_http(int fd)
 {
-    char buf[8192], method[16], path[2048], query[2048], body[8192], val[256];
+    char buf[8192], method[16], path[2048], query[2048], body[32768], val[256];
     char decoded[2048];
     ssize_t n;
     char *sp1, *sp2, *q, *body_start;
@@ -3907,6 +4752,17 @@ static void handle_http(int fd)
         char value[256];
         if (!control_current(id, value, sizeof(value))) {
             send_response(fd, 404, "{\"ok\":false,\"error\":\"unknown control\"}\n");
+        } else if (!strcmp(id, "dlt.context")) {
+            char options[28672], metadata[1024], meta_esc[2048];
+            dlt_build_options_json(options, sizeof(options));
+            dlt_build_metadata(metadata, sizeof(metadata));
+            json_escape(metadata, meta_esc, sizeof(meta_esc));
+            snprintf(body, sizeof(body),
+                     "{\"ok\":true,\"id\":\"%s\",\"value\":%s,"
+                     "\"state_revision\":\"%lu\",\"options\":%s,"
+                     "\"metadata\":\"%s\"}\n",
+                     id, value, g_state_rev, options, meta_esc);
+            send_response(fd, 200, body);
         } else {
             snprintf(body, sizeof(body),
                      "{\"ok\":true,\"id\":\"%s\",\"value\":%s,"
@@ -4156,6 +5012,15 @@ int main(int argc, char **argv)
     snprintf(rt.dst_state, sizeof(rt.dst_state), "unknown");
     snprintf(rt.ota_state, sizeof(rt.ota_state), "unknown");
     g_now_override = dst_at;
+    {
+        const char *target_env = getenv("TWEAKS_TARGET_ROOT");
+        if (target_env && target_env[0] && strcmp(target_env, "/") != 0) {
+            snprintf(g_target_root, sizeof(g_target_root), "%s", target_env);
+            size_t len = strlen(g_target_root);
+            while (len > 0 && g_target_root[len - 1] == '/')
+                g_target_root[--len] = 0;
+        }
+    }
     /* One-shot modes exit after a single tick: no dbus-monitors, or they
      * would be orphaned when this process returns. */
     if (once || do_status || set_key[0])
@@ -4179,6 +5044,15 @@ int main(int argc, char **argv)
     load_front_override();
     load_tzdata_version();
     write_disclaimer_runtime();
+    {
+        char envbuf[MAX_PATH + 32];
+        snprintf(envbuf, sizeof(envbuf), "%s",
+                 g_target_root[0] ? g_target_root : "/");
+        setenv("DEBLOAT_ROOT", envbuf, 1);
+        snprintf(envbuf, sizeof(envbuf), "%s/debloat", cfg.rw_dir);
+        setenv("DEBLOAT_STATE_DIR", envbuf, 1);
+    }
+    debloat_reconcile(1);
 
     if (set_key[0]) {
         if (!apply_config_key(set_key, set_value)) {
@@ -4280,6 +5154,7 @@ int main(int argc, char **argv)
                 home_monitor_read();
         }
         tick();
+        debloat_reconcile(0);
     }
 
     log_msg("tweaks daemon stopping");

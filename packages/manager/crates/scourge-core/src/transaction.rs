@@ -642,12 +642,19 @@ fn expected_for(
                     record = Some(file);
                 }
             }
-            let record = record.ok_or_else(|| {
-                anyhow::anyhow!(
-                    "{} expects a previously installed package, but no receipt records it",
+            let Some(record) = record else {
+                // A package may declare `prior: installed` so one manifest
+                // serves both a fresh install and an upgrade from a receipt.
+                // With no receipt, an absent destination is the only safe
+                // fresh-install prior; an existing unowned file still blocks.
+                if current_sha.is_none() {
+                    return Ok(Some(Expected::Absent));
+                }
+                bail!(
+                    "{} exists, but no receipt records it as previously installed",
                     spec.destination
-                )
-            })?;
+                );
+            };
             match current_sha {
                 Some(sha) if sha == record.sha256 => Ok(Some(Expected::Sha256 {
                     value: sha,

@@ -1,0 +1,24 @@
+{
+  "contract": "ui.contributions@1",
+  "schema": 1,
+  "host": "tweaks",
+  "host_abi": "ui.host.tweaks@1",
+  "package": "tweaks-debloat-ui-gate",
+  "type": "control",
+  "controls": [
+    {
+      "id": "debloat.ui-gate.enabled",
+      "kind": "toggle",
+      "title": "Tweak: Debloat - ui-gate",
+      "description": "Safe UI-ready gate for three background units",
+      "group": "Debloat",
+      "order": 60,
+      "default": true,
+      "allow_driving": true,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    }
+  ]
+}

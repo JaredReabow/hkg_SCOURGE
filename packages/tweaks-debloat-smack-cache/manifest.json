@@ -1,0 +1,164 @@
+{
+  "schema": 2,
+  "id": "tweaks-debloat-smack-cache",
+  "version": "0.1.1",
+  "class": "mod",
+  "scope": "system",
+  "lineage": "scourge.tweaks-debloat-smack-cache",
+  "display_name": "Tweaks Debloat SMACK Cache",
+  "description": "Cached SMACK setup via first-party wrapper/drop-in; vendor /etc/smack_setup.sh stays unchanged.",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": true,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "bin/debloat-apply.sh",
+      "sha256": "1a7fcda585ec6e01750b7de17b36268de122867625c4e7dfd0497d0f906b129e",
+      "size": 2492
+    },
+    {
+      "path": "bin/smack-cache.sh",
+      "sha256": "b78688df5734650ebd33f2d4ffafe5e44c4db76452c4134820923630eb33867a",
+      "size": 7539
+    },
+    {
+      "path": "systemd/smack-setup-dropin.conf",
+      "sha256": "bf6511f276d981e05a18e04ec87efeba967348853f2b05e6905b1c697d1b0321",
+      "size": 431
+    },
+    {
+      "path": "ui/contributions.json",
+      "sha256": "5bb4275edc67f8bf5be0632e99f6709def3a0363df528122d83a2755ca39dd36",
+      "size": 563
+    }
+  ],
+  "files": [
+    {
+      "payload": "bin/debloat-apply.sh",
+      "destination": "/app/share/scourge/packages/tweaks-debloat-smack-cache/bin/debloat-apply.sh",
+      "sha256": "1a7fcda585ec6e01750b7de17b36268de122867625c4e7dfd0497d0f906b129e",
+      "size": 2492,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "bin/smack-cache.sh",
+      "destination": "/app/share/scourge/packages/tweaks-debloat-smack-cache/bin/smack-cache.sh",
+      "sha256": "b78688df5734650ebd33f2d4ffafe5e44c4db76452c4134820923630eb33867a",
+      "size": 7539,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/smack-setup-dropin.conf",
+      "destination": "/app/share/scourge/packages/tweaks-debloat-smack-cache/systemd/smack-setup-dropin.conf",
+      "sha256": "bf6511f276d981e05a18e04ec87efeba967348853f2b05e6905b1c697d1b0321",
+      "size": 431,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "ui/contributions.json",
+      "destination": "/rw_data/scourge/packages/tweaks-debloat-smack-cache/ui/contributions.json",
+      "sha256": "5bb4275edc67f8bf5be0632e99f6709def3a0363df528122d83a2755ca39dd36",
+      "size": 563,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [],
+  "permissions": {
+    "micom": []
+  },
+  "data": [
+    {
+      "path": "/rw_data/scourge/packages/tweaks-debloat-smack-cache",
+      "purge_on_remove": false
+    }
+  ],
+  "relations": {
+    "provides": [],
+    "requires": [
+      {
+        "name": "ui.host.tweaks",
+        "version": 1
+      },
+      {
+        "name": "tweaks.core",
+        "version": 1
+      }
+    ],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "ui": {
+    "tiles": [],
+    "contributions": [
+      {
+        "contract": "ui.contributions@1",
+        "schema": 1,
+        "host": "tweaks",
+        "host_abi": "ui.host.tweaks@1",
+        "package": "tweaks-debloat-smack-cache",
+        "type": "control",
+        "controls": [
+          {
+            "id": "debloat.smack-cache.enabled",
+            "kind": "toggle",
+            "title": "Tweak: Debloat - smack-cache",
+            "description": "Cached SMACK setup; vendor script intact",
+            "group": "Debloat",
+            "order": 50,
+            "default": true,
+            "allow_driving": true,
+            "apply": {
+              "kind": "http",
+              "service": "tweaks-core"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "validation": {
+    "level": "wip",
+    "facets": [
+      {
+        "name": "manifest, helper exact-restore and Tweaks core/manager host tests",
+        "level": "offline-validated"
+      },
+      {
+        "name": "Mode V vendor-systemd-225 lab fixture tweaks-debloat-plugins",
+        "level": "vm-validated",
+        "note": "potentially unstable and partly tested WIP; run 1797430031301218481 is the pre-narrowing baseline; narrowed VM rerun pending; disposable lab overlay, not car-validated; full seven-plugin clean boot pending"
+      }
+    ]
+  }
+}

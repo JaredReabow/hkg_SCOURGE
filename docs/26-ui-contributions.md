@@ -320,6 +320,24 @@ loaded. The dynamic Network page loader remains **disabled** until the vendor
 Qt 5.4.1 loader spike passes; the shipping fallback is a host-owned fixed
 component map.
 
+### Debloat plugins (2026-12-16 WIP — potentially unstable / partly tested)
+
+> **POTENTIALLY UNSTABLE / PARTLY TESTED:** not full car-boot validated; keep
+> controls off if stability matters. The removed SIGSTOP pause-gate experiment
+> and research notes live on the alternate branch `debloat/vm-test`.
+
+The seven `tweaks-debloat-*` packages contribute standard `toggle` controls
+under group `Debloat` (titles `Tweak: Debloat - preload|dlt-throttle|home-qml|plugin-trim|smack-cache|systemd-tune|ui-gate`), all `default: true` and
+`allow_driving: true`, applying to `tweaks-core`. The Tweaks host group order
+includes `Debloat`; no package QML is loaded. `tweaks-core` owns
+`/rw_data/tweaks/debloat/<short>/` state and invokes the §2.6.1 exact
+snapshot/restore helpers in each plugin package; logs remain under
+`/log_data`. Mode V lab fixture `tweaks-debloat-plugins` run
+`1797430031301218481` PASS is the pre-narrowing baseline (narrowed VM rerun
+pending). Parked-car persistent toggle/restore validation passed 2026-12-16
+and a narrowed two-plugin clean reboot succeeded; full seven-plugin clean-boot
+validation remains pending, so all rows remain WIP.
+
 ## 5. Control kinds and strict types
 
 | Kind | Value | Required fields | Notes |

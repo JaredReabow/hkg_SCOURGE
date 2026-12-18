@@ -19,13 +19,13 @@
   "payload": [
     {
       "path": "qml/component/Tile.qml",
-      "sha256": "610a17153d093f4fcfa3cd5d1b5c931ccca8c84dc8e1900d9f39e195a36ebc0d",
-      "size": 2324
+      "sha256": "123e95143e4d424dba1d4128245919c35374758afee04d3b38961e46b16750c7",
+      "size": 2335
     },
     {
       "path": "qml/component/ControlRow.qml",
-      "sha256": "1367c9e9939f4fa3b838e7c6bf8311aef1f64c2c1a779877124adfd5b364ad7d",
-      "size": 7425
+      "sha256": "c6876c4f906f764bfdf43dec815fa0477c64d467fa183c407ad7dda2d63070cf",
+      "size": 8952
     },
     {
       "path": "qml/component/TweaksText.qml",
@@ -49,8 +49,8 @@
     },
     {
       "path": "qml/component/controls/Select.qml",
-      "sha256": "2b80dcd056176bba1f4e12020d65108e46dd6ca0e6da2dd9dafba32360e32f3e",
-      "size": 1843
+      "sha256": "53263a24ab9290ed046f4b016ab23bc63f3d7f16b5456a315f21c61d065e758d",
+      "size": 2208
     },
     {
       "path": "qml/component/controls/Timezone.qml",
@@ -84,16 +84,16 @@
     },
     {
       "path": "qml/HomeScreen/Page.qml",
-      "sha256": "6f4068427acfa0e6d801f8d5496c342cbb016abfb073cc085c5d89130ce94e56",
-      "size": 48391
+      "sha256": "16b9e078c5a6db5b98ec723e93fc060aefb8a60ab808088e2b2c4535e36efa23",
+      "size": 50144
     }
   ],
   "files": [
     {
       "payload": "qml/component/Tile.qml",
       "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/Tile.qml",
-      "sha256": "610a17153d093f4fcfa3cd5d1b5c931ccca8c84dc8e1900d9f39e195a36ebc0d",
-      "size": 2324,
+      "sha256": "123e95143e4d424dba1d4128245919c35374758afee04d3b38961e46b16750c7",
+      "size": 2335,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -104,8 +104,8 @@
     {
       "payload": "qml/component/ControlRow.qml",
       "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/ControlRow.qml",
-      "sha256": "1367c9e9939f4fa3b838e7c6bf8311aef1f64c2c1a779877124adfd5b364ad7d",
-      "size": 7425,
+      "sha256": "c6876c4f906f764bfdf43dec815fa0477c64d467fa183c407ad7dda2d63070cf",
+      "size": 8952,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -164,8 +164,8 @@
     {
       "payload": "qml/component/controls/Select.qml",
       "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/controls/Select.qml",
-      "sha256": "2b80dcd056176bba1f4e12020d65108e46dd6ca0e6da2dd9dafba32360e32f3e",
-      "size": 1843,
+      "sha256": "53263a24ab9290ed046f4b016ab23bc63f3d7f16b5456a315f21c61d065e758d",
+      "size": 2208,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -248,8 +248,8 @@
     {
       "payload": "qml/HomeScreen/Page.qml",
       "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/tweaks/Page.qml",
-      "sha256": "6f4068427acfa0e6d801f8d5496c342cbb016abfb073cc085c5d89130ce94e56",
-      "size": 48391,
+      "sha256": "16b9e078c5a6db5b98ec723e93fc060aefb8a60ab808088e2b2c4535e36efa23",
+      "size": 50144,
       "mode": 420,
       "uid": 0,
       "gid": 0,

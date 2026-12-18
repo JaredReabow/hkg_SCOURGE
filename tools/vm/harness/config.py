@@ -48,6 +48,7 @@ SCENARIO_NAMES = ('boot', 'usb-discovery', 'dbus-ready', 'dmclient-events',
                   'package-source', 'package-recovery',
                   'package-manager-selfupdate',
                   'package-manager-lifecycle', 'adapter-package',
+                  'tweaks-debloat-plugins',
                   'package-manager-health', 'clean-image-boot',
                   'clean-image-lifecycle', 'clean-image-recovery',
                   'clean-image-selfupdate')
@@ -104,6 +105,8 @@ def scenario_command(scenario: dict, profile: dict, graphics: str = 'patched-off
         return (VM / 'probes' / 'package-manager-lifecycle.sh').read_text()
     if name == 'adapter-package':
         return (VM / 'probes' / 'adapter-package.sh').read_text()
+    if name == 'tweaks-debloat-plugins':
+        return (VM / 'probes' / 'tweaks-debloat-plugins.sh').read_text()
     if name == 'can-smoke':
         return (VM / 'probes' / 'can-smoke.sh').read_text()
     if name == 'java-runtime':

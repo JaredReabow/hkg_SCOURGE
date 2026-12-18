@@ -1,0 +1,24 @@
+{
+  "contract": "ui.contributions@1",
+  "schema": 1,
+  "host": "tweaks",
+  "host_abi": "ui.host.tweaks@1",
+  "package": "tweaks-debloat-home-qml",
+  "type": "control",
+  "controls": [
+    {
+      "id": "debloat.home-qml.enabled",
+      "kind": "toggle",
+      "title": "Tweak: Debloat - home-qml",
+      "description": "Async Home QML and faster skip-confirm",
+      "group": "Debloat",
+      "order": 30,
+      "default": true,
+      "allow_driving": true,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    }
+  ]
+}

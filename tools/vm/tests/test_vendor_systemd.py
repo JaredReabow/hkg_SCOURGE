@@ -6,8 +6,10 @@ from __future__ import annotations
 import unittest
 
 import launch
-from harness.config import load_scenario, scenario_command
+from harness.config import (VM, load_profile, load_scenario,
+                            scenario_command)
 from harness.results import evaluate_systemd_transition, systemd_events
+from harness.scenarios import validate_scenario
 
 PASS_TEXT = (
     'echo P28_SHELL pid=1 ppid=0\r\n'
@@ -180,6 +182,58 @@ class VendorEsinitFixtureTests(unittest.TestCase):
         self.assertEqual(result['verdict'], 'FAIL')
         self.assertEqual(result['checks']['esinit-oem'], 'FAIL')
         self.assertFalse(result['ordering'])
+
+
+
+class TweaksDebloatPluginsVmTests(unittest.TestCase):
+    def test_scenario_contract(self) -> None:
+        scenario = load_scenario('tweaks-debloat-plugins')
+        self.assertEqual(scenario['requires'], ['payload'])
+        self.assertEqual(scenario['requires_mode'], 'vendor')
+        transition = scenario['systemd_transition']
+        self.assertEqual(transition['exec'], '/lib/systemd/systemd')
+        self.assertEqual(transition['final_marker'], 'DEBLOAT_VM_DONE')
+        expected = {
+            'systemd-prep', 'research-shell-pid1', 'systemd-pid1',
+            'multi-user-target', 'apply', 'merge', 'exclusions',
+            'smack-wrapper', 'gate-off', 'gate-wait', 'gate-release',
+            'toggle-off', 'restore', 'toggle-on', 'validation',
+            'uninstall-cleanup', 'logs', 'done', 'plugins-done',
+        }
+        self.assertEqual(set(scenario['checks']), expected)
+        self.assertEqual(validate_scenario(
+            'tweaks-debloat-plugins', scenario, VM), [])
+        command = scenario_command(scenario, load_profile('conformance'))
+        probe = (VM / 'probes' / 'tweaks-debloat-plugins.sh').read_text()
+        self.assertEqual(command, probe)
+        for marker in ('P28_PREP_OK', 'P28_PREP_FAIL', 'tweaks-core.service',
+                       'fastboot-ui-ready.service',
+                       'tweaks-debloat-vm-runner.service', 'orig-files'):
+            self.assertIn(marker, probe)
+        lines = probe.splitlines()
+        self.assertEqual(lines[0], '#!/bin/bash')
+        self.assertIn('SPDX-FileCopyrightText: 2026 The SCOURGE Project',
+                      '\n'.join(lines[:5]))
+        self.assertIn('SPDX-License-Identifier: AGPL-3.0-only',
+                      '\n'.join(lines[:5]))
+        runner_path = (VM.parent.parent / 'packages' /
+                       'tweaks-debloat-systemd-tune' / 'tests' /
+                       'vm_plugins_runner.sh')
+        runner = runner_path.read_text()
+        for check in ('apply', 'merge', 'exclusions', 'smack-wrapper',
+                      'gate-off', 'gate-wait', 'gate-release', 'toggle-off',
+                      'restore', 'toggle-on', 'validation',
+                      'uninstall-cleanup', 'logs', 'done'):
+            self.assertIn(f'pass {check}', runner)
+            self.assertIn(f'DEBLOAT_VM_CHECK {check} PASS',
+                          transition['required_markers'])
+        self.assertIn('echo "DEBLOAT_VM_DONE"', runner)
+        self.assertEqual(transition['required_markers']['DEBLOAT_VM_DONE'],
+                         'plugins-done')
+        self.assertIn('SPDX-FileCopyrightText: 2026 The SCOURGE Project',
+                      '\n'.join(runner.splitlines()[:5]))
+        self.assertIn('SPDX-License-Identifier: AGPL-3.0-only',
+                      '\n'.join(runner.splitlines()[:5]))
 
 if __name__ == '__main__':
     unittest.main()

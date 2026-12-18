@@ -1,0 +1,146 @@
+{
+  "0": [
+    {
+      "appName": "ApplicationManager"
+    }
+  ],
+  "1": [
+    {
+      "appName": "AppHomeScreen",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppStandbyClock",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "UserProfileManager"
+    }
+  ],
+  "2": [
+    {
+      "appName": "AppCamera"
+    },
+    {
+      "appName": "AppOSDManager",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "NotificationManager",
+      "dependAppName": "ApplicationManager"
+    }
+  ],
+  "3": [
+    {
+      "appName": "AppEURadio",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppMediaPlayer",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppRadio",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppMobileTV",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppXMAudio",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "BluetoothHMI",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppMirrorLink",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppCarLife",
+      "dependAppName": "ApplicationManager"
+    }
+  ],
+  "4": [
+    {
+      "appName": "AppNavi",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppGPS",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppDMClient",
+      "dependAppName": "ApplicationManager"
+    }
+  ],
+  "5": [
+    {
+      "appName": "tmsbgapp",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "TmsFgApp",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppAssistantWindow",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppVH",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "TmsGuiApp",
+      "dependAppName": "ApplicationManager"
+    }
+  ],
+  "6": [
+    {
+      "appName": "AppXMData",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppHDData",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppSetup",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppFCEV",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppRSPA",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppPHEV",
+      "dependAppName": "AppHomeScreen"
+    }
+  ],
+  "7": [
+    {
+      "appName": "AppProjection",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "AppTestAgent",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "LocationManager",
+      "dependAppName": "ApplicationManager"
+    },
+    {
+      "appName": "TmsVcrmApp"
+    }
+  ]
+}

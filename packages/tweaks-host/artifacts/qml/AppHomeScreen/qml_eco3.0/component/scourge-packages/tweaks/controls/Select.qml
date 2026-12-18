@@ -20,6 +20,12 @@ QHMI_ToggleButton {
     enabled: !(row && row.busy)
 
     function options() {
+        // The page resolves dynamic runtime options (e.g. DLT contexts) and
+        // passes them through its row delegate; static descriptor options are
+        // the fallback (including standalone delegate tests).
+        if (root.row && root.row.optionList !== null
+                && root.row.optionList !== undefined)
+            return root.row.optionList
         return root.control && root.control.options ? root.control.options : []
     }
 

@@ -18,6 +18,7 @@ PACKAGES = [
     "tweaks-disclaimer",
     "tweaks-auto-dst",
     "tweaks-ota-block",
+    "tweaks-dlt",
 ]
 
 

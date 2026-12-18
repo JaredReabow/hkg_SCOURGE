@@ -39,7 +39,8 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs" / "25-package-platform.md"
 LAYOUT_RS = ROOT / "packages/manager/crates/scourge-core/src/layout.rs"
 
-# The eight in-scope packages. `sigfree` is deliberately absent.
+# The TS6 packages, all seven tweaks-debloat-* plugin packages and
+# tweaks-dlt. `sigfree` is deliberately absent.
 PACKAGES = {
     "tweaks-core": "tweaks-core",
     "tweaks": "tweaks-host",
@@ -48,7 +49,15 @@ PACKAGES = {
     "tweaks-disclaimer": "tweaks-disclaimer",
     "tweaks-auto-dst": "tweaks-auto-dst",
     "tweaks-ota-block": "tweaks-ota-block",
+    "tweaks-dlt": "tweaks-dlt",
     "reboot": "reboot",
+    "tweaks-debloat-preload": "tweaks-debloat-preload",
+    "tweaks-debloat-dlt-throttle": "tweaks-debloat-dlt-throttle",
+    "tweaks-debloat-home-qml": "tweaks-debloat-home-qml",
+    "tweaks-debloat-plugin-trim": "tweaks-debloat-plugin-trim",
+    "tweaks-debloat-smack-cache": "tweaks-debloat-smack-cache",
+    "tweaks-debloat-ui-gate": "tweaks-debloat-ui-gate",
+    "tweaks-debloat-systemd-tune": "tweaks-debloat-systemd-tune",
 }
 
 CLASSES = {"app", "mod", "runtime", "task", "platform"}
@@ -193,6 +202,11 @@ def artifact_source(package: str, destination: str) -> Path | None:
 def manager_qml_generation(problems: list[str]) -> int:
     text = LAYOUT_RS.read_text(encoding="utf-8")
     values = {int(value) for value in MANAGER_GENERATION_RE.findall(text)}
+    if not values and '"qml_generation": tile.qml_generation' in text:
+        # The manager now serializes the per-tile value; its default
+        # generation is declared in the Rust struct literal.
+        values = {int(value) for value in
+                  re.findall(r"qml_generation:\s*([0-9]+)\s*,", text)}
     if len(values) != 1:
         problems.append(
             "manager layout.rs must publish exactly one qml_generation; "
@@ -972,7 +986,7 @@ def main() -> int:
         print("\n".join(f"FAIL: {problem}" for problem in problems),
               file=sys.stderr)
         return 1
-    print("PASS: eight TS6 manifests, contributions, QML and docs are conformant")
+    print("PASS: thirteen schema-2 manifests, contributions, QML and docs are conformant")
     return 0
 
 

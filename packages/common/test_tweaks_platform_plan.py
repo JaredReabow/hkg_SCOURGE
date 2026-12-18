@@ -27,6 +27,14 @@ MODULES = [
     "tweaks-disclaimer",
     "tweaks-auto-dst",
     "tweaks-ota-block",
+    "tweaks-dlt",
+    "tweaks-debloat-preload",
+    "tweaks-debloat-dlt-throttle",
+    "tweaks-debloat-home-qml",
+    "tweaks-debloat-plugin-trim",
+    "tweaks-debloat-smack-cache",
+    "tweaks-debloat-ui-gate",
+    "tweaks-debloat-systemd-tune",
 ]
 PACKAGES = ["tweaks-core", "tweaks"] + MODULES + ["reboot"]
 DIRS = {"tweaks": "tweaks-host"}
@@ -292,6 +300,41 @@ esac
         layout = json.loads((root / "ui/layout.json").read_text())
         assert layout["revision"] >= 1
         print("PASS: module apply stored descriptor, receipt, registry and layout")
+
+        # Apply every debloat plugin package through the real manager, verify
+        # its installed helper/descriptor and registry control, then remove it
+        # cleanly before the core/host removal check.
+        debloat_modules = [package for package in MODULES
+                           if package.startswith("tweaks-debloat-")]
+        for package in debloat_modules:
+            apply(built[package], env)
+            receipt = json.loads(
+                (state / f"installed/{package}.json").read_text())
+            assert receipt["id"] == package, receipt
+            assert receipt["ui_contributions"][0]["controls"][0]["group"] == "Debloat"
+            descriptor = (fs / "rw_data/scourge/packages" / package /
+                          "ui/contributions.json")
+            assert descriptor.is_file(), descriptor
+            helper = (fs / "app/share/scourge/packages" / package /
+                      "bin/debloat-apply.sh")
+            assert helper.is_file(), helper
+        registry = json.loads(
+            (root / "ui/registry/tweaks.json").read_text())
+        debloat_controls = [
+            control
+            for descriptor in registry["descriptors"]
+            for control in descriptor.get("controls", [])
+            if control["id"].startswith("debloat.")
+        ]
+        assert len(debloat_controls) == len(debloat_modules), debloat_controls
+        assert all(c["default"] is True and c["allow_driving"] is True and
+                   c["group"] == "Debloat" for c in debloat_controls)
+        for package in reversed(debloat_modules):
+            run([str(MANAGER), "remove", package, "--approve"], env)
+            assert not (state / f"installed/{package}.json").exists(), package
+            assert not (fs / "app/share/scourge/packages" / package /
+                        "bin/debloat-apply.sh").exists(), package
+        print("PASS: debloat plugins applied and removed through manager")
 
         # Reboot is independent: removing the Tweaks core/host/module must
         # leave its receipt and installed daemon in place.

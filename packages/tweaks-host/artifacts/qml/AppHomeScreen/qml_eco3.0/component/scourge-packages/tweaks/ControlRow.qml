@@ -6,11 +6,13 @@
 // `control`, `value`, `busy` and `verbLabel`; every assignment is
 // guarded because a delegate declares only the properties its kind needs.
 import QtQuick 2.0
+import "."
 import "../../common"
 
 Item {
     id: root
     height: 108 + (extraText.length > 0 ? 33 : 0)
+          + (metaLineCount > 0 ? metaHeight + 12 : 0)
     objectName: control ? "tweaksRow-" + control.id : "tweaksRow"
     // A pending apply disables the delegate and dims the whole row (stock
     // disable dim), so a second tap cannot queue a duplicate write.
@@ -28,6 +30,13 @@ Item {
     property string rowError: ""
     property string hint: ""
     property string verbLabel: ""
+    // Optional multi-line runtime metadata from the core (e.g. DLT context
+    // details and log footprint). Rendered under the hint/error line.
+    property string meta: ""
+    // Runtime option list resolved by the page (dynamic options for DLT
+    // contexts, or static descriptor options); select delegates label the
+    // current value from this list.
+    property var optionList: null
     // Kept so the page can read the edited value without touching the
     // injected signal parameter (Qt 5.4 cannot declare handler parameters).
     property var editedValue: undefined
@@ -39,6 +48,16 @@ Item {
                                          ? TweaksText.tr("Warning — ") + control.confirm : ""
     readonly property string extraText: rowError.length > 0 ? rowError
                                         : (hint.length > 0 ? hint : dangerNote)
+    readonly property int metaLineCount: {
+        if (meta.length === 0) return 0
+        var lines = meta.split("\n")
+        var perLine = Math.max(20, Math.floor((width - 66) / 12))
+        var total = 0
+        for (var i = 0; i < lines.length; i++)
+            total += Math.max(1, Math.ceil(lines[i].length / perLine))
+        return Math.min(6, total)
+    }
+    readonly property int metaHeight: metaLineCount > 0 ? metaLineCount * 28 : 0
     // Errors and the standing danger note are red; an availability hint is
     // secondary text, not an accent link the user might try to tap.
     readonly property color extraColor: rowError.length > 0 || hint.length === 0
@@ -126,6 +145,26 @@ Item {
         font.pixelSize: ConstantModel.FONT_SIZE_24
         color: root.extraColor
         elide: Text.ElideRight
+        Accessible.description: text
+    }
+
+    QText {
+        id: metaLine
+        objectName: "tweaksRowMeta"
+        x: 33
+        y: extraLine.visible ? 136 : 102
+        width: parent.width - 66
+        height: root.metaHeight
+        visible: root.meta.length > 0
+        text: root.meta
+        font.pixelSize: ConstantModel.FONT_SIZE_24
+        color: HomeThemeHelper.normalContentTextColor
+        wrapMode: Text.WordWrap
+        lineHeightMode: Text.FixedHeight
+        lineHeight: 28
+        maximumLineCount: root.metaLineCount > 0 ? root.metaLineCount : 1
+        elide: Text.ElideRight
+        clip: true
         Accessible.description: text
     }
 

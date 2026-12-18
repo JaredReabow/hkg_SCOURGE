@@ -35,6 +35,30 @@ CORE_REVISION = "core-rev-1"
 
 
 ZONES: list = []
+DLT_DESCRIPTOR: dict | None = None
+DLT_SELECTED = "SYS:MGR"
+DLT_CONTEXTS = [
+    {
+        "id": "SYS:MGR",
+        "label": "SYS:MGR — Context of main dlt system manager",
+        "desc": "Context of main dlt system manager",
+        "trace": "off",
+        "footprint": "Log footprint: 150 B in 3 messages (32 files sampled)",
+    },
+    {
+        "id": "SYS:AP2",
+        "label": "SYS:AP2 — Secondary context",
+        "desc": "Secondary context",
+        "trace": "on",
+        "footprint": "Log footprint: 80 B in 1 messages (32 files sampled)",
+    },
+]
+DLT_INITIAL_LEVELS = {"SYS:MGR": 3, "SYS:AP2": 5}
+DLT_LEVELS = dict(DLT_INITIAL_LEVELS)
+DLT_LEVEL_LABELS = {
+    0: "Off", 1: "Fatal", 2: "Error", 3: "Warning",
+    4: "Info", 5: "Debug", 6: "Verbose",
+}
 
 
 def select_descriptor() -> dict:
@@ -149,13 +173,43 @@ def load_registry(paths: list[Path]) -> dict:
     }
 
 
+def dlt_read_payload(control_id: str) -> dict:
+    if control_id == "dlt.context":
+        context = next(c for c in DLT_CONTEXTS if c["id"] == DLT_SELECTED)
+        level = DLT_LEVELS[DLT_SELECTED]
+        metadata = (
+            "%s — %s\nLevel: %s (%d), trace: %s\n%s"
+            % (context["id"], context["desc"],
+               DLT_LEVEL_LABELS.get(level, "Unknown"), level,
+               context["trace"], context["footprint"])
+        )
+        return {
+            "ok": True,
+            "id": "dlt.context",
+            "value": DLT_SELECTED,
+            "state_revision": CORE_REVISION,
+            "core_rev": CORE_REVISION,
+            "options": [{"id": c["id"], "label": c["label"]}
+                        for c in DLT_CONTEXTS],
+            "metadata": metadata,
+        }
+    level = DLT_LEVELS[DLT_SELECTED]
+    return {
+        "ok": True,
+        "id": "dlt.level",
+        "value": level,
+        "state_revision": CORE_REVISION,
+        "core_rev": CORE_REVISION,
+    }
+
+
 def apply_payload(body: object, method: str) -> tuple[int, dict]:
     """Apply one POST body or GET payload exactly like the fixture bridge.
 
     Keeping POST and GET on one path proves the page's status-0 fallback sends
     the same JSON and reaches the same value/action semantics.
     """
-    global REGISTRY_REVISION
+    global REGISTRY_REVISION, DLT_SELECTED
     if not isinstance(body, dict) or body.get("host") != "tweaks":
         return 400, {"ok": False, "error": "bad-host"}
     control_id = body.get("id")
@@ -168,6 +222,35 @@ def apply_payload(body: object, method: str) -> tuple[int, dict]:
         suffix = int(REGISTRY_REVISION.rsplit("-", 1)[-1]) + 1
         REGISTRY_REVISION = "fixture-registry-%d" % suffix
         if "value" in body:
+            if control_id == "dlt.context":
+                value = body["value"]
+                if value not in {c["id"] for c in DLT_CONTEXTS}:
+                    return 400, {"ok": False, "error": "invalid-value"}
+                DLT_SELECTED = value
+                return 200, {
+                    "ok": True,
+                    "id": control_id,
+                    "value": DLT_SELECTED,
+                    "status": "applied",
+                    "state_revision": REGISTRY_REVISION,
+                    "core_rev": CORE_REVISION,
+                }
+            if control_id == "dlt.level":
+                try:
+                    level = int(str(body["value"]))
+                except ValueError:
+                    return 400, {"ok": False, "error": "invalid-value"}
+                if not 0 <= level <= 6:
+                    return 400, {"ok": False, "error": "invalid-value"}
+                DLT_LEVELS[DLT_SELECTED] = level
+                return 200, {
+                    "ok": True,
+                    "id": control_id,
+                    "value": level,
+                    "status": "applied",
+                    "state_revision": REGISTRY_REVISION,
+                    "core_rev": CORE_REVISION,
+                }
             VALUES[control_id] = body["value"]
             return 200, {
                 "ok": True,
@@ -232,6 +315,15 @@ class Handler(BaseHTTPRequestHandler):
             if "case=revision2" in query:
                 document = dict(self.registry)
                 document["state_revision"] = "fixture-registry-2"
+                self.send_json(200, document)
+                return
+            if "case=dlt" in query:
+                if DLT_DESCRIPTOR is None:
+                    self.send_json(500, {"error": "no dlt descriptor"})
+                    return
+                document = copy.deepcopy(self.registry)
+                document["descriptors"] = [copy.deepcopy(DLT_DESCRIPTOR)]
+                document["state_revision"] = REGISTRY_REVISION
                 self.send_json(200, document)
                 return
             if "case=select" in query:
@@ -315,12 +407,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(status, payload)
             return
         if path == "/reset":
+            global DLT_SELECTED
             with STATE_LOCK:
                 VALUES.clear()
                 VALUES.update(DEFAULTS)
                 REQUESTS.clear()
                 REGISTRY_REVISION = "fixture-registry-1"
                 CORE_REVISION = "core-rev-1"
+                DLT_SELECTED = "SYS:MGR"
+                DLT_LEVELS.clear()
+                DLT_LEVELS.update(DLT_INITIAL_LEVELS)
             self.send_json(200, {"reset": True})
             return
         if path.startswith("/slow/control/"):
@@ -341,6 +437,10 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/control/"):
             control_id = path[len("/control/"):]
             with STATE_LOCK:
+                if (DLT_DESCRIPTOR is not None and
+                        control_id in ("dlt.context", "dlt.level")):
+                    self.send_json(200, dlt_read_payload(control_id))
+                    return
                 if control_id not in VALUES:
                     self.send_json(404, {"ok": False, "error": "unknown"})
                     return
@@ -397,7 +497,12 @@ def main() -> int:
     parser.add_argument("--port-file", required=True)
     parser.add_argument("--descriptors", nargs="+", required=True)
     parser.add_argument("--zones", required=True)
+    parser.add_argument("--dlt-descriptor")
     args = parser.parse_args()
+    global DLT_DESCRIPTOR
+    if args.dlt_descriptor:
+        DLT_DESCRIPTOR = json.loads(
+            Path(args.dlt_descriptor).read_text(encoding="utf-8"))
     ZONES.extend(json.loads(Path(args.zones).read_text(encoding="utf-8")))
     # Test-only long IANA alias for the elision check; not a product catalog.
     ZONES.append("America/Argentina/ComodRivadavia_Test_Only_Very_Long_Zone")
@@ -405,6 +510,9 @@ def main() -> int:
     for index in range(20):
         ZONES.append("Test/Zone%02d" % index)
     Handler.registry = load_registry([Path(p) for p in args.descriptors])
+    if DLT_DESCRIPTOR is not None:
+        for control in DLT_DESCRIPTOR.get("controls", []):
+            KNOWN_IDS.add(control["id"])
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     base = "http://127.0.0.1:%d" % server.server_address[1]

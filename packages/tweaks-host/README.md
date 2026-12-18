@@ -41,6 +41,13 @@ Standard delegates: toggle, slider, select, timezone, action. The component
 directory ships a `qmldir` for the fixed `ControlRow` import; no arbitrary
 package QML is loaded.
 
+Dynamic GET hints are additive: `GET /control/<id>` may include `options`
+(used by select pickers and select button labels ahead of descriptor static
+options) and `metadata`
+(multi-line row detail rendered under the hint/error line). `dlt.context` and
+`dlt.level` refresh both rows after a successful apply. This keeps the
+`ui.contributions@1` contract and existing delegate contract unchanged.
+
 The page supplies its own day/night surface (`tweaksBackground`) from
 `ConstantModel.GENERAL_COLOR_BRIGHT_GREY` / `GENERAL_COLOR_BLACK_HMC`, selected
 by `AppHomeModel.dayLightSuffix`, so the adapter's dark band cannot put the day

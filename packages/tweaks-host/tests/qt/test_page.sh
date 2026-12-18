@@ -56,6 +56,7 @@ python3 "$HERE/fixture_server.py" --port-file "$WORK/base.url" \
         "$ROOT/packages/tweaks-auto-dst/ui/contributions.json" \
         "$ROOT/packages/tweaks-ota-block/ui/contributions.json" \
     --zones "$ROOT/packages/tweaks-auto-dst/ui/zones.json" \
+    --dlt-descriptor "$ROOT/packages/tweaks-dlt/ui/contributions.json" \
     >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 
@@ -124,6 +125,7 @@ expected = {"page.png": (width, 630), "page-bottom.png": (width, 630),
             "dependency-disclaimer.png": (width, 630),
             "service-locked.png": (width, 630),
             "actions-only.png": (width, 630),
+            "dlt-context.png": (width, 630),
             "picker-scroll.png": (width, 630)}
 for name, size in expected.items():
     path = out / name

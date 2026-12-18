@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Adapter tile contract: host calls activate(); no shared HomeScreen patch.
 import QtQuick 2.0
+import "."
 import "../../common"
 import HMIEVENTS 1.0
 

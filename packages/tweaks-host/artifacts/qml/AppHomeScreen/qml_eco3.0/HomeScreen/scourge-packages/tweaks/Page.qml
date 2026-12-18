@@ -54,6 +54,10 @@ Item {
     property var groups: []
     property var values: ({})
     property var zoneCatalog: ({})
+    // Runtime GET /control/<id> hints: dynamic option lists (dlt.context) and
+    // multi-line row metadata (DLT context level/footprint). Keyed by id.
+    property var dynamicOptions: ({})
+    property var controlMeta: ({})
     // id -> { busy: bool, error: string }. Page-level so a registry refresh
     // never loses a pending write or an error.
     property var rowStates: ({})
@@ -78,7 +82,7 @@ Item {
     // single id (an action may not expose state) must not trip the banner.
     property int valueFailures: 0
     property var groupOrder: ["Night mode", "Display", "Safety", "Clock",
-                              "Updates", "Diagnostics"]
+                              "Updates", "Debloat", "Diagnostics"]
     // The two known control pairs. A generic depends_on belongs in
     // ui.contributions@1 and is deliberately not invented here.
     property var dependencies: ({
@@ -357,7 +361,19 @@ Item {
     }
 
     function optionEntries(control) {
-        return control && control.options ? control.options : []
+        if (!control) return []
+        var dynamic = dynamicOptions[control.id]
+        if (dynamic !== undefined && dynamic !== null) return dynamic
+        return control.options ? control.options : []
+    }
+
+    function metaFor(id) {
+        return controlMeta[id] !== undefined ? controlMeta[id] : ""
+    }
+
+    function refreshDltControls() {
+        if (controlById("dlt.context") !== null) refreshValue("dlt.context")
+        if (controlById("dlt.level") !== null) refreshValue("dlt.level")
     }
 
     function pickerOptionId(option) {
@@ -588,6 +604,8 @@ Item {
             groups = []
             values = ({})
             zoneCatalog = ({})
+            dynamicOptions = ({})
+            controlMeta = ({})
             rowStates = ({})
             pendingPrevious = ({})
             failedIntents = ({})
@@ -628,6 +646,20 @@ Item {
                 valueFailures = 0
                 setLocalValue(id, data.value)
                 if (data.state_revision) stateRevision = data.state_revision
+                if (data.options !== undefined && data.options !== null) {
+                    var nextOptions = {}
+                    for (var optionKey in dynamicOptions)
+                        nextOptions[optionKey] = dynamicOptions[optionKey]
+                    nextOptions[id] = data.options
+                    dynamicOptions = nextOptions
+                }
+                if (typeof data.metadata === "string") {
+                    var nextMeta = {}
+                    for (var metaKey in controlMeta)
+                        nextMeta[metaKey] = controlMeta[metaKey]
+                    nextMeta[id] = data.metadata
+                    controlMeta = nextMeta
+                }
             } catch (e) {
                 statusText = tr("Invalid control response.")
                 statusError = true
@@ -715,6 +747,9 @@ Item {
             clearFailedIntent(intent.id)
             setRowState(intent.id, false, "")
             refreshFailureBanner()
+            // A DLT selection changes both controls' values and metadata.
+            if (intent.id === "dlt.context" || intent.id === "dlt.level")
+                refreshDltControls()
         } catch (e) {
             failedApply(intent.id, title, tr("Invalid bridge response."), intent)
         }
@@ -972,6 +1007,8 @@ Item {
                                 locked: root.serviceUnavailable
                                 rowError: root.rowErrorFor(modelData.id)
                                 hint: root.dependencyHint(modelData.id)
+                                meta: root.metaFor(modelData.id)
+                                optionList: root.optionEntries(modelData)
                                 verbLabel: root.actionVerb(modelData)
                                 onValueEdited: root.applyValue(rowDelegate.control.id,
                                                               rowDelegate.editedValue)

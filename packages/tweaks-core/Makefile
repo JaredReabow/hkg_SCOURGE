@@ -9,6 +9,7 @@ payload:
 
 test: payload
 	sh tests/test_core.sh
+	sh tests/test_dlt.sh
 	sh tests/test_restart.sh
 
 clean:

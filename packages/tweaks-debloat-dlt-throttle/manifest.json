@@ -1,0 +1,130 @@
+{
+  "schema": 2,
+  "id": "tweaks-debloat-dlt-throttle",
+  "version": "0.1.1",
+  "class": "mod",
+  "scope": "system",
+  "lineage": "scourge.tweaks-debloat-dlt-throttle",
+  "display_name": "Tweaks Debloat DLT Throttle",
+  "description": "Persistent DLT boot log throttle in /rw_data/dlt/dlt.conf; runtime tweaks-dlt controls stay separate.",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": true,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "bin/debloat-apply.sh",
+      "sha256": "d228d89a0d0ba7c22dda639c9b9d73b2b52ed5de66e0bb5f5ce601b4ac4ef94f",
+      "size": 3471
+    },
+    {
+      "path": "ui/contributions.json",
+      "sha256": "3bd02e52dfc830f5636939819940c4e677248f037956ddfbda7274aff7db51ea",
+      "size": 558
+    }
+  ],
+  "files": [
+    {
+      "payload": "bin/debloat-apply.sh",
+      "destination": "/app/share/scourge/packages/tweaks-debloat-dlt-throttle/bin/debloat-apply.sh",
+      "sha256": "d228d89a0d0ba7c22dda639c9b9d73b2b52ed5de66e0bb5f5ce601b4ac4ef94f",
+      "size": 3471,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "ui/contributions.json",
+      "destination": "/rw_data/scourge/packages/tweaks-debloat-dlt-throttle/ui/contributions.json",
+      "sha256": "3bd02e52dfc830f5636939819940c4e677248f037956ddfbda7274aff7db51ea",
+      "size": 558,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [],
+  "permissions": {
+    "micom": []
+  },
+  "data": [
+    {
+      "path": "/rw_data/scourge/packages/tweaks-debloat-dlt-throttle",
+      "purge_on_remove": false
+    }
+  ],
+  "relations": {
+    "provides": [],
+    "requires": [
+      {
+        "name": "ui.host.tweaks",
+        "version": 1
+      },
+      {
+        "name": "tweaks.core",
+        "version": 1
+      }
+    ],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "ui": {
+    "tiles": [],
+    "contributions": [
+      {
+        "contract": "ui.contributions@1",
+        "schema": 1,
+        "host": "tweaks",
+        "host_abi": "ui.host.tweaks@1",
+        "package": "tweaks-debloat-dlt-throttle",
+        "type": "control",
+        "controls": [
+          {
+            "id": "debloat.dlt-throttle.enabled",
+            "kind": "toggle",
+            "title": "Tweak: Debloat - dlt-throttle",
+            "description": "Persistent DLT boot log throttle",
+            "group": "Debloat",
+            "order": 20,
+            "default": true,
+            "allow_driving": true,
+            "apply": {
+              "kind": "http",
+              "service": "tweaks-core"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "validation": {
+    "level": "wip",
+    "facets": [
+      {
+        "name": "manifest, helper exact-restore and Tweaks core/manager host tests",
+        "level": "offline-validated"
+      },
+      {
+        "name": "Mode V vendor-systemd-225 lab fixture tweaks-debloat-plugins",
+        "level": "vm-validated",
+        "note": "potentially unstable and partly tested WIP; run 1797430031301218481 is the pre-narrowing baseline; narrowed VM rerun pending; disposable lab overlay, not car-validated; full seven-plugin clean boot pending"
+      }
+    ]
+  }
+}

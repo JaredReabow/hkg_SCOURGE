@@ -208,7 +208,7 @@ catalog); the Rust validator stays authoritative.
 
 - `{"kind": "absent"}` for a new destination;
 - `{"kind": "sha256", "value": "<64 hex>"}` for one exact prior;
-- `{"kind": "installed"}` for an upgrade proven by the package receipt;
+- `{"kind": "installed"}` for an upgrade proven by the package receipt; when no receipt records the package and the destination is absent it is accepted as a fresh-install `absent` prior (still refusing an existing unowned file).
 - `{"kind": "any_of", "values": ["<64 hex>", "<64 hex>"]}` for complete known
   legacy variants of that file.
 
@@ -243,7 +243,8 @@ Public archetypes are presentation presets over those fields:
 `scope: package` restricts destinations to package-owned namespaces
 (`/app/share/scourge/packages/<id>/`, the adapter `scourge-packages/<id>/`
 paths, `/rw_data/<id>/`, and the package's own unit). `scope: system` permits
-only the enumerated `system_changes`; it is never a blanket root permission.
+only the enumerated `system_changes` (plus the explicit §2.6.1 owner-directed
+`tweaks-debloat-*` helper lane); it is never a blanket root permission.
 
 ### 2.3 Relations and conflicts
 
@@ -399,6 +400,59 @@ HomeScreen host files are **not** eligible for `qml-replace`, `file-retire`,
 `QCustomizedMenuListAllowEmpty.qml`, the shared menu model and the adapter's
 injected Loader host. The adapter is the only owner of HomeScreen integration;
 packages use the adapter paths in §3.
+
+#### 2.6.1 Owner-directed debloat helper lane (2026-12-16 amendment)
+
+> **POTENTIALLY UNSTABLE / PARTLY TESTED (2026-12-18):** the seven
+> `tweaks-debloat-*` packages and the new `tweaks-dlt` package are WIP. Host
+> tests, manager plan/apply/remove, and limited parked-car toggle/restore
+> checks passed, and the narrowed Tier-2 pair survived one clean reboot, but
+> a full seven-plugin car clean-boot has **not** validated. Treat these
+> packages as potentially unstable; do not present them as car-validated or
+> leave risky controls enabled when stability matters. The `preload` SIGSTOP
+> pause gate that was observed to strand the boot splash is excluded from
+> `main`; the pause-gate experiment and SBRIGATI research notes live only on
+> the alternate research branch (`debloat/vm-test`).
+
+The owner explicitly directed that all SCOURGE debloat work be persistent and
+user-toggleable as Tweaks plugins covering the SBRIGATI Tier-1 and Tier-2
+options, with exact original file/mode/xattr restoration on toggle-off and
+uninstall (Tier 3 remains excluded). The enumerated `system_changes` set is
+apply/remove-only and cannot express runtime toggles or restore-on-toggle-off,
+so the platform contract is amended for this narrow lane only:
+
+- Eligible packages are exactly the seven `tweaks-debloat-*` packages
+  (`preload`, `dlt-throttle`, `home-qml`, `plugin-trim`, `smack-cache`,
+  `ui-gate`, `systemd-tune`). They declare `scope: system`,
+  `system_changes: []`, a schema-2 `ui.contributions@1` toggle control in
+  group `Debloat` with `default: true` and `allow_driving: true`, and require
+  both `tweaks.core@1` and `ui.host.tweaks@1`.
+- `tweaks-core` is the privileged authority for `/rw_data/tweaks`; it owns the
+  `/rw_data/tweaks/debloat/<short>/` state tree and delegates only that
+  subtree to fixed-argv package helpers
+  `/app/share/scourge/packages/<id>/bin/debloat-apply.sh enable|disable` on
+  control changes and `$STATE/apply.sh disable` for uninstall reconciliation.
+  No user input is passed into the helper argv, and no helper may execute a
+  command requested by the UI or read arbitrary paths from a request.
+- Each helper must snapshot exact original bytes, mode, uid/gid and extended
+  attributes under the core state tree before any write; refuse symlinks,
+  foreign pre-existing drop-ins and unknown stock patterns/hashes; keep logs
+  only under `/log_data`; preserve unrelated files/attributes; and restore
+  exact originals on toggle-off/uninstall. The permitted target inventory is
+  enumerated per package in `SPEC.md` (stock `/app/bin/AppLauncher.sh`,
+  `/rw_data/applaunch-config.json`, `/rw_data/dlt/dlt.conf`, exact stock
+  HomeScreen/ioniqapp QML patterns, six `/app/plugins/*.pluginspec` files,
+  named systemd drop-ins for `smack-setup`, the UI gate and systemd tune, and
+  six hash-pinned `/lib/systemd/system-generators/*` binaries replaced with
+  executable no-op scripts). No OEM files, QML payloads, SBRIGATI code or
+  third-party code are shipped.
+- All other packages remain under the unamended `system_changes`,
+  package-scope and HomeScreen-host rules. The helper lane does not authorize
+  arbitrary package shell hooks, PID-1/esinit/FDE/fsck/fstab changes, or
+  changes to `sinon`, `watchdogd`, network/firewall, audio, CarPlay or SMACK
+  setup ordering (critical/UI paths are never gated or priority-tuned; the
+  safe `systemd-tune` drop-ins are additive Nice-only changes on core bus /
+  launcher and DLT logging units with no DefaultDependencies/ordering edits).
 
 ### 2.7 Jobs, receipts and recovery
 
@@ -1020,16 +1074,18 @@ The catch-all Tweaks monolith is retired. The target split:
 | Package | Role |
 |---|---|
 | `tweaks` | settings host; one tile; standard contribution delegates |
-| `tweaks-core` | shared privileged backend on port 8091; sole writer of `/rw_data/tweaks`; owns the wrandr wrapper |
+| `tweaks-core` | shared privileged backend on port 8091; authority for `/rw_data/tweaks` and owner of `/rw_data/tweaks/debloat` helper state (§2.6.1); owns the wrandr wrapper |
 | `tweaks-night-mode` | cluster/infotainment night-mode controls; config only |
 | `tweaks-deep-red` | deep-red toggle; config only |
 | `tweaks-disclaimer` | 0–10 s auto-accept slider; owns the StandbyClock patch |
 | `tweaks-auto-dst` | timezone select; owns the tzdata payload |
 | `tweaks-ota-block` | OTA block toggle |
+| `tweaks-dlt` | DLT context select and runtime log level (WIP) |
+| `tweaks-debloat-*` | seven default-active Debloat toggle plugins (preload, dlt-throttle, home-qml, plugin-trim, smack-cache, ui-gate, systemd-tune) using the §2.6.1 exact-snapshot helper lane |
 | `reboot` | independent Reboot app, own tile/page/daemon on port 8092 |
 
 The shared UI contract is defined in `docs/26-ui-contributions.md` and is
-implemented by the five module manifests. The package source descriptor is
+implemented by the six module manifests. The package source descriptor is
 `ui/contributions.json`; at build time it is embedded into the manifest (or
 referenced by its SHA-256), and the hash-pinned manifest is authoritative at
 runtime. The manager derives the registry; the legacy bridge writes the same
@@ -1113,6 +1169,11 @@ is WIP and not supported.
 
 ## 7. Package inventory
 
+**Potentially unstable / partly tested packages:** the seven
+`tweaks-debloat-*` rows and `tweaks-dlt` below are WIP and have not passed a
+full seven-plugin clean-boot validation. Keep the debloat controls off if
+stability matters; see the 2026-12-18 warning in §2.6.1.
+
 Battery package ownership sits with the Battery session; this platform records
 only the integration result, never a second manifest. The `battery` row is
 integration evidence, not a platform-owned package.
@@ -1128,7 +1189,15 @@ integration evidence, not a platform-owned package.
 | `tweaks-disclaimer` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `tweaks-auto-dst` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `tweaks-ota-block` | `mod` / `system` | contributions | core | split implemented offline; car pending |
+| `tweaks-dlt` | `mod` / `system` | contributions (`dlt.context`, `dlt.level`) | core | WIP: manager-plan + host QML Qt tests + Mode C research-VM probes with fake `dlt-control` (run `1797372626295855379`) and real vendor `dlt-daemon`/`dlt-system`/`dlt-control` (run `1797373196692846077`, synthetic offline log) plus combined A2/A3/E1/E9 Mode C run `1797375290091977976`, 2026-12-15; car DLT volume/behavior pending |
 | `reboot` | `app` / `package` | one tile | port 8092 | schema-2 package implemented offline; car pending |
+| `tweaks-debloat-preload` | `mod` / `system` | contributions (`debloat.preload.enabled`) | helper writes reordered IONIQ 5 preload schedule (four A2 preloads deferred) and JIT `AppLauncher.sh` wrapper with stock arg 3; **SIGSTOP pause gate excluded from main** (alternate research branch only); exact originals snapshotted/restored | WIP: host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); car toggles/restore + live ApplicationLauncher restart rendered Home; full boot validation pending |
+| `tweaks-debloat-dlt-throttle` | `mod` / `system` | contributions (`debloat.dlt-throttle.enabled`) | helper throttles persistent `/rw_data/dlt/dlt.conf` boot keys with exact snapshot/restore | WIP: host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); car file toggle/restore validated; full boot validation pending |
+| `tweaks-debloat-home-qml` | `mod` / `system` | contributions (`debloat.home-qml.enabled`) | helper patches async Home/widget QML and optional skip-confirm cadence with exact snapshot/restore | WIP: host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); car toggle/restore + live ApplicationLauncher restart rendered Home; full boot validation pending |
+| `tweaks-debloat-plugin-trim` | `mod` / `system` | contributions (`debloat.plugin-trim.enabled`) | helper trims six inapplicable EU plugin specs with exact snapshot/restore | WIP: host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); car file toggle/restore validated; full boot validation pending |
+| `tweaks-debloat-smack-cache` | `mod` / `system` | contributions (`debloat.smack-cache.enabled`) | helper drop-in routes `smack-setup.service` to first-party sentinel-label cache wrapper; `/etc/smack_setup.sh` untouched; vendor script runs when toggle off | WIP: host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); cache-hit logs observed on car; full boot validation pending |
+| `tweaks-debloat-systemd-tune` | `mod` / `system` | contributions (`debloat.systemd-tune.enabled`) | helper applies 7 additive Nice-only drop-ins (5 core bus/launcher Nice=-10, 2 DLT loggers Nice=15; no DefaultDependencies/ordering/critical-path edits) and hash-gated no-op replacements for six unused generators; exact snapshot/restore | Parked-car apply/toggle exact restore + clean reboot of the narrowed 0.1.2 safe set alongside `ui-gate` 2026-12-16 (Home UI, clock, network, audio, watchdog, CarPlay service active); 0.1.3 removes the residual `After=dbus.socket` line for strict Service-Nice-only drop-ins; host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); full seven-plugin boot validation pending |
+| `tweaks-debloat-ui-gate` | `mod` / `system` | contributions (`debloat.ui-gate.enabled`) | `fastboot-ui-ready.service` bounded gate (8 appear / 24 exit ticks at 0.25 s, 30 s systemd timeout) + three non-UI drop-ins (busybox-syslog/klogd, MediaBrowser); UI/audio/CarPlay/network paths never gated | Parked-car apply/toggle exact restore + clean reboot alongside safe `systemd-tune` 2026-12-16 (Home UI, clock, network, audio, watchdog, CarPlay service active; gate exit 0); host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); full seven-plugin boot validation pending |
 | `scourge-shot` | `task` / `package` | none | on-car CLI + `scourge-shot-put` host tool; `/log_data/scourge/screenshots` 100 MiB rotation | v0.2.1 single-package car install/capture/pull/rotation 2026-12-15; manager apply path remains WIP |
 | `scourge-ui` | `platform` / `system` | one tile | none | WIP |
 | `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
@@ -1142,6 +1211,59 @@ No package-manager path is **generally** car-validated; the single-package
 exception. Labels must say `offline-only`, `VM-validated`, `WIP` or
 `car-validated` with evidence.
 
+**Car-online non-persistent validation (2026-12-16).** With the owner's
+clearance, on the owner's parked car (kernel 4.1.27-abl, vendor systemd 225,
+manager 0.8.0, gates firmware `NE_E.EUR.S5W_L.001.001.260128`), all three Tier-2
+bundles passed `scourge-pkg plan --allow-unsigned --json --gates
+/app/share/scourge/update_gates.json` (rc 0, expected unsigned/root-mode/
+preserve-and-replace warnings; no apply). A temporary 19-file
+`/run/systemd/system` overlay (one smack-cache drop-in, ten tune drop-ins,
+seven UI-gate drop-ins and the gate unit) was loaded with live
+`daemon-reload`; `systemctl show` confirmed the merged properties, retained
+vendor ordering, absent micom smack-setup edge, exact ExecStart/ExecStartPre/
+ExecStartPost resets, gate unit inactive, and unchanged active states; cleanup
+and reload restored all captured properties (normalized list order).
+Direct `/run` wrapper checks passed with real `pidof`/`kill`/`sleep` for the
+UI gate and real `attr`/`chsmack` for the SMACK cache (permissive flag hit,
+EU no-flag hit, sentinel mismatch and smackhi delegation with a fake vendor
+script). No persistent `/etc`, `/app`, `/rw_data` or `/log_data` files were
+written; the existing package list was byte-identical and no target artifacts
+remained. Manager `state_revision` advanced 51→52 during the live session
+(parked true, pending transaction null). Persistent package apply/remove and
+boot validation on the car remain pending; this is not a full car-validation
+claim.
+
+**Car persistent debloat validation (2026-12-16, owner-authorized, parked).**
+On the owner's car (manager 0.9.0, firmware 260128, `/` mounted ro, parked
+`true` and manager `audit:ok` checked before every mutation), the seven
+`tweaks-debloat-*` packages + `tweaks-core` 0.2.4 were applied/toggled through
+the core control API: all seven off/on cycles restored exact original bytes,
+mode, uid/gid and xattrs (including dlt.conf SMACK64 and Home QML xattr),
+removed created drop-in directories and restored the six generator hashes;
+invalid value returned HTTP 400, stale revision HTTP 409, idempotent apply
+reported `unchanged`; `/v1/apply` GET-fallback and POST bridge both succeeded
+against manager registry generation 82; uninstall restored exactly and fresh
+reinstall re-enabled default-active; logs stayed under `/log_data`. The first
+all-seven reboot exposed a boot failure (Hyundai-logo hang): the WIP
+`systemd-tune` drop-ins had overridden DefaultDependencies/ordering on core
+boot units and lowered priority on critical paths, and `ui-gate` timed out at
+15 s while gating UI-critical `mediamanager`. Both were rolled back and fixed
+(narrowed safe additive drop-ins, three-unit gate with bounded ~8 s script and
+30 s timeout, no UI/critical gating). A parked reboot with `systemd-tune`
+0.1.2 + `ui-gate` 0.1.2 enabled then came up cleanly: Home UI rendered,
+clock synced, `ApplicationLauncher`, `connector`/network, watchdog, audio,
+CarPlay services and `mediamanager` active, gate exited 0, only the
+pre-existing `check-mount.service` failed; files restored/off again. A later
+all-seven reboot with the remaining five WIP plugins still hung at the logo
+(early-background alive, AppHomeScreen running but not shown); the five were
+rolled back off and the launcher restarted to restore the UI. The custom
+`preload` SIGSTOP pause gate (and untested `plugin-trim`/`smack-cache` boot
+interactions) had not yet been isolated; the pause gate is therefore excluded
+from `main` (kept with the research notes on the alternate branch), preload
+passes stock arg 3, and full seven-plugin boot validation remains pending.
+This is not a general car-validation claim for all seven plugins; the packages
+on `main` are marked potentially unstable / partly tested.
+
 ---
 
 ## 8. Tests and evidence
@@ -1149,7 +1271,7 @@ exception. Labels must say `offline-only`, `VM-validated`, `WIP` or
 | Layer | Proves |
 |---|---|
 | Rust unit/integration | schema, planner, warnings, activation, transactions, jobs, adoption, replaces, layout, API |
-| Python | layout allocator, policy, build scripts, migrate, accepted QML, contribution validator, `test_manifest_conformance.py` (eight artifacts + docs table) and `test_manager_api_docs.py` (§2.8 vs router) |
+| Python | layout allocator, policy, build scripts, migrate, accepted QML, contribution validator, `test_manifest_conformance.py` (thirteen package manifests + docs table) and `test_manager_api_docs.py` (§2.8 vs router) |
 | Qt offscreen | 1920/1280, tiles/pages, controls, driving/foreground, warning/error states |
 | `tools/vm` | manager transactions, rollback, dependency removal, registry, migration, daemon network policy (`package-netpolicy`); Mode V lifecycle + A2 adopt/migrate/inverse PASS on the fidelity image with the release manager (run `1796897019189840935`); the vendor dispatch install arm PASS with the image-baked manager (run `1796897383635678034`); package-run sidecars extracted and validated with `extract-package-runs.py` and `check-package-run.py` |
 | External stock-init VM | authentic Home/All Apps and page rendering; `/app` is read-only, so use a test binding/rebuilt image |

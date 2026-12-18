@@ -38,7 +38,22 @@ cat > "$TMP/fake-dbus" <<EOF
 echo "method return"
 exit 0
 EOF
-chmod +x "$TMP/fake-wrandr" "$TMP/fake-dbus"
+cat > "$TMP/fake-dlt-control" <<EOF
+#!/bin/sh
+echo "\$*" >> "$TMP/dlt.log"
+case " \$* " in
+  *" -j "*) cat <<'LIST'
+Get log info:
+APID: SYS DLT System Manager
+ MGR  3  0 Context of main dlt system manager
+ AP2  5  1 Secondary context
+LIST
+  ;;
+esac
+exit 0
+EOF
+chmod +x "$TMP/fake-wrandr" "$TMP/fake-dbus" "$TMP/fake-dlt-control"
+mkdir -p "$TMP/dltlogs"
 cat > "$TMP/rw/config.conf" <<EOF
 cluster_fix=1
 infotainment_fix=1
@@ -49,6 +64,8 @@ force_filter_on=1
 wrandr_path=$TMP/fake-wrandr
 persist_helper=$TMP/rw/missing-helper
 dbus_send_path=$TMP/fake-dbus
+dlt_control_path=$TMP/fake-dlt-control
+dlt_log_dir=$TMP/dltlogs
 EOF
 
 start_fake() {
@@ -203,6 +220,39 @@ PY
 
 echo "PASS: bridge-minted-once"
 echo "PASS: bridge-applies-locally"
+
+# --- string-valued controls return one valid JSON token -------------------
+# control_current() returns a complete JSON string literal (with quotes);
+# the bridge response must not escape it a second time.
+out=$(post '{"host":"tweaks","id":"dlt.context","value":"SYS:AP2","state_revision":"7"}')
+status=${out%%	*}
+body=${out#*	}
+check "$status" "" "$body"
+python3 - "$body" <<'PY'
+import json, sys
+doc = json.loads(sys.argv[1])
+assert doc["ok"] is True and doc["id"] == "dlt.context", doc
+assert doc["value"] == "SYS:AP2", doc
+assert doc["status"] == "applied", doc
+PY
+[ "$(control_value dlt.context)" = "SYS:AP2" ] || {
+    echo "FAIL: bridge did not apply string-valued dlt.context" >&2
+    exit 1
+}
+out=$(get_apply '{"host":"tweaks","id":"dlt.context","value":"SYS:MGR","state_revision":"7"}')
+status=${out%%	*}
+body=${out#*	}
+check "$status" "" "$body"
+python3 - "$body" <<'PY'
+import json, sys
+doc = json.loads(sys.argv[1])
+assert doc["value"] == "SYS:MGR", doc
+PY
+[ "$(control_value dlt.context)" = "SYS:MGR" ] || {
+    echo "FAIL: GET fallback did not apply string-valued dlt.context" >&2
+    exit 1
+}
+echo "PASS: bridge-string-value-json"
 
 # The listener must be loopback only: /proc/net/tcp names local address
 # 0100007F for 127.0.0.1:18092 and 00000000 for a wildcard bind.

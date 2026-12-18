@@ -18,6 +18,14 @@ MODULES = [
     "tweaks-disclaimer",
     "tweaks-auto-dst",
     "tweaks-ota-block",
+    "tweaks-dlt",
+    "tweaks-debloat-preload",
+    "tweaks-debloat-dlt-throttle",
+    "tweaks-debloat-home-qml",
+    "tweaks-debloat-plugin-trim",
+    "tweaks-debloat-smack-cache",
+    "tweaks-debloat-ui-gate",
+    "tweaks-debloat-systemd-tune",
 ]
 EXPECTED_GROUPS = {
     "night-mode.cluster": "Night mode",
@@ -30,6 +38,15 @@ EXPECTED_GROUPS = {
     "auto-dst.enabled": "Clock",
     "auto-dst.zone": "Clock",
     "ota-block.enabled": "Updates",
+    "dlt.context": "Diagnostics",
+    "dlt.level": "Diagnostics",
+    "debloat.preload.enabled": "Debloat",
+    "debloat.dlt-throttle.enabled": "Debloat",
+    "debloat.home-qml.enabled": "Debloat",
+    "debloat.plugin-trim.enabled": "Debloat",
+    "debloat.smack-cache.enabled": "Debloat",
+    "debloat.ui-gate.enabled": "Debloat",
+    "debloat.systemd-tune.enabled": "Debloat",
 }
 PACKAGES = Path(__file__).resolve().parents[2]
 seen: dict[str, dict] = {}

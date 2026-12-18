@@ -1,0 +1,220 @@
+{
+  "schema": 2,
+  "id": "tweaks-debloat-ui-gate",
+  "version": "0.1.2",
+  "class": "mod",
+  "scope": "system",
+  "lineage": "scourge.tweaks-debloat-ui-gate",
+  "display_name": "Tweaks Debloat UI Gate",
+  "description": "Bounded fastboot-ui-ready gate for three background units; UI, audio, CarPlay and network paths are never gated.",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": true,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "bin/debloat-apply.sh",
+      "sha256": "077b425af1845d3fcf8675b774b611f48781f95919e384fcf2ad2f296ebefdef",
+      "size": 2856
+    },
+    {
+      "path": "bin/ui-ready-gate.sh",
+      "sha256": "ba2f7a98e8a5ab54518452e1101d222a37ac08677b24ef657e9039878815f7df",
+      "size": 2991
+    },
+    {
+      "path": "systemd/fastboot-ui-ready.service",
+      "sha256": "bf7359dfa8f32a83c1dcb094a285f2ea86e9cc9ac44c59270ea81f0cd85fe5dd",
+      "size": 410
+    },
+    {
+      "path": "systemd/dropins/MediaBrowser.service.conf",
+      "sha256": "9f280141c64af152c572785b97d8532665914924333ec68a7c9bac52f35a1fb8",
+      "size": 383
+    },
+    {
+      "path": "systemd/dropins/busybox-klogd.service.conf",
+      "sha256": "c2d81b8f69f84df51ef6c61780ffd2bde34b44cd5beb2ed8b3eb6a0141b639a0",
+      "size": 397
+    },
+    {
+      "path": "systemd/dropins/busybox-syslog.service.conf",
+      "sha256": "00b26ec101164e9d063bfd46ba53bf5c9c4ad9643777693e0faf68ab0a7a48e0",
+      "size": 398
+    },
+    {
+      "path": "ui/contributions.json",
+      "sha256": "f0af1ce935124a70e4983c48aa10caf5421d95534b8cfae0bb17e154452a5471",
+      "size": 556
+    }
+  ],
+  "files": [
+    {
+      "payload": "bin/debloat-apply.sh",
+      "destination": "/app/share/scourge/packages/tweaks-debloat-ui-gate/bin/debloat-apply.sh",
+      "sha256": "077b425af1845d3fcf8675b774b611f48781f95919e384fcf2ad2f296ebefdef",
+      "size": 2856,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "bin/ui-ready-gate.sh",
+      "destination": "/app/share/scourge/packages/tweaks-debloat-ui-gate/bin/ui-ready-gate.sh",
+      "sha256": "ba2f7a98e8a5ab54518452e1101d222a37ac08677b24ef657e9039878815f7df",
+      "size": 2991,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/fastboot-ui-ready.service",
+      "destination": "/etc/systemd/system/fastboot-ui-ready.service",
+      "sha256": "bf7359dfa8f32a83c1dcb094a285f2ea86e9cc9ac44c59270ea81f0cd85fe5dd",
+      "size": 410,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/dropins/MediaBrowser.service.conf",
+      "destination": "/app/share/scourge/packages/tweaks-debloat-ui-gate/systemd/dropins/MediaBrowser.service.conf",
+      "sha256": "9f280141c64af152c572785b97d8532665914924333ec68a7c9bac52f35a1fb8",
+      "size": 383,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/dropins/busybox-klogd.service.conf",
+      "destination": "/app/share/scourge/packages/tweaks-debloat-ui-gate/systemd/dropins/busybox-klogd.service.conf",
+      "sha256": "c2d81b8f69f84df51ef6c61780ffd2bde34b44cd5beb2ed8b3eb6a0141b639a0",
+      "size": 397,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/dropins/busybox-syslog.service.conf",
+      "destination": "/app/share/scourge/packages/tweaks-debloat-ui-gate/systemd/dropins/busybox-syslog.service.conf",
+      "sha256": "00b26ec101164e9d063bfd46ba53bf5c9c4ad9643777693e0faf68ab0a7a48e0",
+      "size": 398,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "ui/contributions.json",
+      "destination": "/rw_data/scourge/packages/tweaks-debloat-ui-gate/ui/contributions.json",
+      "sha256": "f0af1ce935124a70e4983c48aa10caf5421d95534b8cfae0bb17e154452a5471",
+      "size": 556,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [
+    {
+      "unit": "fastboot-ui-ready.service",
+      "enable": true
+    }
+  ],
+  "permissions": {
+    "micom": []
+  },
+  "data": [
+    {
+      "path": "/rw_data/scourge/packages/tweaks-debloat-ui-gate",
+      "purge_on_remove": false
+    }
+  ],
+  "relations": {
+    "provides": [],
+    "requires": [
+      {
+        "name": "ui.host.tweaks",
+        "version": 1
+      },
+      {
+        "name": "tweaks.core",
+        "version": 1
+      }
+    ],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "ui": {
+    "tiles": [],
+    "contributions": [
+      {
+        "contract": "ui.contributions@1",
+        "schema": 1,
+        "host": "tweaks",
+        "host_abi": "ui.host.tweaks@1",
+        "package": "tweaks-debloat-ui-gate",
+        "type": "control",
+        "controls": [
+          {
+            "id": "debloat.ui-gate.enabled",
+            "kind": "toggle",
+            "title": "Tweak: Debloat - ui-gate",
+            "description": "Safe UI-ready gate for three background units",
+            "group": "Debloat",
+            "order": 60,
+            "default": true,
+            "allow_driving": true,
+            "apply": {
+              "kind": "http",
+              "service": "tweaks-core"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "validation": {
+    "level": "wip",
+    "facets": [
+      {
+        "name": "manifest, helper exact-restore and Tweaks core/manager host tests",
+        "level": "offline-validated"
+      },
+      {
+        "name": "Mode V vendor-systemd-225 lab fixture tweaks-debloat-plugins",
+        "level": "vm-validated",
+        "note": "potentially unstable and partly tested WIP; run 1797430031301218481 is the pre-narrowing baseline; narrowed VM rerun pending; disposable lab overlay, not car-validated; full seven-plugin clean boot pending"
+      }
+    ]
+  }
+}
