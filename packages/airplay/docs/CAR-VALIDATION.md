@@ -72,9 +72,11 @@ not the expected 1920×720/ivi configuration.
 
 ## R4 — fixes and re-run
 
-Record every gap in `TODO.md`, fix on the branch, re-run R0–R3 and update
-`STATUS.md`. The branch stays unmerged until the owner decides otherwise; no
-automatic merge to `main`.
+Record every gap in `TODO.md`, fix on a follow-up branch, re-run R0–R3 and
+update `STATUS.md`. The WIP checkpoint was merged to local `main` by owner
+decision (not pushed) and remains WIP pending car re-test; follow-up R4 work
+stays unmerged until the owner decides otherwise, with no automatic merge to
+`main`.
 
 ## Stop conditions
 

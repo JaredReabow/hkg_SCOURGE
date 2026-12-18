@@ -3220,18 +3220,30 @@ impl<'a> Engine<'a> {
     /// unit is stopped through the same bounded `--no-block stop` path `/service`
     /// uses, then polled until `inactive`/`failed`. A spawn failure is a
     /// `SystemdFailure`; a stop exit is data, and the probe decides.
-    fn confirm_removal_units(&self, units: &[String], declared: &[String]) -> Result<()> {
+    ///
+    /// Returns the pre-stop enabled/active snapshot so a later transaction
+    /// rollback restores the state that existed before this pre-flight stopped
+    /// anything. Every unit is probed before the first stop, and already-stopped
+    /// units are restored if a later stop is refused, so a pre-flight failure
+    /// leaves the live state as it found it.
+    fn confirm_removal_units(
+        &self,
+        units: &[String],
+        declared: &[String],
+    ) -> Result<Vec<ServicePriorState>> {
         if units.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         if self.no_systemd {
             return Err(systemd_failure(
                 "systemd control is disabled (SCOURGE_NO_SYSTEMD)",
             ));
         }
+        let priors = self.capture_units(units)?;
+        let mut observed = Vec::with_capacity(units.len());
         for unit in units {
             let deadline = Instant::now() + self.remove_confirm;
-            let mut state = match self.unit_state(unit, deadline)? {
+            let state = match self.unit_state(unit, deadline)? {
                 Observation::State(state) => state,
                 Observation::Deadline => {
                     return Err(crate::service::Refusal::UnitRunning {
@@ -3241,55 +3253,75 @@ impl<'a> Engine<'a> {
                     .into())
                 }
             };
-            if crate::service::is_down(&state) {
-                continue;
-            }
-            if declared.iter().any(|declared_unit| declared_unit == unit) {
+            observed.push(state);
+        }
+        for (unit, state) in units.iter().zip(&observed) {
+            if !crate::service::is_down(state)
+                && declared.iter().any(|declared_unit| declared_unit == unit)
+            {
                 return Err(crate::service::Refusal::UnitRunning {
                     unit: unit.clone(),
                     detail: format!("state: {state}"),
                 }
                 .into());
             }
-            let queued = self.stop_unit(unit, deadline)?;
-            if queued == Cmd::TimedOut {
-                return Err(crate::service::Refusal::UnitRunning {
-                    unit: unit.clone(),
-                    detail: "stop did not answer before the deadline".into(),
-                }
-                .into());
+        }
+        let mut stopped: Vec<ServicePriorState> = Vec::new();
+        for ((unit, state), prior) in units.iter().zip(&observed).zip(&priors) {
+            if crate::service::is_down(state) {
+                continue;
             }
-            let mut delay = Duration::ZERO;
-            loop {
-                if !delay.is_zero() {
-                    std::thread::sleep(delay);
-                }
-                match self.unit_state(unit, deadline)? {
-                    Observation::State(next) => state = next,
-                    Observation::Deadline => {
-                        return Err(crate::service::Refusal::UnitRunning {
-                            unit: unit.clone(),
-                            detail: "is-active did not answer before the deadline".into(),
-                        }
-                        .into())
-                    }
-                }
-                if crate::service::is_down(&state) {
-                    break;
-                }
-                let now = Instant::now();
-                if now >= deadline {
+            let deadline = Instant::now() + self.remove_confirm;
+            let stop_result = (|| -> Result<()> {
+                let queued = self.stop_unit(unit, deadline)?;
+                if queued == Cmd::TimedOut {
                     return Err(crate::service::Refusal::UnitRunning {
                         unit: unit.clone(),
-                        detail: format!("state: {state}"),
+                        detail: "stop did not answer before the deadline".into(),
                     }
                     .into());
                 }
-                delay = crate::service::DEFAULT_INTERVAL
-                    .min(deadline.saturating_duration_since(now));
+                let mut delay = Duration::ZERO;
+                loop {
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                    }
+                    let state = match self.unit_state(unit, deadline)? {
+                        Observation::State(state) => state,
+                        Observation::Deadline => {
+                            return Err(crate::service::Refusal::UnitRunning {
+                                unit: unit.clone(),
+                                detail: "is-active did not answer before the deadline".into(),
+                            }
+                            .into())
+                        }
+                    };
+                    if crate::service::is_down(&state) {
+                        return Ok(());
+                    }
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(crate::service::Refusal::UnitRunning {
+                            unit: unit.clone(),
+                            detail: format!("state: {state}"),
+                        }
+                        .into());
+                    }
+                    delay = crate::service::DEFAULT_INTERVAL
+                        .min(deadline.saturating_duration_since(now));
+                }
+            })();
+            if let Err(error) = stop_result {
+                if let Err(restore_error) = self.restore_services(&stopped) {
+                    eprintln!(
+                        "warning: could not restore removal units after stop failure: {restore_error:#}"
+                    );
+                }
+                return Err(error);
             }
+            stopped.push(prior.clone());
         }
-        Ok(())
+        Ok(priors)
     }
 
     /// Preflight and collect every `<base>/*.wants/<unit>` symlink this
@@ -3716,7 +3748,7 @@ impl<'a> Engine<'a> {
     /// HTTP, jobs) must use [`Engine::apply_consented`]; this entry point is
     /// kept for internal removal/built-in paths and tests.
     pub fn apply(&self, plan: &Plan) -> Result<Receipt> {
-        self.apply_inner(plan, None, &[], &[], self.guard)
+        self.apply_inner(plan, None, &[], &[], self.guard, None)
     }
 
     /// Apply a plan with per-warning consent. Consent, plan content and the
@@ -3729,6 +3761,7 @@ impl<'a> Engine<'a> {
             &consent.accepted_warnings,
             &consent.accepted_warning_ids,
             self.guard,
+            None,
         )
     }
 
@@ -3744,6 +3777,7 @@ impl<'a> Engine<'a> {
         accepted_warnings: &[AcceptedWarning],
         accepted_warning_ids: &[String],
         guard: Option<&crate::guard::MutationGuard<'_>>,
+        service_prior_override: Option<Vec<ServicePriorState>>,
     ) -> Result<Receipt> {
         let removing = plan.provenance == "remove";
         // Reserved manager paths are refused before the first effect, whatever
@@ -3784,7 +3818,10 @@ impl<'a> Engine<'a> {
         fs::create_dir_all(&txn_dir)?;
         let plan_json = serde_json::to_vec_pretty(&plan.view())?;
         atomic_write(&txn_dir.join("plan.json"), &plan_json, 0o644, 0, 0, None)?;
-        let mut service_prior = self.capture_services(plan)?;
+        let mut service_prior = match service_prior_override {
+            Some(prior) => prior,
+            None => self.capture_services(plan)?,
+        };
         if removing {
             // A removal restores the services a replacement retired. Their
             // current (retired) state belongs in the snapshot too, so a
@@ -5860,13 +5897,6 @@ impl<'a> Engine<'a> {
         // exact unit file it installed. Adopted receipts have no `/service`
         // surface and keep their existing legacy-service restore path.
         let units = crate::service::removal_units(&installed);
-        // Probe/stop before any file or receipt is deleted. A declared unit
-        // that is up refuses; a file-only unit is stopped and confirmed down.
-        if let Err(error) =
-            self.confirm_removal_units(&units, &installed.services)
-        {
-            return Err(map_removal_systemd(error));
-        }
         let mut mutations = Vec::new();
         for file in &installed.files {
             let host = self.paths.host(&file.destination)?;
@@ -6022,9 +6052,33 @@ impl<'a> Engine<'a> {
             remove_migration: None,
         };
         let _ = seal_plan(&mut plan, self.paths);
-        let receipt = self
-            .apply_inner(&plan, None, &[], &[], Some(guard))
+        // Probe/stop before any file or receipt is deleted, after every plan
+        // and drift check has passed. The snapshot is the state before this
+        // pre-flight stopped file-only units, so rollback/recovery restores it.
+        let service_prior = self
+            .confirm_removal_units(&units, &installed.services)
             .map_err(map_removal_systemd)?;
+        let receipt = match self.apply_inner(
+            &plan,
+            None,
+            &[],
+            &[],
+            Some(guard),
+            Some(service_prior.clone()),
+        ) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                // `apply_inner` restores services from its own rollback path;
+                // an early refusal before that path must not leave the
+                // pre-flight stop in place either.
+                if let Err(restore_error) = self.restore_services(&service_prior) {
+                    eprintln!(
+                        "warning: could not restore removal units after failed remove: {restore_error:#}"
+                    );
+                }
+                return Err(map_removal_systemd(error));
+            }
+        };
         if id == "wifi" {
             let marker = self.paths.host(WIFI_MARKER)?;
             if marker.exists() {
@@ -8235,7 +8289,7 @@ mod tests {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\necho \"$*\" >> \"{log}\"\ncase \"$1\" in\n  is-active) if [ -f \"{state}\" ]; then echo active; exit 0; else echo inactive; exit 3; fi ;;\n  is-enabled) exit 1 ;;\n  daemon-reload) exit 0 ;;\n  --no-block) case \"$2\" in start) touch \"{state}\"; exit 0;; stop) {stop}; exit 0;; esac ;;\n  stop) {stop}; exit 0 ;;\n  enable|disable|start|restart) exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+                "#!/bin/sh\necho \"$*\" >> \"{log}\"\ncase \"$1\" in\n  is-active) if [ -f \"{state}\" ]; then echo active; exit 0; else echo inactive; exit 3; fi ;;\n  is-enabled) exit 1 ;;\n  daemon-reload) exit 0 ;;\n  --no-block) case \"$2\" in start) touch \"{state}\"; exit 0;; stop) {stop}; exit 0;; esac ;;\n  stop) {stop}; exit 0 ;;\n  enable|disable) exit 0 ;;\n  start|restart) touch \"{state}\"; exit 0 ;;\n  *) exit 0 ;;\nesac\n",
                 log = log.display(),
                 state = state.display(),
                 stop = stop
@@ -9249,6 +9303,32 @@ mod tests {
     }
 
     #[test]
+    fn removal_drift_refusal_keeps_a_running_file_only_unit_up() {
+        let root = unique("remove-drift-file-only");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let destination = "/etc/systemd/system/demo.service";
+        removal_fixture(&root, &paths, "demo", unit, false);
+        seed_service_state(&paths, "demo");
+        let host = root.join(destination.trim_start_matches('/'));
+        fs::write(&host, b"[Unit]\nDescription=drifted\n").unwrap();
+        let engine = removal_engine(&paths, removal_systemctl(&root, true, true), 300);
+
+        let error = engine.remove("demo").unwrap_err();
+        assert!(format!("{error:#}").contains("has drifted"), "{error:#}");
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+        assert!(
+            root.join("removal-active").exists(),
+            "the drift refusal stopped the file-only unit"
+        );
+        let log = fs::read_to_string(root.join("removal-systemctl.log")).unwrap_or_default();
+        assert!(!log.contains("stop"), "drift refusal stopped the unit: {log}");
+        assert!(pending_transaction(&paths).unwrap().is_none());
+    }
+
+    #[test]
     fn removal_stops_and_removes_a_running_file_only_unit() {
         let root = unique("remove-file-only");
         let paths = Paths::for_test(&root);
@@ -9439,6 +9519,46 @@ mod tests {
         assert!(pending_transaction(&paths).unwrap().is_none());
 
         fs::set_permissions(&wants, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn removal_rollback_restarts_a_file_only_unit_stopped_by_preflight() {
+        let root = unique("remove-active-file-only-rollback");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let destination = "/etc/systemd/system/demo.service";
+        removal_fixture(&root, &paths, "demo", unit, false);
+        seed_service_state(&paths, "demo");
+
+        // Force a refusal after the pre-flight stop: the unit destination
+        // becomes an equal-bytes symlink, which the mutation loop rejects.
+        let unit_host = root.join(destination.trim_start_matches('/'));
+        let real = root.join("etc/demo-real.service");
+        fs::write(&real, b"[Unit]\nDescription=removal\n").unwrap();
+        fs::remove_file(&unit_host).unwrap();
+        std::os::unix::fs::symlink("../../demo-real.service", &unit_host).unwrap();
+
+        let engine = removal_engine(&paths, removal_systemctl(&root, true, true), 300);
+        let error = engine.remove("demo").unwrap_err();
+        assert!(format!("{error:#}").contains("symlink"), "{error:#}");
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+        assert!(
+            root.join("removal-active").exists(),
+            "rollback did not restart the file-only unit stopped by preflight"
+        );
+        let log = fs::read_to_string(root.join("removal-systemctl.log")).unwrap();
+        assert!(
+            log.contains("--no-block stop -- demo.service"),
+            "the bounded pre-flight stop was not used: {log}"
+        );
+        assert!(
+            log.lines().any(|line| line == "start demo.service"),
+            "rollback did not start the stopped file-only unit: {log}"
+        );
+        assert!(paths.service_state_dir().join("demo.json").exists());
+        assert!(pending_transaction(&paths).unwrap().is_none());
     }
 
     #[test]
