@@ -141,9 +141,13 @@ sh tests/networking/test_networking_qml.sh
 The test is offline Qt 6 only; vendor Qt 5, the adapter host, the schema-2
 manager and the car remain pending.
 
-## Alpha AltUI (platform-managed grid prototype)
+## AltUI (experimental / WIP)
 
-`scripts/patch_altui.py` injects the alpha **AltUI** launcher tile and a
+**Status: Experimental / WIP.** This is an alpha platform-managed alternate
+Home grid prototype, not a finished or default Home UI. Stock Home stays the
+default and fallback; the car deployment is a prototype for evaluation only.
+
+`scripts/patch_altui.py` injects the experimental **AltUI** launcher tile and a
 platform-managed Home grid overlay into either the stock AppHomeScreen host
 (authentic VM) or the SCOURGE advanced/adapter-patched host (car). The QML
 lives in `component/scourge-altui/`:
