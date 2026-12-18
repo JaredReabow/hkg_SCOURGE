@@ -6,3 +6,5 @@
 - [x] Build a schema-2 managed package and Home adapter offline for review.
 - [ ] Validate the bundle with the Scourge manager parser on the target firmware.
 - [ ] Validate the upstream package on the owner's parked head unit.
+- [x] Resolve automatic forecast location from a recent GPS fix and retain a manual override.
+- [ ] Verify LocationManager access from the managed Weather service and both location modes on the head unit.

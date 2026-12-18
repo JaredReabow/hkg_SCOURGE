@@ -2,11 +2,9 @@
 
 **Target:** Ioniq 5 Gen5W_L, firmware `NE_E.EUR.S5W_L.001.001.260128`.
 This directory contains a first-party Go forecast backend and a standalone
-Qt Quick 2.0 page. The page shows named cities in Australia, the UK, US,
-Canada, Germany, and France; it does not infer
-the vehicle's location. Both components use a loopback HTTP contract. They
-are source for a future managed SCOURGE package, not an installable package
-yet: no manifest, service unit, or Home adapter is supplied here.
+Qt Quick 2.0 page. The page defaults to the vehicle GPS forecast and offers named cities in
+Australia, the UK, US, Canada, Germany, and France as a manual override. Both components use a loopback HTTP contract. They
+can be built into a draft managed SCOURGE bundle with the command below.
 
 The owner's separate integration has displayed Weather on a head unit and a
 manual refresh returned a forecast. These upstream files have host tests and
@@ -16,6 +14,7 @@ managed package on a car. The distinction matters for release status.
 ## Build and verify
 
 ```sh
+python3 packages/weather/build_bundle.py --out out/weather-gps-0.2.1
 cd packages/weather/backend
 go test ./...
 go vet ./...
@@ -29,7 +28,10 @@ The Go service binds to loopback by default. The UI starts hidden and exposes
 `backend/README.md` for endpoint details. The page displays a clear stale or
 unavailable state when the public forecast cannot be fetched.
 
-The city button offers eighteen locations across six countries. Choosing one immediately
+The location button offers Vehicle GPS and eighteen cities across six countries.
+If the head unit has no recent 3D fix, the page asks the driver to refresh or
+choose a city. In GPS mode, Open-Meteo receives coordinates rounded to 0.01°.
+The app stores the chosen mode and manual city locally. Choosing one immediately
 requests that city's coordinates from the public forecast backend and saves
 the selection with Qt's local Settings store. A missing or invalid saved index
 defaults to Sydney. The `Qt.labs.settings 1.0` module is a runtime dependency;

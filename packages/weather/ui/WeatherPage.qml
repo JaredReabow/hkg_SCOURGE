@@ -31,7 +31,7 @@ Item {
     property var activeRequest: null
     property var current: ({ temperatureC: null, humidityPct: null, weatherCode: null, windKmh: null, observationTime: "" })
     property var days: []
-    readonly property string uiVersion: "0.1.6"
+    readonly property string uiVersion: "0.1.7"
 
     // The selection survives closing the page and restarting Home. Keep the
     // setting as an index into the fixed public city list; invalid old values
@@ -40,9 +40,9 @@ Item {
         id: savedLocation
         category: "scourge-weather"
         property int cityIndex: 0
+        property bool useGPS: true
     }
 
-    // City-only sampling keeps this page independent of vehicle location.
     property var cities: [
         { name: "Sydney · AU", lat: -33.8688, lon: 151.2093 },
         { name: "Melbourne · AU", lat: -37.8136, lon: 144.9631 },
@@ -64,6 +64,8 @@ Item {
         { name: "Lyon · FR", lat: 45.7640, lon: 4.8357 }
     ]
     readonly property var selectedCity: cities[cityIndex]
+    readonly property bool useGPS: savedLocation.useGPS
+    readonly property string locationName: useGPS ? "Vehicle GPS" : selectedCity.name
 
     function validLoopbackEndpoint() {
         return (serviceHost === "127.0.0.1" || serviceHost === "localhost" || serviceHost === "::1")
@@ -130,13 +132,23 @@ Item {
         requestSerial++
         var serial = requestSerial
         var city = selectedCity
+        var locationLabel = locationName
         var xhr = new XMLHttpRequest()
-        activeRequest = xhr; loading = true; message = "Updating " + city.name + " forecast…"; lastRequestAt = now
+        activeRequest = xhr; loading = true; message = "Updating forecast for " + locationLabel + "…"; lastRequestAt = now
         xhr.onreadystatechange = function() {
             if (xhr.readyState !== XMLHttpRequest.DONE || serial !== requestSerial) return
             timeoutTimer.stop(); activeRequest = null; loading = false
             if (xhr.status !== 200) {
                 stale = true
+                if (root.useGPS && xhr.status === 503) {
+                    // The backend reports a missing or stale fix separately from a feed error.
+                    try {
+                        if (JSON.parse(xhr.responseText).code === "gps_unavailable") {
+                            message = "Vehicle GPS unavailable. Refresh or choose a city."
+                            return
+                        }
+                    } catch (e) {}
+                }
                 if (!firstHttpRetryUsed && root.requested && root.visible) {
                     firstHttpRetryUsed = true; retryPending = true
                     message = "Weather service not ready. Retrying once…"
@@ -148,23 +160,36 @@ Item {
                 var result = parsePayload(JSON.parse(xhr.responseText))
                 current = result.current; days = result.daily; sourceName = result.source
                 fetchedAt = result.fetchedAt; hasResponse = true; stale = result.stale
-                message = stale ? "Forecast is marked stale by the service." : "Forecast updated for " + city.name + "."
+                message = stale ? "Forecast is marked stale by the service." : "Forecast updated for " + locationLabel + "."
             } catch (e) { stale = true; message = "Weather service response could not be read." }
         }
-        xhr.open("GET", serviceBase + "/weather?lat=" + encodeURIComponent(city.lat.toFixed(4)) + "&lon=" + encodeURIComponent(city.lon.toFixed(4)))
+        var path = useGPS ? "/weather?location=gps"
+                          : "/weather?lat=" + encodeURIComponent(city.lat.toFixed(4)) + "&lon=" + encodeURIComponent(city.lon.toFixed(4))
+        xhr.open("GET", serviceBase + path)
         xhr.send(); timeoutTimer.restart()
     }
     function manualRefresh() {
         retryTimer.stop(); retryPending = false
         refresh(false)
     }
+    function selectGPS() {
+        if (useGPS) return
+        savedLocation.useGPS = true
+        reloadLocation()
+    }
     function selectCity(index) {
-        if (index < 0 || index >= cities.length || index === cityIndex) return
+        if (index < 0 || index >= cities.length || (!useGPS && index === cityIndex)) return
+        savedLocation.cityIndex = index
+        savedLocation.useGPS = false
+        reloadLocation()
+    }
+    function reloadLocation() {
         requestSerial++
         cancelRequest()
-        cityIndex = index; savedLocation.cityIndex = index
+        firstHttpRetryUsed = false
         hasResponse = false; current = ({ temperatureC: null, humidityPct: null, weatherCode: null, windKmh: null, observationTime: "" }); days = []
-        stale = true; message = "Selected " + selectedCity.name + ". Refresh to load its forecast."; refresh(true)
+        stale = true
+        refresh(true)
     }
     function condition(code) {
         if (code === null) return "Conditions unavailable"
@@ -203,7 +228,7 @@ Item {
             Rectangle {
                 width: 230; height: 52; radius: 9; anchors.right: refreshButton.left; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
                 color: selectMouse.pressed ? "#294A60" : "#22394A"; border.color: "#429AC7"
-                Text { anchors.centerIn: parent; text: root.selectedCity.name + "  v"; color: "white"; font.pixelSize: 18; font.bold: true }
+                Text { anchors.centerIn: parent; text: root.locationName + "  v"; color: "white"; font.pixelSize: 18; font.bold: true }
                 MouseArea { id: selectMouse; anchors.fill: parent; onClicked: cityPopup.visible = !cityPopup.visible }
             }
             Rectangle {
@@ -220,23 +245,53 @@ Item {
             }
         }
         Rectangle {
-            id: cityPopup; visible: false; z: 5; x: parent.width - 506; y: 68; width: 230; height: root.cities.length * 29 + 8; radius: 8; color: "#24262C"; border.color: "#429AC7"
-            Column {
-                anchors.fill: parent; anchors.margins: 4; spacing: 0
-                Repeater {
-                    model: root.cities
-                    delegate: Rectangle {
-                        width: cityPopup.width - 8; height: 29; radius: 5; color: root.cityIndex === index ? "#294A60" : cityMouse.pressed ? "#383940" : "transparent"
-                        Text { anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter; text: modelData.name; color: "#F5F6F8"; font.pixelSize: 16 }
-                        MouseArea { id: cityMouse; anchors.fill: parent; onClicked: { cityPopup.visible = false; root.selectCity(index) } }
+            id: cityPopup
+            visible: false; z: 5; x: parent.width - 506; y: 68; width: 230
+            readonly property int rowHeight: 52
+            height: Math.max(0, Math.min(locationRows.height + 8, parent.height - y - 8))
+            radius: 8; color: "#24262C"; border.color: "#429AC7"
+            Flickable {
+                id: locationList
+                anchors.fill: parent; anchors.margins: 4
+                clip: true
+                contentWidth: width
+                contentHeight: locationRows.height
+                flickableDirection: Flickable.VerticalFlick
+                boundsBehavior: Flickable.StopAtBounds
+                Column {
+                    id: locationRows
+                    width: locationList.width - 6
+                    Rectangle {
+                        width: locationRows.width; height: cityPopup.rowHeight; radius: 5
+                        color: root.useGPS ? "#294A60" : gpsMouse.pressed ? "#383940" : "transparent"
+                        Text { anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter; text: "Vehicle GPS"; color: "#F5F6F8"; font.pixelSize: 18 }
+                        MouseArea { id: gpsMouse; anchors.fill: parent; onClicked: { cityPopup.visible = false; root.selectGPS() } }
+                    }
+                    Repeater {
+                        model: root.cities
+                        delegate: Rectangle {
+                            width: locationRows.width; height: cityPopup.rowHeight; radius: 5
+                            color: !root.useGPS && root.cityIndex === index ? "#294A60" : cityMouse.pressed ? "#383940" : "transparent"
+                            Text { anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter; text: modelData.name; color: "#F5F6F8"; font.pixelSize: 18 }
+                            MouseArea { id: cityMouse; anchors.fill: parent; onClicked: { cityPopup.visible = false; root.selectCity(index) } }
+                        }
                     }
                 }
+            }
+            // Show that more locations are available below the touch viewport.
+            Rectangle {
+                visible: locationList.contentHeight > locationList.height
+                anchors.right: parent.right; anchors.rightMargin: 5
+                y: locationList.y + locationList.height * locationList.visibleArea.yPosition
+                width: 3; radius: 1.5
+                height: locationList.height * locationList.visibleArea.heightRatio
+                color: "#429AC7"
             }
         }
         Rectangle {
             id: statusStrip; x: 0; y: 72; width: parent.width; height: 42; radius: 8; color: root.loading || root.retryPending || root.hasResponse && !root.stale ? "#192D39" : "#30291B"; border.color: root.loading || root.retryPending || root.hasResponse && !root.stale ? "#2D7192" : "#B58D3D"
             Text { x: 18; anchors.verticalCenter: parent.verticalCenter; text: root.loading && !root.hasResponse || root.retryPending ? "LOADING FORECAST" : !root.hasResponse ? "NO CURRENT DATA" : root.stale ? "STALE / CHECK SOURCE" : "PUBLIC FORECAST · CURRENT"; color: root.loading || root.retryPending ? "#70C4E9" : root.stale || !root.hasResponse ? "#F1C96F" : "#70C4E9"; font.pixelSize: 16; font.bold: true }
-            Text { x: 310; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 330; text: "City forecast: " + root.selectedCity.name + "   ·   " + (root.hasResponse ? "Fetched: " + root.fetchedAt : "No successful weather response yet"); color: "#D0D2D8"; font.pixelSize: 16; elide: Text.ElideRight }
+            Text { x: 310; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 330; text: "Forecast: " + root.locationName + "   ·   " + (root.hasResponse ? "Fetched: " + root.fetchedAt : "No successful weather response yet"); color: "#D0D2D8"; font.pixelSize: 16; elide: Text.ElideRight }
         }
         Rectangle {
             id: progressTrack; x: 0; y: 118; width: parent.width; height: 3; color: "#282A30"; visible: root.loading || root.retryPending
@@ -246,7 +301,7 @@ Item {
         }
         Rectangle {
             id: currentCard; x: 0; y: 132; width: parent.width * 0.39; height: parent.height - 176; radius: 12; color: "#1C1D22"; border.color: "#393B42"
-            Text { x: 28; y: 22; text: root.selectedCity.name; color: "#F5F6F8"; font.pixelSize: 31; font.bold: true }
+            Text { x: 28; y: 22; text: root.locationName; color: "#F5F6F8"; font.pixelSize: 31; font.bold: true }
             Text { x: 28; y: 64; text: "Current conditions"; color: "#9DA3AE"; font.pixelSize: 18 }
             Text { x: 30; y: 112; text: root.metric(root.current.temperatureC, "°C"); color: "#F5F6F8"; font.pixelSize: 90; font.bold: true }
             Text { x: 34; y: 220; text: root.condition(root.current.weatherCode); color: "#70C4E9"; font.pixelSize: 25; font.bold: true }
@@ -256,7 +311,7 @@ Item {
             Text { x: 270; y: 282; text: "WIND"; color: "#9DA3AE"; font.pixelSize: 15; font.bold: true }
             Text { x: 270; y: 306; text: root.metric(root.current.windKmh, " km/h"); color: "#F5F6F8"; font.pixelSize: 26 }
             Text { x: 32; y: 350; width: parent.width - 64; text: "Observed: " + root.current.observationTime; color: "#9DA3AE"; font.pixelSize: 15; elide: Text.ElideRight }
-            Text { x: 32; y: 378; width: parent.width - 64; height: 28; text: "Selected city forecast · not live vehicle location"; color: "#E6BB55"; font.pixelSize: 14; wrapMode: Text.WordWrap; elide: Text.ElideRight }
+            Text { x: 32; y: 378; width: parent.width - 64; height: 28; text: root.useGPS ? "Vehicle GPS forecast · approximate location" : "Selected city forecast"; color: "#E6BB55"; font.pixelSize: 14; wrapMode: Text.WordWrap; elide: Text.ElideRight }
         }
         Text { x: parent.width * 0.42; y: 132; text: "THREE-DAY FORECAST"; color: "#E6BB55"; font.pixelSize: 18; font.bold: true }
         Row {
@@ -285,7 +340,7 @@ Item {
         }
         Rectangle {
             id: footer; x: 0; y: parent.height - 26; width: parent.width; height: 22; color: "transparent"
-            Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 310; height: parent.height; text: "Source: Open-Meteo  ·  Selected city forecast  ·  Not live vehicle location"; color: "#8F949E"; font.pixelSize: 15; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter; textFormat: Text.PlainText }
+            Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 310; height: parent.height; text: "Source: Open-Meteo"; color: "#8F949E"; font.pixelSize: 15; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter; textFormat: Text.PlainText }
             Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: 290; height: parent.height; text: "By github.com/JaredReabow"; color: "#8F949E"; font.pixelSize: 15; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; textFormat: Text.PlainText }
         }
     }

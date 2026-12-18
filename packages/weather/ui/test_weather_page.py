@@ -25,11 +25,15 @@ class WeatherPageTest(unittest.TestCase):
         self.assertIn("LOADING FORECAST", PAGE)
         self.assertIn("STALE / CHECK SOURCE", PAGE)
         self.assertIn("Weather results are unavailable", PAGE)
-        self.assertIn("Not live vehicle location", PAGE)
+        self.assertIn("Vehicle GPS unavailable. Refresh or choose a city.", PAGE)
         self.assertIn("By github.com/JaredReabow", PAGE)
         self.assertIn("y: parent.height - 26", PAGE)
 
-    def test_city_selection_drives_forecast_and_is_saved(self):
+    def test_gps_is_default_and_manual_city_selection_is_saved(self):
+        self.assertIn("property bool useGPS: true", PAGE)
+        self.assertIn('"/weather?location=gps"', PAGE)
+        self.assertIn("savedLocation.useGPS = false", PAGE)
+        self.assertIn("savedLocation.useGPS = true", PAGE)
         self.assertIn("import Qt.labs.settings 1.0", PAGE)
         self.assertIn('category: "scourge-weather"', PAGE)
         self.assertIn("savedLocation.cityIndex = index", PAGE)
@@ -37,6 +41,16 @@ class WeatherPageTest(unittest.TestCase):
         self.assertIn('"/weather?lat="', PAGE)
         for country in ("AU", "UK", "US", "CA", "DE", "FR"):
             self.assertIn("· " + country + '"', PAGE)
+
+    def test_location_choices_scroll_inside_available_height(self):
+        popup = PAGE.split("id: cityPopup", 1)[1].split("id: statusStrip", 1)[0]
+        self.assertIn("Math.min(locationRows.height + 8, parent.height - y - 8)", popup)
+        self.assertIn("Flickable {", popup)
+        self.assertIn("clip: true", popup)
+        self.assertIn("contentHeight: locationRows.height", popup)
+        self.assertIn("flickableDirection: Flickable.VerticalFlick", popup)
+        self.assertIn("readonly property int rowHeight: 52", popup)
+        self.assertEqual(popup.count("height: cityPopup.rowHeight"), 2)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 FILES = (
     ("bin/scourge-weather", "/app/share/scourge/packages/weather/bin/scourge-weather", 0o755),
     ("WeatherPage.qml", "/app/share/scourge/packages/weather/WeatherPage.qml", 0o644),
@@ -62,7 +62,7 @@ def build(output: Path, go: str) -> dict:
         manifest = {
             "schema": 2, "id": "weather", "version": VERSION, "class": "app", "scope": "package",
             "lineage": "scourge.weather", "display_name": "Weather",
-            "description": "Independent selected-city forecast from public Open-Meteo data.",
+            "description": "Open-Meteo forecasts for vehicle GPS or a manually selected city.",
             "firmware": ["NE_E.EUR.S5W_L.001.001.260128"], "arch": ["x86_64"], "manager_min": "0.8.0",
             "protected": False, "removable": True, "requires_reboot": False, "default_install": False,
             "payload": payload, "files": files, "operations": [],

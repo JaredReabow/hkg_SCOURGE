@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Package main provides a compact, read-only proxy for public Open-Meteo
-// forecast data. It has no vehicle integration or location discovery.
+// forecast data with a read-only vehicle location option.
 package main
 
 import (
@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	version         = "0.1.6"
+	version         = "0.1.7"
 	forecastURL     = "https://api.open-meteo.com/v1/forecast"
 	maxBodyBytes    = 64 << 10
 	maxCacheEntries = 32
@@ -79,6 +79,8 @@ type cacheEntry struct {
 }
 
 type weatherService struct {
+	gps      gpsReader
+	gpsSlot  chan struct{}
 	client   *http.Client
 	now      func() time.Time
 	endpoint string
@@ -92,7 +94,7 @@ func newWeatherService(client *http.Client) *weatherService {
 	if client == nil {
 		client = &http.Client{Timeout: fetchTimeout}
 	}
-	return &weatherService{client: client, now: time.Now, endpoint: forecastURL, cache: make(map[string]cacheEntry)}
+	return &weatherService{client: client, now: time.Now, endpoint: forecastURL, cache: make(map[string]cacheEntry), gps: vehicleForecastPosition, gpsSlot: make(chan struct{}, 1)}
 }
 
 func (s *weatherService) weather(ctx context.Context, lat, lon float64) (weatherResponse, bool) {
@@ -227,7 +229,10 @@ func (s *weatherService) get(key string) (cacheEntry, bool) {
 func coordinateKey(lat, lon float64) string { return fmt.Sprintf("%.4f,%.4f", lat, lon) }
 
 func parseCoordinates(r *http.Request) (float64, float64, error) {
-	query := r.URL.Query()
+	return parseCoordinateValues(r.URL.Query())
+}
+
+func parseCoordinateValues(query url.Values) (float64, float64, error) {
 	if len(query) != 2 || len(query["lat"]) != 1 || len(query["lon"]) != 1 {
 		return 0, 0, errors.New("lat and lon are required")
 	}
@@ -252,10 +257,27 @@ func weatherHandler(s *weatherService) http.Handler {
 		writeJSON(w, http.StatusOK, healthResponse{Version: version})
 	})
 	mux.HandleFunc("GET /weather", func(w http.ResponseWriter, r *http.Request) {
-		lat, lon, err := parseCoordinates(r)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
+		query := r.URL.Query()
+		var lat, lon float64
+		var err error
+		if len(query) == 1 && len(query["location"]) == 1 && query.Get("location") == "gps" {
+			select {
+			case s.gpsSlot <- struct{}{}:
+				lat, lon, err = s.gps(r.Context())
+				<-s.gpsSlot
+			default:
+				err = errGPSUnavailable
+			}
+			if err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "gps_unavailable"})
+				return
+			}
+		} else {
+			lat, lon, err = parseCoordinates(r)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
 		}
 		response, fresh := s.weather(r.Context(), lat, lon)
 		status := http.StatusOK
