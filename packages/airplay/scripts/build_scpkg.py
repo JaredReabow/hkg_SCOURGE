@@ -135,7 +135,15 @@ def ensure_built(binaries: dict[str, Path], no_build: bool) -> None:
         return
 
     if not binaries["receiver"].is_file():
-        print("== building Rust receiver", flush=True)
+        print("== building UxPlay 1.73.7 receiver", flush=True)
+        subprocess.run(
+            ["sh", str(ROOT / "scripts/build_uxplay.sh")],
+            cwd=REPO,
+            check=True,
+        )
+    if (not binaries["owner_receiver"].is_file()
+            or not binaries["supervisor"].is_file()):
+        print("== building Rust receiver and supervisor", flush=True)
         subprocess.run(
             ["sh", str(ROOT / "scripts/build_rust.sh")],
             cwd=REPO,
@@ -317,11 +325,18 @@ def build_variant(variant: str, version: str, binaries: dict[str, Path],
         stage = Path(tmp)
         payload = stage / "payload"
 
-        copy_file(binaries["receiver"], payload / spec["bin_dir"] / "airplay-receiver", 0o755)
+        receiver = (binaries["receiver"] if variant == "airplay"
+                    else binaries["owner_receiver"])
+        copy_file(receiver, payload / spec["bin_dir"] / "airplay-receiver", 0o755)
         copy_file(binaries["helper"], payload / spec["bin_dir"] / "airplay-helper", 0o755)
         if include_audio:
             copy_optional_binary(binaries["audio"],
                                  payload / spec["bin_dir"] / "airplay-audio")
+        if variant == "airplay":
+            copy_file(binaries["supervisor"],
+                      payload / spec["bin_dir"] / "airplay-supervisor", 0o755)
+            copy_file(ROOT / "artifacts/systemd/airplay-firewall.sh",
+                      payload / spec["bin_dir"] / "airplay-firewall.sh", 0o755)
 
         copy_file(ROOT / "artifacts/qml/AppHomeScreen/qml_eco3.0/component/"
                          "scourge-packages/airplay/Tile.qml",
@@ -353,7 +368,19 @@ def build_variant(variant: str, version: str, binaries: dict[str, Path],
         copy_file(ROOT / "docs/THIRD_PARTY_NOTICES.md",
                   payload / spec["licenses_dir"] / "THIRD_PARTY_NOTICES.md", 0o644)
         upstream_license = (REPO / "third_party/rust/vendor/airplay/rust-airplay/LICENSE")
-        if upstream_license.is_file():
+        uxplay_license = ROOT / "build/uxplay-LICENSE.txt"
+        if variant == "airplay":
+            # UxPlay 1.73.7 is GPL-3.0; build_uxplay.sh copies its LICENSE
+            # beside the binary. Fixture/no-build test runs fall back to the
+            # identical GPL-3.0 text in the vendored rust-airplay license.
+            # Notices carry the UxPlay source URL/commit and the
+            # OpenSSL/libplist source-availability notices.
+            license_source = (uxplay_license if uxplay_license.is_file()
+                              else upstream_license)
+            if license_source.is_file():
+                copy_file(license_source,
+                          payload / spec["licenses_dir"] / "uxplay-LICENSE.txt", 0o644)
+        elif upstream_license.is_file():
             copy_file(upstream_license,
                       payload / spec["licenses_dir"] / "rust-airplay-LICENSE.txt", 0o644)
         if spec["notice_target"] is not None:
@@ -437,11 +464,19 @@ def main(argv: list[str]) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     binaries = {
-        # Missing receiver/helper are built by ensure_built() below; only
-        # --no-build requires them to exist up front.
+        # Missing binaries are built by ensure_built() below; only --no-build
+        # requires them to exist up front. The main bundle uses UxPlay
+        # (build/uxplay) and the supervisor; the owner-override bundle keeps
+        # the old Rust receiver built by build_rust.sh.
         "receiver": resolve_binary(
-            "AIRPLAY_RECEIVER_BIN", ROOT / "build/airplay-receiver",
-            "airplay-receiver", required=False),
+            "AIRPLAY_RECEIVER_BIN", ROOT / "build/uxplay",
+            "uxplay-receiver", required=False),
+        "owner_receiver": resolve_binary(
+            "AIRPLAY_OWNER_RECEIVER_BIN", ROOT / "build/airplay-receiver",
+            "airplay-owner-receiver", required=False),
+        "supervisor": resolve_binary(
+            "AIRPLAY_SUPERVISOR_BIN", ROOT / "build/airplay-supervisor",
+            "airplay-supervisor", required=False),
         "helper": resolve_binary(
             "AIRPLAY_HELPER_BIN", ROOT / "build/airplay-helper",
             "airplay-helper", required=False),
@@ -449,8 +484,12 @@ def main(argv: list[str]) -> int:
             "AIRPLAY_AUDIO_BIN", ROOT / "build/airplay-audio",
             "airplay-audio", required=False),
     }
-    ensure_built({"receiver": binaries["receiver"],
-                  "helper": binaries["helper"]}, args.no_build)
+    ensure_built({
+        "receiver": binaries["receiver"],
+        "owner_receiver": binaries["owner_receiver"],
+        "supervisor": binaries["supervisor"],
+        "helper": binaries["helper"],
+    }, args.no_build)
 
     include_audio = not args.without_audio and binaries["audio"].is_file()
     variants = list(VARIANTS) if args.variant == "all" else [args.variant]

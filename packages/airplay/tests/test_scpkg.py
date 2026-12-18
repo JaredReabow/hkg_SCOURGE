@@ -84,6 +84,46 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def qml_code(text: str) -> str:
+    """Strip QML comments so static gates only see executable code.
+
+    String-aware: `//` inside a URL literal is code, not a comment. The page
+    has no regex literals, so quotes and backslash escapes are enough here.
+    """
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(text):
+        char = text[i]
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        if quote:
+            out.append(char)
+            if char == "\\" and nxt:
+                out.append(nxt)
+                i += 2
+                continue
+            if char == quote:
+                quote = ""
+            i += 1
+        elif char in "\"'":
+            quote = char
+            out.append(char)
+            i += 1
+        elif char == "/" and nxt == "/":
+            i += 2
+            while i < len(text) and text[i] != "\n":
+                i += 1
+        elif char == "/" and nxt == "*":
+            i += 2
+            while i + 1 < len(text) and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+        else:
+            out.append(char)
+            i += 1
+    return "".join(out)
+
+
 def repo_version() -> str:
     text = (ROOT / "app/Cargo.toml").read_text(encoding="utf-8")
     match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
@@ -109,6 +149,8 @@ def build_env(bin_dir: Path) -> dict[str, str]:
     env = os.environ.copy()
     env.pop("SCOURGE_SIGNING_KEY", None)
     env["AIRPLAY_RECEIVER_BIN"] = str(bin_dir / "airplay-receiver")
+    env["AIRPLAY_OWNER_RECEIVER_BIN"] = str(bin_dir / "airplay-receiver")
+    env["AIRPLAY_SUPERVISOR_BIN"] = str(bin_dir / "airplay-supervisor")
     env["AIRPLAY_HELPER_BIN"] = str(bin_dir / "airplay-helper")
     env["AIRPLAY_AUDIO_BIN"] = str(bin_dir / "airplay-audio")
     return env
@@ -121,7 +163,8 @@ class ScpkgTest(unittest.TestCase):
         cls.work = Path(cls.tmp.name)
         cls.bin_dir = cls.work / "fake-bin"
         cls.bin_dir.mkdir()
-        for name in ("airplay-receiver", "airplay-helper", "airplay-audio"):
+        for name in ("airplay-receiver", "airplay-supervisor",
+                     "airplay-helper", "airplay-audio"):
             path = cls.bin_dir / name
             path.write_text(f"#!/bin/sh\n# fake {name}\nexit 0\n", encoding="utf-8")
             path.chmod(0o755)
@@ -153,7 +196,7 @@ class ScpkgTest(unittest.TestCase):
 
     def required_targets(self, manifest: dict) -> set[str]:
         p = self.paths(manifest)
-        return {
+        targets = {
             f"/{p['component']}/Tile.qml",
             f"/{p['component']}/assets/airplay_icon_n.png",
             f"/{p['component']}/assets/airplay_icon_d.png",
@@ -164,6 +207,10 @@ class ScpkgTest(unittest.TestCase):
             f"/{p['licenses']}/THIRD_PARTY_NOTICES.md",
             f"/{p['service']}",
         }
+        if manifest["id"] == "airplay":
+            targets.add(f"/{p['bin']}/airplay-supervisor")
+            targets.add(f"/{p['bin']}/airplay-firewall.sh")
+        return targets
 
     def test_bundles_and_sidecars_exist(self) -> None:
         for bundle in (self.normal_bundle, self.override_bundle):
@@ -198,7 +245,7 @@ class ScpkgTest(unittest.TestCase):
                              else "scourge.airplay.owner-override")
             self.assertEqual(manifest["class"], "app")
             self.assertEqual(manifest["scope"], "package")
-            self.assertEqual(manifest["manager_min"], "0.7.0")
+            self.assertEqual(manifest["manager_min"], "0.9.0")
             self.assertIs(manifest["protected"], False)
             self.assertIs(manifest["removable"], True)
             self.assertIs(manifest["requires_reboot"], False)
@@ -225,36 +272,17 @@ class ScpkgTest(unittest.TestCase):
                 self.assertEqual(entry["prior"], {"kind": "absent"})
 
     def test_ui_adapter_contract_and_paths(self) -> None:
-        for manifest in (self.normal, self.override):
-            tiles = manifest["ui"]["tiles"]
-            self.assertEqual(len(tiles), 1)
-            tile = tiles[0]
-            self.assertEqual(tile["tile_id"],
-                             manifest["id"])
-            root = manifest["id"]
-            self.assertTrue(tile["tile_qml"].endswith(f"/scourge-packages/{root}/Tile.qml"))
-            self.assertTrue(tile["page_qml"].endswith(f"/scourge-packages/{root}/Page.qml"))
-            self.assertTrue(tile["icon"].endswith(f"/scourge-packages/{root}/assets/airplay_icon_n.png"))
-            self.assertNotIn("contributions", manifest["ui"])
-            self.assertNotIn("tabs", manifest["ui"])
-            # The current schema-2 UiTile model has no qml_generation member;
-            # the adapter's effective generation is the default 1. If the
-            # field lands, this binds the QML marker to it.
-            generation = tile.get("qml_generation", 1)
-            self.assertEqual(generation, 1)
-        tile_qml = self.normal_members[
-            f"payload/{QML_COMPONENT}/Tile.qml"].decode()
-        self.assertIn("signal activated()", tile_qml)
-        self.assertIn("signal clicked()", tile_qml)
-        self.assertIn(f"property int qmlGeneration: {generation}", tile_qml)
-        self.assertNotIn("width: 306", tile_qml)
-        self.assertNotIn("height: 249", tile_qml)
-        self.assertNotIn("AirPlayPage", tile_qml)
-        self.assertNotIn("patch_advanced", tile_qml)
+        # The main package is a page provider for the Networking tab: no
+        # standalone HomeScreen tile is registered. The owner-override keeps
+        # its standalone tile for the old receiver.
+        self.assertEqual(self.normal["ui"]["tiles"], [])
+        self.assertNotIn("contributions", self.normal["ui"])
+        self.assertNotIn("tabs", self.normal["ui"])
         page_qml = self.normal_members[
             f"payload/{QML_PAGE}/Page.qml"].decode()
         self.assertIn("package-platform", page_qml)
-        self.assertIn(f"property int qmlGeneration: {generation}", page_qml)
+        self.assertIn("property int qmlGeneration: 1", page_qml)
+        self.assertIn("property bool embedded: false", page_qml)
         self.assertIn("property var pageHost: null", page_qml)
         self.assertIn("property var entry: null", page_qml)
         self.assertIn("signal closeRequested()", page_qml)
@@ -263,12 +291,49 @@ class ScpkgTest(unittest.TestCase):
         self.assertNotIn("127.0.0.1:8096", page_qml)
         self.assertNotIn("8096", page_qml)
         self.assertNotIn("patch_advanced", page_qml)
+        self.assertNotIn("airplay-run.sh",
+                         "\n".join(self.normal_members))
+        owner_tiles = self.override["ui"]["tiles"]
+        self.assertEqual(len(owner_tiles), 1)
+        tile = owner_tiles[0]
+        self.assertEqual(tile["tile_id"], "airplay-owner-override")
+        root = "airplay-owner-override"
+        self.assertTrue(tile["tile_qml"].endswith(f"/scourge-packages/{root}/Tile.qml"))
+        self.assertTrue(tile["page_qml"].endswith(f"/scourge-packages/{root}/Page.qml"))
+        self.assertTrue(tile["icon"].endswith(f"/scourge-packages/{root}/assets/airplay_icon_n.png"))
+        self.assertNotIn("contributions", self.override["ui"])
+        self.assertNotIn("tabs", self.override["ui"])
+        self.assertIn("qml_generation", tile)
+        self.assertEqual(tile["qml_generation"], 1)
+        tile_qml = self.override_members[
+            f"payload/{self.paths(self.override)['component']}/Tile.qml"].decode()
+        self.assertIn("signal activated()", tile_qml)
+        self.assertIn("signal clicked()", tile_qml)
+        self.assertIn("property int qmlGeneration: 1", tile_qml)
+        self.assertNotIn("width: 306", tile_qml)
+        self.assertNotIn("height: 249", tile_qml)
+        self.assertNotIn("AirPlayPage", tile_qml)
+        self.assertNotIn("patch_advanced", tile_qml)
+        self.assertIn("property int qmlGeneration: 1",
+                      self.override_members[
+                          f"payload/{self.paths(self.override)['page']}/Page.qml"
+                      ].decode())
         for members, manifest in ((self.normal_members, self.normal),
                                   (self.override_members, self.override)):
             config = json.loads(members[
                 f"payload/{self.paths(manifest)['config']}"])
             self.assertTrue(config["http_bind"].endswith(":8096"),
                             config["http_bind"])
+            if manifest["id"] == "airplay":
+                continue
+            declared = manifest["ui"]["tiles"][0]["qml_generation"]
+            for kind, shipped in (("component", "Tile.qml"),
+                                  ("page", "Page.qml")):
+                member = f"payload/{self.paths(manifest)[kind]}/{shipped}"
+                self.assertIn(f"property int qmlGeneration: {declared}",
+                              members[member].decode(),
+                              f"{manifest['id']}: {member} must declare the "
+                              f"manifest generation {declared}")
 
     def test_required_targets_and_binary_paths(self) -> None:
         for manifest in (self.normal, self.override):
@@ -310,7 +375,7 @@ class ScpkgTest(unittest.TestCase):
             self.assertIs(service["enable"], False)
             self.assertNotIn("start", service)
             self.assertNotIn("require_active", service)
-            self.assertIs(service["runtime_control"], False)
+            self.assertIs(service["runtime_control"], True)
         unit = self.normal_members[
             "payload/etc/systemd/system/airplay-receiver.service"].decode()
         active = "\n".join(
@@ -318,15 +383,28 @@ class ScpkgTest(unittest.TestCase):
             if not line.lstrip().startswith("#")
         )
         self.assertNotIn("Wants=", active)
-        self.assertNotIn("carplay_mdnsd", active)
+        self.assertNotIn("Requires=", active)
+        self.assertNotIn("Wants=carplay_mdnsd.service", active)
+        self.assertNotIn("Requires=carplay_mdnsd.service", active)
+        self.assertIn(
+            "After=multi-user.target Dbuslaunch.service carplay_mdnsd.service",
+            active)
         self.assertNotIn("Restart=always", active)
         self.assertNotIn("[Install]", active)
         self.assertIn("Restart=on-failure", active)
-        self.assertIn("/app/share/scourge/packages/airplay/bin/airplay-receiver",
-                      unit)
-        self.assertIn("ConditionPathExists=/app/share/scourge/packages/airplay/"
-                      "bin/airplay-receiver", unit)
-        self.assertIn("--config /rw_data/airplay/config.json", unit)
+        self.assertIn(
+            "ExecStart=/app/share/scourge/packages/airplay/bin/airplay-supervisor"
+            " --config /rw_data/airplay/config.json", active)
+        self.assertIn(
+            "ConditionPathExists=/app/share/scourge/packages/airplay/"
+            "bin/airplay-supervisor", unit)
+        self.assertIn(
+            "ExecStartPre=/app/share/scourge/packages/airplay/bin/"
+            "airplay-firewall.sh start", unit)
+        self.assertIn(
+            "ExecStopPost=/app/share/scourge/packages/airplay/bin/"
+            "airplay-firewall.sh stop", unit)
+        self.assertNotIn("airplay-run.sh", unit)
         owner_paths = self.paths(self.override)
         owner_unit = self.override_members[
             f"payload/{owner_paths['service']}"].decode()
@@ -363,10 +441,10 @@ class ScpkgTest(unittest.TestCase):
         self.assertTrue(self.required_targets(self.normal).issubset(normal_targets))
         self.assertTrue(self.required_targets(self.override).issubset(override_targets))
 
-    def test_normal_config_is_park_only(self) -> None:
+    def test_normal_config_has_no_park_gate(self) -> None:
         config = json.loads(self.normal_members[f"payload/{self.paths(self.normal)['config']}"])
-        self.assertEqual(config["video_policy"], "park_only")
-        self.assertIs(config["allow_policy_override"], False)
+        self.assertEqual(config["video_policy"], "always")
+        self.assertIs(config["allow_policy_override"], True)
         self.assertEqual(config["data_dir"], "/rw_data/airplay")
         self.assertEqual(config["helper_path"],
                          "/app/share/scourge/packages/airplay/bin/airplay-helper")
@@ -406,14 +484,56 @@ class ScpkgTest(unittest.TestCase):
         self.assertNotIn('file:///rw_data/airplay-owner-override/status.json',
                          normal)
 
+    def test_page_service_control_is_configurable_and_honest(self) -> None:
+        # Comment-blind: a token in the header must not satisfy the gate.
+        page = qml_code(self.normal_members[
+            f"payload/{QML_PAGE}/Page.qml"].decode())
+        # The stub tests point these at a loopback server; the unit keeps the
+        # manager default and derives status from the package config.
+        self.assertIn('property string statusUrl: ""', page)
+        self.assertIn(
+            'property string serviceUrl: "http://127.0.0.1:8094/service"',
+            page)
+        self.assertIn('xhr.open("POST", root.serviceUrl)', page)
+        # The manager's /service route refuses a body without approval, so
+        # the consent field must be in the send() argument itself.
+        post = page.split("function postService", 1)[1]
+        post = post.split("function refresh", 1)[0]
+        send = post.split("xhr.send(", 1)[1]
+        send = send.split(")", 1)[0]
+        self.assertIn('"approve":true', send)
+        # No shell-out path at all, whatever the verb.
+        self.assertNotIn("systemctl", page)
+        # Park gating is removed from the packaged page: no Park/policy
+        # controls or legacy setter remain, and the detail line does not show
+        # a fabricated audio-frame denominator.
+        self.assertNotIn("setPolicy", page)
+        self.assertNotIn("Park only", page)
+        self.assertNotIn("Video policy", page)
+        detail = page.split("function detailText()", 1)[1]
+        detail = detail.split("function metaText()", 1)[0]
+        self.assertNotIn("audioFrames", detail)
+        self.assertNotIn("audioFrames", page)
+        # An unrecognised state is never mapped to On.
+        remote = page.split("function remotePhase()", 1)[1]
+        remote = remote.split("function applyStatus", 1)[0]
+        self.assertIn('remoteState === "idle"', remote)
+        self.assertRegex(remote, r'return "unknown"\s*\n\s*\}')
+        # A missing or unknown state is rejected before status goes online.
+        apply = page.split("function applyStatus", 1)[1]
+        apply = apply.split("function statusUnavailable", 1)[0]
+        self.assertIn('data.state === "unknown"', apply)
+        self.assertLess(apply.index('data.state === "unknown"'),
+                        apply.index("statusOnline = true"))
+
     def test_variant_configs_have_distinct_paths_and_policy(self) -> None:
         normal = json.loads(self.normal_members[
             f"payload/{self.paths(self.normal)['config']}"])
         override = json.loads(self.override_members[
             f"payload/{self.paths(self.override)['config']}"])
-        self.assertEqual(normal["video_policy"], "park_only")
+        self.assertEqual(normal["video_policy"], "always")
         self.assertEqual(override["video_policy"], "always")
-        self.assertIs(normal["allow_policy_override"], False)
+        self.assertIs(normal["allow_policy_override"], True)
         self.assertIs(override["allow_policy_override"], True)
         self.assertEqual(normal["data_dir"], "/rw_data/airplay")
         self.assertEqual(override["data_dir"], "/rw_data/airplay-owner-override")

@@ -7,9 +7,17 @@ edition = "2021"
 description = "SCOURGE AirPlay mirroring receiver for the Gen5W head unit (WIP)"
 license = "AGPL-3.0-only"
 
+[lib]
+name = "scourge_airplay"
+path = "src/lib.rs"
+
 [[bin]]
 name = "airplay-receiver"
 path = "src/main.rs"
+
+[[bin]]
+name = "airplay-supervisor"
+path = "src/bin/airplay-supervisor.rs"
 
 [dependencies]
 anyhow = "1"

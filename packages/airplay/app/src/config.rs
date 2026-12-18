@@ -150,8 +150,8 @@ impl Settings {
             audio: true,
             hls: false,
             h265: false,
-            video_policy: VideoPolicy::ParkOnly,
-            allow_policy_override: false,
+            video_policy: VideoPolicy::Always,
+            allow_policy_override: true,
             mdns: MdnsMode::Vendor,
             mdns_fallback: false,
             helper_path: "/app/share/scourge/packages/airplay/bin/airplay-helper".to_owned(),
@@ -231,11 +231,11 @@ impl Settings {
             serde_json::from_str(&text)
                 .with_context(|| format!("cannot parse {}", path.display()))?
         };
-        // The installed package variant owns this gate, not the editable
-        // config: only the owner-override bundle carries the marker. This
-        // also fails closed if an owner override was removed but its
-        // /rw_data config selected `always`.
-        settings.allow_policy_override = owner_override;
+        // Park gating is removed from AirPlay (owner order 2026-12-16).
+        // Normalize legacy stored fields so an old config cannot re-enable a
+        // gate; the owner marker still selects the separate data/helper tree.
+        settings.video_policy = VideoPolicy::Always;
+        settings.allow_policy_override = true;
         if !existed {
             settings.save(path)?;
         }
@@ -335,12 +335,6 @@ impl Settings {
         if self.video_sink.trim().is_empty() || self.video_decoder.trim().is_empty() {
             bail!("video sink/decoder must not be empty");
         }
-        if self.video_policy == VideoPolicy::Always && !self.allow_policy_override {
-            log::warn!(
-                "video_policy=always is present but allow_policy_override is false; \
-                 the packaged receiver will remain park_only"
-            );
-        }
         if let Some(pin) = self.pin {
             // PinMode::Fixed uses the low four decimal digits.
             if pin > 9999 {
@@ -401,15 +395,11 @@ impl Settings {
         }
     }
 
-    /// The policy this package may actually enforce. The normal package has no
-    /// owner override; the separate airplay-owner-override bundle sets
-    /// `allow_policy_override` in its config.
+    /// Park gating is removed from AirPlay (owner order 2026-12-16). The
+    /// video_policy/allow_policy_override fields remain legacy config
+    /// compatibility only and never block video.
     pub fn effective_video_policy(&self) -> VideoPolicy {
-        if self.allow_policy_override {
-            self.video_policy
-        } else {
-            VideoPolicy::ParkOnly
-        }
+        VideoPolicy::Always
     }
 
     pub fn pin_mode(&self) -> rust_airplay::server::PinMode {
@@ -427,7 +417,8 @@ mod tests {
     #[test]
     fn defaults_are_the_supported_policy() {
         let settings = Settings::default();
-        assert_eq!(settings.video_policy, VideoPolicy::ParkOnly);
+        assert_eq!(settings.video_policy, VideoPolicy::Always);
+        assert!(settings.allow_policy_override);
         assert_eq!(settings.mdns, MdnsMode::Vendor);
         assert_eq!(settings.port, 7100);
         assert_eq!(settings.surface_id, 4020);
@@ -472,9 +463,9 @@ mod tests {
     }
 
     #[test]
-    fn a_config_cannot_enable_the_owner_override_without_the_package_marker() {
+    fn legacy_park_fields_are_normalized_to_ungated_on_load() {
         let dir = std::env::temp_dir().join(format!(
-            "scourge-airplay-config-override-{}",
+            "scourge-airplay-config-legacy-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -482,12 +473,13 @@ mod tests {
         let path = dir.join("config.json");
         let marker = dir.join("missing-owner-marker");
         let mut settings = Settings::default();
-        settings.allow_policy_override = true;
-        settings.video_policy = VideoPolicy::Always;
+        settings.allow_policy_override = false;
+        settings.video_policy = VideoPolicy::ParkOnly;
         settings.save(&path).unwrap();
         let loaded = Settings::load_or_create_with_marker(&path, &marker).unwrap();
-        assert!(!loaded.allow_policy_override);
-        assert_eq!(loaded.effective_video_policy(), VideoPolicy::ParkOnly);
+        assert_eq!(loaded.video_policy, VideoPolicy::Always);
+        assert!(loaded.allow_policy_override);
+        assert_eq!(loaded.effective_video_policy(), VideoPolicy::Always);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -530,19 +522,18 @@ mod tests {
         let normal_marker = dir.join("absent-owner-marker");
         let normal =
             Settings::load_or_create_with_marker(&normal_path, &normal_marker).unwrap();
-        assert_eq!(normal.video_policy, VideoPolicy::ParkOnly);
+        assert_eq!(normal.video_policy, VideoPolicy::Always);
         assert_eq!(normal.data_dir, PathBuf::from("/rw_data/airplay"));
-        assert!(!normal.allow_policy_override);
+        assert!(normal.allow_policy_override);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn only_the_owner_override_package_can_select_always() {
+    fn effective_policy_is_always_after_park_gating_removed() {
         let mut settings = Settings::default();
-        settings.video_policy = VideoPolicy::Always;
+        settings.video_policy = VideoPolicy::ParkOnly;
+        settings.allow_policy_override = false;
         settings.validate().unwrap();
-        assert_eq!(settings.effective_video_policy(), VideoPolicy::ParkOnly);
-        settings.allow_policy_override = true;
         assert_eq!(settings.effective_video_policy(), VideoPolicy::Always);
     }
 

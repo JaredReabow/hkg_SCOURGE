@@ -1,5 +1,9 @@
 # AirPlay car-validation round (structured)
 
+The 2026-12-16 parked bench session is recorded in `CAR-SESSION-20261216.md`;
+it is owner-observed, not this structured round, and its follow-up fixes still
+need re-validation here.
+
 **Entry criteria:** owner present; vehicle parked and off-road; rooted head unit
 with SSH; an iPhone/iPad; the M1/M2 USB payload; `airplay_diag.txt` from a
 read-only probe. Every step needs explicit owner confirmation. No step here is
@@ -25,19 +29,22 @@ not the expected 1920×720/ivi configuration.
    window-width=1920 window-height=720 force-aspect-ratio=true fullscreen=true
    full-color-range=true sync=false`
 3. Confirm `app_surface_created`/`wm_window_created` in the WM log, then call
-   `airplay-helper fg 4020`. Expected: the clip is visible and Home returns.
+   `airplay-helper fg 4020` (uses `iwm_request_fg(-1, 4020)`; display indexes
+   0..4 did not expose the gstreamer-pool window on 2026-12-16). Expected: the
+   clip is visible and `airplay-helper home AppHomeScreen` returns Home.
 4. Stop if the WM wedges or the pipeline cannot create the ivi surface; reboot
    rather than experimenting with weston.
 
 ## R2 — iPhone mirror and audio
 
-1. Start the service with `video_policy=always` for the bench session (or keep
-   park_only while in Park; either is explicit).
+1. Start the service (Park gating is removed; config defaults to
+   `video_policy=always`, `allow_policy_override=true`).
 2. iPhone: Screen Mirroring > IONIQ5 AirPlay. Pair with no PIN (or the fixed
    PIN if configured).
 3. Record: discovery time, pairing result, picture, audio, A/V sync, dropped
    frames, latency, CPU/thermal.
-4. Stop the mirror, reconnect, and confirm the surface returns home.
+4. Stop the mirror, reconnect, and confirm the surface returns Home (the
+   supervisor requests `AppHomeScreen`; check no black screen remains).
 
 ## R2.5 — audio isolation and always-fit video
 
@@ -48,16 +55,19 @@ not the expected 1920×720/ivi configuration.
 3. Start a real mirror with sound; test silence-to-sound, flush, drift and
    reconnect.
 4. Confirm surface 4020 is 1920x720, the content is letterboxed (not stretched),
-   and rotation/resolution changes do not leave the old size or steal focus.
+   and portrait<->landscape rotation restarts the display child (`iwm_request_fg`
+   retries; proxy replays from the changed SPS) without leaving the old size or
+   stealing focus. The 2026-12-16 session saw landscape stall before this fix.
 5. Record CPU/thermal/frame-drop budgets before accepting the always-fit path.
 
 ## R3 — policy and lifecycle
 
-- Put the car in Park and verify video under `park_only`; change gear/leave
-  Park (parked test with the owner) and verify video stops.
-- Verify `always` is reported in `/status` and the config persists.
-- Steering-wheel Home closes/hides the stream; standby/display-off and camera
-  activation do not leave a wedged surface.
+- Park gating is removed (owner order 2026-12-16); verify the page has no
+  Park/policy controls and `/status` keeps the legacy compatibility fields
+  without blocking video. Check local law/safety before enabling video in gear.
+- Verify `AppHomeScreen` returns after Stop/disconnect and never leaves a black
+  screen; check Steering-wheel Home, standby/display-off and camera activation
+  do not leave a wedged surface.
 - Ignition cycle and service restart; long-session soak.
 
 ## R4 — fixes and re-run

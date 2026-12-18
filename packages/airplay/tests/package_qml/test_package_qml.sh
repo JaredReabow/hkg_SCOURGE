@@ -12,7 +12,12 @@ ADAPTER="$ROOT/../ui-adapter-spike/qml"
 CONFIG="$ROOT/package/config/airplay.json"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/airplay-package-qml.XXXXXX")
 OUT="${SCOURGE_QT_OUT:-/tmp/opencode/airplay-package-qt}"
-trap 'rm -rf "$WORK"' EXIT HUP INT TERM
+STUB_PID=""
+cleanup() {
+    [ -z "$STUB_PID" ] || kill "$STUB_PID" 2>/dev/null || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT HUP INT TERM
 
 RUNNER="${QMLTESTRUNNER:-$(command -v qmltestrunner 2>/dev/null || true)}"
 [ -n "$RUNNER" ] || RUNNER=/usr/lib/qt6/bin/qmltestrunner
@@ -23,7 +28,22 @@ RUNNER="${QMLTESTRUNNER:-$(command -v qmltestrunner 2>/dev/null || true)}"
 for f in AdapterPageHost.qml AdapterTileDelegate.qml; do
     [ -f "$ADAPTER/$f" ] || { echo "missing $ADAPTER/$f" >&2; exit 1; }
 done
+[ -f "$HERE/stub_server.py" ] || { echo "missing $HERE/stub_server.py" >&2; exit 1; }
 mkdir -p "$WORK/common" "$WORK/stubs" "$OUT"
+
+# Loopback stub of the manager /service route and the receiver /status
+# endpoint. The page tests point serviceUrl/statusUrl at it, so the gate
+# exercises the real request bodies without a manager or a car.
+PORT_FILE="$WORK/stub.port"
+python3 "$HERE/stub_server.py" --port-file "$PORT_FILE" &
+STUB_PID=$!
+i=0
+while [ ! -s "$PORT_FILE" ] && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+[ -s "$PORT_FILE" ] || { echo "stub server did not start" >&2; exit 1; }
+STUB_BASE="http://127.0.0.1:$(cat "$PORT_FILE")"
 
 cp "$HERE/support/common/QText.qml" "$WORK/common/QText.qml"
 cp "$ROOT/../scourge-ui/tests/networking/support/common/Q_ThemeImage.qml" \
@@ -32,6 +52,8 @@ cp "$HERE/support/stubs/AppHomeModel.qml" "$WORK/stubs/AppHomeModel.qml"
 cp "$HERE/support/stubs/qmldir" "$WORK/stubs/qmldir"
 cp "$ADAPTER/AdapterPageHost.qml" "$ADAPTER/AdapterTileDelegate.qml" "$WORK/"
 cp "$CONFIG" "$WORK/airplay.json.example"
+printf '%s\n' '{"state":"on","video_active":false,"audio_active":false}' \
+    > "$WORK/cached-status.json"
 sed -e 's|import QtQuick 2.2|import QtQuick 6.0|' \
     -e '/^import HMIEVENTS/d' \
     -e 's|import "\.\./\.\./\.\./component/common"|import "common"|' \
@@ -56,6 +78,13 @@ cp "$ROOT/artifacts/qml/AppHomeScreen/qml_eco3.0/component/"\
 sed -e "s|@OUT_DIR@|$OUT|g" "$HERE/tst_airplay.qml" > "$WORK/tst_airplay.qml"
 sed -e "s|@CONFIG_URL@|file://$WORK/airplay.json.example|g" \
     "$HERE/tst_adapter_contract.qml" > "$WORK/tst_adapter_contract.qml"
+sed -e "s|@CONFIG_URL@|file://$WORK/airplay.json.example|g" \
+    -e "s|@CACHED_STATUS@|file://$WORK/cached-status.json|g" \
+    -e "s|@STUB_SERVICE@|$STUB_BASE/service|g" \
+    -e "s|@STUB_SERVICE403@|$STUB_BASE/service403|g" \
+    -e "s|@STUB_STATUS@|$STUB_BASE/status|g" \
+    -e "s|@STUB_REQUESTS@|$STUB_BASE/__requests|g" \
+    "$HERE/tst_page_control.qml" > "$WORK/tst_page_control.qml"
 
 export QT_QPA_PLATFORM=offscreen
 export QT_QUICK_BACKEND=software

@@ -254,6 +254,16 @@ class ManagerBinaryTests(unittest.TestCase):
             {"protocol": "tcp", "address": "127.0.0.1", "port": 8096, "scope": "loopback"},
             {"protocol": "tcp", "address": "0.0.0.0", "port": 7100, "scope": "lan",
              "interface": "wlan0"},
+            {"protocol": "tcp", "address": "0.0.0.0", "port": 7101, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "tcp", "address": "0.0.0.0", "port": 7102, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "udp", "address": "0.0.0.0", "port": 7100, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "udp", "address": "0.0.0.0", "port": 7101, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "udp", "address": "0.0.0.0", "port": 7102, "scope": "lan",
+             "interface": "wlan0"},
         ], unit="airplay-receiver.service",
             executable="/app/share/scourge/packages/airplay/bin/airplay-receiver")
         plan = self.fixture.plan(bundle, allow_unsigned=True)
@@ -264,6 +274,16 @@ class ManagerBinaryTests(unittest.TestCase):
             {"protocol": "tcp", "address": "0.0.0.0", "port": 8096, "scope": "lan",
              "interface": "wlan0"},
             {"protocol": "tcp", "address": "0.0.0.0", "port": 7100, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "tcp", "address": "0.0.0.0", "port": 7101, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "tcp", "address": "0.0.0.0", "port": 7102, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "udp", "address": "0.0.0.0", "port": 7100, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "udp", "address": "0.0.0.0", "port": 7101, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "udp", "address": "0.0.0.0", "port": 7102, "scope": "lan",
              "interface": "wlan0"},
         ], unit="airplay-receiver.service")
         result = self.fixture.run("plan", str(bundle), "--json", "--allow-unsigned",
@@ -294,6 +314,16 @@ class ManagerBinaryTests(unittest.TestCase):
         bundle = self.bundle("airplay", [
             {"protocol": "tcp", "address": "127.0.0.1", "port": 8096, "scope": "loopback"},
             {"protocol": "tcp", "address": "0.0.0.0", "port": 7100, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "tcp", "address": "0.0.0.0", "port": 7101, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "tcp", "address": "0.0.0.0", "port": 7102, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "udp", "address": "0.0.0.0", "port": 7100, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "udp", "address": "0.0.0.0", "port": 7101, "scope": "lan",
+             "interface": "wlan0"},
+            {"protocol": "udp", "address": "0.0.0.0", "port": 7102, "scope": "lan",
              "interface": "wlan0"},
         ], unit="airplay-receiver.service",
             executable="/app/share/scourge/packages/airplay/bin/other-receiver")
@@ -338,7 +368,7 @@ class ManagerBinaryTests(unittest.TestCase):
                 self.assertEqual(entry["address"], "0.0.0.0")
                 self.assertEqual(entry["interface"], "wlan0")
                 self.assertIn(entry["executable"],
-                              MEDIA_GRANTS[("tcp", entry["port"])]["executables"])
+                              MEDIA_GRANTS[(entry["protocol"], entry["port"])]["executables"])
             else:
                 self.assertEqual(entry["interface"], "lo")
                 self.assertEqual(entry["address"], "127.0.0.1")

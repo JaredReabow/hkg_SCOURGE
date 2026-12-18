@@ -1,108 +1,134 @@
 {
-  "schema": 2,
-  "id": "airplay",
-  "version": "0.1.0",
-  "lineage": "scourge.airplay",
-  "display_name": "AirPlay",
-  "description": "Experimental AirPlay mirroring receiver. Park-only by default. The separate airplay-owner-override package is the explicit unsafe video-while-driving variant.",
-  "class": "app",
-  "scope": "package",
-  "firmware": [
-    "NE_E.EUR.S5W_L.001.001.260128"
-  ],
   "arch": [
     "x86_64"
   ],
-  "manager_min": "0.7.0",
-  "protected": false,
-  "removable": true,
-  "requires_reboot": false,
-  "ui": {
-    "tiles": [
-      {
-        "tile_id": "airplay",
-        "order": 60,
-        "display_name": "AirPlay",
-        "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay/Tile.qml",
-        "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/airplay/Page.qml",
-        "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay/assets/airplay_icon_n.png"
-      }
-    ]
-  },
-  "relations": {
-    "provides": [
-      {
-        "name": "airplay.park-only",
-        "version": 1
-      }
-    ],
-    "requires": [],
-    "conflicts": [
-      {
-        "name": "airplay.owner-override",
-        "version": 1,
-        "severity": "hard"
-      }
-    ],
-    "replaces": []
-  },
-  "system_changes": [],
-  "payload": [],
-  "files": [],
-  "permissions": {
-    "micom": []
-  },
-  "services": [
-    {
-      "unit": "airplay-receiver.service",
-      "enable": false,
-      "runtime_control": false,
-      "listen": [
-        {
-          "protocol": "tcp",
-          "address": "127.0.0.1",
-          "port": 8096,
-          "scope": "loopback"
-        },
-        {
-          "protocol": "tcp",
-          "address": "0.0.0.0",
-          "port": 7100,
-          "scope": "lan",
-          "interface": "wlan0"
-        }
-      ]
-    }
-  ],
+  "class": "app",
   "data": [
     {
       "path": "/rw_data/airplay",
       "purge_on_remove": false
     }
   ],
+  "description": "Experimental AirPlay mirroring receiver on the Networking AirPlay tab. Park gating removed: the receiver runs when explicitly started; default Off at boot. The separate airplay-owner-override package is the legacy Rust variant.",
+  "display_name": "AirPlay",
+  "files": [],
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "id": "airplay",
+  "lineage": "scourge.airplay",
+  "manager_min": "0.9.0",
+  "payload": [],
+  "permissions": {
+    "micom": []
+  },
+  "protected": false,
+  "relations": {
+    "conflicts": [
+      {
+        "name": "airplay.owner-override",
+        "severity": "hard",
+        "version": 1
+      }
+    ],
+    "provides": [
+      {
+        "name": "airplay.park-only",
+        "version": 1
+      }
+    ],
+    "replaces": [],
+    "requires": []
+  },
+  "removable": true,
+  "requires_reboot": false,
+  "schema": 2,
+  "scope": "package",
+  "services": [
+    {
+      "enable": false,
+      "listen": [
+        {
+          "address": "127.0.0.1",
+          "port": 8096,
+          "protocol": "tcp",
+          "scope": "loopback"
+        },
+        {
+          "address": "0.0.0.0",
+          "interface": "wlan0",
+          "port": 7100,
+          "protocol": "tcp",
+          "scope": "lan"
+        },
+        {
+          "address": "0.0.0.0",
+          "interface": "wlan0",
+          "port": 7101,
+          "protocol": "tcp",
+          "scope": "lan"
+        },
+        {
+          "address": "0.0.0.0",
+          "interface": "wlan0",
+          "port": 7102,
+          "protocol": "tcp",
+          "scope": "lan"
+        },
+        {
+          "address": "0.0.0.0",
+          "interface": "wlan0",
+          "port": 7100,
+          "protocol": "udp",
+          "scope": "lan"
+        },
+        {
+          "address": "0.0.0.0",
+          "interface": "wlan0",
+          "port": 7101,
+          "protocol": "udp",
+          "scope": "lan"
+        },
+        {
+          "address": "0.0.0.0",
+          "interface": "wlan0",
+          "port": 7102,
+          "protocol": "udp",
+          "scope": "lan"
+        }
+      ],
+      "runtime_control": true,
+      "unit": "airplay-receiver.service"
+    }
+  ],
+  "system_changes": [],
+  "ui": {
+    "tiles": []
+  },
   "validation": {
-    "level": "offline-validated",
     "facets": [
       {
-        "name": "bundle-structure",
         "level": "offline-validated",
+        "name": "bundle-structure",
         "note": "schema/paths/hashes checked by test_scpkg.py"
       },
       {
-        "name": "qml-offscreen",
         "level": "offline-validated",
+        "name": "qml-offscreen",
         "note": "Qt 6 1280/1920 page smoke only; vendor Qt 5 pending"
       },
       {
-        "name": "manager-plan-apply",
         "level": "offline-validated",
-        "note": "scourge-pkg plan PASS on Phase 1B (manager 0.7.0); apply/rollback not run"
+        "name": "manager-plan-apply",
+        "note": "scourge-pkg plan PASS on Phase 1B (manager 0.9.0); apply/remove/rollback exercised by the temp-FS lifecycle tests; car apply/rollback pending"
       },
       {
-        "name": "car",
         "level": "unvalidated",
+        "name": "car",
         "note": "not installed or run on the vehicle"
       }
-    ]
-  }
+    ],
+    "level": "offline-validated"
+  },
+  "version": "0.1.0"
 }

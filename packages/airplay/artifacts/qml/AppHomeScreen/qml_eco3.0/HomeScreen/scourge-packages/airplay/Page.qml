@@ -4,15 +4,17 @@
 // TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware 260128 (EU).
 //
 // Control-plane dependency: Start and Stop POST
-//   {"id":"airplay","action":"start"|"stop"} to
-//   http://127.0.0.1:8094/service
-// The build script rewrites packageId for the owner-override bundle, which
-// also selects its own config and /rw_data status path. The page reads the
-// status port from that package config and never embeds it. The control
-// endpoint is a pending package-platform deliverable. This page never calls
-// systemctl. When the endpoint does not answer 200 it reports "Package
-// manager control unavailable" and stays in Error instead of pretending the
-// service changed state.
+//   {"id":"airplay","action":"start"|"stop","approve":true}
+// to serviceUrl (default http://127.0.0.1:8094/service, the package
+// manager's loopback route; it refuses a request without approve). The build
+// script rewrites packageId for the owner-override bundle, which also selects
+// its own config and /rw_data status path. The page reads the status port
+// from that package config and never embeds it: statusUrl is a test stub
+// override and stays empty on the unit, so status comes from
+// httpBase + "/status". This page never calls systemctl. When the endpoint
+// does not answer 200 it reports "Package manager control unavailable" and
+// stays in Error instead of pretending the service changed state. A missing
+// or unrecognised receiver state is never rendered as On.
 import QtQuick 2.2
 import "../../../component/common"
 import HMIEVENTS 1.0
@@ -20,19 +22,23 @@ import HMIEVENTS 1.0
 Item {
     id: root
 
-    // Adapter/page registry contract. The manifest has no explicit
-    // qml_generation member yet, so the effective generation is the adapter
-    // default (1); test_scpkg.py enforces the match.
+    // Page contract. The Networking host shows this page as the AirPlay tab
+    // when the airplay package is installed; the package registers no
+    // standalone HomeScreen tile. `embedded` is set by the Networking host,
+    // which then owns the tab strip, the title and the outer chrome.
     property int qmlGeneration: 1
     property string qmlBuild: "airplay-0.1.0"
     property var entry: null
     property var pageHost: null
+    property bool embedded: false
     signal closeRequested()
 
     // The adapter owns the final geometry (y=90, height=630 on the stock
     // panel). These defaults only keep the page sane when hosted stand-alone.
-    width: parent && parent.width > 0 ? parent.width : 1280
-    height: parent && parent.height > 0 ? parent.height : 630
+    width: root.embedded && root.parent ? root.parent.width
+           : (parent && parent.width > 0 ? parent.width : 1280)
+    height: root.embedded && root.parent ? root.parent.height
+            : (parent && parent.height > 0 ? parent.height : 630)
     clip: true
 
     signal goHome()
@@ -41,9 +47,15 @@ Item {
     // The build script rewrites the default for airplay-owner-override.
     property string packageId: "airplay"
     // Rewritten by the owner-override build; each variant reads its own data.
+    // Kept for the page contract/legacy overlay; this page only trusts live
+    // HTTP status and never promotes this cached mirror.
     property string statusFile: "file:///rw_data/" + packageId + "/status.json"
     property string configFile: "file:///app/share/scourge/packages/" + packageId + "/airplay.json.example"
     property string httpBase: ""
+    // statusUrl is a test/stub override only; the unit derives status from
+    // the package config. serviceUrl is the manager's loopback /service.
+    property string statusUrl: ""
+    property string serviceUrl: "http://127.0.0.1:8094/service"
     property string configError: ""
 
     // ---- package-platform page contract ------------------------------
@@ -61,11 +73,7 @@ Item {
     property bool videoActive: false
     property bool audioActive: false
     property int videoFrames: 0
-    property int audioFrames: 0
     property string mdnsState: "unknown"
-    property bool park: false
-    property bool parkKnown: false
-    property string policy: "park_only"
     property string remoteError: ""
     property string localError: ""
     property string failedAction: "refresh"
@@ -81,9 +89,6 @@ Item {
     property bool goHomeEmitted: false
     property string confirmMode: ""         // "" | "start" | "stop"
 
-    readonly property bool policyAlways: policy === "always"
-    property bool policyOverrideAllowed: false
-    property bool policyConfirm: false
     readonly property bool stopNeedsConfirm: videoActive || audioActive
                                              || remoteState === "streaming"
     readonly property bool canStart: phase !== "starting"
@@ -186,9 +191,7 @@ Item {
     function remotePhase() {
         // "Streaming" needs media progress, not merely an opened child. A
         // pipeline that opened but has not decoded a frame is On/ready.
-        if (remoteState === "streaming"
-                || (videoActive && videoFrames > 0)
-                || (audioActive && audioFrames > 0))
+        if (remoteState === "streaming" || (videoActive && videoFrames > 0))
             return "streaming"
         if (remoteState === "off" || remoteState === "stopped"
                 || remoteState === "inactive")
@@ -197,9 +200,12 @@ Item {
             return "starting"
         if (remoteState === "stopping")
             return "stopping"
-        // A status answer with confirmed discovery means the receiver is On;
-        // idle is the daemon's waiting-for-a-client state, not Off.
-        return "on"
+        // idle/ready/on are the daemon's confirmed waiting-for-client states.
+        if (remoteState === "idle" || remoteState === "ready"
+                || remoteState === "on")
+            return "on"
+        // No default On: an unrecognised value stays unconfirmed.
+        return "unknown"
     }
 
     function applyStatus(text, source) {
@@ -211,33 +217,21 @@ Item {
         }
         if (!data || typeof data !== "object")
             return false
+        // A status answer without a usable receiver state is not a
+        // confirmation: do not mark the surface online and do not invent On.
+        if (typeof data.state !== "string" || data.state === ""
+                || data.state === "unknown")
+            return false
 
         statusOnline = true
         statusSource = source
-        remoteState = (typeof data.state === "string" && data.state !== "")
-                      ? data.state : "unknown"
+        remoteState = data.state
         videoActive = data.video_active === true
         audioActive = data.audio_active === true
         videoFrames = (typeof data.video_frames === "number")
                       ? data.video_frames : 0
-        audioFrames = (typeof data.audio_frames === "number")
-                      ? data.audio_frames : 0
         mdnsState = (data.mdns && typeof data.mdns.state === "string")
                     ? data.mdns.state : "unknown"
-        policyOverrideAllowed = data.policy_override_allowed === true
-        if (data.park && typeof data.park === "object") {
-            park = data.park.park === true
-            parkKnown = data.park.park_known === true
-            policy = (typeof data.park.policy === "string"
-                      && data.park.policy !== "")
-                     ? data.park.policy : "park_only"
-        } else {
-            park = false
-            parkKnown = false
-            policy = (typeof data.video_policy === "string"
-                      && data.video_policy !== "")
-                     ? data.video_policy : "park_only"
-        }
         remoteError = (typeof data.last_error === "string")
                       ? data.last_error : ""
 
@@ -251,7 +245,7 @@ Item {
                 phase = "streaming"
             else if (next === "on")
                 phase = "on"
-            // off/starting/stopping: keep the local 20 s bound running.
+            // off/starting/stopping/unknown: keep the local 20 s bound.
             return true
         }
         if (phase === "stopping") {
@@ -279,8 +273,11 @@ Item {
             phaseStartedAt = Date.now()
         } else if (next === "streaming") {
             phase = "streaming"
-        } else {
+        } else if (next === "on") {
             phase = "on"
+        } else {
+            // An unrecognised state stays unconfirmed; never render it On.
+            phase = "unknown"
         }
         return true
     }
@@ -421,37 +418,22 @@ Item {
                 root.fail("Package manager control unavailable", "stop")
             }
         }
-        xhr.open("POST", "http://127.0.0.1:8094/service")
+        xhr.open("POST", root.serviceUrl)
         xhr.setRequestHeader("Content-Type", "application/json")
-        xhr.send('{"id":"' + root.packageId + '","action":"' + action + '"}')
-    }
-
-    function setPolicy(value) {
-        if (httpBase.length === 0) {
-            fail("Package config unavailable", "refresh")
-            return
-        }
-        var xhr = new XMLHttpRequest()
-        xhr.onreadystatechange = function() {
-            if (xhr.readyState !== XMLHttpRequest.DONE)
-                return
-            if (xhr.status === 200) {
-                policy = value
-                policyConfirm = false
-                refresh()
-            } else {
-                fail("Policy update failed", "refresh")
-            }
-        }
-        xhr.open("POST", root.httpBase + "/set?policy=" + value)
-        xhr.send()
+        xhr.send('{"id":"' + root.packageId + '","action":"' + action
+                 + '","approve":true}')
     }
 
     // ---- status polling ----------------------------------------------
     function refresh() {
         if (!requested || refreshBusy)
             return
-        if (httpBase.length === 0) {
+        // statusUrl is the test/stub override. The shipped page leaves it
+        // empty and reads the daemon on the config-owned http_bind.
+        var url = statusUrl
+        if (url.length === 0 && httpBase.length > 0)
+            url = httpBase + "/status"
+        if (url.length === 0) {
             statusUnavailable()
             return
         }
@@ -461,48 +443,29 @@ Item {
         xhr.onreadystatechange = function() {
             if (xhr.readyState !== XMLHttpRequest.DONE)
                 return
-            if (xhr.status === 200
-                    && root.applyStatus(xhr.responseText, "http")) {
+            // A live 200 is the only authority. A malformed answer (no
+            // usable receiver state) is unavailable; it must never be
+            // filled in from the one-poll-old status mirror.
+            if (xhr.status === 200) {
                 root.refreshBusy = false
+                if (!root.applyStatus(xhr.responseText, "http"))
+                    root.statusUnavailable()
                 return
             }
             // A refused connection during stopping is the confirmation that
-            // the receiver process is gone; do not fall back to a stale file.
+            // the receiver process is gone.
             if (root.phase === "stopping" && xhr.status === 0) {
                 root.refreshBusy = false
                 root.finishStop()
                 return
             }
-            // Transitions and an existing error are never confirmed from the
-            // status mirror: it can be one poll old and must not fake On or
-            // erase a failed control request. Only live HTTP clears them.
-            if (root.phase === "starting" || root.phase === "stopping"
-                    || (root.phase === "error" && root.localError !== "")) {
-                root.refreshBusy = false
-                root.statusUnavailable()
-                return
-            }
-            // The mirror is also stale after a confirmed stop.
-            if (root.phase === "off" && root.stoppedByUs) {
-                root.refreshBusy = false
-                root.statusUnavailable()
-                return
-            }
-
-            var file = new XMLHttpRequest()
-            file.onreadystatechange = function() {
-                if (file.readyState !== XMLHttpRequest.DONE)
-                    return
-                root.refreshBusy = false
-                if ((file.status === 200 || file.status === 0)
-                        && root.applyStatus(file.responseText, "file"))
-                    return
-                root.statusUnavailable()
-            }
-            file.open("GET", root.statusFile)
-            file.send()
+            // Only a live 200 is authority. A cached status.json mirror can be
+            // one poll old and must never promote a cold page to On after stop
+            // or reboot, so a non-200 answer is always unconfirmed status.
+            root.refreshBusy = false
+            root.statusUnavailable()
         }
-        xhr.open("GET", root.httpBase + "/status")
+        xhr.open("GET", url)
         xhr.send()
     }
 
@@ -523,6 +486,7 @@ Item {
         if (phase === "streaming") return "Streaming"
         if (phase === "stopping") return "Stopping"
         if (phase === "error") return "Error"
+        if (phase === "unknown") return "Unknown"
         return "Off"
     }
 
@@ -532,19 +496,20 @@ Item {
                                 : "Receiver is not answering."
         if (phase === "starting") return "Waiting for the receiver to start."
         if (phase === "stopping") return "Waiting for the receiver to stop."
-        if (phase === "error") return "The receiver state is not confirmed."
+        if (phase === "error" || phase === "unknown")
+            return "The receiver state is not confirmed."
+        // UxPlay decodes audio inside its own process, so the supervisor
+        // has no honest audio-frame counter. Show the real video RTP frame
+        // count and only the audio state instead of a permanent "/ 0".
         return "Video " + (videoActive ? "active" : "idle")
                + "   \u00b7   Audio " + (audioActive ? "active" : "idle")
-               + "   \u00b7   Frames " + videoFrames + " / " + audioFrames
+               + "   \u00b7   Video frames " + videoFrames
     }
 
-    function parkText() {
-        var p = parkKnown ? (park ? "parked" : "not parked") : "unknown"
+    function metaText() {
         var src = statusOnline ? (statusSource === "file" ? "cached" : "live")
                                : "unavailable"
         return "mDNS " + mdnsState
-               + "   \u00b7   Park " + p
-               + "   \u00b7   Policy " + (policyAlways ? "always" : "park only")
                + "   \u00b7   Status " + src
     }
 
@@ -567,7 +532,7 @@ Item {
     MouseArea {
         anchors.fill: parent
         z: 1
-        visible: root.pageHost === null
+        visible: root.pageHost === null && !root.embedded
         preventStealing: true
         acceptedButtons: Qt.AllButtons
         onPressed: mouse.accepted = true
@@ -580,15 +545,16 @@ Item {
     Item {
         id: content
         x: root.contentX
-        y: root.contentY
+        y: root.embedded ? 0 : root.contentY
         width: root.contentWidth
-        height: root.contentHeight
+        height: root.embedded ? root.height : root.contentHeight
         z: 2
 
         QText {
             id: title
             x: 0
             y: 10
+            visible: !root.embedded
             text: "AirPlay"
             font.pixelSize: 39
             textBold: true
@@ -598,54 +564,25 @@ Item {
         QText {
             anchors.right: parent.right
             anchors.verticalCenter: title.verticalCenter
+            visible: !root.embedded
             text: "Experimental - car validation pending"
             font.pixelSize: 24
             color: "#a8b6c0"
         }
 
         QText {
-            y: 62
+            y: root.embedded ? 0 : 62
             width: parent.width
             text: "AirPlay may interrupt wireless CarPlay."
-            font.pixelSize: 33
+            font.pixelSize: root.embedded ? 24 : 33
             color: "#d5e2ea"
             elide: Text.ElideRight
-        }
-
-        // Reserved slot: the banner must not shift the whole page when the
-        // packaged policy is "always".
-        Item {
-            id: bannerSlot
-            x: 0
-            y: 110
-            width: parent.width
-            height: 64
-
-            Rectangle {
-                anchors.fill: parent
-                visible: root.policyAlways
-                radius: 8
-                color: "#8a5a1a"
-                border.color: "#d5e2ea"
-                border.width: 1
-
-                QText {
-                    x: 24
-                    width: parent.width - 48
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "OWNER OVERRIDE - video continues while driving"
-                    font.pixelSize: 33
-                    textBold: true
-                    color: "#ffffff"
-                    elide: Text.ElideRight
-                }
-            }
         }
 
         Rectangle {
             id: statusPanel
             x: 0
-            y: 190
+            y: root.embedded ? 48 : 190
             width: parent.width
             height: 250
             radius: 10
@@ -678,7 +615,7 @@ Item {
                 x: 36
                 y: 104
                 width: parent.width - 72
-                text: root.parkText()
+                text: root.metaText()
                 font.pixelSize: 24
                 color: "#a8b6c0"
                 elide: Text.ElideRight
@@ -697,50 +634,11 @@ Item {
                 elide: Text.ElideRight
             }
 
-            Rectangle {
-                id: policyButton
-                visible: root.policyOverrideAllowed && root.errorText() === ""
-                x: 36
-                y: 188
-                width: Math.min(parent.width - 72, 430)
-                height: 44
-                radius: 6
-                color: root.policyAlways ? "#8a5a1a" : "#26313a"
-                border.color: "#4d5d68"
-                border.width: 1
-
-                QText {
-                    anchors.centerIn: parent
-                    width: parent.width - 20
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.policyAlways
-                          ? "Owner override ON - tap for park-only"
-                          : (root.policyConfirm
-                             ? "Tap again: allow while driving"
-                             : "Allow while driving (owner override)")
-                    font.pixelSize: 21
-                    color: "#ffffff"
-                    elide: Text.ElideRight
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: {
-                        if (root.policyAlways) {
-                            root.setPolicy("park_only")
-                        } else if (root.policyConfirm) {
-                            root.setPolicy("always")
-                        } else {
-                            root.policyConfirm = true
-                        }
-                    }
-                }
-            }
         }
 
         Row {
             x: 0
-            y: 466
+            y: root.embedded ? 310 : 466
             spacing: 44
 
             Rectangle {
@@ -853,10 +751,10 @@ Item {
         }
 
         QText {
-            y: 566
+            y: root.embedded ? 400 : 566
             width: parent.width
             text: "On the iPhone: Control Center > Screen Mirroring > IONIQ5 AirPlay."
-            font.pixelSize: 24
+            font.pixelSize: root.embedded ? 20 : 24
             color: "#a8b6c0"
             elide: Text.ElideRight
         }

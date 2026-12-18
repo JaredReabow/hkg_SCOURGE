@@ -73,8 +73,11 @@ else
     mkdir -p \
         "$WORK/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/adapter-demo" \
         "$WORK/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/adapter-demo" \
+        "$WORK/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/metadata-demo" \
+        "$WORK/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/metadata-demo" \
         "$WORK/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/multi-demo/tiles/clock" \
-        "$WORK/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/multi-demo/pages/clock"
+        "$WORK/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/multi-demo/pages/clock" \
+        "$WORK/metadata"
     cp "$HERE/qml/demo/DemoTile.qml" \
        "$WORK/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/adapter-demo/Tile.qml"
     cp "$HERE/qml/demo/DemoPage.qml" \
@@ -83,9 +86,16 @@ else
        "$WORK/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/multi-demo/tiles/clock/Tile.qml"
     cp "$HERE/qml/demo/DemoPage.qml" \
        "$WORK/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/multi-demo/pages/clock/Page.qml"
+    cp "$HERE/tests/fixtures/metadata/Tile.qml" \
+       "$WORK/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/metadata-demo/Tile.qml"
+    cp "$HERE/qml/demo/DemoPage.qml" \
+       "$WORK/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/metadata-demo/Page.qml"
     cp "$HERE/tests/fixtures/rw_data/scourge/ui/registry.json" \
        "$WORK/rw_data/scourge/ui/registry.json"
+    cp "$HERE/tests/fixtures/metadata/registry.json" \
+       "$WORK/metadata/registry.json"
     cp "$HERE/tests/tst_adapter.qml" "$WORK/"
+    cp "$HERE/tests/tst_metadata.qml" "$WORK/"
 fi
 
 PORT=
@@ -115,6 +125,7 @@ QtObject {
     property string registryUrl: "file://$WORK/rw_data/scourge/ui/registry.json"
     property string qmlRoot: "file://$WORK/app/share/AppHomeScreen/qml_eco3.0/"
     property string bumpUrl: "$BumpUrl"
+    property string metadataRegistryUrl: "file://$WORK/metadata/registry.json"
     property string outDir: "$OUT"
 }
 EOF

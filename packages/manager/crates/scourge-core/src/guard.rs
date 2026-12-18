@@ -766,6 +766,7 @@ mod tests {
             include_str!("registry.rs"),
             include_str!("builtin.rs"),
             include_str!("upgrade.rs"),
+            include_str!("service.rs"),
             include_str!("../../scourged/src/lib.rs"),
         ];
         for (index, source) in sources.iter().enumerate() {

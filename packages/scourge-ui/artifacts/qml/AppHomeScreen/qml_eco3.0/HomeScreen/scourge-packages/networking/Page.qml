@@ -30,9 +30,6 @@ Item {
     // The catalog is intentionally static. A manager response can only select
     // one of these entries; it can never supply a title, path or URL.
     property var catalog: [
-        { id: "airplay", title: "AirPlay", order: 10, candidates: [
-            { package: "airplay", page: "airplay" }
-        ]},
         { id: "wifi-status", title: "Status", order: 20, candidates: [
             { package: "wifi", page: "wifi", section: 0 }
         ]},
@@ -45,6 +42,11 @@ Item {
         { id: "wifi-ssh", title: "SSH", order: 50, candidates: [
             { package: "networking-ssh", page: "networking-ssh" },
             { package: "wifi", page: "wifi", section: 3 }
+        ]},
+        // AirPlay follows SSH (order 60); Pi Netbridge is the additive plugin
+        // tab after it (order 70).
+        { id: "airplay", title: "AirPlay", order: 60, candidates: [
+            { package: "airplay", page: "airplay" }
         ]},
         { id: "netbridge", title: "Pi Netbridge", order: 70, candidates: [
             { package: "netbridge", page: "netbridge" }

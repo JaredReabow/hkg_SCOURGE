@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Durable installed state, configuration and receipts.
 
-use crate::manifest::{Capability, Conflict, ContributionDescriptor, ReplaceSpec};
+use crate::manifest::{
+    Capability, Conflict, ContributionDescriptor, ReplaceSpec, ServiceSpec,
+};
 use crate::util::{
     atomic_write, ensure_parent, exclusive_lock, now_epoch, resolve_in_root, sha256_file,
     validate_destination,
@@ -91,6 +93,10 @@ impl Paths {
     /// Capability ledger and per-host control state (docs/26 §6).
     pub fn control_dir(&self) -> PathBuf {
         self.state().join("control")
+    }
+    /// Last observed runtime-service state, one record per package.
+    pub fn service_state_dir(&self) -> PathBuf {
+        self.state().join("service")
     }
     /// The control route socket: `/run/scourge/control.sock`, mode 0600.
     pub fn control_socket(&self) -> PathBuf {
@@ -297,6 +303,7 @@ impl Paths {
             self.control_dir(),
             self.manager_versions(),
             self.manager_dir(),
+            self.service_state_dir(),
         ] {
             fs::create_dir_all(&dir)
                 .with_context(|| format!("cannot create {}", dir.display()))?;
@@ -536,6 +543,11 @@ pub struct InstalledTile {
     pub icon: String,
     #[serde(default)]
     pub allow_driving: bool,
+    /// Published to the adapter registry; the tile and page QML declare the
+    /// matching `qmlGeneration` marker. Receipts written before the field
+    /// existed default to the initial generation `1`.
+    #[serde(default = "crate::manifest::default_qml_generation")]
+    pub qml_generation: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -568,6 +580,11 @@ pub struct Installed {
     pub operations: Vec<OperationRecord>,
     #[serde(default)]
     pub services: Vec<String>,
+    /// Runtime service grant recorded at install, adoption and reapply. The
+    /// receipt is the authority for `runtime_control`; receipts written before
+    /// the grant existed load with an empty list and grant nothing.
+    #[serde(default)]
+    pub service_specs: Vec<ServiceSpec>,
     #[serde(default)]
     pub data: Vec<String>,
     #[serde(default)]
@@ -740,6 +757,14 @@ impl Installed {
     pub fn verify_current(&self, paths: &Paths) -> Result<Vec<String>> {
         let mut drift = Vec::new();
         for file in &self.files {
+            // `remove`, `retire` and `restore-replaced` records describe bytes
+            // this receipt no longer owns; only an installed record with a
+            // hash is drift-checkable.
+            if !matches!(file.operation.as_str(), "" | "write" | "adopt")
+                || file.sha256.is_empty()
+            {
+                continue;
+            }
             let host = paths.host(&file.destination)?;
             if !host.exists() {
                 drift.push(format!("missing: {}", file.destination));
@@ -754,6 +779,21 @@ impl Installed {
             }
         }
         Ok(drift)
+    }
+
+    /// Pure policy check: runtime control of `unit` is granted to
+    /// `package_id` only when this is that package's receipt, the receipt was
+    /// installed from a manifest, and the receipt records the unit with
+    /// `runtime_control: true`. Side-effect free; an old receipt with an empty
+    /// `service_specs` grants nothing (fail closed).
+    pub fn runtime_control_granted(&self, package_id: &str, unit: &str) -> bool {
+        self.id == package_id
+            && !self.manifest_sha256.is_empty()
+            && !unit.is_empty()
+            && self
+                .service_specs
+                .iter()
+                .any(|spec| spec.runtime_control && spec.unit == unit)
     }
 }
 
@@ -1132,4 +1172,150 @@ pub fn backup_path(paths: &Paths, id: &str, txn: &str, index: usize, destination
 
 pub fn ensure_receipts_dir(paths: &Paths) -> Result<()> {
     ensure_parent(&paths.receipts().join("x"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn unique(prefix: &str) -> PathBuf {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "scourge-state-{prefix}-{}-{}-{}",
+            std::process::id(),
+            now_epoch(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn spec(unit: &str, runtime_control: bool) -> ServiceSpec {
+        ServiceSpec {
+            unit: unit.into(),
+            enable: false,
+            start: None,
+            runtime_control,
+            listen: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn old_receipt_without_service_specs_loads_empty_and_denies() {
+        let root = unique("old-receipt");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        fs::write(
+            paths.installed_path("airplay").unwrap(),
+            br#"{"id":"airplay","version":"1.0.0",
+                 "manifest_sha256":"manifest-airplay",
+                 "services":["airplay-receiver.service"]}"#,
+        )
+        .unwrap();
+
+        let installed = Installed::load(&paths, "airplay").unwrap().unwrap();
+        assert!(installed.service_specs.is_empty());
+        assert!(!installed.runtime_control_granted("airplay", "airplay-receiver.service"));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn runtime_control_flags_roundtrip_in_the_receipt() {
+        let root = unique("grant-roundtrip");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        let installed = Installed {
+            id: "airplay".into(),
+            version: "1.0.0".into(),
+            display_name: String::new(),
+            manifest_sha256: "manifest-airplay".into(),
+            provenance: "manager".into(),
+            trust: "manager".into(),
+            protected: false,
+            removable: true,
+            requires_reboot: false,
+            installed_at: 0,
+            files: Vec::new(),
+            operations: Vec::new(),
+            services: vec![
+                "airplay-receiver.service".into(),
+                "airplay-control.service".into(),
+            ],
+            service_specs: vec![
+                spec("airplay-receiver.service", true),
+                spec("airplay-control.service", false),
+            ],
+            data: Vec::new(),
+            micom: Vec::new(),
+            lineage: "scourge.airplay".into(),
+            class: "app".into(),
+            scope: "package".into(),
+            provides: Vec::new(),
+            conflicts: Vec::new(),
+            replaces: Vec::new(),
+            ui_tiles: Vec::new(),
+            ui_contributions: Vec::new(),
+            legacy_id: String::new(),
+            adoption_backup: None,
+            replaced_receipts: Vec::new(),
+            replaced_service_states: Vec::new(),
+            owner_links: Vec::new(),
+            legacy_service: None,
+            legacy_service_active: false,
+            legacy_service_enabled: None,
+            source: None,
+            migration: None,
+        };
+        installed.save(&paths).unwrap();
+
+        let loaded = Installed::load(&paths, "airplay").unwrap().unwrap();
+        assert_eq!(loaded.service_specs.len(), 2);
+        assert!(loaded.service_specs[0].runtime_control);
+        assert!(!loaded.service_specs[1].runtime_control);
+
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(paths.installed_path("airplay").unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(raw["service_specs"][0]["runtime_control"], true);
+        assert!(
+            raw["service_specs"][1].get("runtime_control").is_none(),
+            "false is the serde default and roundtrips as absent"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn grant_requires_the_package_and_unit_to_match() {
+        let root = unique("grant-match");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        fs::write(
+            paths.installed_path("airplay").unwrap(),
+            br#"{"id":"airplay","version":"1.0.0",
+                 "manifest_sha256":"manifest-airplay",
+                 "services":["airplay-receiver.service"],
+                 "service_specs":[{"unit":"airplay-receiver.service",
+                                   "runtime_control":true}]}"#,
+        )
+        .unwrap();
+        let installed = Installed::load(&paths, "airplay").unwrap().unwrap();
+        assert!(installed.runtime_control_granted("airplay", "airplay-receiver.service"));
+        assert!(!installed.runtime_control_granted("other", "airplay-receiver.service"));
+        assert!(!installed.runtime_control_granted("airplay", "other.service"));
+        assert!(!installed.runtime_control_granted("airplay", ""));
+
+        // Adopted receipts have no manifest hash and never get the grant.
+        fs::write(
+            paths.installed_path("wifi1b").unwrap(),
+            br#"{"id":"wifi1b","version":"1.0.0",
+                 "manifest_sha256":"",
+                 "service_specs":[{"unit":"wifi1b-daemon.service",
+                                   "runtime_control":true}]}"#,
+        )
+        .unwrap();
+        let adopted = Installed::load(&paths, "wifi1b").unwrap().unwrap();
+        assert!(!adopted.runtime_control_granted("wifi1b", "wifi1b-daemon.service"));
+        fs::remove_dir_all(&root).ok();
+    }
 }

@@ -13,7 +13,7 @@
   "arch": [
     "x86_64"
   ],
-  "manager_min": "0.7.0",
+  "manager_min": "0.9.0",
   "protected": false,
   "removable": true,
   "requires_reboot": false,
@@ -25,7 +25,8 @@
         "display_name": "AirPlay (owner override, UNSAFE)",
         "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay-owner-override/Tile.qml",
         "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/airplay-owner-override/Page.qml",
-        "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay-owner-override/assets/airplay_icon_n.png"
+        "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay-owner-override/assets/airplay_icon_n.png",
+        "qml_generation": 1
       }
     ]
   },
@@ -56,7 +57,7 @@
     {
       "unit": "airplay-owner-override.service",
       "enable": false,
-      "runtime_control": false,
+      "runtime_control": true,
       "listen": [
         {
           "protocol": "tcp",
@@ -96,7 +97,7 @@
       {
         "name": "manager-plan-apply",
         "level": "offline-validated",
-        "note": "scourge-pkg plan PASS on Phase 1B (manager 0.7.0); apply/rollback not run"
+        "note": "scourge-pkg plan PASS on Phase 1B (manager 0.9.0); apply/remove/rollback exercised by the temp-FS lifecycle tests; car apply/rollback pending"
       },
       {
         "name": "car",

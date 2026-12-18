@@ -97,8 +97,18 @@ pub const LAN_GRANTS: &[LanGrant] = &[
         protocol: "tcp",
         interface: "wlan0",
         address: "0.0.0.0",
-        ports: &[7100],
-        rationale: "AirPlay RTSP/mirror media on the car's client-mode AP; control API 127.0.0.1:8096",
+        ports: &[7100, 7101, 7102],
+        rationale: "UxPlay RTSP/control/data media on the client-mode AP; supervisor status API stays loopback",
+    },
+    LanGrant {
+        package: "airplay",
+        unit: "airplay-receiver.service",
+        executable: "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        protocol: "udp",
+        interface: "wlan0",
+        address: "0.0.0.0",
+        ports: &[7100, 7101, 7102],
+        rationale: "UxPlay audio/timing media on the client-mode AP",
     },
     LanGrant {
         package: "airplay-owner-override",
@@ -189,13 +199,13 @@ pub const INVENTORY: &[ApprovedListener] = &[
     ApprovedListener {
         owner: "scourge.airplay",
         unit: "airplay-receiver.service",
-        executable: "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        executable: "/app/share/scourge/packages/airplay/bin/airplay-supervisor",
         protocol: "tcp",
         interface: "lo",
         address: "127.0.0.1",
         port: 8096,
         scope: ListenScope::Loopback,
-        rationale: "AirPlay status/policy API; loopback only, Host header pinned to loopback",
+        rationale: "AirPlay supervisor status/policy API; loopback only, Host header pinned to loopback",
     },
     ApprovedListener {
         owner: "scourge.airplay",
@@ -206,7 +216,62 @@ pub const INVENTORY: &[ApprovedListener] = &[
         address: "0.0.0.0",
         port: 7100,
         scope: ListenScope::Lan,
-        rationale: "AirPlay media on the client-mode AP; granted in LAN_GRANTS",
+        rationale: "UxPlay RTSP media on the client-mode AP; granted in LAN_GRANTS",
+    },
+    ApprovedListener {
+        owner: "scourge.airplay",
+        unit: "airplay-receiver.service",
+        executable: "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        protocol: "tcp",
+        interface: "wlan0",
+        address: "0.0.0.0",
+        port: 7101,
+        scope: ListenScope::Lan,
+        rationale: "UxPlay control/data media on the client-mode AP; granted in LAN_GRANTS",
+    },
+    ApprovedListener {
+        owner: "scourge.airplay",
+        unit: "airplay-receiver.service",
+        executable: "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        protocol: "tcp",
+        interface: "wlan0",
+        address: "0.0.0.0",
+        port: 7102,
+        scope: ListenScope::Lan,
+        rationale: "UxPlay mirror media on the client-mode AP; granted in LAN_GRANTS",
+    },
+    ApprovedListener {
+        owner: "scourge.airplay",
+        unit: "airplay-receiver.service",
+        executable: "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        protocol: "udp",
+        interface: "wlan0",
+        address: "0.0.0.0",
+        port: 7100,
+        scope: ListenScope::Lan,
+        rationale: "UxPlay audio/timing media on the client-mode AP; granted in LAN_GRANTS",
+    },
+    ApprovedListener {
+        owner: "scourge.airplay",
+        unit: "airplay-receiver.service",
+        executable: "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        protocol: "udp",
+        interface: "wlan0",
+        address: "0.0.0.0",
+        port: 7101,
+        scope: ListenScope::Lan,
+        rationale: "UxPlay audio/timing media on the client-mode AP; granted in LAN_GRANTS",
+    },
+    ApprovedListener {
+        owner: "scourge.airplay",
+        unit: "airplay-receiver.service",
+        executable: "/app/share/scourge/packages/airplay/bin/airplay-receiver",
+        protocol: "udp",
+        interface: "wlan0",
+        address: "0.0.0.0",
+        port: 7102,
+        scope: ListenScope::Lan,
+        rationale: "UxPlay audio/timing media on the client-mode AP; granted in LAN_GRANTS",
     },
     ApprovedListener {
         owner: "scourge.airplay",
@@ -230,6 +295,7 @@ pub const INVENTORY: &[ApprovedListener] = &[
         scope: ListenScope::Lan,
         rationale: "owner-override media on the client-mode AP; granted in LAN_GRANTS",
     },
+
 ];
 
 /// Platform-owned listeners that pre-date this policy. They are recorded, not
@@ -432,22 +498,24 @@ pub fn authorize(manifest: &Manifest) -> Result<()> {
                 grant.executable
             );
         }
-        let declared = services.iter().any(|service| {
-            service.unit == grant.unit
-                && service
-                    .listen
-                    .iter()
-                    .any(|spec| grant_covers(grant, &service.unit, spec, &manifest.files))
-        });
-        if !declared {
-            bail!(
-                "package {package} unit {} does not declare its approved LAN grant {} {}:{} on {}; manifest listen must equal the approved inventory exactly",
-                grant.unit,
-                grant.protocol,
-                grant.address,
-                grant.ports[0],
-                grant.interface
-            );
+        for &port in grant.ports {
+            let declared = services.iter().any(|service| {
+                service.unit == grant.unit
+                    && service.listen.iter().any(|spec| {
+                        spec.port == port
+                            && grant_covers(grant, &service.unit, spec, &manifest.files)
+                    })
+            });
+            if !declared {
+                bail!(
+                    "package {package} unit {} does not declare its approved LAN grant {} {}:{} on {}; manifest listen must equal the approved inventory exactly",
+                    grant.unit,
+                    grant.protocol,
+                    grant.address,
+                    port,
+                    grant.interface
+                );
+            }
         }
     }
     Ok(())
@@ -1099,6 +1167,11 @@ mod tests {
                 vec![
                     spec("tcp", "127.0.0.1", 8096, ListenScope::Loopback),
                     spec("tcp", "0.0.0.0", 7100, ListenScope::Lan),
+                    spec("tcp", "0.0.0.0", 7101, ListenScope::Lan),
+                    spec("tcp", "0.0.0.0", 7102, ListenScope::Lan),
+                    spec("udp", "0.0.0.0", 7100, ListenScope::Lan),
+                    spec("udp", "0.0.0.0", 7101, ListenScope::Lan),
+                    spec("udp", "0.0.0.0", 7102, ListenScope::Lan),
                 ],
             )],
             files,
@@ -1221,6 +1294,30 @@ mod tests {
     }
 
     #[test]
+    fn authorize_rejects_a_partial_airplay_media_grant() {
+        let grant = &LAN_GRANTS[0];
+        let error = authorize(&manifest(
+            "airplay",
+            vec![service(
+                "airplay-receiver.service",
+                vec![
+                    spec("tcp", "127.0.0.1", 8096, ListenScope::Loopback),
+                    spec("tcp", "0.0.0.0", 7100, ListenScope::Lan),
+                    spec("udp", "0.0.0.0", 7100, ListenScope::Lan),
+                ],
+            )],
+            vec![file(grant.executable)],
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("does not declare its approved LAN grant"),
+            "{error}"
+        );
+        assert!(error.contains("0.0.0.0:7101"), "{error}");
+    }
+
+    #[test]
     fn authorize_rejects_an_airplay_media_port_the_grant_does_not_name() {
         let grant = &LAN_GRANTS[0];
         let error = authorize(&manifest(
@@ -1229,6 +1326,12 @@ mod tests {
                 "airplay-receiver.service",
                 vec![
                     spec("tcp", "127.0.0.1", 8096, ListenScope::Loopback),
+                    spec("tcp", "0.0.0.0", 7100, ListenScope::Lan),
+                    spec("tcp", "0.0.0.0", 7101, ListenScope::Lan),
+                    spec("tcp", "0.0.0.0", 7102, ListenScope::Lan),
+                    spec("udp", "0.0.0.0", 7100, ListenScope::Lan),
+                    spec("udp", "0.0.0.0", 7101, ListenScope::Lan),
+                    spec("udp", "0.0.0.0", 7102, ListenScope::Lan),
                     spec("tcp", "0.0.0.0", 7000, ListenScope::Lan),
                 ],
             )],
@@ -1251,6 +1354,11 @@ mod tests {
                     vec![
                         spec("tcp", "127.0.0.1", 8096, ListenScope::Loopback),
                         spec("tcp", "0.0.0.0", 7100, ListenScope::Lan),
+                        spec("tcp", "0.0.0.0", 7101, ListenScope::Lan),
+                        spec("tcp", "0.0.0.0", 7102, ListenScope::Lan),
+                        spec("udp", "0.0.0.0", 7100, ListenScope::Lan),
+                        spec("udp", "0.0.0.0", 7101, ListenScope::Lan),
+                        spec("udp", "0.0.0.0", 7102, ListenScope::Lan),
                     ],
                 ),
                 service(

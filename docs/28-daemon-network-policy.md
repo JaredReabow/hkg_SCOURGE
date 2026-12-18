@@ -17,8 +17,9 @@ not a convenience:
 - every daemon binds a loopback address; `loopback` is the default scope and
   the answer unless a pinned exception says otherwise;
 - the only LAN exceptions are **AirPlay and CarPlay media**;
-- the AirPlay control/status API (`127.0.0.1:8096`) stays loopback-only even in
-  the owner-override package;
+- the AirPlay supervisor's control/status API (`127.0.0.1:8096`) stays
+  loopback-only; the owner-override package keeps the old receiver's API on
+  the same loopback port;
 - a manifest declaration is a request. It is never the enforcement.
 
 Non-goals: no TLS, no firewall UI, no claim about processes a package spawns
@@ -38,8 +39,13 @@ ruleset by declaring more.
 | `scourge.tweaks` | `tweaks-core.service` | `.../tweaks-core/bin/tweaks-core` | tcp | `lo` | `127.0.0.1` | 8091 | loopback |
 | `scourge.reboot` | `reboot-daemon.service` | `.../reboot/bin/reboot_daemon` | tcp | `lo` | `127.0.0.1` | 8092 | loopback |
 | `scourge.netbridge` | `netbridge-daemon.service` | `.../netbridge/bin/netbridge_daemon` | tcp | `lo` | `127.0.0.1` | 8097 | loopback |
-| `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-receiver` | tcp | `lo` | `127.0.0.1` | 8096 | loopback |
+| `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-supervisor` | tcp | `lo` | `127.0.0.1` | 8096 | loopback |
 | `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-receiver` | tcp | `wlan0` | `0.0.0.0` | 7100 | **lan** |
+| `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-receiver` | tcp | `wlan0` | `0.0.0.0` | 7101 | **lan** |
+| `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-receiver` | tcp | `wlan0` | `0.0.0.0` | 7102 | **lan** |
+| `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-receiver` | udp | `wlan0` | `0.0.0.0` | 7100 | **lan** |
+| `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-receiver` | udp | `wlan0` | `0.0.0.0` | 7101 | **lan** |
+| `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-receiver` | udp | `wlan0` | `0.0.0.0` | 7102 | **lan** |
 | `scourge.airplay` | `airplay-owner-override.service` | `.../airplay-owner-override/bin/airplay-receiver` | tcp | `lo` | `127.0.0.1` | 8096 | loopback |
 | `scourge.airplay` | `airplay-owner-override.service` | `.../airplay-owner-override/bin/airplay-receiver` | tcp | `wlan0` | `0.0.0.0` | 7100 | **lan** |
 
@@ -128,13 +134,15 @@ table inet scourge_net {
   chain input {
     type filter hook input priority 0; policy accept;
     iifname "lo" accept
-    iifname "wlan0" tcp dport 7100 accept      # pinned AirPlay media grant
-    iifname != "wlan0" tcp dport 7100 drop     # ...and nowhere else
+    iifname "wlan0" tcp dport { 7100, 7101, 7102 } accept  # pinned AirPlay media grant
+    iifname != "wlan0" tcp dport { 7100, 7101, 7102 } drop # ...and nowhere else
+    iifname "wlan0" udp dport { 7100, 7101, 7102 } accept  # pinned AirPlay media grant
+    iifname != "wlan0" udp dport { 7100, 7101, 7102 } drop # ...and nowhere else
     iifname "wlan0" tcp dport 22 accept        # platform exceptions
     iifname "usb0" tcp dport 22 accept
     udp dport 5353 accept
     iifname "wlan0" tcp dport 7000 accept
-    iifname != "lo" tcp dport { 8091, 8092, 8094, 8095, 8096 } drop
+    iifname != "lo" tcp dport { 8091, 8092, 8094, 8095, 8096, 8097 } drop
   }
 }
 ```
@@ -155,9 +163,9 @@ media listener is accepted only when all four hold:
 1. its address is not a wildcard (`0.0.0.0`/`::` reaches every interface);
 2. the address belongs to the approved interface (`wlan0`);
 3. the socket inode resolves to a process whose executable is **one of** the
-   granted executables for that interface — `airplay` and
-   `airplay-owner-override` both hold `tcp/7100` on `wlan0`, and either binary
-   is a legitimate owner;
+   granted executables for that interface — `airplay`'s UxPlay child holds
+   TCP/UDP 7100-7102 on `wlan0`, the owner-override holds `tcp/7100`, and the
+   supervisor's status API is loopback-only;
 4. the port is not one of the private control-plane ports.
 
 An owner that cannot be resolved is a **violation**, not a pass: the audit would
@@ -191,8 +199,9 @@ decreasing strength:
    refuse a `--bind` that is not a loopback address at startup, before any
    socket is created (unit tests cover both, including `[::1]`);
    `tweaks-core` and `reboot_daemon` use `INADDR_LOOPBACK` unconditionally and
-   expose no address flag; the AirPlay receiver requires a loopback
-   `http_bind` and refuses `POST` without a loopback `Host` header.
+   expose no address flag; the AirPlay supervisor requires a loopback
+   `http_bind` and refuses `POST` without a loopback `Host` header (the
+   owner-override receiver does the same).
 2. **The units pin the flag.** `scourged.service` and `scourge-term.service`
    pass an explicit `--bind 127.0.0.1:<port>`; the daemon rejects anything
    wider even if the unit is edited.

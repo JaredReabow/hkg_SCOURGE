@@ -475,6 +475,11 @@
         "allow_driving": {
           "type": "boolean",
           "default": false
+        },
+        "qml_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
         }
       }
     },

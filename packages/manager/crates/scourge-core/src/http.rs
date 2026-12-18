@@ -177,6 +177,7 @@ fn write_response<W: Write>(mut stream: W, resp: &Response) -> Result<()> {
         405 => "Method Not Allowed",
         409 => "Conflict",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         507 => "Insufficient Storage",
         _ => "Error",
     };

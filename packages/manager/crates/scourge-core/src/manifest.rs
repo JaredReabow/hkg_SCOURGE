@@ -186,6 +186,15 @@ pub struct UiTile {
     /// Other packages keep the conservative default.
     #[serde(default)]
     pub allow_driving: bool,
+    /// Bumped whenever the tile/page QML changes, so the adapter can tell a
+    /// verified reload from a cached same-URL load. The tile and page declare
+    /// a matching `qmlGeneration` marker; `1` is the initial generation.
+    #[serde(default = "default_qml_generation")]
+    pub qml_generation: u32,
+}
+
+pub(crate) fn default_qml_generation() -> u32 {
+    1
 }
 
 fn default_contribution_schema() -> u32 {
@@ -1034,6 +1043,13 @@ impl Manifest {
             }
             if tile.display_name.trim().is_empty() {
                 bail!("tile {} has an empty display_name", tile.tile_id);
+            }
+            if tile.qml_generation < 1 {
+                bail!(
+                    "tile {} has qml_generation {} (minimum 1)",
+                    tile.tile_id,
+                    tile.qml_generation
+                );
             }
             self.validate_tile_path(&tile.tile_id, "tile_qml", &tile.tile_qml)?;
             self.validate_tile_path(&tile.tile_id, "page_qml", &tile.page_qml)?;
@@ -2995,6 +3011,21 @@ mod tests {
         let mut value = schema2_value();
         value["ui"]["tiles"][0]["order"] = serde_json::json!("first");
         assert!(parse(&value).is_err());
+    }
+
+    #[test]
+    fn tile_qml_generation_defaults_to_one_and_rejects_zero() {
+        let value = schema2_value();
+        let manifest = parse(&value).unwrap();
+        assert_eq!(manifest.ui.tiles[0].qml_generation, 1);
+
+        let mut explicit = value.clone();
+        explicit["ui"]["tiles"][0]["qml_generation"] = serde_json::json!(3);
+        assert_eq!(parse(&explicit).unwrap().ui.tiles[0].qml_generation, 3);
+
+        let mut zero = value;
+        zero["ui"]["tiles"][0]["qml_generation"] = serde_json::json!(0);
+        assert!(error(&zero).contains("qml_generation 0 (minimum 1)"));
     }
 
     #[test]

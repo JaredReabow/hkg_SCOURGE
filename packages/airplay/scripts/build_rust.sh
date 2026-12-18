@@ -9,7 +9,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 REPO="$(cd "$ROOT/../.." && pwd)"
 CRATE="$ROOT/app"
-OUT="$ROOT/build/airplay-receiver"
+OUT_DIR="$ROOT/build"
 
 if [ -f "$REPO/config/paths.local.env" ]; then
     # shellcheck disable=SC1091
@@ -136,27 +136,29 @@ CARGO_HOME="$CARGO_HOME" CARGO_TARGET_DIR="$TARGET_DIR" RUSTC="$RUSTC" \
         --manifest-path "$CRATE/Cargo.toml" \
         --config "target.$TARGET.linker=\"$RUST_LLD\""
 
-BIN="$TARGET_DIR/$TARGET/release/airplay-receiver"
-[ -f "$BIN" ] || {
-    echo "ERROR: cargo did not produce $BIN" >&2
-    exit 1
-}
-if readelf -l "$BIN" 2>/dev/null | grep -q INTERP; then
-    echo "ERROR: binary has a program interpreter (dynamic, not static)" >&2
-    exit 1
-fi
-if readelf -d "$BIN" 2>/dev/null | grep -q NEEDED; then
-    echo "ERROR: binary has dynamic library dependencies" >&2
-    readelf -d "$BIN" >&2
-    exit 1
-fi
-file "$BIN" | grep -q 'static' || {
-    echo "ERROR: binary does not look static" >&2
-    file "$BIN" >&2
-    exit 1
-}
-mkdir -p "$ROOT/build"
-cp -f "$BIN" "$OUT"
-chmod 0755 "$OUT"
-echo "wrote $OUT ($(stat -c '%s' "$OUT") bytes)"
-echo "sha256 $(sha256sum "$OUT" | cut -d' ' -f1)"
+for name in airplay-receiver airplay-supervisor; do
+    BIN="$TARGET_DIR/$TARGET/release/$name"
+    [ -f "$BIN" ] || {
+        echo "ERROR: cargo did not produce $BIN" >&2
+        exit 1
+    }
+    if readelf -l "$BIN" 2>/dev/null | grep -q INTERP; then
+        echo "ERROR: $name has a program interpreter (dynamic, not static)" >&2
+        exit 1
+    fi
+    if readelf -d "$BIN" 2>/dev/null | grep -q NEEDED; then
+        echo "ERROR: $name has dynamic library dependencies" >&2
+        readelf -d "$BIN" >&2
+        exit 1
+    fi
+    file "$BIN" | grep -q 'static' || {
+        echo "ERROR: $name does not look static" >&2
+        file "$BIN" >&2
+        exit 1
+    }
+    mkdir -p "$OUT_DIR"
+    cp -f "$BIN" "$OUT_DIR/$name"
+    chmod 0755 "$OUT_DIR/$name"
+    echo "wrote $OUT_DIR/$name ($(stat -c '%s' "$OUT_DIR/$name") bytes)"
+    echo "sha256 $(sha256sum "$OUT_DIR/$name" | cut -d' ' -f1)"
+done

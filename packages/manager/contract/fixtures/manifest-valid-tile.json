@@ -96,7 +96,8 @@
         "tile_qml": "scourge-packages/fixture/a..b.qml",
         "page_qml": "scourge-packages/fixture/Page.qml",
         "icon": "scourge-packages/fixture/icon.png",
-        "allow_driving": false
+        "allow_driving": false,
+        "qml_generation": 1
       }
     ]
   }

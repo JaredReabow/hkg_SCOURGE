@@ -157,6 +157,12 @@ impl Status {
         }
     }
 
+    pub fn clear_error(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.last_error = None;
+        }
+    }
+
     pub fn snapshot(&self, park: ParkInfo) -> StatusSnapshot {
         let inner = self
             .inner
@@ -197,7 +203,11 @@ impl Status {
 
 /// Writes the same snapshot the HTTP endpoint serves. The QML overlay falls
 /// back to this file when the local HTTP server is unavailable.
-pub fn start_mirror(status: Arc<Status>, gate: Arc<crate::policy::ParkGate>, path: std::path::PathBuf) {
+pub fn start_mirror(
+    status: Arc<Status>,
+    gate: Arc<crate::policy::ParkGate>,
+    path: std::path::PathBuf,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
@@ -212,5 +222,5 @@ pub fn start_mirror(status: Arc<Status>, gate: Arc<crate::policy::ParkGate>, pat
                 let _ = std::fs::rename(&temporary, &path);
             }
         }
-    });
+    })
 }

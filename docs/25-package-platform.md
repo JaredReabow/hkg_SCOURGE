@@ -165,7 +165,8 @@ catalog); the Rust validator stays authoritative.
         "display_name": "Example",
         "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/example/Tile.qml",
         "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/example/Page.qml",
-        "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/example/assets/example_icon_n.png"
+        "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/example/assets/example_icon_n.png",
+        "qml_generation": 1
       }
     ],
     "contributions": []
@@ -605,6 +606,11 @@ Registry and placement:
 - Registry is derived from installed receipts plus the legacy catalog, not
   authored by packages. Publish one coherent generation; ignore orphan or
   corrupt entries; rebuild after an interrupted transaction.
+- Each `ui.tiles` entry may declare `qml_generation` (integer, minimum `1`,
+  default `1`). The registry publishes it verbatim; the tile and page QML must
+  declare `property int qmlGeneration` equal to it, and the adapter keeps
+  "activation pending" on a mismatch. Bump the field with the QML change so a
+  same-URL reload can be verified rather than assumed.
 - Sort exactly `(order, package_id, tile_id)`.
 - Place into the first free cell across the captured OEM pages; compact
   after removal. No persistent coordinates.

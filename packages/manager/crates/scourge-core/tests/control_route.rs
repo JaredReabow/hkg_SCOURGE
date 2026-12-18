@@ -92,6 +92,7 @@ fn install(
         files: Vec::new(),
         operations: Vec::new(),
         services,
+        service_specs: Vec::new(),
         data: Vec::new(),
         micom: Vec::new(),
         lineage: format!("scourge.{id}"),

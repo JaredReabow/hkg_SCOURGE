@@ -1669,6 +1669,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
             files,
             operations: Vec::new(),
             services: Vec::new(),
+            service_specs: Vec::new(),
             data: set.owner_data.clone(),
             micom: Vec::new(),
             lineage: entry.lineage.clone(),

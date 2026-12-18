@@ -1247,6 +1247,7 @@ pub fn prepare_commit(
                 files,
                 operations: Vec::new(),
                 services: Vec::new(),
+                service_specs: Vec::new(),
                 data: migration.owner_data.clone(),
                 micom: Vec::new(),
                 lineage: String::new(),
@@ -1828,6 +1829,7 @@ mod tests {
             files: Vec::new(),
             operations: Vec::new(),
             services: Vec::new(),
+            service_specs: Vec::new(),
             data: Vec::new(),
             micom: Vec::new(),
             lineage: String::new(),
@@ -1879,6 +1881,15 @@ mod tests {
         restore: PathBuf,
         legacy_daemon: PathBuf,
         unit: PathBuf,
+    }
+
+    /// A removal engine with the fixture's fake systemd, so the S3b removal
+    /// pre-flight can see the migrated package's units as inactive.
+    fn removal_engine<'a>(paths: &'a Paths) -> Engine<'a> {
+        let mut engine = Engine::new(paths);
+        engine.no_systemd = false;
+        engine.remove_confirm = std::time::Duration::from_millis(300);
+        engine
     }
 
     impl Fixture {
@@ -2001,13 +2012,22 @@ mod tests {
                      cmd=$1\n\
                      shift\n\
                      unit=\"\"\n\
+                     quiet=0\n\
                      for a in \"$@\"; do\n\
-                       case \"$a\" in --*) ;; *) unit=\"$a\" ;; esac\n\
+                       case \"$a\" in --quiet) quiet=1 ;; --*) ;; *) unit=\"$a\" ;; esac\n\
                      done\n\
+                     if [ \"$cmd\" = \"--no-block\" ]; then cmd=$1; fi\n\
                      active=\"{state}/$unit.active\"\n\
                      enabled=\"{state}/$unit.enabled\"\n\
                      case \"$cmd\" in\n\
-                       is-active) if [ -f \"$active\" ]; then exit 0; else exit 1; fi ;;\n\
+                       is-active)\n\
+                         if [ -f \"$active\" ]; then\n\
+                           [ \"$quiet\" = 1 ] || echo active\n\
+                           exit 0\n\
+                         else\n\
+                           [ \"$quiet\" = 1 ] || echo inactive\n\
+                           exit 1\n\
+                         fi ;;\n\
                        is-enabled) if [ -f \"$enabled\" ]; then exit 0; else exit 1; fi ;;\n\
                        stop) rm -f \"$active\" ;;\n\
                        start) touch \"$active\" ;;\n\
@@ -2037,6 +2057,16 @@ mod tests {
 
         fn set_restart_fails(&self) {
             fs::write(self.seams.join("units/restart-fails"), b"").unwrap();
+        }
+
+        /// Stop through the fake, as the owner would through `/service` before
+        /// a removal that now refuses a running declared unit.
+        fn stop_unit(&self, unit: &str) {
+            let status = std::process::Command::new(self.fake_systemctl())
+                .args(["stop", unit])
+                .status()
+                .expect("fake systemctl");
+            assert!(status.success(), "fake stop {unit} failed");
         }
 
         fn systemctl_log(&self) -> String {
@@ -2636,7 +2666,8 @@ mod tests {
         // migrated package restores the adoption record and keeps every path
         // it references.
         clear_migration_record(&fixture.paths);
-        let removed = crate::transaction::Engine::for_test(&fixture.paths)
+        fixture.stop_unit(UNIT);
+        let removed = removal_engine(&fixture.paths)
             .remove(PACKAGE)
             .expect("the removal commits once the migration record is gone");
         assert_eq!(removed.status, "ok");
@@ -2743,7 +2774,8 @@ mod tests {
         assert!(snapshot.is_dir());
 
         clear_migration_record(&fixture.paths);
-        let removed = crate::transaction::Engine::for_test(&fixture.paths)
+        fixture.stop_unit(UNIT);
+        let removed = removal_engine(&fixture.paths)
             .remove(PACKAGE)
             .expect("the removal commits");
         assert_eq!(removed.status, "ok");

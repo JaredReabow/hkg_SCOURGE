@@ -147,13 +147,38 @@ def main() -> int:
             "occupied": [],
             "all_apps": True,
         }) + "\n")
+        # Removal now probes/stops declared units. Use a fake systemctl that
+        # reports every unit inactive instead of disabling systemd, so the
+        # removal checks stay active.
+        systemctl = tmp / "systemctl"
+        systemctl.write_text("""#!/bin/sh
+cmd=$1
+shift
+quiet=0
+unit=""
+for arg in "$@"; do
+  unit=$arg
+  [ "$arg" = "--quiet" ] && quiet=1
+done
+case "$cmd" in
+  is-active)
+    if [ "$quiet" = 1 ]; then exit 1; fi
+    echo inactive
+    exit 3
+    ;;
+  is-enabled) exit 1 ;;
+  *) exit 0 ;;
+esac
+""")
+        systemctl.chmod(0o755)
         env = dict(os.environ)
         env.update({
             "SCOURGE_ROOT": str(root),
             "SCOURGE_FS_ROOT": str(fs),
-            "SCOURGE_NO_SYSTEMD": "1",
+            "SCOURGE_SYSTEMCTL": str(systemctl),
             "SCOURGE_NO_REMOUNT": "1",
         })
+        env.pop("SCOURGE_NO_SYSTEMD", None)
 
         for builder in (
             ["sh", str(ROOT / "packages/tweaks-core/scripts/build_payload.sh")],

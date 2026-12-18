@@ -11,17 +11,19 @@ the prototype assumes so the two can meet without forking the host model.
 
 | Tab label | Package id | Loaded page / section |
 |---|---|---|
-| AirPlay | `airplay` | `scourge-packages/airplay/Page.qml` |
 | Status | `wifi` | `scourge-packages/wifi/Page.qml` section 0 |
 | Client | `wifi` | `scourge-packages/wifi/Page.qml` section 1 |
 | CarPlay AP | `wifi` | `scourge-packages/wifi/Page.qml` section 2 |
 | SSH | `wifi` (fallback) | `scourge-packages/wifi/Page.qml` section 3 |
 | SSH (preferred) | `networking-ssh` | `scourge-packages/networking-ssh/Page.qml` |
+| AirPlay | `airplay` | `scourge-packages/airplay/Page.qml` |
 | Pi Netbridge | `netbridge` | `scourge-packages/netbridge/Page.qml` |
 
-The Pi Netbridge tab is added by the `netbridge` package (default order 70,
-after SSH and clear of AirPlay's order 60); it polls and toggles the loopback
-`netbridge-daemon` on port 8097 and disappears when the package is removed.
+AirPlay follows SSH at order 60; Status is the default first tab when the
+topology has WiFi sections installed. The Pi Netbridge tab is added by the
+`netbridge` package at order 70 after AirPlay; it polls and toggles the
+loopback `netbridge-daemon` on port 8097 and disappears when the package is
+removed.
 
 The list is intentionally static. The monolithic `wifi` core remains the sole
 owner of the radio, firewall, SSH/dropbear daemon and `/rw_data/wifi`; it

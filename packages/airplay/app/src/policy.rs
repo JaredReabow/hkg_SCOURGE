@@ -110,7 +110,7 @@ impl ParkGate {
         }
     }
 
-    pub(crate) fn refresh(&self) {
+    pub fn refresh(&self) {
         let policy = self.policy();
         let (park, park_known, age_ms, home_seq) = self.read_battery();
         let fresh = age_ms

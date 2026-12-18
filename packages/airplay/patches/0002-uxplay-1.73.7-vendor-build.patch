@@ -1,0 +1,95 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# UxPlay 1.73.7 car-build portability delta, applied from the extracted
+# UxPlay source root:
+#   patch -p1 < 0002-uxplay-1.73.7-vendor-build.patch
+#
+# - Include <string.h> in the renderers that call strtok_r/strstr so a
+#   modern C compiler does not reject implicit declarations.
+# - Make D-Bus optional (-DNO_DBUS=ON): the head unit has no session bus
+#   use for screen-saver inhibition.
+# - dlopen the head unit's unversioned vendor libdns_sd.so at runtime
+#   (HAVE_LIBDL) instead of linking the build container's libdns_sd.so.1
+#   SONAME; skip the build-time <dns_sd.h> include that conflicts with
+#   dnssd.c's own dlopen typedefs.
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -29,7 +29,9 @@
+ 
+ if( UNIX AND NOT APPLE )
+   find_package(PkgConfig REQUIRED)
+-  pkg_check_modules(DBUS dbus-1>=1.4.12)
++  if (NOT NO_DBUS)
++    pkg_check_modules(DBUS dbus-1>=1.4.12)
++  endif()
+   if (DBUS_FOUND )
+       add_definitions(-DDBUS )
+       include_directories(${DBUS_INCLUDE_DIRS})
+--- a/lib/CMakeLists.txt
++++ b/lib/CMakeLists.txt
+@@ -146,8 +146,10 @@
+   pkg_search_module(AVAHI_DNSSD avahi-compat-libdns_sd)
+   if (AVAHI_DNSSD_FOUND)
+     target_include_directories( airplay PRIVATE ${AVAHI_DNSSD_INCLUDE_DIRS} )
+-    find_library( DNSSD ${AVAHI_DNSSD_LIBRARIES} PATH ${AVAHI_DNSSD_LIBDIR})
+-    target_link_libraries(airplay PUBLIC ${DNSSD} )
++    # SCOURGE: load the head unit's vendor libdns_sd.so at runtime via dlopen
++    # instead of linking the builder's versioned libdns_sd SONAME.
++    target_compile_definitions( airplay PRIVATE HAVE_LIBDL=1 )
++    target_link_libraries( airplay PUBLIC ${CMAKE_DL_LIBS} )
+   else()  # can also build if mDNSResponder or another implementation of dns_sd is present instead of Avahi
+     if ( WIN32 )
+       if (DEFINED ENV{BONJOUR_SDK_HOME}) 
+@@ -167,7 +169,8 @@
+       else()
+         message( STATUS "dns_sd:  found" ${DNSSD} )
+       endif()
+-      target_link_libraries(airplay PUBLIC ${DNSSD} ) 
++      target_compile_definitions( airplay PRIVATE HAVE_LIBDL=1 )
++      target_link_libraries( airplay PUBLIC ${CMAKE_DL_LIBS} )
+       find_path(DNSSD_INCLUDE_DIR dns_sd.h HINTS ${CMAKE_INSTALL_INCLUDEDIR} )
+     endif()
+     if ( NOT DNSSD_INCLUDE_DIR )
+--- a/lib/dnssd.c
++++ b/lib/dnssd.c
+@@ -33,7 +33,9 @@
+ #endif
+ 
+ #include "compat.h"
++#if !(defined(HAVE_LIBDL) && !defined(__APPLE__))
+ #include <dns_sd.h>
++#endif
+ #include "dnssd.h"
+ 
+ #include "dnssdint.h"
+--- a/renderers/audio_renderer.c
++++ b/renderers/audio_renderer.c
+@@ -20,6 +20,7 @@
+  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
+  */
+ 
++#include <string.h>
+ #include <math.h>
+ #include <gst/gst.h>
+ #include <gst/app/gstappsrc.h>
+--- a/renderers/mux_renderer.c
++++ b/renderers/mux_renderer.c
+@@ -17,6 +17,7 @@
+  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
+  */
+ 
++#include <string.h>
+ #include <gst/gst.h>
+ #include <gst/app/gstappsrc.h>
+ #include "mux_renderer.h"
+--- a/renderers/video_renderer.c
++++ b/renderers/video_renderer.c
+@@ -20,6 +20,7 @@
+  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
+  */
+ 
++#include <string.h>
+ #include <gst/gst.h>
+ #include <gst/app/gstappsrc.h>
+ #include "video_renderer.h"

@@ -242,7 +242,7 @@ fn adapter_registry(paths: &Paths, revision: u64) -> Result<serde_json::Value> {
                     "tile_qml": tile_qml,
                     "page_qml": page_qml,
                     "icon": icon,
-                    "qml_generation": 1,
+                    "qml_generation": tile.qml_generation,
                     "allow_driving": tile.allow_driving,
                 }),
             ));
@@ -329,6 +329,7 @@ mod tests {
             files: Vec::new(),
             operations: Vec::new(),
             services: Vec::new(),
+            service_specs: Vec::new(),
             data: Vec::new(),
             micom: Vec::new(),
             lineage: format!("scourge.{id}"),
@@ -345,6 +346,7 @@ mod tests {
                 page_qml: format!("scourge-packages/{id}/Page.qml"),
                 icon: format!("scourge-packages/{id}/icon.png"),
                 allow_driving,
+                qml_generation: 1,
             }],
             ui_contributions: Vec::new(),
             legacy_id: String::new(),
@@ -407,6 +409,29 @@ mod tests {
             "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/demo/icon.png"
         );
         assert_eq!(manifest["allow_driving"], false);
+    }
+
+    #[test]
+    fn registry_publishes_the_receipt_generation_not_a_constant() {
+        let root = unique("generation");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        write_oem(&paths);
+        add_tile(&paths, "demo", "tile-a", 10);
+        publish(&paths, 4).unwrap();
+        let registry = |paths: &Paths| -> serde_json::Value {
+            serde_json::from_slice(
+                &std::fs::read(paths.root.join("ui/registry.json")).unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(registry(&paths)["manifests"][0]["qml_generation"], 1);
+
+        let mut receipt = Installed::load(&paths, "demo").unwrap().unwrap();
+        receipt.ui_tiles[0].qml_generation = 2;
+        receipt.save(&paths).unwrap();
+        publish(&paths, 5).unwrap();
+        assert_eq!(registry(&paths)["manifests"][0]["qml_generation"], 2);
     }
 
     #[test]

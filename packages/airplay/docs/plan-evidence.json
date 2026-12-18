@@ -1,0 +1,74 @@
+{
+  "format": "scourge-airplay-plan-evidence-v1",
+  "recorded": "2026-12-16",
+  "manager_version": "0.9.0",
+  "firmware": "NE_E.EUR.S5W_L.001.001.260128",
+  "payload": "fixed fixture binaries created by tests/test_plan_evidence.py; not the built receiver",
+  "trust": "unsigned",
+  "bundles": {
+    "airplay": {
+      "version": "0.1.0",
+      "files": 13,
+      "plan_id": "plan-9db1403690efa3e4",
+      "plan_sha256": "9db1403690efa3e4023c29361497bfba2509596b21563ae1c3f1ccfab8f86d25",
+      "warnings": [
+        {
+          "id": "warn-527e0957e6f7e93f",
+          "family": "unsigned-bundle",
+          "severity": "hard",
+          "h1": true
+        },
+        {
+          "id": "warn-c45d8b373afb9ead",
+          "family": "missing-car-evidence",
+          "severity": "soft",
+          "h1": false
+        },
+        {
+          "id": "warn-b2b77e8958f672fe",
+          "family": "validation-not-car",
+          "severity": "soft",
+          "h1": false
+        }
+      ]
+    },
+    "airplay-owner-override": {
+      "version": "0.1.0",
+      "files": 12,
+      "plan_id": "plan-563535c64580229d",
+      "plan_sha256": "563535c64580229dccd04a4eda39fb5c359db481b846450abc0a5713663a9c2a",
+      "warnings": [
+        {
+          "id": "warn-0459474aa4f898b8",
+          "family": "airplay-owner-override",
+          "severity": "hard",
+          "h1": true
+        },
+        {
+          "id": "warn-a3539841d059b015",
+          "family": "package-ui",
+          "severity": "hard",
+          "h1": false
+        },
+        {
+          "id": "warn-527e0957e6f7e93f",
+          "family": "unsigned-bundle",
+          "severity": "hard",
+          "h1": true
+        },
+        {
+          "id": "warn-c45d8b373afb9ead",
+          "family": "missing-car-evidence",
+          "severity": "soft",
+          "h1": false
+        },
+        {
+          "id": "warn-b2b77e8958f672fe",
+          "family": "validation-not-car",
+          "severity": "soft",
+          "h1": false
+        }
+      ]
+    }
+  }
+}

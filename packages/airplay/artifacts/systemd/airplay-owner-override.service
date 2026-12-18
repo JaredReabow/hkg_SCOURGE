@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Package-platform unit for the separate UNSAFE AirPlay owner-override package.
-# The manifest declares enable:false and runtime_control:false until the
-# package manager service-control API exists; there is no [Install] section and
-# no dependency on the stock CarPlay mDNS service.
+# The manifest declares enable:false and grants runtime_control:true; the page
+# uses the manager's receipt-authoritative /service with approve:true (Park
+# gating is removed, Stop receipt/guard/systemd gated) and never calls
+# systemctl. There is no [Install] section and no dependency on the stock
+# CarPlay mDNS service.
 [Unit]
 Description=SCOURGE AirPlay owner override (experimental, UNSAFE)
 After=multi-user.target Dbuslaunch.service

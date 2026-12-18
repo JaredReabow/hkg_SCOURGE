@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "revision": 1,
+  "manifests": [
+    {
+      "id": "metadata-demo",
+      "display_name": "Metadata Demo",
+      "order": 10,
+      "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/metadata-demo/Tile.qml",
+      "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/metadata-demo/Page.qml",
+      "qml_generation": 1
+    }
+  ]
+}

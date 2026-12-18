@@ -90,9 +90,8 @@ The package installs:
 Default behavior:
   - name: IONIQ5 AirPlay, control port 7100, ivi surface 4020
   - no AirPlay PIN (the WPA2 AP is the gate)
-  - video policy: park_only (video is blocked unless the Battery daemon's
-    fresh status says the car is in Park). Set "video_policy": "always" only
-    as an explicit owner override.
+  - video policy: always (Park gating removed from AirPlay; the legacy
+    video_policy/allow_policy_override fields remain as compatibility config).
   - audio: media_mixer; video: mfxdecode -> mfxsink; no HLS by default.
 
 On the iPhone: Control Center > Screen Mirroring > IONIQ5 AirPlay.

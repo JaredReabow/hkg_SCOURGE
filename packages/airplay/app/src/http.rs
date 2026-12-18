@@ -118,23 +118,12 @@ async fn handle(
                 }
             };
             let mut settings = Settings::load_or_create(&config_path)?;
-            if policy == VideoPolicy::Always && !settings.allow_policy_override {
-                return respond(
-                    &mut stream,
-                    403,
-                    "application/json",
-                    "{\"error\":\"this package does not allow the owner video override\"}\n",
-                )
-                .await;
-            }
             settings.video_policy = policy;
             settings.save(&config_path)?;
-            gate.set_policy(if settings.allow_policy_override {
-                policy
-            } else {
-                VideoPolicy::ParkOnly
-            });
-            log::info!("video policy set to {policy:?} through the status endpoint");
+            // Park gating is removed: the legacy stored field is reported for
+            // compatibility but never gates the display.
+            gate.set_policy(VideoPolicy::Always);
+            log::info!("legacy video policy field set to {policy:?} through the status endpoint");
             respond(
                 &mut stream,
                 200,
@@ -257,8 +246,8 @@ mod tests {
             .unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
-        assert!(response.contains("403 Forbidden"));
-        assert_eq!(gate.policy(), VideoPolicy::ParkOnly);
+        assert!(response.contains("\"policy\":\"always\""));
+        assert_eq!(gate.policy(), VideoPolicy::Always);
 
         let mut stream = TcpStream::connect(address).await.unwrap();
         stream
@@ -268,7 +257,7 @@ mod tests {
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
         assert!(response.contains("\"policy\":\"park_only\""));
-        assert_eq!(gate.policy(), VideoPolicy::ParkOnly);
+        assert_eq!(gate.policy(), VideoPolicy::Always);
 
         let mut stream = TcpStream::connect(address).await.unwrap();
         stream
@@ -278,7 +267,7 @@ mod tests {
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
         assert!(response.contains("403 Forbidden"));
-        assert_eq!(gate.policy(), VideoPolicy::ParkOnly);
+        assert_eq!(gate.policy(), VideoPolicy::Always);
         task.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }

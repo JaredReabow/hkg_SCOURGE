@@ -97,5 +97,34 @@ url       = https://github.com/rust-airplay/rust-airplay
 license   = GPL-3.0-or-later
 commit    = e14c9ddac9266d8d995eab57e88975e8790be6f3
 version   = 0.3.2 (git, ahead of the crates.io release)
-used_for  = packages/airplay AirPlay protocol, pairing, FairPlay, mirror/HLS framing
+used_for  = packages/airplay owner-override Rust receiver protocol, pairing, FairPlay, mirror/HLS framing
 files.Cargo.toml.sha256 = 2858365d574c5cbac6324018535b8b9ef17e2e82e00667e698010b50aeb895d0
+
+[uxplay]
+url       = https://github.com/FDH2/UxPlay/archive/refs/tags/v1.73.7.tar.gz
+license   = GPL-3.0-or-later (fetched and built at package build time, never committed)
+commit    = df67c212a433cf6dda3676dd40c097900d24e645
+version   = 1.73.7
+used_for  = packages/airplay main receiver binary (build_uxplay.sh -> build/uxplay)
+files.UxPlay-1.73.7.tar.gz.sha256 = 65feb8732de666a7161a9e562aa603a7f5fe0ebb890c2a30c5e1a9c85c76309f
+
+[uxplay-openssl]
+url       = https://github.com/openssl/openssl/releases/download/OpenSSL_1_1_1w/openssl-1.1.1w.tar.gz
+license   = OpenSSL + SSLeay (fetched and built at package build time, never committed)
+version   = 1.1.1w
+used_for  = static libcrypto.a linked into the UxPlay receiver binary (build_uxplay.sh)
+files.openssl-1.1.1w.tar.gz.sha256 = cf3098950cb4d853ad95c0841f1f9c6d3dc102dccfcacd521d93925208b76ac8
+
+[uxplay-libplist]
+url       = https://github.com/libimobiledevice/libplist/releases/download/2.3.0/libplist-2.3.0.tar.bz2
+license   = LGPL-2.1-or-later (fetched and built at package build time, never committed)
+version   = 2.3.0
+used_for  = static libplist linked into the UxPlay receiver binary (build_uxplay.sh)
+files.libplist-2.3.0.tar.bz2.sha256 = 4e8580d3f39d3dfa13cefab1a13f39ea85c4b0202e9305c5c8f63818182cac61
+
+[uxplay-cmake]
+url       = https://github.com/Kitware/CMake/releases/download/v3.16.8/cmake-3.16.8-Linux-x86_64.tar.gz
+license   = BSD-3-Clause (build-only, never redistributed)
+version   = 3.16.8
+used_for  = UxPlay build-time CMake >= 3.13 inside the Ubuntu 16.04 builder image
+files.cmake-3.16.8-Linux-x86_64.tar.gz.sha256 = 6b5c856158c16307692ae54ba761cfe30df7b2a131d602e83fda42a572973063

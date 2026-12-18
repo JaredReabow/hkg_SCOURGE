@@ -2,9 +2,16 @@
 
 TARGET: Ioniq 5 Gen5W_L (x86-64 Linux), firmware 260128 (EU).
 
-**Status: WIP. Offline/host validated only; car validation pending. This branch
-is local-only and must not be merged into `main` before the car round and the
-required reviews.**
+**Status: WIP. Offline/host validated only; car validation pending. This work
+is merged into local `main` as WIP (not pushed) and must not be released or
+pushed as finished before the car round and the required reviews.**
+
+This document retains the historical M1-M3 Rust-receiver specification. The
+current primary `airplay` package wraps UxPlay 1.73.7 under
+`airplay-supervisor`, registers no standalone tile, and appears as the AirPlay
+tab in the split Networking host; the Rust receiver remains in the
+`airplay-owner-override` and legacy USB lanes. See `docs/PACKAGE.md` for the
+current package shape and validation status.
 
 ## 1. Goal
 
@@ -52,21 +59,19 @@ GStreamer helper (`airplay-audio`), with `codec_data=f8e85000`; the LOAS path
 is not used. AAC-LC HLS remains ADTS/`aacparse` and is disabled by default.
 ALAC is explicitly unsupported.
 
-## 5. Policy
+## 5. Policy (Park gating removed)
 
-- Default `park_only`: video is allowed only when
-  `/rw_data/battery/status.json` is fresh (`policy_stale_ms`, default 5000 ms)
-  and has `park=true, park_known=true`. Missing/stale/unknown blocks video.
-- The normal `airplay` package is fixed to `park_only`; `allow_policy_override`
-  is false and `/set?policy=always` is refused.
-- The separate `airplay-owner-override` package is the explicit owner override
-  for video while driving. It carries the unsafe marker, sets
-  `allow_policy_override=true`, and reports the choice in `/status`. The stock
-  system's own driving lockout is bypassed by this choice; the owner accepts
-  the safety/legal responsibility. The two packages conflict/replace each
-  other.
-- `open_video` returns `Unavailable(reason)` when blocked; an active stream
-  checks the gate on each frame and stops the pipeline/ivi video if it closes.
+- Park gating is removed from AirPlay (owner order, 2026-12-16). The normal
+  package config defaults to `video_policy=always` and
+  `allow_policy_override=true`; the supervisor does not read Battery state
+  before starting/retaining video, the packaged page has no Park/policy
+  controls, and manager `/service` Start skips the fresh Park check for
+  `airplay` and `airplay-owner-override`.
+- `video_policy`/`allow_policy_override` and the legacy `/set` endpoint remain
+  as compatibility fields/config plumbing for the historical Rust receiver;
+  they do not gate the main UxPlay/supervisor path. The separate
+  `airplay-owner-override` package keeps its historical marker and hard/H1
+  platform classification; the two variants conflict with each other.
 
 ## 6. Identity and pairing
 
@@ -84,9 +89,14 @@ ALAC is explicitly unsupported.
 The primary lane is the schema-2 `.scpkg` draft (`docs/PACKAGE.md`), with
 package-owned binaries under `/app/share/scourge/packages/airplay/bin/`, the
 adapter QML under `.../scourge-packages/airplay/`, and `/rw_data/airplay` for
-owner config/identity/logs. The unit is disabled/inactive; runtime Start/Stop
-through the package manager is not implemented yet (`runtime_control:false`,
-no `POST /service`), so the default state is Off.
+owner config/identity/logs. The unit is disabled/inactive; the manifest sets
+`runtime_control:true` and the page uses the manager's receipt-authoritative
+`/service` with `approve:true`. Start requires the stored grant (AirPlay is
+exempt from the fresh Park check), Stop requires the receipt/guard/systemd, and
+each action is bounded. The default state is Off and runtime Start does not
+enable the unit. The 2026-12-16 parked-car bench session installed, started
+and removed the normal package; the follow-up foreground, return-Home, rotation and audio
+fixes are offline-validated only and need a car re-test.
 
 The legacy USB lane still installs:
 `/rw_data/airplay/bin/{airplay-receiver,airplay-helper}`,
@@ -102,14 +112,29 @@ SMACK `_` exec label, starts the unit, and verifies the running process label.
 Restore removes the binary/helper/unit and preserves data unless
 `AIRPLAY_PURGE=1`.
 
-## 7a. M3 status tile/overlay
+## 7a. Networking tab / owner tile
 
-The package lane uses the adapter-owned `Tile.qml`/`Page.qml` under
-`.../scourge-packages/airplay/`; it never patches the shared HomeScreen. The
-page shows Off/Starting/On/Streaming/Stopping/Error and is wired for Start/Stop
-through the manager's `POST /service`. That API and `runtime_control:true` are
-not implemented yet, so the page reports "Package manager control unavailable"
-and never calls `systemctl`. The legacy lane still uses
+The main package registers no standalone HomeScreen tile (`ui.tiles: []`). Its
+`Page.qml` is loaded as the AirPlay tab by the split Networking host's curated
+fixed catalog; the host sets `embedded=true`, width and height and owns the
+tab strip/title/chrome. The owner-override bundle keeps the adapter-owned
+standalone `Tile.qml`/`Page.qml`; neither patches the shared HomeScreen. The
+page shows Off/Starting/On/Streaming/Stopping/Error and controls the receiver
+through the manager's `POST /service` with `approve:true`. Start requires the stored grant and
+skips the fresh Park check for AirPlay; Stop requires receipt/guard/systemd;
+the manager bounds the action and a timeout is 503
+`service_start_timeout`/`service_stop_timeout` ("not confirmed"). The page
+currently renders any non-200 as "Package manager control unavailable"; its
+own 20 s bound says "Start/Stop timed out". Missing or
+unknown receiver state renders **Unknown**, never On, and a missing/refusing
+route reports "Package manager control unavailable"; the page never calls
+`systemctl`. Offline evidence covers the Networking host (14 Qt 6 QML cases;
+AirPlay rightmost after SSH, car-observed 2026-12-16), the packaged page/owner
+tile contract (16 Qt 6 checks), the adapter suite (15 Qt 6 tests) and the 3
+temp-FS lifecycle tests (apply/remove/default-Off/H1/rollback); the real
+manager registry test covers main's Tweaks/Battery/Reboot packages rather
+than AirPlay. The vendor Qt 5 host, real systemd behavior and the structured
+car round remain pending. The legacy lane still uses
 `AirPlayTile.qml`/`AirPlayPage.qml` and the install-time patcher for old
 builds; that path is not in the `.scpkg`.
 
@@ -123,17 +148,19 @@ must not be presented as car-validated.
 | Failure | Behavior |
 |---|---|
 | `mfxdecode`/`mfxsink` missing | the child exits after `Pipeline::start`; the stream reports failure asynchronously (the element is not pre-probed) |
-| AAC-ELD decode missing | the audio child exits after `Pipeline::start`; the stream reports failure asynchronously; video continues |
+| AAC-ELD decode missing | UxPlay/audio logs report the pipeline error; video continues. The 2026-12-16 car session opened the media_mixer pipeline but heard no audio; `-vsync no` is the offline fix awaiting re-test |
 | vendor mdnsd fails | the helper readiness handshake fails; fallback to `mdns-sd` only if `mdns_fallback=true`, else no discovery |
 | network address changes | receiver restarts, status updates |
-| weston/ivi helper fails | video may be behind the home surface; log/status |
-| park signal unknown | video blocked under `park_only` |
-| phone disconnects | streams close; surface returns home (best effort) |
+| weston/ivi helper fails | video may be behind Home; `fg` uses display index `-1` and the supervisor retries; log/status |
+| landscape rotation / H264 SPS change | proxy detects the SPS change (or 2.5 s RTP stall), restarts the display child and replays packets buffered from the latest SPS |
+| phone disconnects / unit stops | display child is killed and supervisor requests `AppHomeScreen` via `iwm_request_fg_with_app_id(1, "AppHomeScreen")`; previously this left a black screen |
 
 ## 9. Validation
 
-- Rust unit tests: config, identity persistence, park gate, LOAS/ADTS framing,
-  HTTP policy, pipeline writer.
+- Rust unit tests: 14 lib (config, identity persistence, legacy policy
+  plumbing, LOAS/ADTS framing, HTTP/Host, pipeline writer) + 14 receiver +
+  6 supervisor (RTP payload/SPS/marker parsing, replay/rotation state,
+  UxPlay/display argument vectors).
 - Static-musl gate: no `PT_INTERP`/`DT_NEEDED`.
 - Helper gate: dynamic, no symbols newer than GLIBC 2.25.
 - Vendor decode: AAC-LC ADTS through the rootfs `aacparse ! avdec_aac`.
@@ -142,7 +169,8 @@ must not be presented as car-validated.
 
 ## 10. Security
 
-- The HTTP endpoint binds 127.0.0.1; it changes only the video policy.
+- The HTTP endpoint binds 127.0.0.1; the legacy `/set` field does not gate the
+  main AirPlay display after Park gating was removed.
 - No PIN/keys are logged; `status.json` carries no secrets.
 - The helper takes a config path from the daemon and validates the fields.
 - The receiver opens no shell; GStreamer arguments are fixed (no config-supplied
