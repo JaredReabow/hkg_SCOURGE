@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"time"
 )
 
 func main() {
@@ -40,6 +41,9 @@ func trafficMux(nsw, london *trafficService) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, nsw.health())
+	})
+	mux.HandleFunc("GET /location", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, readVehicleLocation(r.Context(), runBusctl, time.Now()))
 	})
 	mux.HandleFunc("GET /incidents", func(w http.ResponseWriter, r *http.Request) {
 		var service *trafficService

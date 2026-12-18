@@ -21,17 +21,20 @@ Item {
     property bool stale: true
     property bool hasResponse: false
     property string message: "Traffic feed has not been refreshed."
-    property string sourceName: "Transport for NSW Live Traffic"
+    property string sourceName: ""
     property string publishedAt: ""
     property double lastRequestAt: 0
     property int requestSerial: 0
-    property string location: "nsw"
+    property string location: ""
+    property bool autoLocation: true
+    property bool locating: false
+    property var gpsRequest: null
     property var incidents: []
     property int refreshMinimumMs: 10000
-    readonly property string uiVersion: "0.2.0"
+    readonly property string uiVersion: "0.3.0"
 
-    readonly property string locationLabel: location === "london" ? "London" : "NSW"
-    readonly property string defaultSource: location === "london" ? "Transport for London" : "Transport for NSW Live Traffic"
+    readonly property string locationLabel: location === "london" ? "London" : location === "nsw" ? "NSW" : ""
+    readonly property string defaultSource: location === "london" ? "Transport for London" : location === "nsw" ? "Transport for NSW Live Traffic" : ""
 
     onLocationChanged: {
         requestSerial++
@@ -43,7 +46,6 @@ Item {
         stale = true
         lastRequestAt = 0
         message = "Traffic feed has not been refreshed."
-        if (requested && visible) refresh(true)
     }
 
     function validLoopbackEndpoint() {
@@ -52,9 +54,77 @@ Item {
     }
 
     function open() {
+        if (requested && visible) return
         requested = true
         visible = true
-        refresh(true)
+        refreshCurrentLocation(true)
+    }
+
+    function refreshCurrentLocation(force) {
+        if (loading || locating) return
+        if (autoLocation) refreshVehicleLocation(force)
+        else refresh(force)
+    }
+
+    function refreshVehicleLocation(force) {
+        if (!requested || !visible || !validLoopbackEndpoint()) {
+            message = "Traffic service must use a valid loopback address and port."
+            return
+        }
+        locating = true
+        message = "Checking vehicle GPS…"
+        var xhr = new XMLHttpRequest()
+        gpsRequest = xhr
+        xhr.open("GET", serviceBase + "/location")
+        xhr.onreadystatechange = function() {
+            // Cancelled replies can arrive after a manual choice or a close.
+            if (xhr.readyState !== XMLHttpRequest.DONE || gpsRequest !== xhr) return
+            gpsTimeoutTimer.stop()
+            gpsRequest = null
+            locating = false
+            var region = ""
+            var reason = "Vehicle GPS unavailable. Choose NSW or London manually."
+            if (xhr.status === 200) {
+                try {
+                    var result = JSON.parse(xhr.responseText)
+                    reason = safeText(result.message, reason, 140)
+                    if (result.available === true && result.supported === true
+                            && (result.region === "nsw" || result.region === "london"))
+                        region = result.region
+                } catch (e) {
+                    reason = "Vehicle GPS response could not be read. Choose a region manually."
+                }
+            }
+            location = region
+            if (region) refresh(force)
+            else message = reason
+        }
+        gpsTimeoutTimer.restart()
+        xhr.send()
+    }
+
+    function cancelGPSRequest() {
+        gpsTimeoutTimer.stop()
+        var pending = gpsRequest
+        gpsRequest = null
+        locating = false
+        if (pending) pending.abort()
+    }
+
+    function setManualRegion(region) {
+        cancelGPSRequest()
+        autoLocation = false
+        location = region
+        if (requested && visible) refresh(true)
+    }
+
+    function useVehicleGPS() {
+        if (autoLocation && locating) return
+        requestSerial++
+        cancelRequest()
+        autoLocation = true
+        location = ""
+        refreshVehicleLocation(true)
     }
 
     function close() {
@@ -63,6 +133,7 @@ Item {
         visible = false
         requestSerial++
         cancelRequest()
+        cancelGPSRequest()
         closed()
     }
 
@@ -76,11 +147,12 @@ Item {
     onVisibleChanged: {
         if (visible && !requested) {
             requested = true
-            refresh(true)
+            refreshCurrentLocation(true)
         } else if (!visible && requested) {
             requested = false
             requestSerial++
             cancelRequest()
+            cancelGPSRequest()
         }
     }
 
@@ -122,7 +194,7 @@ Item {
     }
 
     function refresh(force) {
-        if (loading) return
+        if (loading || !location) return
         if (!validLoopbackEndpoint()) {
             stale = true
             message = "Traffic service must use a valid loopback address and port."
@@ -195,10 +267,21 @@ Item {
     }
 
     Timer {
+        id: gpsTimeoutTimer
+        interval: 3000
+        repeat: false
+        onTriggered: {
+            root.cancelGPSRequest()
+            root.location = ""
+            root.message = "Vehicle GPS timed out. Choose NSW or London manually."
+        }
+    }
+
+    Timer {
         interval: 120000
         repeat: true
         running: root.requested && root.visible
-        onTriggered: root.refresh(false)
+        onTriggered: root.refreshCurrentLocation(false)
     }
 
     Rectangle { anchors.fill: parent; color: "#111216" }
@@ -232,7 +315,7 @@ Item {
                 color: "#F5F6F8"; font.pixelSize: 27; font.bold: true
             }
             Text {
-                anchors.left: locationButtons.right; anchors.leftMargin: 20
+                anchors.left: gpsButton.right; anchors.leftMargin: 20
                 anchors.right: refreshButton.left; anchors.rightMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.message
@@ -249,8 +332,8 @@ Item {
                     model: ["nsw", "london"]
                     Rectangle {
                         width: 105; height: 58; radius: 9
-                        color: locationMouse.pressed ? "#294A60" : root.location === modelData ? "#22394A" : "#292B31"
-                        border.color: root.location === modelData ? "#E7B84C" : "#686B74"
+                        color: locationMouse.pressed ? "#294A60" : !root.autoLocation && root.location === modelData ? "#22394A" : "#292B31"
+                        border.color: !root.autoLocation && root.location === modelData ? "#E7B84C" : "#686B74"
                         Text {
                             anchors.centerIn: parent
                             text: modelData === "london" ? "London" : "NSW"
@@ -259,10 +342,21 @@ Item {
                         MouseArea {
                             id: locationMouse
                             anchors.fill: parent
-                            onClicked: root.location = modelData
+                            onClicked: root.setManualRegion(modelData)
                         }
                     }
                 }
+            }
+
+            Rectangle {
+                id: gpsButton
+                width: 132; height: 58; radius: 9
+                anchors.left: locationButtons.right; anchors.leftMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                color: gpsMouse.pressed ? "#294A60" : root.autoLocation ? "#22394A" : "#292B31"
+                border.color: root.autoLocation ? "#E7B84C" : "#686B74"
+                Text { anchors.centerIn: parent; text: root.autoLocation ? "GPS Auto" : "Use GPS"; color: "white"; font.pixelSize: 19 }
+                MouseArea { id: gpsMouse; anchors.fill: parent; onClicked: root.useVehicleGPS() }
             }
 
             Rectangle {
@@ -272,8 +366,8 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 color: refreshMouse.pressed ? "#294A60" : "#22394A"
                 border.color: "#429AC7"
-                Text { anchors.centerIn: parent; text: root.loading ? "Refreshing…" : "Refresh"; color: "white"; font.pixelSize: 21; font.bold: true }
-                MouseArea { id: refreshMouse; anchors.fill: parent; enabled: !root.loading; onClicked: root.refresh(false) }
+                Text { anchors.centerIn: parent; text: root.locating ? "Locating…" : root.loading ? "Refreshing…" : "Refresh"; color: "white"; font.pixelSize: 21; font.bold: true }
+                MouseArea { id: refreshMouse; anchors.fill: parent; enabled: !root.loading && !root.locating; onClicked: root.refreshCurrentLocation(false) }
             }
             Rectangle {
                 id: closeButton
@@ -302,7 +396,7 @@ Item {
             Text {
                 x: 280; anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - 300
-                text: root.hasResponse ? ((root.location === "london" ? "Latest update: " : "Published: ") + root.publishedAt) : "No successful traffic response yet"
+                text: root.hasResponse ? ((root.autoLocation ? "Vehicle GPS · " : "") + (root.location === "london" ? "Latest update: " : "Published: ") + root.publishedAt) : "No successful traffic response yet"
                 color: "#D0D2D8"; font.pixelSize: 17; elide: Text.ElideRight
             }
         }
@@ -384,7 +478,7 @@ Item {
             Text {
                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - 310; height: parent.height
-                text: "Source: " + root.sourceName + "  ·  " + root.locationLabel + " public incident feed"
+                text: root.location ? "Source: " + root.sourceName + "  ·  " + root.locationLabel + " public incident feed" : "Feeds: Transport for NSW  ·  Transport for London"
                 color: "#8F949E"; font.pixelSize: 15; elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter; textFormat: Text.PlainText
             }

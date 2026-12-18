@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	version          = "0.2.0"
+	version          = "0.3.0"
 	defaultSourceURL = "https://data.livetraffic.com/traffic/hazards/incident-open.json"
 	tflSourceURL     = "https://api.tfl.gov.uk/Road/all/Disruption?stripContent=true"
 	maxBodyBytes     = 2 << 20

@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,94 @@ import (
 	"testing"
 	"time"
 )
+
+const validGPSDiag = `s "Ver=,Date=2026/12/17,Time=21:25:46,of_Satellite=23,GPS_Stat=3D Fix"`
+
+var gpsTestTime = time.Date(2026, 12, 17, 21, 25, 53, 0, time.UTC)
+
+func TestVehicleLocationParsesAndSelectsSupportedRegions(t *testing.T) {
+	for _, tc := range []struct {
+		raw, region string
+	}{
+		{"151.2,-33.8", "nsw"}, {"147.3,-32.2", "nsw"}, {"-0.12,51.5", "london"},
+		{"144.96,-37.81", ""}, {"153.0,-27.5", ""}, {"-0.42,51.9", ""}, {"2.35,48.86", ""},
+	} {
+		payload := []byte(tc.raw)
+		out := fmt.Sprintf("ay %d %s", len(payload), strings.Join(byteWords(payload), " "))
+		methods := []string{}
+		got := readVehicleLocation(context.Background(), func(ctx context.Context, bin string, args ...string) ([]byte, error) {
+			if bin != "/usr/bin/busctl" || len(args) != 6 || args[0] != "call" || args[1] != "--system" ||
+				args[2] != locationBusName || args[3] != locationObject || args[4] != locationBusName {
+				t.Fatalf("unexpected command %s %v", bin, args)
+			}
+			if _, ok := ctx.Deadline(); !ok {
+				t.Fatal("location subprocess lacks a deadline")
+			}
+			methods = append(methods, args[5])
+			if args[5] == "GetGPSDiag" {
+				return []byte(validGPSDiag), nil
+			}
+			return []byte(out), nil
+		}, gpsTestTime)
+		if strings.Join(methods, ",") != "GetGPSDiag,GetCurrentPosition" {
+			t.Fatalf("unexpected method calls: %v", methods)
+		}
+		if !got.Available || got.Region != tc.region || got.Supported != (tc.region != "") {
+			t.Fatalf("%s: %+v", tc.raw, got)
+		}
+		encoded, err := json.Marshal(got)
+		if err != nil || strings.ContainsAny(string(encoded), "0123456789") {
+			t.Fatalf("response exposed position or failed encoding: %s %v", encoded, err)
+		}
+	}
+}
+
+func TestVehicleLocationRejectsBadFixBeforeReadingPosition(t *testing.T) {
+	for _, diag := range []string{
+		"i 0",
+		strings.Replace(validGPSDiag, "3D Fix", "No Fix", 1),
+		strings.Replace(validGPSDiag, "21:25:46", "21:20:46", 1),
+		strings.Replace(validGPSDiag, "21:25:46", "21:26:46", 1),
+		strings.Replace(validGPSDiag, "Date=", "Other=", 1),
+		strings.Replace(validGPSDiag, "GPS_Stat=", "GPS_Stat=No Fix,GPS_Stat=", 1),
+	} {
+		got := readVehicleLocation(context.Background(), func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[5] != "GetGPSDiag" {
+				t.Fatal("read position after failed diagnostic")
+			}
+			return []byte(diag), nil
+		}, gpsTestTime)
+		if got.Available || got.Supported {
+			t.Fatalf("accepted bad diagnostic %q: %+v", diag, got)
+		}
+	}
+}
+
+func byteWords(data []byte) []string {
+	words := make([]string, len(data))
+	for i, b := range data {
+		words[i] = fmt.Sprint(b)
+	}
+	return words
+}
+
+func TestVehicleLocationFailsClosed(t *testing.T) {
+	for _, out := range []string{"i 0", "ay 3 49 50 51", "ay 12 57 57 57 44 48 44 48 46 49 44 50 48", "ay 4 49 44 50"} {
+		got := readVehicleLocation(context.Background(), func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[5] == "GetGPSDiag" {
+				return []byte(validGPSDiag), nil
+			}
+			return []byte(out), nil
+		}, gpsTestTime)
+		if got.Available || got.Supported {
+			t.Fatalf("accepted bad position %q: %+v", out, got)
+		}
+	}
+	got := readVehicleLocation(context.Background(), func(context.Context, string, ...string) ([]byte, error) { return nil, fmt.Errorf("no D-Bus service") }, gpsTestTime)
+	if got.Available {
+		t.Fatal("accepted unavailable GPS")
+	}
+}
 
 const fixture = `{"lastPublished":1797239372000,"features":[{"id":123,"geometry":{"coordinates":[151.2,-33.8]},"properties":{"mainCategory":"INCIDENT","displayName":"<b>Crash</b> &amp; delay","adviceA":"Use <i>alternate</i> route","adviceB":"null","roads":[{"mainStreet":"M1","crossStreet":"A2","suburb":"Sydney"}]}}]}`
 

@@ -29,12 +29,23 @@ class TrafficPageTest(unittest.TestCase):
 
     def test_location_selector_clears_previous_results_and_uses_local_route(self):
         self.assertIn('model: ["nsw", "london"]', PAGE)
-        self.assertIn("onClicked: root.location = modelData", PAGE)
+        self.assertIn("onClicked: root.setManualRegion(modelData)", PAGE)
         self.assertIn('"/incidents?location=" + encodeURIComponent(location)', PAGE)
         switch = PAGE.split("onLocationChanged: {", 1)[1].split("}", 1)[0]
         self.assertLess(switch.index("requestSerial++"), switch.index("cancelRequest()"))
-        self.assertLess(switch.index("incidents = []"), switch.index("refresh(true)"))
+        self.assertIn("incidents = []", switch)
         self.assertIn('location === "london" ? "Transport for London"', PAGE)
+
+    def test_auto_gps_waits_for_supported_region_and_ignores_cancelled_reply(self):
+        self.assertIn('property string location: ""', PAGE)
+        self.assertIn("property bool autoLocation: true", PAGE)
+        self.assertIn('xhr.open("GET", serviceBase + "/location")', PAGE)
+        self.assertIn("gpsRequest !== xhr", PAGE)
+        self.assertIn("result.available === true && result.supported === true", PAGE)
+        self.assertIn("if (region) refresh(force)", PAGE)
+        self.assertIn("if (loading || !location) return", PAGE)
+        manual = PAGE.split("function setManualRegion(region)", 1)[1].split("}", 1)[0]
+        self.assertLess(manual.index("cancelGPSRequest()"), manual.index("location = region"))
 
 
 if __name__ == "__main__":

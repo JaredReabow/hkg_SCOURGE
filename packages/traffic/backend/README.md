@@ -20,3 +20,21 @@ Run the page contract checks with
 - `GET /health` reports the service version and NSW cache status.
 
 Each source has an independent two-minute cache. London requests also wait two minutes between upstream attempts after a failure. `TRAFFIC_SOURCE_URL` overrides only the NSW feed.
+
+
+## Vehicle GPS selection
+
+On open and refresh, the page checks the proxy's local `GET /location` route
+before requesting a feed in Auto mode. The proxy uses the stock system D-Bus
+LocationManager through `/usr/bin/busctl`. It requires a 2D or 3D diagnostic
+fix and a diagnostic UTC timestamp within 30 seconds, then checks the
+longitude and latitude from the position call. Both calls share a two-second
+deadline. The route returns only availability, coverage, and a feed ID or a
+status message. Vehicle coordinates are neither returned nor sent to any
+traffic provider. Manual selection is available when GPS or D-Bus is
+unavailable and for areas outside automatic coverage.
+
+The NSW and London selectors use conservative geographic windows. Automatic
+selection near their boundaries and in outlying areas may require using the
+manual control. Head-unit permissions, GPS behavior, and UI layout still
+require vehicle validation.
