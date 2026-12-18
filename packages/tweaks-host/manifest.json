@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "id": "tweaks",
-  "version": "0.1.0",
+  "version": "0.1.4",
   "class": "app",
   "display_name": "SCOURGE Tweaks",
   "description": "Tweaks settings host: adapter tile/page and standard contribution delegates.",
@@ -19,8 +19,8 @@
   "payload": [
     {
       "path": "qml/component/Tile.qml",
-      "sha256": "123e95143e4d424dba1d4128245919c35374758afee04d3b38961e46b16750c7",
-      "size": 2335
+      "sha256": "466d774d760db176e1f09d5cd9187eb543e6f5c2011c82133945e330c1020b55",
+      "size": 2250
     },
     {
       "path": "qml/component/ControlRow.qml",
@@ -79,8 +79,8 @@
     },
     {
       "path": "qml/component/assets/tweaks_icon_d.png",
-      "sha256": "d53510d0ab43690907cf328c46a6a792f9d3f79620f7d87dbd3b1f5f7151bcf6",
-      "size": 488
+      "sha256": "c6c667e09a37c7717e53ca71565ebd3cdd6c314841ed8d5c7733ff16fa90d83e",
+      "size": 498
     },
     {
       "path": "qml/HomeScreen/Page.qml",
@@ -92,8 +92,8 @@
     {
       "payload": "qml/component/Tile.qml",
       "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/Tile.qml",
-      "sha256": "123e95143e4d424dba1d4128245919c35374758afee04d3b38961e46b16750c7",
-      "size": 2335,
+      "sha256": "466d774d760db176e1f09d5cd9187eb543e6f5c2011c82133945e330c1020b55",
+      "size": 2250,
       "mode": 420,
       "uid": 0,
       "gid": 0,
@@ -236,8 +236,8 @@
     {
       "payload": "qml/component/assets/tweaks_icon_d.png",
       "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/tweaks/assets/tweaks_icon_d.png",
-      "sha256": "d53510d0ab43690907cf328c46a6a792f9d3f79620f7d87dbd3b1f5f7151bcf6",
-      "size": 488,
+      "sha256": "c6c667e09a37c7717e53ca71565ebd3cdd6c314841ed8d5c7733ff16fa90d83e",
+      "size": 498,
       "mode": 420,
       "uid": 0,
       "gid": 0,

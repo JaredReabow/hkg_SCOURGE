@@ -1,7 +1,18 @@
 # Tweaks host (WIP)
 
-**Status: schema-2 provider manifest + adapter QML, manager-plan/apply
-validated offline; not car-validated.**
+**Status: WIP. The 0.1.4 host build is car-tested on 2026-12-18 in the
+Tweaks host scope.** The installed 0.1.2 package emitted
+`ReferenceError: TweaksText is not defined` from ControlRow and Tile;
+`ControlRow.qml` and `Tile.qml` now import `"."` and `tests/test_qml.sh`
+pins that rule. The 0.1.4 host keeps the stock grey `QText` title
+(`HomeThemeHelper.normalTextColor`, matching SCOURGE/Battery/Reboot) and
+ships #2F6FED blue day/night icon assets. On the car: the managed
+`scourge-pkg plan/apply` upgrade (0.1.3 -> 0.1.4) succeeded, AppHomeScreen
+restarted through AppLauncher with no reboot, 10 minutes of DLT showed zero
+`TweaksText`/reference errors, the tile and page controls rendered, one
+Tweaks/Reboot tile appeared, and AppHomeScreen CPU measured ~14% (14.1%
+cumulative, 13.8% over a 10 s sample). The separate debloat/DLT
+packages remain WIP/potentially unstable (see their own README/SPEC).**
 
 Settings host for the split Tweaks packages. The package exposes one adapter
 tile and one page; the page renders standard `ui.contributions@1` delegates and
@@ -17,15 +28,17 @@ calls the docs/26 control API. It never patches shared HomeScreen QML.
   has been observed to fail the POST while GET works); actions are not
   replayed automatically. The bridge `state_revision` is the manager registry
   generation (`registryRevision`), not the core's `/control` read counter.
-- tile label: stock Battery/Reboot baseline with
-  `HomeThemeHelper.pressTextColor` (the ECO3 accent blue)
+- tile label: stock Battery/Reboot baseline with the QText default
+  `HomeThemeHelper.normalTextColor` (gray), matching SCOURGE/Battery/Reboot;
+  the blue identity is the day/night icon asset (#2F6FED)
 - registry: `file:///rw_data/scourge/ui/registry/tweaks.json` (the manager
   registry writer is a later lane)
 - timezone catalogs: `file:///rw_data/scourge/packages/<id>/ui/<options_file>`
 - driving: the tile and all ten controls carry `allow_driving: true`; the
   owner requires Tweaks to remain adjustable while moving. Migration/install
   remains parked-gated.
-- status: WIP, offline-only, not car-validated
+- status: WIP; 0.1.4 host build car-tested 2026-12-18 (see top); separate
+  debloat/DLT packages remain WIP/potentially unstable
 
 The page groups the registry by the descriptor `group` (one stock-looking
 header per group, package id at the right), renders the one-line

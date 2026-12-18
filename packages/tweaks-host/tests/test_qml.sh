@@ -64,11 +64,24 @@ check '/control/' "$PAGE"
 check 'state_revision' "$PAGE"
 check 'doc.descriptors' "$PAGE"
 check 'id: icon' "$TILE"
+check 'import "."' "$TILE"
 check 'objectName: "tweaksTileLabel"' "$TILE"
 check 'anchors.verticalCenter: icon.bottom' "$TILE"
 check 'anchors.verticalCenterOffset: 38' "$TILE"
 check 'text: TweaksText.tr("Tweaks")' "$TILE"
-check 'color: HomeThemeHelper.pressTextColor' "$TILE"
+# The title uses the QText default HomeThemeHelper.normalTextColor, matching
+# SCOURGE/Battery/Reboot; the blue identity is the icon asset, not the text.
+reject_code "$TILE" 'color:'
+
+# A qmldir singleton in the same directory is not visible unless that
+# directory is imported. Every component-root file that uses TweaksText must
+# import "."; Page.qml and controls/Timezone.qml use their own package import.
+for f in "$Q/component/scourge-packages/tweaks/"*.qml; do
+    if code "$f" | grep -q 'TweaksText\.'; then
+        code "$f" | grep -q '^import "\."$' || \
+            fail "$(basename "$f") references TweaksText without import \".\""
+    fi
+done
 
 # --- WS1b bridge: loopback POST only; no credential in QML --------------------
 check 'http://127.0.0.1:8091/v1/apply' "$PAGE"

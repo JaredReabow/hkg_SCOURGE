@@ -2,6 +2,17 @@
 
 TARGET: Ioniq 5 Gen5W_L, 260128.
 
+Car-tested (Tweaks host scope, 0.1.4, 2026-12-18): the installed 0.1.2
+package emitted `ReferenceError: TweaksText is not defined` from
+`ControlRow.qml` and `Tile.qml`; both now import `"."` and
+`tests/test_qml.sh` pins it. The 0.1.4 host build was upgraded from 0.1.3
+through managed `scourge-pkg plan/apply`, AppHomeScreen restarted through
+AppLauncher with no reboot, and a 10-minute DLT/CPU window on the car showed
+zero TweaksText/reference errors, rendered tile/page/controls, one
+Tweaks/Reboot tile, and ~14% AppHomeScreen CPU (14.1% cumulative, 13.8% over
+a 10 s sample). The separate debloat/DLT packages remain WIP/potentially
+unstable.
+
 - Package id `tweaks`, schema 2, class `app`, scope `package`, lineage
   `scourge.tweaks`; provides `ui.host.tweaks@1` and requires `tweaks.core@1`.
 - Installs the adapter tile/page, the fixed `ControlRow`/`TweaksText`
@@ -30,7 +41,8 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
   registry generation.
 - Manager plan/apply is exercised by
   `packages/common/test_tweaks_platform_plan.py`.
-- WIP/offline-only; no car-validation claim.
+- Host scope car-tested at 0.1.4 (2026-12-18); the separate debloat/DLT
+  packages remain WIP/potentially unstable.
 
 ## Page design
 
@@ -49,9 +61,10 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
   the UI reports; the token pair is the deliberate fallback. Theme text and
   accents come from `HomeThemeHelper`.
 - The tile label follows the stock Battery/Reboot baseline
-  (`anchors.verticalCenter: icon.bottom`, offset 38) and uses
-  `HomeThemeHelper.pressTextColor` (the ECO3 accent blue), so the Tweaks
-  title is visible instead of sharing the grey OEM label colour.
+  (`anchors.verticalCenter: icon.bottom`, offset 38) and uses the QText
+  default `HomeThemeHelper.normalTextColor` (gray), matching
+  SCOURGE/Battery/Reboot. The blue identity is the icon asset: both the day
+  and night icons are #2F6FED.
 - The apply bridge first POSTs the docs/26 JSON. If the car's QML network
   stack returns status 0 (observed on the target), a **value** apply replays
   the same JSON as `GET /v1/apply?payload=<urlencoded JSON>`; `tweaks-core`
@@ -106,7 +119,8 @@ first-party stubs and a loopback fixture; it fails on `QWARN`/assignment/type/
 reference errors and writes local screenshots under
 `/tmp/opencode/tweaks-redesign/`. `tests/qt/ACCEPTANCE.md` maps F1–F25.
 `tests/vm-render/README.md` is the pending external stock-init VM runbook; the
-VM/vendor-Qt 5.4.1/car passes have not been run. The page remains passive:
+VM/vendor-Qt 5.4.1 passes have not been run. The host package has the
+2026-12-18 0.1.4 car pass recorded at the top. The page remains passive:
 `qmlGeneration`, `entry`, `pageHost`, `closeRequested()`. The page owns the
 630-band surface (day/night tokens); the adapter owns the clipped viewport,
 focus and input shield and provides a fallback background.
