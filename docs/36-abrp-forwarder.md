@@ -5,9 +5,10 @@ TARGET: Ioniq 5 Gen5W_L (EU, firmware `NE_E.EUR.S5W_L.001.001.260128`).
 **Status: WIP — offline-validated and deployed to the owner's car; 0.1.0
 was live-verified against the real ABRP endpoint on 2026-12-16, and 0.1.1
 (log_data spool/metrics defaults, 25 MiB cap, boot ordering after
-power-telemetryd) was deployed and live-checked on 2026-12-16; the unit's
-boot-skipping `ConditionPathExists` was removed and the updated service was
-reinstalled and verified active/enabled on 2026-12-18.  It consumes the
+power-telemetryd) was deployed and live-checked on 2026-12-16.  The unit's
+`After=multi-user.target power-telemetryd.service` ordering and missing
+`ConditionPathExists` fix the systemd 225 boot cycle; the reordered service
+was reinstalled and verified active/enabled on 2026-12-18.  It consumes the
 `power-telemetry` feed documented in docs/35.
 
 ## 1. What it sends
@@ -145,10 +146,12 @@ while replay after a crash can re-send and re-count the current segment
 ## 7. Package, build and tests
 
 - Package `abrp` (`runtime`, scope `package`, version 0.1.1), service
-  `abrp-forwarder.service` (enabled; `WantedBy=multi-user.target` and starts
-  after `power-telemetryd.service`; no `ConditionPathExists`, which systemd
-  225 evaluated before the package path was ready and skipped the unit at
-  boot), binary `abrp-forwarder` (Rust 1.100.0 static musl, std only).
+  `abrp-forwarder.service` (enabled; `WantedBy=multi-user.target` with
+  `After=multi-user.target power-telemetryd.service`, which avoids the
+  systemd 225 ordering cycle where the implicit `Before=multi-user.target`
+  formed a loop through `power-telemetryd`'s `After=multi-user.target`), no
+  `ConditionPathExists`, binary `abrp-forwarder` (Rust 1.100.0 static musl,
+  std only).
 - Requires `scourge.power-telemetry@1`; data directory `/rw_data/abrp`.
 - Build: `THIRD_PARTY_DIR=/path/to/third_party sh packages/abrp/scripts/build_bundle.sh`
   (uses the pinned builder toolchain in gitignored `third_party/rust/`).

@@ -26,8 +26,8 @@
     },
     {
       "path": "systemd/abrp-forwarder.service",
-      "sha256": "ab1cd1b10ade268d31524a7c5f9387ae371b0ff2a579a5487e1b7d664468aadd",
-      "size": 638
+      "sha256": "9778689f99fb2d7288d0e79e16f7de6a9263e2b8a14e8d335a4eb0b23dea907b",
+      "size": 656
     },
     {
       "path": "config.example.json",
@@ -51,8 +51,8 @@
     {
       "payload": "systemd/abrp-forwarder.service",
       "destination": "/etc/systemd/system/abrp-forwarder.service",
-      "sha256": "ab1cd1b10ade268d31524a7c5f9387ae371b0ff2a579a5487e1b7d664468aadd",
-      "size": 638,
+      "sha256": "9778689f99fb2d7288d0e79e16f7de6a9263e2b8a14e8d335a4eb0b23dea907b",
+      "size": 656,
       "mode": 420,
       "uid": 0,
       "gid": 0,
