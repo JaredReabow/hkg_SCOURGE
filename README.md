@@ -4,7 +4,7 @@ Lets you run your own software on Linux-based Gen5W head units & fixes some anno
 
 **Repository:** <https://github.com/nickles-lee/hkg_SCOURGE>
 
-We have a [Discord channel](https://discord.com/channels/1074629698379841567/1272790207971721216)!
+We have a [Discord channel](https://discord.gg/8ZRxTg58XU)!
 
 ## Support
 
