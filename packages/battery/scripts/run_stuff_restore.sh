@@ -17,6 +17,7 @@ RW_DIR="${BATTERY_RW_DIR:-/rw_data/battery}"
 LOG="$RW_DIR/restore.log"
 OUT="$USB_DIR/run_stuff_result.txt"
 SERVICE="${BATTERY_SERVICE:-/etc/systemd/system/battery-daemon.service}"
+POWER_SERVICE="${BATTERY_POWER_SERVICE:-/etc/systemd/system/power-telemetryd.service}"
 ADV="HomeScreen/QHMI_HomeScreenMain_Advanced.qml"
 
 mkdir -p "$RW_DIR" 2>/dev/null
@@ -53,17 +54,30 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 io_settle_root || fail "root filesystem is not stably writable"
 
-# Stop and disable the daemon.
+# Stop and disable the daemons.  Only remove power-telemetryd.service when it
+# is the legacy USB unit (managed packages install their own `/app/...` unit).
 if command -v systemctl >/dev/null 2>&1; then
     systemctl disable --now battery-daemon.service >> "$LOG" 2>&1 || true
-fi
-for p in /proc/[0-9]*; do
-    [ -r "$p/comm" ] || continue
-    if [ "$(cat "$p/comm" 2>/dev/null)" = "battery_daemon" ]; then
-        kill -TERM "${p#/proc/}" 2>/dev/null || true
+    if [ -f "$POWER_SERVICE" ] && grep -q '/rw_data/battery/power-telemetryd' "$POWER_SERVICE" 2>/dev/null; then
+        systemctl disable --now power-telemetryd.service >> "$LOG" 2>&1 || true
     fi
+fi
+# Signal only this legacy installer's copies under $RW_DIR; a managed
+# package daemon under /app/share/scourge/packages must stay untouched.
+for p in /proc/[0-9]*; do
+    [ -r "$p/exe" ] || continue
+    _exe=$(readlink "$p/exe" 2>/dev/null || true)
+    case "$_exe" in
+        "$RW_DIR/battery_daemon"|"$RW_DIR/battery_daemon (deleted)"|\
+        "$RW_DIR/power-telemetryd"|"$RW_DIR/power-telemetryd (deleted)")
+            kill -TERM "${p#/proc/}" 2>/dev/null || true
+            ;;
+    esac
 done
 rm -f "$SERVICE" 2>/dev/null || true
+if [ -f "$POWER_SERVICE" ] && grep -q '/rw_data/battery/power-telemetryd' "$POWER_SERVICE" 2>/dev/null; then
+    rm -f "$POWER_SERVICE" 2>/dev/null || true
+fi
 command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >> "$LOG" 2>&1 || true
 
 # Restore the Advanced QML from the pre-install backup, else the 260128 ref.
@@ -88,6 +102,7 @@ rm -f "$QML_DIR/component/BatterySwitch.qml" 2>/dev/null || true
 rm -f "$QML_DIR/component/BatteryTile.qml" 2>/dev/null || true
 rm -rf "$ASSET_DIR" 2>/dev/null || true
 rm -f "$RW_DIR/battery_daemon" 2>/dev/null || true
+rm -f "$RW_DIR/power-telemetryd" 2>/dev/null || true
 rm -rf "$RW_DIR/bin" 2>/dev/null || true
 rm -f "$RW_DIR/smack_expected" 2>/dev/null || true
 rm -f "$RW_DIR/last_error_dump" "$RW_DIR/dump_result" 2>/dev/null || true

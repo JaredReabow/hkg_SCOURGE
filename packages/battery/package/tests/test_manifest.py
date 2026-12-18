@@ -78,7 +78,7 @@ class ManifestTests(unittest.TestCase):
         m = self.manifest
         self.assertEqual(m["schema"], 2)
         self.assertEqual(m["id"], "battery")
-        self.assertEqual(m["version"], "1.0.2")
+        self.assertEqual(m["version"], "2.0.0")
         self.assertEqual(m["lineage"], "scourge.battery")
         self.assertEqual(m["display_name"], "Battery")
         self.assertEqual(m["class"], "app")
@@ -102,7 +102,7 @@ class ManifestTests(unittest.TestCase):
 
     def test_relations_use_integer_capability_versions(self) -> None:
         rel = self.manifest["relations"]
-        self.assertEqual(rel["requires"], [])
+        self.assertEqual(rel["requires"], [{"name": "scourge.power-telemetry", "version": 1}])
         self.assertEqual(len(rel["conflicts"]), 1)
         conflict = rel["conflicts"][0]
         self.assertEqual(conflict["name"], "scourge.legacy.battery")

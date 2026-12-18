@@ -1180,7 +1180,9 @@ integration evidence, not a platform-owned package.
 
 | Package | Class/scope | UI | Backend | Status |
 |---|---|---|---|---|
-| `battery` | `app` / `package` | one tile | `battery-daemon.service` | fresh install (host fixture) + manager A2 adopt/migrate/ordered inverse VM-validated on the fidelity image (synthetic fixtures, release manager); real battery package adoption and car pending |
+| `battery` | `app` / `package` | one tile | `battery-daemon.service` + requires `scourge.power-telemetry@1` | 1.0.2 car-validated baseline; 2.0.0 feed-consumer split vcan/VM-style integration tested, car pending |
+| `power-telemetry` | `runtime` / `package` | none | `power-telemetryd.service` (loopback 8098, Unix feed) | WIP — provides `scourge.power-telemetry@1`; host decode + vcan feed tests pass; manager plan passes; deployed WIP 0.1.0 on owner car 2026-12-16 with live status/feed checks; full car validation sign-off pending |
+| `abrp` | `runtime` / `package` | none | `abrp-forwarder.service` (loopback 8099, bulk HTTPS) | WIP — requires `scourge.power-telemetry@1`; 0.1.1 deployed to owner car 2026-12-16 (0.1.0 live ABRP send/TLS verified; 0.1.1 storage/version and boot-fix service smoke only); `/log_data` 25 MiB spool defaults verified; full car sign-off pending |
 | `wifi` | `app` / `system` | one tile | `wifi-daemon.service` | Wifi1b adoption/rename implemented offline; car pending |
 | `tweaks` | `app` / `package` | one tile | host only | split implemented offline; car pending |
 | `tweaks-core` | `runtime` / `package` | none | port 8091 | split implemented offline; car pending |

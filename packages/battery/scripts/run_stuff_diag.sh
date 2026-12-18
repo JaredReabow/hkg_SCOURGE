@@ -19,6 +19,7 @@ RW_DIR="/rw_data/battery"
     grep ' smackfs ' /proc/mounts 2>/dev/null || echo "smackfs: not mounted"
     echo "onlycap=$(cat /sys/fs/smackfs/onlycap 2>/dev/null)"
     for f in /rw_data/battery/battery_daemon \
+             /rw_data/battery/power-telemetryd \
              /rw_data/battery/bin/CANService \
              /rw_data/battery/bin/dbus-monitor \
              /rw_data/battery/status.json \
@@ -42,22 +43,35 @@ RW_DIR="/rw_data/battery"
     echo "== can interfaces =="
     ip -details link show 2>/dev/null | sed -n '/can/,+3p'
     echo
-    echo "== can0 sniff (3 s) =="
-    "$RW_DIR/battery_daemon" --iface can0 --sniff 3 2>&1 | head -40
+    echo "== telemetry snapshot =="
+    if [ -x "$RW_DIR/power-telemetryd" ]; then
+        "$RW_DIR/power-telemetryd" --version 2>&1 | head -5
+    fi
+    if command -v wget >/dev/null 2>&1; then
+        wget -qO- http://127.0.0.1:8098/status 2>&1 | head -c 4096
+        echo
+    else
+        echo "wget missing; query http://127.0.0.1:8098/status manually"
+    fi
     echo
-    echo "== daemon process =="
+    echo "== daemon processes =="
     for p in /proc/[0-9]*; do
-        [ -r "$p/comm" ] || continue
-        if [ "$(cat "$p/comm" 2>/dev/null)" = "battery_daemon" ]; then
-            echo "pid=${p#/proc/} smack=$(cat "$p/attr/current" 2>/dev/null)"
-            tr '\0' ' ' < "$p/cmdline" 2>/dev/null
-            echo
-            grep -E '^(Name|Pid|PPid|Uid|Gid|CapEff):' "$p/status" 2>/dev/null
-        fi
+        [ -r "$p/exe" ] || continue
+        _exe=$(readlink "$p/exe" 2>/dev/null || true)
+        case "$_exe" in
+            "$RW_DIR/battery_daemon"|"$RW_DIR/battery_daemon (deleted)") _name=battery_daemon ;;
+            "$RW_DIR/power-telemetryd"|"$RW_DIR/power-telemetryd (deleted)") _name=power-telemetryd ;;
+            *) continue ;;
+        esac
+        echo "pid=${p#/proc/} name=$_name comm=$(cat "$p/comm" 2>/dev/null) smack=$(cat "$p/attr/current" 2>/dev/null)"
+        tr '\0' ' ' < "$p/cmdline" 2>/dev/null
+        echo
+        grep -E '^(Name|Pid|PPid|Uid|Gid|CapEff):' "$p/status" 2>/dev/null
     done
     echo
-    echo "== service =="
+    echo "== services =="
     systemctl status battery-daemon.service --no-pager 2>&1 | head -20
+    systemctl status power-telemetryd.service --no-pager 2>&1 | head -20
     echo
     echo "== daemon version / freshness =="
     grep -o '"ver":"[^"]*"' "$RW_DIR/status.json" 2>/dev/null
@@ -69,10 +83,14 @@ RW_DIR="/rw_data/battery"
         echo "payload  md5: $(md5sum "$USB_DIR/payload/bin/battery_daemon" 2>/dev/null | cut -d' ' -f1)"
     fi
     for p in /proc/[0-9]*; do
-        [ -r "$p/comm" ] || continue
-        if [ "$(cat "$p/comm" 2>/dev/null)" = "battery_daemon" ]; then
-            echo "running  md5: $(md5sum "$p/exe" 2>/dev/null | cut -d' ' -f1) pid=${p#/proc/}"
-        fi
+        [ -r "$p/exe" ] || continue
+        _exe=$(readlink "$p/exe" 2>/dev/null || true)
+        case "$_exe" in
+            "$RW_DIR/battery_daemon"|"$RW_DIR/battery_daemon (deleted)") _name=battery_daemon ;;
+            "$RW_DIR/power-telemetryd"|"$RW_DIR/power-telemetryd (deleted)") _name=power-telemetryd ;;
+            *) continue ;;
+        esac
+        echo "running  md5: $(md5sum "$p/exe" 2>/dev/null | cut -d' ' -f1) pid=${p#/proc/} name=$_name"
     done
     echo
     echo "== D-Bus system bus reachability =="

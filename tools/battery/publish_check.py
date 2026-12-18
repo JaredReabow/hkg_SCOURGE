@@ -5,9 +5,10 @@
 
 `tools/battery/CARRY_MANIFEST.json` is the reviewed list of first-party files
 the release lane may carry for the Battery package: the daemon source, the
-package lane, the adapter QML, the unit, the vendor pin, the priors, the
-catalog generator and catalog, the tests, the release tools, the contract
-schemas and the licence/notice/agent/platform documents.
+shared telemetry feed header, the package lane, the adapter QML, the unit,
+the vendor pin, the priors, the catalog generator and catalog, the tests, the
+release tools, the contract schemas and the licence/notice/agent/platform
+documents.
 
 This gate answers three questions with one PASS/FAIL line:
 
@@ -64,6 +65,7 @@ DEFAULT_EXTRA_FILES = (
     "docs/25-package-platform.md",
     "packages/battery/README.md",
     "packages/battery/SPEC.md",
+    "packages/common/power_telemetry_feed.h",
     "packages/manager/contract/adoption-catalog-v2.schema.json",
     "packages/manager/contract/manifest-v2.schema.json",
 )
@@ -106,6 +108,7 @@ CONTENT_SCAN_ALLOW = ("tools/battery/publish_check.py",)
 
 ROLE_RULES: tuple[tuple[str, Callable[[str], bool]], ...] = (
     ("release-tool", lambda path: path.startswith("tools/battery/")),
+    ("shared-header", lambda path: path == "packages/common/power_telemetry_feed.h"),
     ("source", lambda path: path.startswith("packages/battery/src/")),
     ("adapter-qml", lambda path: path.startswith((
         "packages/battery/package/component/",

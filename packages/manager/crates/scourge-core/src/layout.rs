@@ -336,6 +336,7 @@ mod tests {
             class: "app".into(),
             scope: "package".into(),
             provides: Vec::new(),
+            requires: Vec::new(),
             conflicts: Vec::new(),
             replaces: Vec::new(),
             ui_tiles: vec![InstalledTile {

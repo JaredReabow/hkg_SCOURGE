@@ -24,8 +24,10 @@ if [ -e "$OUT/payload" ] || [ -e "$OUT/run_stuff.sh" ]; then
     exit 1
 fi
 
-# Build the daemon.
+# Build both daemons: power-telemetryd owns the passive reads and battery_daemon
+# consumes its feed.
 ( cd "$HERE/src" && make )
+( cd "$HERE/../power-telemetry/src" && make )
 
 mkdir -p "$OUT/payload/qml" "$OUT/payload/assets" "$OUT/payload/bin" \
          "$OUT/payload/systemd" "$OUT/backup" "$OUT/backup_current" "$OUT/docs"
@@ -36,6 +38,13 @@ cp -a "$HERE/artifacts/qml/AppHomeScreen" "$OUT/payload/qml/"
 cp -a "$HERE/artifacts/assets/battery" "$OUT/payload/assets/"
 cp -a "$HERE/artifacts/systemd/battery-daemon.service" "$OUT/payload/systemd/"
 cp -a "$HERE/src/battery_daemon" "$OUT/payload/bin/battery_daemon"
+cp -a "$HERE/../power-telemetry/src/power-telemetryd" "$OUT/payload/bin/power-telemetryd"
+# Rebase the shared power-telemetry unit onto the legacy USB install root.
+sed -e 's#/app/share/scourge/packages/power-telemetry/bin/power-telemetryd#/rw_data/battery/power-telemetryd#g' \
+    -e 's#/app/share/scourge/packages/power-telemetry/bin/CANService#/rw_data/battery/bin/CANService#g' \
+    -e 's#/usr/bin/dbus-monitor#/rw_data/battery/bin/dbus-monitor#g' \
+    "$HERE/../power-telemetry/artifacts/systemd/power-telemetryd.service" \
+    > "$OUT/payload/systemd/power-telemetryd.service"
 cp -a "$HERE/backup/AppHomeScreen" "$OUT/backup/"
 cp -a "$HERE/docs/README_STICK.txt" "$OUT/README.txt"
 cp -a "$HERE/docs/MICOM_WHITELIST.md" "$OUT/docs/"

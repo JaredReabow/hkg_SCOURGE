@@ -1676,6 +1676,7 @@ pub fn adopt(paths: &Paths, legacy_id: &str, approve: bool) -> Result<AdoptResul
             class: "app".into(),
             scope: "system".into(),
             provides: Vec::new(),
+            requires: Vec::new(),
             conflicts: Vec::new(),
             replaces: Vec::new(),
             ui_tiles: Vec::new(),

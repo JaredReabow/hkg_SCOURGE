@@ -5,15 +5,19 @@
 /*
  * battery_daemon — battery preconditioning control for Ioniq 5 Gen5W (260128)
  *
- * The head unit's can0 is I-CAN.  The daemon reads the I-CAN frames it can
- * actually see and sends M-CAN commands through the micom D-Bus service.
+ * Battery 2.0.0 is a consumer of the power-telemetry feed.  The companion
+ * power-telemetryd owns every passive CAN read, the micom cached-frame poll
+ * and GPS; this daemon keeps M-CAN transmit, the battery state machine,
+ * charge-door control, Home/Star session monitoring, HTTP/QML API and the
+ * battery feature statistics/curve logs.
  *
- * I-CAN (can0):
- *   0x2FC  RX  SoC byte7/2, battery min temp in byte 2 (signed)
- *   0x326  RX  charge connector, (byte3 >> 2) & 3 != 0 or (byte4 & 3) != 0
- *   0x25D  RX  BMS_04: EV_BatteryConditioning in (data[5] >> 6) & 3
- *   0x036  RX  VCU gear (raw frame kept; byte offset differs between factory
- *              binaries — AppHomeScreen reads data[3]&3, TmsRemoteApp data[4]&0xF)
+ * Telemetry feed (`/run/power-telemetry/feed.sock`, fixed PTF1 record):
+ *   0x2FC  SoC byte7/2, min temp byte 2 (or byte 4 with --temp-byte 4)
+ *   0x326  charge connector / charging
+ *   0x25D  EV_BatteryConditioning
+ *   0x036  VCU gear (raw frame kept; factory binaries disagree on the byte)
+ *   0x2AD precondition state, 0x038 READY, 0x2AE utility, 0x3AA charge door,
+ *   0x30E DC charge power, 0x4E8 factory nav countdown, GPS and ambient.
  *
  * M-CAN (via com.lge.car.micom /Can SetCANMicomRecv), sequence fully mimics
  * the WiCAN "i-precondition" firmware (L1Z3/wicant-i-precondition):
@@ -23,13 +27,6 @@
  *   0x4CC  TX  cluster icon request, data[0] = 0x02
  *   0x4A2  TX  charge door open (factory TmsRemoteApp frames: all-FF, then DF)
  *   0x4A2  TX  charge door close (factory TmsRemoteApp frames: all-FF, then EF)
- *
- * M-CAN status frames (0x036 gear, 0x038 READY, 0x152 temperature, 0x2AD
- * precondition state, 0x25D battery conditioning, 0x2AE utility, 0x326
- * charge connector, 0x3AA charge door) are not reliably broadcast on can0.
- * The daemon polls cached copies with AskCANMMCANMicomReq so its state ages
- * are bounded; the QML still reads READY/gear from AppPHEVModel /
- * AppNModeModel.  It decodes the frames when they appear.
  *
  * Logging: daemon.log/status.json live in /rw_data/battery.  The live console
  * reads GET /logs, and --dump-logs / POST /logs/dump writes a timestamped
@@ -62,14 +59,16 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "battery_stats.h"
+#include "power_telemetry_feed.h"
 
-#define BATTERY_DAEMON_VERSION "2026-12-14.2"
+#define BATTERY_DAEMON_VERSION "2026-12-16.1"
 
 #define IFACE_DEFAULT "can0"
 #define HTTP_PORT 8088
@@ -158,8 +157,12 @@ typedef enum {
 } burst_t;
 
 static volatile sig_atomic_t g_stop = 0;
-static int g_can_fd = -1;
-static const char *g_iface = IFACE_DEFAULT;
+static int g_feed_fd = -1;
+static bool g_feed_connected = false;
+static int64_t g_feed_retry_ms = 0;
+static int64_t g_feed_last_ms = 0;
+static uint32_t g_feed_seq = 0;
+static const char *g_feed_socket = POWER_TELEMETRY_SOCKET;
 
 static state_t g_state = ST_IDLE;
 static burst_t g_burst = BURST_NONE;
@@ -220,12 +223,6 @@ static int64_t g_nav_next_ms = 0;
 static int64_t g_mode_wait_ms = 0;
 static int64_t g_mode_confirmed_ms = 0;
 
-/* One cached-frame request at a time: the micom replays the requested
- * frame onto the virtual CAN interface, and the normal RX path consumes it. */
-static pid_t g_cache_pid = -1;
-static int64_t g_cache_next_ms = 0;
-static int64_t g_cache_started_ms = 0;
-static unsigned g_cache_idx = 0;
 
 /* Children we deliberately killed (a timed-out cache probe or the session
  * monitor) must never be counted as a failed micom send when reaped. */
@@ -289,11 +286,12 @@ static double g_charge_kw = 0.0;
 static int64_t g_charge_kw_ms = 0;
 static bool g_env_ambient_valid = false;
 static double g_env_ambient_c = 0.0;
+static bool g_feed_ambient_valid = false;
+static double g_feed_ambient_c = 0.0;
+static int64_t g_feed_ambient_ms = 0;
 static bool g_env_heat_valid = false;
 static double g_env_heat_w = 0.0;
 static int64_t g_env_ms = 0;
-static int g_stats_fd = -1;
-static const char *g_stats_iface = "can1";
 static const char *g_stats_dir = "/rw_data/battery/stats";
 static const char *g_curve_dir = "/log_data/scourge/battery";
 static int g_door_state = DOOR_STATE_UNKNOWN;
@@ -332,8 +330,6 @@ static pid_t g_door_pids[DOOR_PID_SLOTS];
 static uint16_t g_door_pid_cmd[DOOR_PID_SLOTS];
 static int g_door_pid_n = 0;
 static char g_last_tx[64] = "";
-static bool g_sniff = false;
-static int g_sniff_seconds = 10;
 
 /* ---------------- session-bus Home/Star monitor ----------------
  *
@@ -495,61 +491,7 @@ static void set_message(const char *m)
     snprintf(g_message, sizeof(g_message), "%s", m);
 }
 
-/* ---------------- CAN ---------------- */
-
-static int can_open(const char *iface, bool filtered)
-{
-    int fd = socket(PF_CAN, SOCK_RAW, CAN_RAW);
-    if (fd < 0) {
-        perror("socket(PF_CAN)");
-        return -1;
-    }
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-
-    struct ifreq ifr;
-    memset(&ifr, 0, sizeof(ifr));
-    snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", iface);
-    if (ioctl(fd, SIOCGIFINDEX, &ifr) < 0) {
-        perror("ioctl(SIOCGIFINDEX)");
-        close(fd);
-        return -1;
-    }
-
-    struct sockaddr_can addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.can_family = AF_CAN;
-    addr.can_ifindex = ifr.ifr_ifindex;
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perror("bind(AF_CAN)");
-        close(fd);
-        return -1;
-    }
-
-    struct can_filter filter[10];
-    filter[0].can_id = ID_BATT_COND; filter[0].can_mask = CAN_SFF_MASK;
-    filter[1].can_id = ID_SOC;       filter[1].can_mask = CAN_SFF_MASK;
-    filter[2].can_id = ID_PRECOND;   filter[2].can_mask = CAN_SFF_MASK;
-    filter[3].can_id = ID_POWER;     filter[3].can_mask = CAN_SFF_MASK;
-    filter[4].can_id = ID_UTIL;      filter[4].can_mask = CAN_SFF_MASK;
-    filter[5].can_id = ID_CLUSTER;   filter[5].can_mask = CAN_SFF_MASK;
-    filter[6].can_id = ID_GEAR;      filter[6].can_mask = CAN_SFF_MASK;
-    filter[7].can_id = ID_CHARGE;    filter[7].can_mask = CAN_SFF_MASK;
-    filter[8].can_id = ID_CHARGEDOOR;filter[8].can_mask = CAN_SFF_MASK;
-    filter[9].can_id = ID_CHARGE_POWER; filter[9].can_mask = CAN_SFF_MASK;
-    if (filtered &&
-        setsockopt(fd, SOL_CAN_RAW, CAN_RAW_FILTER, filter, sizeof(filter)) < 0) {
-        perror("setsockopt(CAN_RAW_FILTER)");
-        close(fd);
-        return -1;
-    }
-
-    /* Non-blocking so the poll loop can drain frames and still serve HTTP. */
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-
-    return fd;
-}
+/* ---------------- M-CAN TX ---------------- */
 
 /* Send an 8-byte M-CAN frame through the factory micom service.  The micom
  * array is [CAN ID hi, CAN ID lo, DLC, data0..data7].  Returns the child pid
@@ -620,41 +562,6 @@ static void send_nav_override(void)
 {
     uint8_t d[8] = {0, 0, 0, 0, 0, 0x10, 0xA0, 0x00};
     send_micom_frame(ID_NAV, d);
-}
-
-/* Ask the micom to replay its cached copy of an M-CAN frame.  The reply is
- * pushed onto can0, so the normal RX path updates the state.  This is what
- * makes 0x2AD/0x25D/0x326/0x036 visible on a car where they are not
- * broadcast periodically on the virtual interface. */
-static void request_cached_frame(uint16_t can_id)
-{
-    if (!g_micom_bin[0] || access(g_micom_bin, X_OK) != 0)
-        return;
-
-    char arg[96];
-    int n = snprintf(arg, sizeof(arg),
-                     "array:byte:0x%02x,0x%02x,0x08,0,0,0,0,0,0,0,0",
-                     (can_id >> 8) & 0xFF, can_id & 0xFF);
-    if (n < 0 || (size_t)n >= sizeof(arg))
-        return;
-
-    pid_t pid = fork();
-    if (pid < 0)
-        return;
-    if (pid == 0) {
-        int fd = open("/dev/null", O_WRONLY);
-        if (fd >= 0) {
-            dup2(fd, STDOUT_FILENO);
-            dup2(fd, STDERR_FILENO);
-            if (fd > STDERR_FILENO) close(fd);
-        }
-        execl(g_micom_bin, "CANService",
-              "--system", "--type=method_call", "--print-reply",
-              "--reply-timeout=300", "--dest=com.lge.car.micom", "/Can",
-              "com.lge.car.micom.can.AskCANMMCANMicomReq", arg, (char *)NULL);
-        _exit(127);
-    }
-    g_cache_pid = pid;
 }
 
 /* ---------------- charge door ---------------- */
@@ -777,12 +684,6 @@ static void reap_children(void)
              * kills a recycled one, and never treat its exit as a command
              * result. */
             g_mon_pid = -1;
-            continue;
-        }
-        if (p == g_cache_pid) {
-            /* Cached-state probes are read-only and must not affect the
-             * micom send-health counters. */
-            g_cache_pid = -1;
             continue;
         }
         uint16_t door_cmd = 0;
@@ -1446,153 +1347,186 @@ static void tick_nav_override(int64_t now)
     send_nav_override();
 }
 
-static void tick_cache(int64_t now)
+/* ---------------- telemetry feed consumer ---------------- */
+
+static void feed_disconnect(void)
 {
-    static const uint16_t ids[] = {
-        ID_PRECOND, ID_BATT_COND, ID_SOC, ID_CHARGE, ID_GEAR, ID_CHARGE_POWER
-    };
-    if (now < g_cache_next_ms) return;
-    g_cache_next_ms = now + CACHE_POLL_INTERVAL_MS;
-    if (g_cache_pid > 0) {
-        if (now - g_cache_started_ms > CACHE_CHILD_TIMEOUT_MS) {
-            ignore_child_pid(g_cache_pid);
-            kill(g_cache_pid, SIGTERM);
-            g_cache_pid = -1;
-        }
+    if (g_feed_fd >= 0) close(g_feed_fd);
+    g_feed_fd = -1;
+    g_feed_connected = false;
+}
+
+static int feed_connect(void)
+{
+    if (g_feed_fd >= 0) return 0;
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un sun;
+    memset(&sun, 0, sizeof(sun));
+    sun.sun_family = AF_UNIX;
+    if (strlen(g_feed_socket) >= sizeof(sun.sun_path)) {
+        close(fd);
+        return -1;
+    }
+    snprintf(sun.sun_path, sizeof(sun.sun_path), "%s", g_feed_socket);
+    if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) < 0) {
+        close(fd);
+        return -1;
+    }
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    g_feed_fd = fd;
+    g_feed_connected = true;
+    return 0;
+}
+
+static void feed_tick(int64_t now)
+{
+    if (g_feed_fd >= 0) return;
+    if (now < g_feed_retry_ms) return;
+    g_feed_retry_ms = now + 1000;
+    (void)feed_connect();
+}
+
+static void apply_2fc(const uint8_t d[8], int64_t ts)
+{
+    int soc_raw = d[7];
+    g_soc_raw = soc_raw;
+    g_soc_valid = soc_raw <= 200;
+    g_soc_ms = ts;
+    memcpy(g_soc_frame, d, 8);
+    g_soc_frame_valid = true;
+
+    g_temp_b2 = (int)(int8_t)d[2];
+    g_temp_b4 = (int)(int8_t)d[4];
+    int raw = (g_temp_byte == 4) ? g_temp_b4 : g_temp_b2;
+    if (raw < -40 || raw > 60) {
+        g_batt_valid = false;
+        g_temp_source = (g_temp_byte == 4) ? "0x2FC b4(out)" : "0x2FC b2(out)";
         return;
     }
-    request_cached_frame(ids[g_cache_idx++ % (sizeof(ids) / sizeof(ids[0]))]);
-    g_cache_started_ms = now;
+    int chosen = raw;
+    const char *source = (g_temp_byte == 4) ? "0x2FC b4" : "0x2FC b2";
+    if (raw == 0 && g_temp_hold_valid &&
+        ts - g_temp_hold_ms <= g_temp_hold_opt_ms) {
+        chosen = g_temp_hold;
+        source = (g_temp_byte == 4) ? "0x2FC b4(held)" : "0x2FC b2(held)";
+    }
+    if (raw != 0) {
+        g_temp_hold = raw;
+        g_temp_hold_valid = true;
+        g_temp_hold_ms = ts;
+    }
+    g_batt_min_c = chosen;
+    g_batt_valid = true;
+    g_batt_ms = ts;
+    g_temp_source = source;
 }
 
-/* ---------------- RX ---------------- */
-
-static void handle_frame(const struct can_frame *f)
+static void apply_feed_record(const power_telemetry_record_t *r)
 {
     int64_t now = now_ms();
-    switch (f->can_id & CAN_SFF_MASK) {
-    case ID_SOC: {
-        int soc_raw = f->data[7];
-        g_soc_raw = soc_raw;
-        g_soc_valid = soc_raw <= 200;    /* 0..100 % in half-percent units */
-        g_soc_ms = now;
-        memcpy(g_soc_frame, f->data, 8);
-        g_soc_frame_valid = true;
-        /* The factory CANService decodes the min cell temperature from
-         * 0x2FC byte 2 (Gen3High) or byte 4 (Gen2).  Battery defaults to
-         * byte 2 and can be switched with --temp-byte 4.  A single frame
-         * reporting 0 is held at the last non-zero value for a while; the
-         * car's battery temperature cannot change instantly. */
-        g_temp_b2 = f->data[2];
-        g_temp_b4 = f->data[4];
-        int raw = (int)(int8_t)((g_temp_byte == 4) ? g_temp_b4 : g_temp_b2);
-        if (raw < -40 || raw > 60) {
-            g_batt_valid = false;
-            g_temp_source = (g_temp_byte == 4) ? "0x2FC b4(out)" : "0x2FC b2(out)";
-            break;
-        }
-        int chosen = raw;
-        const char *source = (g_temp_byte == 4) ? "0x2FC b4" : "0x2FC b2";
-        if (raw == 0 && g_temp_hold_valid &&
-            now - g_temp_hold_ms <= g_temp_hold_opt_ms) {
-            chosen = g_temp_hold;
-            source = (g_temp_byte == 4) ? "0x2FC b4(held)" : "0x2FC b2(held)";
-        }
-        if (raw != 0) {
-            g_temp_hold = raw;
-            g_temp_hold_valid = true;
-            g_temp_hold_ms = now;
-        }
-        g_batt_min_c = chosen;
-        g_batt_valid = true;
-        g_batt_ms = now;
-        g_temp_source = source;
-        break;
-    }
-    case ID_PRECOND: {
-        int raw = f->data[1] & 0x1F;
-        if (!g_precond_known || raw != g_precond_raw) {
-            fprintf(stderr, "battery_daemon: bms 0x%02X\n", raw);
-            fflush(stderr);
-        }
-        g_precond_raw = raw;
+    g_feed_last_ms = now;
+    g_feed_seq = r->seq;
+
+    if (r->has_raw_2fc && r->src_temp_ms > 0)
+        apply_2fc(r->raw_2fc, r->src_temp_ms);
+    if (r->valid_mask & PT_VALID_PRECOND) {
+        g_precond_raw = r->precond_raw;
         g_precond_known = true;
-        g_last_rx_precond_ms = now;
-        break;
+        g_last_rx_precond_ms = r->src_precond_ms;
     }
-    case ID_POWER:
-        g_ready = ((f->data[0] & 0x0F) == 0x04);
-        break;
-    case ID_UTIL:
-        /* Heuristic: byte 4 is 0x01 normally and 0x06 in utility mode. */
-        g_utility = (f->data[4] == 0x06);
-        break;
-    case ID_CHARGE_POWER:
-        /* 0x30E byte 6 is the reported DC charge power in kW on this
-         * platform (WiCAN profile decode).  The stats socket reads it from
-         * can1; the cached-frame fallback can also replay it on can0.
-         * 0xFF is an unavailable marker, not 255 kW. */
-        if (f->data[6] <= 250) {
-            g_charge_kw = (double)f->data[6];
-            g_charge_kw_valid = true;
-            g_charge_kw_ms = now;
-        }
-        break;
-    case ID_BATT_COND: {
-        /* BMS_04 (0x25D): EV_BatteryConditioning = (data[5] >> 6) & 3,
-         * per the factory TmsRemoteApp decode.  This is the real
-         * "battery heater active" source (distinct from 0x2AD). */
-        int bc = (f->data[5] >> 6) & 0x03;
-        if (!g_batt_cond_known || bc != g_batt_cond) {
-            fprintf(stderr, "battery_daemon: batt_cond %d\n", bc);
-            fflush(stderr);
-        }
-        g_batt_cond = bc;
+    if (r->valid_mask & PT_VALID_BATT_COND) {
+        g_batt_cond = r->batt_cond;
         g_batt_cond_known = true;
-        g_batt_cond_ms = now;
-        break;
+        g_batt_cond_ms = r->src_batt_cond_ms;
     }
-    case ID_GEAR:
-        /* VCU_GearPosSta.  The two factory binaries disagree on the byte:
-         * AppHomeScreen uses data[3]&3, TmsRemoteApp data[4]&0xF.  Keep the
-         * raw frame and both decodes so one car run settles it. */
-        memcpy(g_gear_frame, f->data, 8);
-        g_gear_frame_valid = true;
-        g_gear = f->data[4] & 0x0F;
+    if (r->valid_mask & PT_VALID_READY)
+        g_ready = r->ready != 0;
+    if (r->valid_mask & PT_VALID_UTILITY)
+        g_utility = r->utility != 0;
+    if (r->valid_mask & PT_VALID_CHARGE_KW) {
+        g_charge_kw = r->charge_kw;
+        g_charge_kw_valid = true;
+        g_charge_kw_ms = r->src_charge_kw_ms;
+    }
+    if (r->valid_mask & (PT_VALID_CABLE | PT_VALID_CHARGING)) {
+        g_cable = r->cable != 0;
+        g_charging = r->charging != 0;
+        g_cable_known = true;
+        g_cable_ms = r->src_charge_ms;
+    }
+    if (r->valid_mask & PT_VALID_GEAR) {
+        g_gear = r->gear;
         g_park = (g_gear == 0);
         g_park_known = true;
-        g_gear_ms = now;
-        break;
-    case ID_CHARGE:
-        /* CHRG_StndChrgSta: (byte3 >> 2) & 3 is non-zero with a cable
-         * connected; CHRG_ChrgSta: byte4 & 3 is non-zero while charging. */
-        g_charging = ((f->data[4] & 0x03) != 0);
-        g_cable = (((f->data[3] >> 2) & 0x03) != 0) || g_charging;
-        g_cable_known = true;
-        g_cable_ms = now;
-        break;
-    case ID_CHARGEDOOR:
-        /* CDM_HS_OpnClsState: (byte4 >> 1) & 3, 1 = open, 2 = closed. */
-        g_door_state = (f->data[4] >> 1) & 0x03;
-        g_door_warn = (f->data[4] >> 4) & 0x03;
-        g_door_opt = (f->data[4] >> 6) & 0x03;
-        g_door_known = true;
-        g_door_ms = now;
-        g_door_assumed = false;
-        break;
-    case ID_CLUSTER: {
-        /* A factory 0x4E8 that differs from our last display payload means
-         * the head unit is streaming its own cluster data; back off. */
-        if (memcmp(f->data, g_display_last, 8) != 0) {
-            g_factory_nav = true;
-            g_factory_nav_ms = now;
+        g_gear_ms = r->src_gear_ms;
+        if (r->has_raw_gear) {
+            memcpy(g_gear_frame, r->raw_gear, 8);
+            g_gear_frame_valid = true;
         }
-        break;
     }
-    default:
-        break;
+    if (r->valid_mask & PT_VALID_DOOR) {
+        g_door_state = r->door_state;
+        g_door_warn = r->door_warn;
+        g_door_opt = r->door_opt;
+        g_door_known = true;
+        g_door_ms = r->src_door_ms;
+        g_door_assumed = false;
+    }
+    if (r->valid_mask & PT_VALID_FACTORY_NAV) {
+        /* Echoes of our own 0x4E8 countdown carry our last payload; only a
+         * differing factory frame means the head unit took the cluster over. */
+        bool own = r->has_raw_cluster &&
+                   memcmp(r->raw_cluster, g_display_last, 8) == 0;
+        if (!own) {
+            g_factory_nav = true;
+            g_factory_nav_ms = r->src_cluster_ms;
+        }
+    }
+    if (r->valid_mask & PT_VALID_OUTSIDE) {
+        g_feed_ambient_valid = true;
+        g_feed_ambient_c = r->outside_temp_c;
+        g_feed_ambient_ms = r->src_outside_ms;
     }
 }
+
+static void feed_read_available(void)
+{
+    if (g_feed_fd < 0) return;
+    for (;;) {
+        power_telemetry_record_t r;
+        ssize_t n = recv(g_feed_fd, &r, sizeof(r), 0);
+        if (n == (ssize_t)sizeof(r)) {
+            if (pt_record_ok(&r)) apply_feed_record(&r);
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+            return;
+        feed_disconnect();
+        return;
+    }
+}
+
+static int feed_wait_for(int timeout_ms)
+{
+    int64_t until = now_ms() + timeout_ms;
+    while (now_ms() < until) {
+        if (g_feed_fd < 0) (void)feed_connect();
+        if (g_feed_fd >= 0) {
+            struct pollfd pfd = {.fd = g_feed_fd, .events = POLLIN};
+            int pr = poll(&pfd, 1, 50);
+            if (pr > 0) feed_read_available();
+            if (g_feed_fd < 0) usleep(50000);
+        } else {
+            usleep(50000);
+        }
+        if (g_feed_fd >= 0) return 0;
+    }
+    return -1;
+}
+
+/* ---------------- HTTP ---------------- */
 
 /* ---------------- HTTP ---------------- */
 
@@ -1705,7 +1639,9 @@ static size_t build_status(char *buf, size_t sz)
         "\"soc_pct\":%.1f,\"soc_valid\":%s,"
         "\"ready\":%s,\"utility\":%s,\"blocked\":%s,\"blocked_reason\":\"%s\","
         "\"dash\":%s,\"factory_nav\":%s,"
-        "\"ver\":\"%s\",\"send_ok\":%d,\"send_fail\":%d,"
+        "\"ver\":\"%s\",\"telemetry_connected\":%s,"
+        "\"telemetry_seq\":%u,\"telemetry_age_ms\":%lld,"
+        "\"send_ok\":%d,\"send_fail\":%d,"
         "\"last_send\":\"%s:%d\","
         "\"retries\":%d,\"eta_s\":%d,\"message\":\"%s\","
         "\"park\":%s,\"park_known\":%s,\"gear\":%d,"
@@ -1742,7 +1678,11 @@ static size_t build_status(char *buf, size_t sz)
         blocked ? "true" : "false", blocked_reason(),
         g_dash_override ? "true" : "false",
         g_factory_nav ? "true" : "false",
-        BATTERY_DAEMON_VERSION, g_send_oks, g_send_fails,
+        BATTERY_DAEMON_VERSION,
+        g_feed_connected ? "true" : "false",
+        g_feed_seq,
+        (long long)(g_feed_last_ms ? now_ms() - g_feed_last_ms : -1),
+        g_send_oks, g_send_fails,
         g_last_send_cmd, g_last_send_status,
         g_retries, eta, msg,
         (park_fresh && g_park) ? "true" : "false",
@@ -1798,7 +1738,7 @@ static void status_signature(char *out, size_t sz)
         if (_n > 0) off = ((size_t)_n >= sz - off) ? sz : off + (size_t)_n; \
     } \
 } while (0)
-    SIG_APPEND("%d|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|",
+    SIG_APPEND("%d|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|",
                (int)g_state, g_message, g_precond_raw,
                g_precond_known ? 1 : 0, batt_fresh ? 1 : 0, g_batt_min_c,
                soc_fresh ? 1 : 0, g_soc_raw, g_ready ? 1 : 0,
@@ -1806,7 +1746,7 @@ static void status_signature(char *out, size_t sz)
                g_dash_override ? 1 : 0, park_fresh ? 1 : 0,
                (park_fresh && g_park) ? 1 : 0, park_fresh ? g_gear : -1,
                (cable_fresh && g_cable) ? 1 : 0, cable_fresh ? 1 : 0,
-               charging_effective ? 1 : 0);
+               charging_effective ? 1 : 0, g_feed_connected ? 1 : 0);
     SIG_APPEND("%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|",
                door_fresh ? g_door_state : DOOR_STATE_UNKNOWN,
                door_fresh ? 1 : 0, door_fresh ? g_door_warn : 0,
@@ -2328,14 +2268,15 @@ static bool dump_logs_to_usb(const char *usb_override, const char *reason)
     snap_cmd(f, "cat /proc/mounts");
     snap_cmd(f, "date");
     snap_cmd(f, "uptime");
-    snap_cmd(f, "ps w | grep -E 'battery_daemon|AppHomeScreen' | grep -v grep");
+    snap_cmd(f, "ps w | grep -E 'battery_daemon|power-telemetryd|AppHomeScreen' | grep -v grep");
     snap_cmd(f, "systemctl status battery-daemon.service --no-pager");
+    snap_cmd(f, "systemctl status power-telemetryd.service --no-pager 2>&1 | head -30");
     snap_cmd(f, "systemctl is-enabled battery-daemon.service");
     snap_cmd(f, "ip -details -statistics link show can0");
     snap_cmd(f, "cat /proc/net/can/stats");
     snap_cmd(f, "cat /proc/net/can/rcvlist_all");
-    snap_cmd(f, "getfattr -n security.SMACK64 %s/battery_daemon %s/bin/dbus-send %s/bin/dbus-monitor %s/status.json 2>&1", sd, sd, sd, sd);
-    snap_cmd(f, "getfattr -n security.SMACK64EXEC %s/battery_daemon %s/bin/dbus-send %s/bin/dbus-monitor 2>&1", sd, sd, sd);
+    snap_cmd(f, "getfattr -n security.SMACK64 %s/battery_daemon %s/bin/CANService %s/bin/micom-send %s/bin/dbus-monitor %s/status.json 2>&1", sd, sd, sd, sd, sd);
+    snap_cmd(f, "getfattr -n security.SMACK64EXEC %s/battery_daemon %s/bin/CANService %s/bin/micom-send %s/bin/dbus-monitor 2>&1", sd, sd, sd, sd);
     snap_cmd(f, "cat /sys/fs/smackfs/onlycap 2>&1");
     snap_cmd(f, "pidof battery_daemon");
     snap_cmd(f, "cat /proc/$(pidof battery_daemon | cut -d' ' -f1)/attr/current 2>&1");
@@ -2347,13 +2288,8 @@ static bool dump_logs_to_usb(const char *usb_override, const char *reason)
     snap_cmd(f, "dmesg 2>&1 | tail -n 200");
     snap_cmd(f, "dbus-send --system --print-reply --reply-timeout=1500 --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>&1 | grep -E 'com.lge.car.micom|org.freedesktop.DBus' | head -20");
 
-    char self[512];
-    ssize_t sl = readlink("/proc/self/exe", self, sizeof(self) - 1);
-    if (sl > 0) self[sl] = '\0';
-    else snprintf(self, sizeof(self), "battery_daemon");
-    char selfq[1100];
-    shq(selfq, sizeof(selfq), self);
-    snap_cmd(f, "%s --iface can0 --sniff 3", selfq);
+    snap_cmd(f, "wget -qO- http://127.0.0.1:8098/snapshot 2>&1 | head -c 4096");
+    snap_cmd(f, "wget -qO- http://127.0.0.1:8098/status 2>&1 | head -c 4096");
     fclose(f);
 
     prune_old_dumps(usb);
@@ -2778,54 +2714,6 @@ static void http_handle(int fd)
 
 /* ---------------- main ---------------- */
 
-typedef struct {
-    uint32_t id;
-    uint64_t count;
-    uint8_t last[8];
-} sniff_stat_t;
-
-static void sniff_bus(int seconds)
-{
-    sniff_stat_t stats[64];
-    int n = 0;
-    int64_t until = now_ms() + (int64_t)seconds * 1000;
-    while (now_ms() < until) {
-        struct pollfd pfd = {.fd = g_can_fd, .events = POLLIN};
-        poll(&pfd, 1, 100);
-        if (!(pfd.revents & POLLIN)) continue;
-        struct can_frame f;
-        while (read(g_can_fd, &f, sizeof(f)) == (ssize_t)sizeof(f)) {
-            uint32_t id = f.can_id & CAN_SFF_MASK;
-            int i;
-            for (i = 0; i < n; i++) if (stats[i].id == id) break;
-            if (i == n) {
-                if (n >= (int)(sizeof(stats) / sizeof(stats[0]))) continue;
-                stats[n].id = id;
-                stats[n].count = 0;
-                n++;
-            }
-            stats[i].count++;
-            memcpy(stats[i].last, f.data, 8);
-        }
-    }
-    for (int i = 1; i < n; i++) {
-        for (int j = i; j > 0 && stats[j].count > stats[j - 1].count; j--) {
-            sniff_stat_t tmp = stats[j];
-            stats[j] = stats[j - 1];
-            stats[j - 1] = tmp;
-        }
-    }
-    printf("SNIFF %s %d s, %d ids\n", g_iface, seconds, n);
-    for (int i = 0; i < n; i++) {
-        printf("0x%03X %llu %02X %02X %02X %02X %02X %02X %02X %02X\n",
-               stats[i].id, (unsigned long long)stats[i].count,
-               stats[i].last[0], stats[i].last[1], stats[i].last[2],
-               stats[i].last[3], stats[i].last[4], stats[i].last[5],
-               stats[i].last[6], stats[i].last[7]);
-    }
-    fflush(stdout);
-}
-
 static int micom_check(void)
 {
     char out[8192];
@@ -2886,18 +2774,18 @@ static int micom_test(void)
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--iface can0] [--port 8088] [--status-file PATH]"
+            "usage: %s [--feed-socket PATH] [--port 8088] [--status-file PATH]"
             " [--micom-send PATH] [--micom-bin PATH]\n"
             "       %s [--temp-byte 2|4] [--temp-hold-ms N]"
             " [--session-bus-file PATH]\n"
             "       %s [--dbus-monitor PATH] [--no-session-monitor]"
             " [--retry-ms N] [--started-timeout-ms N]"
-            " [--stats-iface IFACE] [--stats-dir DIR] [--curve-dir DIR]\n"
+            " [--stats-dir DIR] [--curve-dir DIR]\n"
             "       %s [--smack] [--micom-check] [--micom-test] [--version]\n"
             "       %s --dump-logs [--usb DIR] [--reason TEXT]"
             " [--status-file PATH]\n"
             "       %s --start|--stop|--dash-on|--dash-off|"
-            "--door-open|--door-close|--door-toggle|--status|--sniff [seconds]\n",
+            "--door-open|--door-close|--door-toggle|--status\n",
             argv0, argv0, argv0, argv0, argv0, argv0);
 }
 
@@ -2912,12 +2800,14 @@ int main(int argc, char **argv)
     const char *dump_usb = NULL;
     const char *dump_reason = "manual";
     enum { OS_NONE, OS_START, OS_STOP, OS_DASH_ON, OS_DASH_OFF,
-           OS_DOOR_OPEN, OS_DOOR_CLOSE, OS_DOOR_TOGGLE, OS_STATUS,
-           OS_SNIFF } op = OS_NONE;
+           OS_DOOR_OPEN, OS_DOOR_CLOSE, OS_DOOR_TOGGLE, OS_STATUS } op = OS_NONE;
 
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--iface") && i + 1 < argc) g_iface = argv[++i];
+        if (!strcmp(argv[i], "--iface") && i + 1 < argc) {
+            (void)argv[++i]; /* legacy: reading moved to power-telemetryd */
+        }
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--feed-socket") && i + 1 < argc) g_feed_socket = argv[++i];
         else if (!strcmp(argv[i], "--status-file") && i + 1 < argc) g_status_path = argv[++i];
         else if (!strcmp(argv[i], "--micom-send") && i + 1 < argc) g_micom_send = argv[++i];
         else if (!strcmp(argv[i], "--micom-bin") && i + 1 < argc) g_micom_bin = argv[++i];
@@ -2930,7 +2820,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--micom-test")) micom_test_mode = true;
         else if (!strcmp(argv[i], "--session-bus-file") && i + 1 < argc) g_session_bus_file = argv[++i];
         else if (!strcmp(argv[i], "--dbus-monitor") && i + 1 < argc) g_dbus_monitor = argv[++i];
-        else if (!strcmp(argv[i], "--stats-iface") && i + 1 < argc) g_stats_iface = argv[++i];
+        else if (!strcmp(argv[i], "--stats-iface") && i + 1 < argc) {
+            (void)argv[++i]; /* legacy: power-telemetryd owns the aux bus */
+        }
         else if (!strcmp(argv[i], "--stats-dir") && i + 1 < argc) g_stats_dir = argv[++i];
         else if (!strcmp(argv[i], "--curve-dir") && i + 1 < argc) g_curve_dir = argv[++i];
         else if (!strcmp(argv[i], "--no-session-monitor")) g_session_bus_file = "";
@@ -2955,10 +2847,6 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--door-close")) { op = OS_DOOR_CLOSE; one_shot = true; }
         else if (!strcmp(argv[i], "--door-toggle")) { op = OS_DOOR_TOGGLE; one_shot = true; }
         else if (!strcmp(argv[i], "--status")) { op = OS_STATUS; one_shot = true; }
-        else if (!strcmp(argv[i], "--sniff")) {
-            op = OS_SNIFF; one_shot = true; g_sniff = true;
-            if (i + 1 < argc && argv[i + 1][0] != '-') g_sniff_seconds = atoi(argv[++i]);
-        }
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) { usage(argv[0]); return 0; }
     }
 
@@ -2983,30 +2871,20 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_signal);
     signal(SIGPIPE, SIG_IGN);
 
-    g_can_fd = can_open(g_iface, !g_sniff);
-    if (g_can_fd < 0) {
-        fprintf(stderr, "battery_daemon: cannot open %s\n", g_iface);
-        return 1;
-    }
-
-    if (op == OS_SNIFF) {
-        sniff_bus(g_sniff_seconds);
-        close(g_can_fd);
-        return 0;
-    }
-
     if (one_shot) {
+        (void)feed_connect();
+        (void)feed_wait_for(200);
         bool door_op = (op == OS_DOOR_OPEN || op == OS_DOOR_CLOSE || op == OS_DOOR_TOGGLE);
         if (door_op) {
-            /* On a live bus the cable frame arrives continuously.  Wait
-             * briefly so the CLI sees the latest observed-cable gate. */
+            /* Wait briefly so the CLI sees the latest observed-cable gate. */
             int64_t wait_until = now_ms() + 2000;
             while (now_ms() < wait_until && !g_cable_known) {
-                struct pollfd pfd = {.fd = g_can_fd, .events = POLLIN};
-                poll(&pfd, 1, 50);
-                if (pfd.revents & POLLIN) {
-                    struct can_frame f;
-                    if (read(g_can_fd, &f, sizeof(f)) == (ssize_t)sizeof(f)) handle_frame(&f);
+                if (g_feed_fd < 0) (void)feed_connect();
+                if (g_feed_fd >= 0) {
+                    struct pollfd pfd = {.fd = g_feed_fd, .events = POLLIN};
+                    if (poll(&pfd, 1, 50) > 0) feed_read_available();
+                } else {
+                    usleep(50000);
                 }
                 reap_children();
             }
@@ -3024,15 +2902,15 @@ int main(int argc, char **argv)
             break;
         default: break;
         }
-        /* Give a burst or a door movement a chance to complete. */
         int64_t until = now_ms() + (door_op ? 5000 :
-                                    (op == OS_START || op == OS_STOP ? 1200 : 100));
+                                    (op == OS_START || op == OS_STOP ? 1200 : 200));
         while (now_ms() < until) {
-            struct pollfd pfd = {.fd = g_can_fd, .events = POLLIN};
-            poll(&pfd, 1, 50);
-            if (pfd.revents & POLLIN) {
-                struct can_frame f;
-                if (read(g_can_fd, &f, sizeof(f)) == (ssize_t)sizeof(f)) handle_frame(&f);
+            if (g_feed_fd < 0) (void)feed_connect();
+            if (g_feed_fd >= 0) {
+                struct pollfd pfd = {.fd = g_feed_fd, .events = POLLIN};
+                if (poll(&pfd, 1, 50) > 0) feed_read_available();
+            } else {
+                usleep(50000);
             }
             reap_children();
             int64_t tick_now = now_ms();
@@ -3040,17 +2918,16 @@ int main(int argc, char **argv)
             tick_state(tick_now);
             tick_chargedoor(tick_now);
             tick_nav_override(tick_now);
-            tick_cache(tick_now);
         }
         char buf[8192];
         build_status(buf, sizeof(buf));
         fputs(buf, stdout);
-        close(g_can_fd);
+        feed_disconnect();
         return 0;
     }
 
     int srv = socket(AF_INET, SOCK_STREAM, 0);
-    if (srv < 0) { perror("socket"); close(g_can_fd); return 1; }
+    if (srv < 0) { perror("socket"); return 1; }
     fcntl(srv, F_SETFD, FD_CLOEXEC);
     int one = 1;
     setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
@@ -3061,72 +2938,49 @@ int main(int argc, char **argv)
     sa.sin_port = htons((uint16_t)port);
     if (bind(srv, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
         perror("bind(http)");
-        close(srv); close(g_can_fd);
+        close(srv);
         return 1;
     }
     if (listen(srv, 8) < 0) {
         perror("listen");
-        close(srv); close(g_can_fd);
+        close(srv);
         return 1;
     }
 
     mkdir("/rw_data", 0755);
     mkdir("/rw_data/battery", 0755);
-    if (g_stats_iface[0] && strcmp(g_stats_iface, g_iface) != 0) {
-        g_stats_fd = can_open(g_stats_iface, true);
-        if (g_stats_fd < 0)
-            fprintf(stderr, "battery_daemon: stats iface %s unavailable\n",
-                    g_stats_iface);
-        else {
-            /* On the stats interface only charge power is needed; keeping
-             * the filter narrow avoids mixing another bus's 0x2FC/0x2AD
-             * copies into the main state. */
-            struct can_filter sf = {ID_CHARGE_POWER, CAN_SFF_MASK};
-            if (setsockopt(g_stats_fd, SOL_CAN_RAW, CAN_RAW_FILTER, &sf,
-                           sizeof(sf)) < 0) {
-                perror("setsockopt(stats CAN_RAW_FILTER)");
-                close(g_stats_fd);
-                g_stats_fd = -1;
-            }
-        }
-    }
     stats_set_curve_dir(g_curve_dir);
     stats_init(g_stats_dir);
 
-    fprintf(stderr, "battery_daemon: v%s, %s, http 127.0.0.1:%d\n",
-            BATTERY_DAEMON_VERSION, g_iface, port);
+    fprintf(stderr, "battery_daemon: v%s, feed %s, http 127.0.0.1:%d\n",
+            BATTERY_DAEMON_VERSION, g_feed_socket, port);
     fflush(stderr);
 
+    (void)feed_connect();
     int64_t last_status_write = 0;
     int64_t last_log_cap = 0;
     char last_status_sig[2048] = "";
     while (!g_stop) {
-        struct pollfd pfd[4] = {
-            {.fd = g_can_fd, .events = POLLIN},
-            {.fd = srv, .events = POLLIN},
-            {.fd = g_mon_fd, .events = POLLIN},
-            {.fd = g_stats_fd, .events = POLLIN},
-        };
-        int nfds = 2;
-        if (g_mon_fd >= 0) nfds = 3;
-        if (g_stats_fd >= 0) nfds = 4;
-        int pr = poll(pfd, nfds, 50);
+        struct pollfd pfd[3];
+        int nfds = 0;
+        int idx_feed = -1, idx_srv = -1, idx_mon = -1;
+        if (g_feed_fd >= 0) {
+            idx_feed = nfds;
+            pfd[nfds++] = (struct pollfd){.fd = g_feed_fd, .events = POLLIN};
+        }
+        idx_srv = nfds;
+        pfd[nfds++] = (struct pollfd){.fd = srv, .events = POLLIN};
+        if (g_mon_fd >= 0) {
+            idx_mon = nfds;
+            pfd[nfds++] = (struct pollfd){.fd = g_mon_fd, .events = POLLIN};
+        }
+        int pr = poll(pfd, (nfds_t)nfds, 50);
         int64_t now = now_ms();
 
         if (pr > 0) {
-            if (pfd[0].revents & POLLIN) {
-                struct can_frame f;
-                while (read(g_can_fd, &f, sizeof(f)) == (ssize_t)sizeof(f)) {
-                    handle_frame(&f);
-                }
-            }
-            if (g_stats_fd >= 0 && (pfd[3].revents & POLLIN)) {
-                struct can_frame f;
-                while (read(g_stats_fd, &f, sizeof(f)) == (ssize_t)sizeof(f)) {
-                    handle_frame(&f);
-                }
-            }
-            if (pfd[1].revents & POLLIN) {
+            if (idx_feed >= 0 && (pfd[idx_feed].revents & POLLIN))
+                feed_read_available();
+            if (pfd[idx_srv].revents & POLLIN) {
                 int c = accept(srv, NULL, NULL);
                 if (c >= 0) {
                     fcntl(c, F_SETFD, FD_CLOEXEC);
@@ -3135,18 +2989,22 @@ int main(int argc, char **argv)
                     http_handle(c);
                 }
             }
+            if (idx_mon >= 0 && (pfd[idx_mon].revents & POLLIN))
+                monitor_tick();
         }
 
         reap_children();
-        monitor_tick();
+        if (idx_mon < 0) monitor_tick();
+        feed_tick(now);
         tick_burst(now);
         tick_state(now);
         tick_display(now);
         tick_nav_override(now);
-        tick_cache(now);
         tick_chargedoor(now);
 
         bool env_fresh = g_env_ms > 0 && (now - g_env_ms) <= 30000;
+        bool bus_ambient_fresh = g_feed_ambient_valid && g_feed_ambient_ms > 0 &&
+                                 (now - g_feed_ambient_ms) <= 30000;
         bool charge_fresh = g_charge_kw_valid && g_charge_kw_ms > 0 &&
                             (now - g_charge_kw_ms) <= 10000;
         bool batt_fresh = g_batt_valid && (now - g_batt_ms) <= TEMP_STALE_MS;
@@ -3172,8 +3030,8 @@ int main(int argc, char **argv)
         si.charge_kw_valid = charge_fresh;
         si.charge_kw = g_charge_kw;
         si.precond_raw = g_precond_raw;
-        si.ambient_valid = env_fresh && g_env_ambient_valid;
-        si.ambient_c = g_env_ambient_c;
+        si.ambient_valid = bus_ambient_fresh || (env_fresh && g_env_ambient_valid);
+        si.ambient_c = bus_ambient_fresh ? g_feed_ambient_c : g_env_ambient_c;
         si.heat_w_valid = env_fresh && g_env_heat_valid;
         si.heat_w = g_env_heat_w;
         si.heat_trusted = si.heat_w_valid && pre_active && batt_fresh &&
@@ -3200,8 +3058,7 @@ int main(int argc, char **argv)
 
     monitor_cleanup();
     stats_shutdown();
+    feed_disconnect();
     close(srv);
-    close(g_can_fd);
-    if (g_stats_fd >= 0) close(g_stats_fd);
     return 0;
 }

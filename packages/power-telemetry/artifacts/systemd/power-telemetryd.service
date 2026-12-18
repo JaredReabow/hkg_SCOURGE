@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=SCOURGE Power Telemetry feed (Ioniq 5 Gen5W)
+ConditionPathExists=/app/share/scourge/packages/power-telemetry/bin/power-telemetryd
+After=multi-user.target Dbuslaunch.service
+
+[Service]
+Type=simple
+Environment=PATH=/bin:/sbin:/usr/bin:/usr/sbin
+RuntimeDirectory=power-telemetry
+RuntimeDirectoryMode=0750
+# The daemon has no file logger; diagnostics are its loopback HTTP status.
+ExecStart=/app/share/scourge/packages/power-telemetry/bin/power-telemetryd \
+  --iface can0 --aux-iface can1 --port 8098 \
+  --socket /run/power-telemetry/feed.sock \
+  --micom-bin /app/share/scourge/packages/power-telemetry/bin/CANService \
+  --dbus-monitor /usr/bin/dbus-monitor --session-bus-file /tmp/session_appmgr
+Restart=always
+RestartSec=3
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

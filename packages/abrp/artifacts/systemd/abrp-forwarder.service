@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=SCOURGE ABRP telemetry forwarder
+After=power-telemetryd.service
+Wants=power-telemetryd.service
+
+[Service]
+Type=simple
+Environment=PATH=/bin:/sbin:/usr/bin:/usr/sbin
+# No file logger; status is loopback HTTP 8099.  The config file is created by
+# the owner at /rw_data/abrp/config.json (0600).
+ExecStart=/app/share/scourge/packages/abrp/bin/abrp-forwarder --config /rw_data/abrp/config.json --status-port 8099
+Restart=always
+RestartSec=5
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

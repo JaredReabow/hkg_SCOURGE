@@ -1,8 +1,10 @@
 # Battery package — schema-2 platform definition
 
 Status: **WIP / offline-only**. No package-manager path is car-validated.
-The maintained Battery app source is `4ca7f8e`; the legacy USB installer and
-its shared HomeScreen patch are untouched.
+Battery 2.0.0 consumes the `power-telemetry` feed and declares
+`requires: scourge.power-telemetry@1`. The legacy USB installer now builds and
+stages both daemons (also WIP until car-validated); the shared HomeScreen patch
+is untouched.
 
 This directory is the package-platform lane, not a replacement for the legacy
 installer. It defines:
@@ -19,10 +21,11 @@ installer. It defines:
   (`HomeThemeHelper` roles plus the SCOURGE surface pair) and the preheat-band
   layout described in `../SPEC.md` §6.2.
 - `systemd/battery-daemon.service` — the package-owned unit. It starts the
-  daemon from `/app/share/scourge/packages/battery/bin/` and uses the vendor
-  CANService copy at `/app/share/scourge/packages/battery/bin/CANService`. The
-  legacy unit and its `/rw_data/battery/bin/CANService` are adoption prior
-  only.
+  daemon from `/app/share/scourge/packages/battery/bin/`, consumes
+  `/run/power-telemetry/feed.sock` (`Wants/After power-telemetryd.service`),
+  and uses the vendor CANService copy at
+  `/app/share/scourge/packages/battery/bin/CANService`. The legacy unit and
+  its `/rw_data/battery/bin/CANService` are adoption prior only.
 - `vendor_pins.json` — the 260128 `/usr/bin/dbus-send` pin. Vendor bytes are
   never committed or bundled.
 - `legacy_priors.json` — every known legacy component variant with its exact
@@ -183,8 +186,10 @@ fresh-install manifest uses its strict shapes:
   package upgrades).
 - `payload` entries are `{path, sha256, size}` and files reference `path`.
 
-**Phase 1B plan evidence:** main `1263a56` parses the fresh manifest and plans
-it successfully with the package-scope vendor copy. A local plan against a
+**Phase 1B plan evidence (historical 1.0.x manifest; the current 2.0.0
+manifest additionally requires `scourge.power-telemetry@1`):** main `1263a56`
+parses the fresh manifest and plans it successfully with the package-scope
+vendor copy. A local plan against a
 disposable filesystem root containing the pinned 260128 `/usr/bin/dbus-send`
 produces:
 

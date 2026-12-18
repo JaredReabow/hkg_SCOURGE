@@ -140,6 +140,7 @@ pub struct Plan {
     pub lineage: String,
     pub scope: String,
     pub provides: Vec<Capability>,
+    pub requires: Vec<Capability>,
     pub conflicts: Vec<Conflict>,
     pub replaces: Vec<String>,
     pub replace_specs: Vec<ReplaceSpec>,
@@ -371,6 +372,13 @@ impl Plan {
             "warnings": self.warnings,
             "firmware": self.firmware,
         });
+        // A package's dependencies only enter consent when it declares any,
+        // so existing plans with empty `requires` keep their canonical bytes.
+        if !self.requires.is_empty() {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("requires".to_string(), serde_json::to_value(&self.requires)?);
+            }
+        }
         // The migration facts are part of consent: the approved catalog
         // digest, the selected set, the restored host variant and the retired
         // files all enter the canonical plan, so `consent_fp` covers them and
@@ -2233,14 +2241,7 @@ fn check_schema2_conflicts(input: &PlanBuildInput<'_>, tiles: &[PlanTile]) -> Re
         }
     }
     for required in &m.relations.requires {
-        let satisfied = providers.iter().any(|(name, version)| {
-            name == &required.name
-                && match &required.range {
-                    Some(range) => version_matches_capability(range, *version).unwrap_or(false),
-                    None => *version == required.version,
-                }
-        });
-        if !satisfied {
+        if !providers_satisfy(required, &providers) {
             bail!(
                 "missing required capability {}{}",
                 required.name,
@@ -2249,6 +2250,28 @@ fn check_schema2_conflicts(input: &PlanBuildInput<'_>, tiles: &[PlanTile]) -> Re
                     None => format!("@{}", required.version),
                 }
             );
+        }
+    }
+    // An upgrade or replacement must not strand an installed consumer: every
+    // staying receipt's requirements must still be met by the final provider
+    // set (the new manifest plus the other installed packages).
+    for receipt in input.all_installed {
+        if receipt.id == m.id || replaced.contains(receipt.id.as_str()) {
+            continue;
+        }
+        for required in &receipt.requires {
+            if !providers_satisfy(required, &providers) {
+                bail!(
+                    "installed package {} requires capability {}{} that package {} no longer provides",
+                    receipt.id,
+                    required.name,
+                    match &required.range {
+                        Some(range) => format!(" (range {range})"),
+                        None => format!("@{}", required.version),
+                    },
+                    m.id
+                );
+            }
         }
     }
 
@@ -2441,6 +2464,7 @@ pub fn sigfree_plan(gates: &Gates, paths: &Paths) -> Result<Plan> {
         lineage: String::new(),
         scope: "system".into(),
         provides: Vec::new(),
+        requires: Vec::new(),
         conflicts: Vec::new(),
         replaces: Vec::new(),
         replace_specs: Vec::new(),
@@ -2911,6 +2935,7 @@ pub fn build_plan_ignoring(
         lineage: m.lineage.clone(),
         scope: m.effective_scope().to_string(),
         provides: m.relations.provides.clone(),
+        requires: m.relations.requires.clone(),
         conflicts: m.relations.conflicts.clone(),
         replaces: m.relations.replaces.iter().map(|r| r.id().to_string()).collect(),
         replace_specs: m.relations.replaces.clone(),
@@ -3058,6 +3083,60 @@ pub struct Engine<'a> {
     /// higher up already holds it (the CLI, the HTTP surface or a job); absent
     /// when this engine takes it itself for the whole operation.
     guard: Option<&'a crate::guard::MutationGuard<'a>>,
+}
+
+/// Dependency guard: removing a provider must not silently strand an
+/// installed consumer.  Requirements are carried in each receipt so this
+/// check needs no network and works for receipts from older manager versions
+/// (empty requirements are just unconstrained).  Another installed provider
+/// that still satisfies the requirement keeps the removal legal.
+fn providers_satisfy(required: &Capability, providers: &HashSet<(String, u32)>) -> bool {
+    providers.iter().any(|(name, version)| {
+        name == &required.name
+            && match &required.range {
+                Some(range) => version_matches_capability(range, *version).unwrap_or(false),
+                None => *version == required.version,
+            }
+    })
+}
+
+pub(crate) fn ensure_no_installed_dependents(paths: &Paths, installed: &Installed) -> Result<()> {
+    if installed.provides.is_empty() {
+        return Ok(());
+    }
+    let others = Installed::all(paths)?;
+    let mut remaining_providers: HashSet<(String, u32)> = HashSet::new();
+    for other in &others {
+        if other.id == installed.id {
+            continue;
+        }
+        for cap in &other.provides {
+            remaining_providers.insert((cap.name.clone(), cap.version));
+        }
+    }
+    let removed_providers: HashSet<(String, u32)> = installed
+        .provides
+        .iter()
+        .map(|cap| (cap.name.clone(), cap.version))
+        .collect();
+    for other in &others {
+        if other.id == installed.id {
+            continue;
+        }
+        for req in &other.requires {
+            if providers_satisfy(req, &removed_providers)
+                && !providers_satisfy(req, &remaining_providers)
+            {
+                bail!(
+                    "package {} is required by installed package {} (capability {})",
+                    installed.id,
+                    other.id,
+                    req.name
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 impl<'a> Engine<'a> {
@@ -4566,6 +4645,7 @@ impl<'a> Engine<'a> {
                 class: String::new(),
                 scope: plan.scope.clone(),
                 provides: plan.provides.clone(),
+                requires: plan.requires.clone(),
                 conflicts: plan.conflicts.clone(),
                 replaces: plan.replace_specs.clone(),
                 ui_tiles: plan
@@ -5888,6 +5968,7 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+        ensure_no_installed_dependents(self.paths, &installed)?;
         self.paths.ensure_dirs()?;
         // Park before any stop side effect: `apply_inner` checks again under
         // the same guard, but a driving refusal must not leave a file-only
@@ -6017,6 +6098,7 @@ impl<'a> Engine<'a> {
             lineage: installed.lineage.clone(),
             scope: installed.scope.clone(),
             provides: Vec::new(),
+            requires: Vec::new(),
             conflicts: Vec::new(),
             replaces: Vec::new(),
             replace_specs: Vec::new(),
@@ -7143,6 +7225,7 @@ mod tests {
             class: "app".into(),
             scope: "package".into(),
             provides,
+            requires: Vec::new(),
             conflicts,
             replaces,
             ui_tiles: tiles
@@ -7563,6 +7646,130 @@ mod tests {
                 "{change}: {err:#}"
             );
         }
+    }
+
+    #[test]
+    fn remove_refuses_provider_required_by_installed_package() {
+        let root = unique("remove-provider");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let provider_file = "/app/share/scourge/packages/provider/bin/x";
+        let provider_dir = make_schema2_bundle(&root, "provider", &[(provider_file, b"x")], |m| {
+            m["class"] = json!("runtime");
+            m["relations"] = json!({
+                "provides": [{"name": "scourge.test.cap", "version": 1}],
+                "requires": []
+            });
+        });
+        let provider = Bundle::open(&provider_dir).unwrap();
+        let plan = build_plan(&provider, &tiny_gates(), &paths, None).unwrap();
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        let consumer_dir = make_schema2_bundle(&root, "consumer", &[], |m| {
+            m["class"] = json!("runtime");
+            m["relations"] = json!({
+                "provides": [],
+                "requires": [{"name": "scourge.test.cap", "version": 1}]
+            });
+        });
+        let consumer = Bundle::open(&consumer_dir).unwrap();
+        let plan = build_plan(&consumer, &tiny_gates(), &paths, None).unwrap();
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        let err = Engine::for_test(&paths).remove("provider").unwrap_err();
+        assert!(format!("{err:#}").contains("required by installed package consumer"),
+                "{err:#}");
+        assert!(Installed::load(&paths, "provider").unwrap().is_some());
+        Engine::for_test(&paths).remove("consumer").unwrap();
+        Engine::for_test(&paths).remove("provider").unwrap();
+        assert!(Installed::load(&paths, "provider").unwrap().is_none());
+    }
+
+    #[test]
+    fn provider_upgrade_cannot_drop_capability_required_by_installed_package() {
+        let root = unique("upgrade-provider");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        let provider_file = "/app/share/scourge/packages/provider/bin/x";
+        let provider_dir = make_schema2_bundle(&root, "provider", &[(provider_file, b"x")], |m| {
+            m["class"] = json!("runtime");
+            m["relations"] = json!({
+                "provides": [{"name": "scourge.test.cap", "version": 1}],
+                "requires": []
+            });
+        });
+        let provider = Bundle::open(&provider_dir).unwrap();
+        let plan = build_plan(&provider, &tiny_gates(), &paths, None).unwrap();
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        let consumer_dir = make_schema2_bundle(&root, "consumer", &[], |m| {
+            m["class"] = json!("runtime");
+            m["relations"] = json!({
+                "provides": [],
+                "requires": [{"name": "scourge.test.cap", "version": 1}]
+            });
+        });
+        let consumer = Bundle::open(&consumer_dir).unwrap();
+        let plan = build_plan(&consumer, &tiny_gates(), &paths, None).unwrap();
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        let upgrade_dir = make_schema2_bundle(&root, "provider", &[(provider_file, b"y")], |m| {
+            m["version"] = json!("1.1.0");
+            m["class"] = json!("runtime");
+            m["files"][0]["prior"] = json!({"kind": "installed"});
+            m["relations"] = json!({"provides": [], "requires": []});
+        });
+        let upgrade = Bundle::open(&upgrade_dir).unwrap();
+        let err = build_plan(&upgrade, &tiny_gates(), &paths, None).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("installed package consumer requires capability"), "{text}");
+        assert!(Installed::load(&paths, "provider").unwrap().is_some());
+    }
+
+    #[test]
+    fn remove_allows_redundant_provider_but_blocks_last_one() {
+        let root = unique("remove-provider-redundant");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        for id in ["provider1", "provider2"] {
+            let file = format!("/app/share/scourge/packages/{id}/bin/x");
+            let dir = make_schema2_bundle(&root, id, &[(&file, b"x")], |m| {
+                m["class"] = json!("runtime");
+                m["relations"] = json!({
+                    "provides": [{"name": "scourge.test.cap", "version": 1}],
+                    "requires": []
+                });
+            });
+            let bundle = Bundle::open(&dir).unwrap();
+            let plan = build_plan(&bundle, &tiny_gates(), &paths, None).unwrap();
+            Engine::for_test(&paths)
+                .apply_consented(&plan, &accept_all_hard(&plan))
+                .unwrap();
+        }
+        let consumer_dir = make_schema2_bundle(&root, "consumer", &[], |m| {
+            m["class"] = json!("runtime");
+            m["relations"] = json!({
+                "provides": [],
+                "requires": [{"name": "scourge.test.cap", "version": 1}]
+            });
+        });
+        let consumer = Bundle::open(&consumer_dir).unwrap();
+        let plan = build_plan(&consumer, &tiny_gates(), &paths, None).unwrap();
+        Engine::for_test(&paths)
+            .apply_consented(&plan, &accept_all_hard(&plan))
+            .unwrap();
+        Engine::for_test(&paths).remove("provider1").unwrap();
+        let err = Engine::for_test(&paths).remove("provider2").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("required by installed package consumer"),
+            "{err:#}"
+        );
+        Engine::for_test(&paths).remove("consumer").unwrap();
+        Engine::for_test(&paths).remove("provider2").unwrap();
     }
 
     #[test]
@@ -9758,6 +9965,7 @@ mod tests {
             class: "app".into(),
             scope: "system".into(),
             provides: Vec::new(),
+            requires: Vec::new(),
             conflicts: Vec::new(),
             replaces: Vec::new(),
             ui_tiles: Vec::new(),

@@ -532,6 +532,43 @@ def materialize_vendor(manifest: dict[str, Any], work: Path,
     return ""
 
 
+# Battery 2.0.0 declares a capability requirement on the companion
+# power-telemetry package.  The verifier's throwaway state starts empty, so a
+# minimal installed provider receipt for that one capability is seeded before
+# the plan call; this lets the planner assert the unsigned trust decision
+# without weakening the live manager's dependency enforcement.
+PLAN_FIXTURE_PROVIDERS = (
+    {"id": "scourge.power-telemetry", "version": "0.0.0-plan-fixture",
+     "provides": [{"name": "scourge.power-telemetry", "version": 1}]},
+)
+
+
+def seed_plan_providers(work: Path, manifest: dict[str, Any]) -> None:
+    requires = (manifest.get("relations") or {}).get("requires") or []
+    wanted = {(item.get("name"), item.get("version"))
+              for item in requires if isinstance(item, dict)}
+    wanted_ranges = {(item.get("name"), item.get("range"))
+                     for item in requires if isinstance(item, dict)
+                     and item.get("range") is not None}
+    installed = work / "state" / "state" / "installed"
+    for provider in PLAN_FIXTURE_PROVIDERS:
+        satisfied = any(
+            cap.get("name") == provider["id"]
+            and cap.get("version") == provider["provides"][0]["version"]
+            for cap in provider["provides"]
+        )
+        wanted_by_manifest = any(
+            name == provider["id"] and version == provider["provides"][0]["version"]
+            for name, version in wanted
+        ) or any(name == provider["id"] for name, _ in wanted_ranges)
+        if not (satisfied and wanted_by_manifest):
+            continue
+        installed.mkdir(parents=True, exist_ok=True)
+        path = installed / f"{provider['id']}.json"
+        path.write_text(json.dumps(provider, indent=2, sort_keys=True) + "\n",
+                        encoding="utf-8")
+
+
 def manager_plan(manager: Path, bundle: Path, work: Path,
                  gates: Path | None, manifest: dict[str, Any],
                  vendor_source: Path | None, target_root: Path | None,
@@ -553,6 +590,7 @@ def manager_plan(manager: Path, bundle: Path, work: Path,
                 f"cannot assert the manager trust decision: {reason}"
             )
         return {"status": "deferred", "reason": reason}
+    seed_plan_providers(work, manifest)
     env = plan_environment(work, gates)
     try:
         result = subprocess.run(

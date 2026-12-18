@@ -176,6 +176,18 @@ The bounded side logs use `append_bounded` with a 256 KiB cap, one rotation and
 `sync_data` but no parent-directory fsync (`scourge-core/src/util.rs:519`),
 consistent with being diagnostic rather than evidential.
 
+Package daemons keep their own runtime surfaces outside the manager log sink:
+`battery_daemon` keeps `/rw_data/battery/daemon.log`, `status.json`, feature
+stats under `/rw_data/battery/stats` and curve logs under
+`/log_data/scourge/battery`; `power-telemetryd` writes no logs or status files
+and exposes loopback `GET :8098/status|/snapshot`; `abrp-forwarder` writes no
+log, exposes loopback `GET :8099/status` for queue/coverage, writes
+`/log_data/scourge/abrp/metrics.json` on driving-session ends/shutdown and
+appends spool segments under `/log_data/scourge/abrp/spool` only while
+draining is blocked (default cap 25 MiB).  Only the owner config at
+`/rw_data/abrp/config.json` stays on `/rw_data`.
+See `docs/35-power-telemetry.md` and `docs/36-abrp-forwarder.md`.
+
 ## 5. Backups, retention and space
 
 **Per-file backups.** Before overwriting a managed file the transaction writes

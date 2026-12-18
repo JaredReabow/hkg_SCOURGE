@@ -47,6 +47,8 @@ ruleset by declaring more.
 | `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-receiver` | udp | `wlan0` | `0.0.0.0` | 7101 | **lan** |
 | `scourge.airplay` | `airplay-receiver.service` | `.../airplay/bin/airplay-receiver` | udp | `wlan0` | `0.0.0.0` | 7102 | **lan** |
 | `scourge.airplay` | `airplay-owner-override.service` | `.../airplay-owner-override/bin/airplay-receiver` | tcp | `lo` | `127.0.0.1` | 8096 | loopback |
+| `scourge.power-telemetry` | `power-telemetryd.service` | `/app/share/scourge/packages/power-telemetry/bin/power-telemetryd` | tcp | `lo` | `127.0.0.1` | 8098 | loopback |
+| `scourge.abrp` | `abrp-forwarder.service` | `/app/share/scourge/packages/abrp/bin/abrp-forwarder` | tcp | `lo` | `127.0.0.1` | 8099 | loopback |
 | `scourge.airplay` | `airplay-owner-override.service` | `.../airplay-owner-override/bin/airplay-receiver` | tcp | `wlan0` | `0.0.0.0` | 7100 | **lan** |
 
 Every row carries its interface and executable; `GET /netpolicy` returns them

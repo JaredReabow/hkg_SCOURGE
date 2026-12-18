@@ -4,8 +4,8 @@
     {
       "path": "AGENTS.md",
       "role": "agents",
-      "sha256": "23a2bcb34c044d38808d5cf22660d9d926498244c7599a11e5e7627a325376bb",
-      "size": 13487
+      "sha256": "55ebe91fa66a69b4dacb65a86a818216451175a83c9b323ebf67ee81674272cd",
+      "size": 13589
     },
     {
       "path": "LICENSE",
@@ -16,20 +16,20 @@
     {
       "path": "docs/25-package-platform.md",
       "role": "platform-docs",
-      "sha256": "f747311dbcd9ef61d9891083012f21a5a47d356a58249e53b9852b06180060a1",
-      "size": 69431
+      "sha256": "fdda568b8444d154ea114875a80e610b27567ab65a2d6fa495293a28d7bab222",
+      "size": 70454
     },
     {
       "path": "packages/battery/README.md",
       "role": "package-docs",
-      "sha256": "11dd1e266353872ca3fbaad08c796f8ced30b92a04edf0015824906568dc04e5",
-      "size": 28038
+      "sha256": "2571650875956d622e4e9fe8b44f5be65448214c391234a77f41e418e30fec8e",
+      "size": 29613
     },
     {
       "path": "packages/battery/SPEC.md",
       "role": "package-docs",
-      "sha256": "bd40363a9d68beea723b093f14f3cfcdcde6ad625a8a137355ae5def3e0e3619",
-      "size": 43795
+      "sha256": "bf49c1460394413a622014c8938a0fbe3fdbcde5c512ef017fa2646d91d49f57",
+      "size": 45118
     },
     {
       "path": "packages/battery/artifacts/assets/battery/battery_icon_d.png",
@@ -70,8 +70,8 @@
     {
       "path": "packages/battery/package/README.md",
       "role": "package-lane",
-      "sha256": "70b9a42870f20993c0793d7010399bf672625eb750f74ae4407892d6cbbedf97",
-      "size": 15600
+      "sha256": "e838abdd1a06b2aa51d51ebfa90bbf3ee0ad2c72aa8b5750e53258a270e03b4a",
+      "size": 15909
     },
     {
       "path": "packages/battery/package/adopt_inventory.json",
@@ -142,14 +142,14 @@
     {
       "path": "packages/battery/package/legacy_priors.json",
       "role": "priors",
-      "sha256": "0ee026f12f4fd9c954d4830da7d219beb71103a6d889dd00c79fa24418b5abd9",
-      "size": 8883
+      "sha256": "cbbe1d2b88710302aa63685505fc091a8ed492b8a49ff81cb311ed75b1dcbf33",
+      "size": 9190
     },
     {
       "path": "packages/battery/package/manifest.template.json",
       "role": "package-lane",
-      "sha256": "7371460690a85eb85d25e48672540525f82ea7d548fbccd481860b13a6687596",
-      "size": 6860
+      "sha256": "b362cc1a3b0c372892526821ba472ac74f96d962d786e424b50b32a6f43dd916",
+      "size": 6945
     },
     {
       "path": "packages/battery/package/manifest_lib.py",
@@ -172,8 +172,8 @@
     {
       "path": "packages/battery/package/systemd/battery-daemon.service",
       "role": "unit",
-      "sha256": "2f07316f9c1e0f61e7d51c8d4f7b3b1b04c608731055bc433264b7d2f463aea0",
-      "size": 1451
+      "sha256": "b1f45ac3d4ac436544ab10bbadae7ccf6a79dcca29bb178f35e0eb811b2abdb4",
+      "size": 1520
     },
     {
       "path": "packages/battery/package/tests/MANAGER_CHECK.md",
@@ -244,8 +244,8 @@
     {
       "path": "packages/battery/package/tests/test_manifest.py",
       "role": "tests",
-      "sha256": "ee358f7822bbcb3d81069c3d196eb271000d2e7997ee26ce1698d49009b4059a",
-      "size": 11652
+      "sha256": "4a2649198171e89d1d90f0a2cb629c46f5c6400c19a970e5f11bd380c4e5b1c4",
+      "size": 11701
     },
     {
       "path": "packages/battery/package/vendor_pins.json",
@@ -256,14 +256,14 @@
     {
       "path": "packages/battery/src/Makefile",
       "role": "source",
-      "sha256": "821ba25680f49327dbccf38d3382c9dd858cd5f096bf2f23c69bb461ee0874ba",
-      "size": 377
+      "sha256": "1fda32a45b719f7bc81ce44734e7eb09280ef07267645bd068f0845f06e72b6d",
+      "size": 428
     },
     {
       "path": "packages/battery/src/battery_daemon.c",
       "role": "source",
-      "sha256": "e91eb7e8030742f92cc28456971402a7de005b9fdbefda4ddbce4322dd4b100a",
-      "size": 118804
+      "sha256": "e1bd3691be6691f419f158f47f635b215fb7f797ff97de5d87925cb5cd76205b",
+      "size": 112665
     },
     {
       "path": "packages/battery/src/battery_stats.c",
@@ -276,6 +276,12 @@
       "role": "source",
       "sha256": "9d353d1204af828cfc2461e6859e670f6df8d7dafbe62e011d0da5cd8eae0d24",
       "size": 996
+    },
+    {
+      "path": "packages/common/power_telemetry_feed.h",
+      "role": "shared-header",
+      "sha256": "cf7ebeb8eea4e62e387728ddb6892ca52259163c8edd766c8ee551f3788e2960",
+      "size": 3200
     },
     {
       "path": "packages/manager/contract/adoption-catalog-v2.schema.json",
@@ -292,8 +298,8 @@
     {
       "path": "tools/battery/README.md",
       "role": "release-tool",
-      "sha256": "3560fc8b63557c5abb9144e9f975d7bba4d065a59f88f24b145d6a647df72951",
-      "size": 6886
+      "sha256": "b5cd4c6a2a354d075c76bb5b3fe92150b2b4def0e784e4b8848acae22155adbc",
+      "size": 7222
     },
     {
       "path": "tools/battery/build_release.py",
@@ -316,8 +322,8 @@
     {
       "path": "tools/battery/publish_check.py",
       "role": "release-tool",
-      "sha256": "f29305bbf3b999a8cdbca193d35c26c7c900c7a76cf0d5127a72b48181824839",
-      "size": 17282
+      "sha256": "5f862bee34a799cc8b3e59f945863bc5c795a0353ea6e0e533d68d341935d560",
+      "size": 17448
     },
     {
       "path": "tools/battery/tests/test_release.py",
@@ -328,8 +334,8 @@
     {
       "path": "tools/battery/verify_release.py",
       "role": "release-tool",
-      "sha256": "6b5eb89120b9866948acb1cedeee970e48b3c4c22f6e06b91a1d2e5001d55bda",
-      "size": 37553
+      "sha256": "a6e1475667c72952a1779dc98c3af94753bdb5b9c60bdf88c4e9366410b5c805",
+      "size": 39393
     }
   ],
   "extra_files": [
@@ -338,6 +344,7 @@
     "docs/25-package-platform.md",
     "packages/battery/README.md",
     "packages/battery/SPEC.md",
+    "packages/common/power_telemetry_feed.h",
     "packages/manager/contract/adoption-catalog-v2.schema.json",
     "packages/manager/contract/manifest-v2.schema.json"
   ],

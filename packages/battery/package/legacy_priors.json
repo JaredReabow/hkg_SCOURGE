@@ -193,6 +193,15 @@
           "artifact": "packages/battery/artifacts/systemd/battery-daemon.service",
           "evidence": "tests/legacy_payload_evidence.json; distinct from the packaged unit at package/systemd/battery-daemon.service"
         }
+      },
+      {
+        "sha256": "71beecc54e8a02319fc3cec107f4b3dffebf988c87cd5e4b40406ef7b4e6897b",
+        "size": 1359,
+        "mode": "0644",
+        "provenance": {
+          "kind": "first-party-artifact",
+          "artifact": "packages/battery/artifacts/systemd/battery-daemon.service"
+        }
       }
     ]
   }

@@ -1,0 +1,126 @@
+{
+  "schema": 2,
+  "id": "abrp",
+  "version": "0.1.1",
+  "lineage": "scourge.abrp",
+  "display_name": "ABRP Telemetry",
+  "description": "A Better Routeplanner telemetry forwarder with memory/spool buffering and coverage metrics.",
+  "class": "runtime",
+  "scope": "package",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.8.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "bin/abrp-forwarder",
+      "sha256": "25f9155c76b625c0c5af8c952c1c1dfd15668e3725b46913b2a0a60528a3f779",
+      "size": 902584
+    },
+    {
+      "path": "systemd/abrp-forwarder.service",
+      "sha256": "ab1cd1b10ade268d31524a7c5f9387ae371b0ff2a579a5487e1b7d664468aadd",
+      "size": 638
+    },
+    {
+      "path": "config.example.json",
+      "sha256": "ac4e060c81ee38ffbc3ab2e7a2ea883548c803edffd6e1edd969368c492cd0bd",
+      "size": 96
+    }
+  ],
+  "files": [
+    {
+      "payload": "bin/abrp-forwarder",
+      "destination": "/app/share/scourge/packages/abrp/bin/abrp-forwarder",
+      "sha256": "25f9155c76b625c0c5af8c952c1c1dfd15668e3725b46913b2a0a60528a3f779",
+      "size": 902584,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/abrp-forwarder.service",
+      "destination": "/etc/systemd/system/abrp-forwarder.service",
+      "sha256": "ab1cd1b10ade268d31524a7c5f9387ae371b0ff2a579a5487e1b7d664468aadd",
+      "size": 638,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "config.example.json",
+      "destination": "/app/share/scourge/packages/abrp/config.example.json",
+      "sha256": "ac4e060c81ee38ffbc3ab2e7a2ea883548c803edffd6e1edd969368c492cd0bd",
+      "size": 96,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [
+    {
+      "unit": "abrp-forwarder.service",
+      "enable": true,
+      "start": "try",
+      "listen": [
+        {
+          "protocol": "tcp",
+          "address": "127.0.0.1",
+          "port": 8099,
+          "scope": "loopback"
+        }
+      ]
+    }
+  ],
+  "permissions": {
+    "micom": []
+  },
+  "data": [
+    {
+      "path": "/rw_data/abrp",
+      "purge_on_remove": false
+    }
+  ],
+  "relations": {
+    "provides": [],
+    "requires": [
+      {
+        "name": "scourge.power-telemetry",
+        "version": 1
+      }
+    ],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "ui": {
+    "tiles": [],
+    "contributions": []
+  },
+  "validation": {
+    "level": "wip",
+    "facets": [
+      "host forwarder tests with mock ABRP server",
+      "manager plan/apply (offline)",
+      "on-car 0.1.0 live send and 0.1.1 storage/version smoke; full sign-off pending"
+    ]
+  }
+}

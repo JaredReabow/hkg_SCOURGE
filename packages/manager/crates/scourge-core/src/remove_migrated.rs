@@ -570,6 +570,7 @@ pub fn plan(paths: &Paths, gates: &Gates, request: &RemoveRequest) -> Result<Pla
             installed.id
         );
     }
+    crate::transaction::ensure_no_installed_dependents(paths, &installed)?;
     let record = installed.migration.as_ref().ok_or_else(|| {
         anyhow::anyhow!(
             "package {} was not installed by `migrate`; an ordinary removal keeps its own path",
@@ -904,6 +905,7 @@ pub fn plan(paths: &Paths, gates: &Gates, request: &RemoveRequest) -> Result<Pla
         lineage: installed.lineage.clone(),
         scope: installed.scope.clone(),
         provides: Vec::new(),
+        requires: Vec::new(),
         conflicts: Vec::new(),
         replaces: Vec::new(),
         replace_specs: Vec::new(),

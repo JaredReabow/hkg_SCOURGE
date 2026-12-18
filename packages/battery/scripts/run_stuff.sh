@@ -15,7 +15,9 @@
 #   /app/share/AppHomeScreen/qml_eco3.0/component/BatteryTile.qml
 #   /app/share/AppHomeScreen/battery/{battery_icon_n,battery_icon_d}.png
 #   /rw_data/battery/battery_daemon
+#   /rw_data/battery/power-telemetryd
 #   /etc/systemd/system/battery-daemon.service
+#   /etc/systemd/system/power-telemetryd.service
 #
 # It backs up the current Advanced QML to /rw_data/battery/backup/<timestamp>/
 # and to the USB backup_current/. It does not flash firmware and does not touch
@@ -32,6 +34,7 @@ RW_DIR="${BATTERY_RW_DIR:-/rw_data/battery}"
 LOG="$RW_DIR/install.log"
 OUT="$USB_DIR/run_stuff_result.txt"
 SERVICE="${BATTERY_SERVICE:-/etc/systemd/system/battery-daemon.service}"
+POWER_SERVICE="${BATTERY_POWER_SERVICE:-/etc/systemd/system/power-telemetryd.service}"
 # The daemon and its helpers are stamped with this exact label.  On the car
 # this is read from the installer's own /proc/self/attr/current ("_" in the
 # normal initial-root/USB flow); BATTERY_SMACK_SELF is a test-only override.
@@ -48,6 +51,29 @@ mkdir -p "$RW_DIR/backup" 2>/dev/null
 
 log() {
     echo "$(date -u 2>/dev/null) $*" >> "$LOG" 2>/dev/null
+}
+
+# Only the legacy copies this installer places under $RW_DIR belong to this
+# lane.  A managed package daemon under /app/share/scourge/packages must never
+# be mistaken for a stale legacy process or signalled by this script.
+legacy_exe() {
+    _pid=$1
+    _name=$2
+    _exe=$(readlink "/proc/$_pid/exe" 2>/dev/null || true)
+    case "$_exe" in
+        "$RW_DIR/$_name"|"$RW_DIR/$_name (deleted)") return 0 ;;
+    esac
+    return 1
+}
+
+legacy_running() {
+    _name=$1
+    for _p in /proc/[0-9]*; do
+        if legacy_exe "${_p#/proc/}" "$_name"; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 result() {
@@ -206,6 +232,14 @@ chmod 755 "$RW_DIR/battery_daemon" 2>/dev/null || true
 chown root:root "$RW_DIR/battery_daemon" 2>/dev/null || true
 set_exec_label "$RW_DIR/battery_daemon"
 
+# Passive CAN/GPS reader.  Battery 2.0 consumes its feed, so the legacy USB
+# payload carries both daemons and starts power-telemetryd first.
+rm -f "$RW_DIR/power-telemetryd" 2>/dev/null || true
+cp -f "$PAYLOAD/bin/power-telemetryd" "$RW_DIR/power-telemetryd" || fail "power-telemetryd copy failed"
+chmod 755 "$RW_DIR/power-telemetryd" 2>/dev/null || true
+chown root:root "$RW_DIR/power-telemetryd" 2>/dev/null || true
+set_exec_label "$RW_DIR/power-telemetryd"
+
 # Micom helper.  The vendor micom only accepts CAN sends from a small set of
 # process names (AppHomeScreen, TmsRemoteApp, micommanager_userspace,
 # CANService); see docs/MICOM_WHITELIST.md.  The vendor dbus-send binary is
@@ -282,10 +316,13 @@ chmod 644 "$RW_DIR/smack_expected" 2>/dev/null || true
 chown root:root "$RW_DIR/smack_expected" 2>/dev/null || true
 rm -f "$RW_DIR/status.json" "$RW_DIR/daemon.log" 2>/dev/null || true
 
-# systemd unit.
+# systemd units.
 io_copy "$PAYLOAD/systemd/battery-daemon.service" "$SERVICE" || fail "service copy failed"
 chmod 644 "$SERVICE" 2>/dev/null || true
 chown root:root "$SERVICE" 2>/dev/null || true
+io_copy "$PAYLOAD/systemd/power-telemetryd.service" "$POWER_SERVICE" || fail "power service copy failed"
+chmod 644 "$POWER_SERVICE" 2>/dev/null || true
+chown root:root "$POWER_SERVICE" 2>/dev/null || true
 
 # QML.
 installed=""
@@ -330,11 +367,22 @@ rm -rf /tmp/qt-qml-cache 2>/dev/null || true
 
 sync
 
-# Start the daemon now and enable it for future boots. This must happen while
-# / is still rw because `systemctl enable` writes a wants symlink.
+# Start the daemons now and enable them for future boots. This must happen
+# while / is still rw because `systemctl enable` writes wants symlinks.
+# power-telemetryd starts first so battery_daemon can connect to its feed.
+power_status="not-started"
 daemon_status="not-started"
 if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >> "$LOG" 2>&1 || true
+    if systemctl enable power-telemetryd.service >> "$LOG" 2>&1; then
+        if systemctl restart power-telemetryd.service >> "$LOG" 2>&1; then
+            power_status="systemd-ok"
+        else
+            power_status="systemd-restart-failed"
+        fi
+    else
+        power_status="systemd-enable-failed"
+    fi
     if systemctl enable battery-daemon.service >> "$LOG" 2>&1; then
         if systemctl restart battery-daemon.service >> "$LOG" 2>&1; then
             daemon_status="systemd-ok"
@@ -345,18 +393,34 @@ if command -v systemctl >/dev/null 2>&1; then
         daemon_status="systemd-enable-failed"
     fi
 fi
+if [ "$power_status" != "systemd-ok" ]; then
+    # Fallback: run power-telemetryd detached (no file logger by design).
+    if [ -x "$RW_DIR/power-telemetryd" ]; then
+        if ! legacy_running power-telemetryd; then
+            ( "$RW_DIR/power-telemetryd" --iface can0 --aux-iface can1 --port 8098 \
+                --socket /run/power-telemetry/feed.sock \
+                --micom-bin "$RW_DIR/bin/CANService" \
+                --dbus-monitor "$RW_DIR/bin/dbus-monitor" \
+                --session-bus-file /tmp/session_appmgr >/dev/null 2>&1 & ) 2>/dev/null || true
+            sleep 1
+        fi
+        if legacy_running power-telemetryd; then
+            power_status="$power_status+manual"
+        fi
+    fi
+fi
 if [ "$daemon_status" != "systemd-ok" ]; then
-    # Fallback: run it detached.
+    # Fallback: run battery_daemon detached.
     if [ -x "$RW_DIR/battery_daemon" ]; then
-        if ! pidof battery_daemon >/dev/null 2>&1; then
-            ( "$RW_DIR/battery_daemon" --iface can0 --port 8088 \
+        if ! legacy_running battery_daemon; then
+            ( "$RW_DIR/battery_daemon" --feed-socket /run/power-telemetry/feed.sock --port 8088 \
                 --status-file "$RW_DIR/status.json" \
                 --micom-send "$RW_DIR/bin/micom-send" --micom-bin "$RW_DIR/bin/CANService" \
                 --dbus-monitor "$RW_DIR/bin/dbus-monitor" \
                 >> "$RW_DIR/daemon.log" 2>&1 & ) 2>/dev/null || true
             sleep 1
         fi
-        if pidof battery_daemon >/dev/null 2>&1; then
+        if legacy_running battery_daemon; then
             daemon_status="$daemon_status+manual"
         fi
     fi
@@ -370,8 +434,7 @@ daemon_fresh=unknown
 daemon_check_fresh() {
     _found=no-daemon
     for p in /proc/[0-9]*; do
-        [ -r "$p/comm" ] || continue
-        if [ "$(cat "$p/comm" 2>/dev/null)" = "battery_daemon" ]; then
+        if legacy_exe "${p#/proc/}" battery_daemon; then
             _run_md5=$(md5sum "$p/exe" 2>/dev/null | cut -d' ' -f1)
             if [ "$_run_md5" != "$payload_daemon_md5" ]; then
                 _found=stale
@@ -387,8 +450,7 @@ if [ -n "$payload_daemon_md5" ] && command -v md5sum >/dev/null 2>&1; then
     if [ "$daemon_fresh" = "stale" ]; then
         log "running daemon is stale; forcing restart"
         for p in /proc/[0-9]*; do
-            [ -r "$p/comm" ] || continue
-            if [ "$(cat "$p/comm" 2>/dev/null)" = "battery_daemon" ]; then
+            if legacy_exe "${p#/proc/}" battery_daemon; then
                 kill -TERM "${p#/proc/}" 2>/dev/null || true
             fi
         done
@@ -396,8 +458,8 @@ if [ -n "$payload_daemon_md5" ] && command -v md5sum >/dev/null 2>&1; then
         if command -v systemctl >/dev/null 2>&1; then
             systemctl restart battery-daemon.service >> "$LOG" 2>&1 || true
         fi
-        if ! pidof battery_daemon >/dev/null 2>&1 && [ -x "$RW_DIR/battery_daemon" ]; then
-            ( "$RW_DIR/battery_daemon" --iface can0 --port 8088 \
+        if ! legacy_running battery_daemon && [ -x "$RW_DIR/battery_daemon" ]; then
+            ( "$RW_DIR/battery_daemon" --feed-socket /run/power-telemetry/feed.sock --port 8088 \
                 --status-file "$RW_DIR/status.json" \
                 --micom-send "$RW_DIR/bin/micom-send" --micom-bin "$RW_DIR/bin/CANService" \
                 --dbus-monitor "$RW_DIR/bin/dbus-monitor" \
@@ -410,7 +472,52 @@ if [ -n "$payload_daemon_md5" ] && command -v md5sum >/dev/null 2>&1; then
         fi
     fi
 fi
-log "daemon=$daemon_status fresh=$daemon_fresh"
+log "daemon=$daemon_status fresh=$daemon_fresh power_telemetry=$power_status"
+
+payload_power_md5=$(md5sum "$PAYLOAD/bin/power-telemetryd" 2>/dev/null | cut -d' ' -f1)
+power_fresh=unknown
+power_check_fresh() {
+    _pfound=no-daemon
+    for p in /proc/[0-9]*; do
+        if legacy_exe "${p#/proc/}" power-telemetryd; then
+            _run_md5=$(md5sum "$p/exe" 2>/dev/null | cut -d' ' -f1)
+            if [ "$_run_md5" != "$payload_power_md5" ]; then
+                _pfound=stale
+            else
+                _pfound=yes
+            fi
+        fi
+    done
+    echo "$_pfound"
+}
+if [ -n "$payload_power_md5" ] && command -v md5sum >/dev/null 2>&1; then
+    power_fresh=$(power_check_fresh)
+    if [ "$power_fresh" = "stale" ]; then
+        log "running power-telemetryd is stale; forcing restart"
+        for p in /proc/[0-9]*; do
+            if legacy_exe "${p#/proc/}" power-telemetryd; then
+                kill -TERM "${p#/proc/}" 2>/dev/null || true
+            fi
+        done
+        sleep 1
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl restart power-telemetryd.service >> "$LOG" 2>&1 || true
+        fi
+        if ! legacy_running power-telemetryd && [ -x "$RW_DIR/power-telemetryd" ]; then
+            ( "$RW_DIR/power-telemetryd" --iface can0 --aux-iface can1 --port 8098 \
+                --socket /run/power-telemetry/feed.sock \
+                --micom-bin "$RW_DIR/bin/CANService" \
+                --dbus-monitor "$RW_DIR/bin/dbus-monitor" \
+                --session-bus-file /tmp/session_appmgr >/dev/null 2>&1 & ) 2>/dev/null || true
+            sleep 1
+        fi
+        power_fresh=$(power_check_fresh)
+        if [ "$power_fresh" = "stale" ]; then
+            power_status="$power_status STALE-DAEMON-RUNNING"
+        fi
+    fi
+fi
+log "power_telemetry=$power_status fresh=$power_fresh"
 
 # Prove the process actually runs in the installer's context.  The file label
 # gate above already guarantees the exec transition; this catches a systemd /
@@ -418,8 +525,7 @@ log "daemon=$daemon_status fresh=$daemon_fresh"
 daemon_smack="${BATTERY_DAEMON_SMACK:-}"
 if [ -z "$daemon_smack" ]; then
     for p in /proc/[0-9]*; do
-        [ -r "$p/comm" ] || continue
-        if [ "$(cat "$p/comm" 2>/dev/null)" = "battery_daemon" ]; then
+        if legacy_exe "${p#/proc/}" battery_daemon; then
             daemon_smack=$(cat "$p/attr/current" 2>/dev/null | tr -d '\r\n')
             break
         fi
@@ -494,7 +600,8 @@ final_status=OK
 result "status=$final_status" "already_patched=$already" "variant=$variant" \
        "hello_mismatch=$hello_mismatch" \
        "backup=$BACKUP_HU" "installed=$installed" "daemon=$daemon_status" \
-       "daemon_fresh=$daemon_fresh" \
+       "daemon_fresh=$daemon_fresh" "power_telemetry=$power_status" \
+       "power_telemetry_fresh=$power_fresh" \
        "daemon_smack=${daemon_smack:-none}" \
        "smack_check=$smack_check" "micom=CANService" \
        "restart=$restart" "asset_warnings=$ASSET_WARNINGS" "log=$LOG"

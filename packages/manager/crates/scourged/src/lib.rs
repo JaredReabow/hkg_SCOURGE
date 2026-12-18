@@ -4991,6 +4991,7 @@ exit 0
             class: "mod".into(),
             scope: "package".into(),
             provides: Vec::new(),
+            requires: Vec::new(),
             conflicts: Vec::new(),
             replaces: Vec::new(),
             ui_tiles: Vec::new(),

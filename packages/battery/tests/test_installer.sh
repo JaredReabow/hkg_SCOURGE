@@ -12,6 +12,7 @@ trap 'rm -rf "$FAKE" "$STUB"' EXIT
 QML="$FAKE/app/share/AppHomeScreen/qml_eco3.0"
 RW="$FAKE/rw_data/battery"
 SVC="$FAKE/etc/systemd/system/battery-daemon.service"
+POWER_SVC="$FAKE/etc/systemd/system/power-telemetryd.service"
 mkdir -p "$QML/HomeScreen" "$QML/component" "$FAKE/etc/systemd/system"
 printf 'device %s ext4 rw 0 0\n' "$FAKE" > "$FAKE/mounts"
 export INSTALL_IO_ROOT="$FAKE" INSTALL_IO_MOUNTS="$FAKE/mounts"
@@ -34,6 +35,7 @@ run() {
     BATTERY_QML_ROOT="$FAKE/app/share/AppHomeScreen" \
     BATTERY_RW_DIR="$RW" \
     BATTERY_SERVICE="$SVC" \
+    BATTERY_POWER_SERVICE="$POWER_SVC" \
     USB_DIR="$USB" \
     sh "$1"
 }
@@ -49,6 +51,17 @@ test -f "$QML/component/BatterySwitch.qml"
 test -f "$QML/component/BatteryTile.qml"
 test -f "$FAKE/app/share/AppHomeScreen/battery/battery_icon_n.png"
 test -f "$RW/battery_daemon"
+test -f "$RW/power-telemetryd"
+test -f "$POWER_SVC"
+grep -q -- '--socket /run/power-telemetry/feed.sock' "$POWER_SVC"
+grep -q -- '/rw_data/battery/power-telemetryd' "$POWER_SVC"
+grep -q -- '--dbus-monitor /rw_data/battery/bin/dbus-monitor' "$POWER_SVC"
+if grep -q -- '/usr/bin/dbus-monitor' "$POWER_SVC"; then
+    echo "legacy power-telemetry unit uses un-stamped dbus-monitor" >&2
+    exit 1
+fi
+grep -q -- '--feed-socket /run/power-telemetry/feed.sock' "$SVC"
+grep -q -- "-e _ $RW/power-telemetryd" "$STUB/chsmack.log"
 test -f "$RW/bin/CANService"
 test -f "$RW/bin/micom-send"
 test -f "$RW/bin/dbus-monitor"
@@ -105,9 +118,31 @@ grep -q 'already_patched=1' "$USB/run_stuff_result.txt"
 echo "reinstall OK"
 
 echo "== restore =="
+# Restore must signal the legacy copy (even with a 16-char name whose comm is
+# truncated) while leaving a managed package binary of the same name alone.
+mkdir -p "$FAKE/app/share/scourge/packages/power-telemetry/bin"
+cp /bin/sleep "$RW/power-telemetryd"
+cp /bin/sleep "$FAKE/app/share/scourge/packages/power-telemetry/bin/power-telemetryd"
+"$RW/power-telemetryd" 30 &
+LEGACY_PID=$!
+"$FAKE/app/share/scourge/packages/power-telemetry/bin/power-telemetryd" 30 &
+MANAGED_PID=$!
+sleep 0.1
 run "$USB/run_stuff_restore.sh"
 cat "$USB/run_stuff_result.txt"
 grep -q 'status=OK' "$USB/run_stuff_result.txt"
+if [ -r "/proc/$LEGACY_PID/stat" ] && [ "$(awk '{print $3}' "/proc/$LEGACY_PID/stat" 2>/dev/null)" != "Z" ]; then
+    echo "restore left legacy power-telemetryd running" >&2
+    kill "$LEGACY_PID" "$MANAGED_PID" 2>/dev/null || true
+    exit 1
+fi
+wait "$LEGACY_PID" 2>/dev/null || true
+if ! kill -0 "$MANAGED_PID" 2>/dev/null; then
+    echo "restore killed managed power-telemetryd" >&2
+    exit 1
+fi
+kill "$MANAGED_PID" 2>/dev/null || true
+wait "$MANAGED_PID" 2>/dev/null || true
 if grep -q 'BATTERY_PAYLOAD_260128' "$QML/HomeScreen/QHMI_HomeScreenMain_Advanced.qml"; then
     echo "restore left the marker behind" >&2
     exit 1
@@ -116,6 +151,8 @@ test ! -f "$QML/HomeScreen/BatteryPage.qml"
 test ! -f "$QML/component/BatterySwitch.qml"
 test ! -f "$QML/component/BatteryTile.qml"
 test ! -f "$SVC"
+test ! -f "$POWER_SVC"
+test ! -f "$RW/power-telemetryd"
 echo "restore OK"
 
 echo "== hello coexistence =="

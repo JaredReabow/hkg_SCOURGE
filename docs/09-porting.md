@@ -29,7 +29,7 @@ the new firmware's own content, never copied blindly.
 | Boot-message `.qm` locale set + per-locale slot sizes | locale set: `config/messages.json`; slot sizes: the stock `.qm`/`.ts` | add every new firmware locale; re-read the new `.ts`/`.qm`; the patcher reports any slot that is too small |
 | Fail-safe mount points (`/media/usb/<N>/…`), systemd, `/rw_data` | payload scripts | verify on the new rootfs |
 | QML base hashes (stock/Hello/… variants) | package installers | register the new stock QML |
-| CAN IDs (`0x2FC`, `0x326`, `0x036`), micom commands (`0x0C7`, `0x4ED`, `0x4A2`) | package daemons | confirm with `battery_daemon --sniff`; vehicle-specific |
+| CAN IDs (`0x2FC`, `0x326`, `0x036`, ...), micom commands (`0x0C7`, `0x4ED`, `0x4A2`) | `power-telemetryd` / package daemons | confirm with `power-telemetryd` + `GET :8098/snapshot` (or `candump`); vehicle-specific |
 | Vendor glibc (2.25) + PCL (7.1.1) for `tweaks_persist` | `build_target_helper.sh` | re-link against the new rootfs |
 | Theme variant (`qml_eco3.0`, `-gui:3`) | docs/ui | re-check (new2.0/genesis differ) |
 

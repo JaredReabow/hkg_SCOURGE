@@ -96,7 +96,10 @@ It writes only inside one throwaway directory and removes it afterwards
 (`--keep` keeps it). The manager plan runs with a throwaway `SCOURGE_ROOT` /
 `SCOURGE_FS_ROOT` and stub `systemctl`/`dbus-send` binaries, closed stdin and a
 minimal environment, so no real service manager, sudo, network or target path
-is reachable.
+is reachable. For Battery 2.0.0's `requires: scourge.power-telemetry@1`, the
+verifier seeds a minimal synthetic installed provider receipt in that throwaway
+state only; the live manager still refuses to install or remove a package
+without satisfying the capability ledger.
 
 ### Why a plan can be `deferred`
 
@@ -120,11 +123,12 @@ that way.
 ## The carry set
 
 `CARRY_MANIFEST.json` lists the first-party files the lane may carry: the
-daemon source, the package lane (manifest builder, template, vendor pin,
-priors, catalog generator and catalog, adapter QML, unit, tests), the adapter
-icons, the release tools, the two contract schemas, and the licence, notice,
-`AGENTS.md` and platform documents. `SECURITY.md` does not exist in this tree,
-so nothing is carried for it.
+daemon source, the shared telemetry feed header
+(`packages/common/power_telemetry_feed.h`), the package lane (manifest
+builder, template, vendor pin, priors, catalog generator and catalog, adapter
+QML, unit, tests), the adapter icons, the release tools, the two contract
+schemas, and the licence, notice, `AGENTS.md` and platform documents.
+`SECURITY.md` does not exist in this tree, so nothing is carried for it.
 
 `publish_check.py` walks the manifest and fails on a missing entry, a stale
 sha256/size, an extra tracked file inside a declared root, an untracked

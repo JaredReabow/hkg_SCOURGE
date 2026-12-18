@@ -600,6 +600,8 @@ pub struct Installed {
     #[serde(default)]
     pub provides: Vec<Capability>,
     #[serde(default)]
+    pub requires: Vec<Capability>,
+    #[serde(default)]
     pub conflicts: Vec<Conflict>,
     #[serde(default)]
     pub replaces: Vec<ReplaceSpec>,
@@ -1252,6 +1254,7 @@ mod tests {
             class: "app".into(),
             scope: "package".into(),
             provides: Vec::new(),
+            requires: Vec::new(),
             conflicts: Vec::new(),
             replaces: Vec::new(),
             ui_tiles: Vec::new(),

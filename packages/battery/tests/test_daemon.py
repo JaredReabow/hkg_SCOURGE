@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Host-side bench test for battery_daemon on vcan0.
 
-Covers the I-CAN reads (0x2FC temperature/SoC, 0x326 cable), the micom
+Runs power-telemetryd as the single feed producer (I-CAN 0x2FC/0x326 plus
+cached-frame polling) and covers battery_daemon's feed consumption, micom
 commands (0x0C7 preheat, 0x4ED nav override, 0x4E8/0x4CC opt-in cluster
-display, 0x4A2 charge door), cached-frame polling, 0x2AD 0x10 active,
-conditioning-mode enable/settle, the charge-door gear-gate-disabled door,
-optimistic feedback, the session-bus Home/Star monitor, and the bus sniffer.
+display, 0x4A2 charge door), 0x2AD 0x10 active, conditioning-mode
+enable/settle, the charge-door gear-gate-disabled path, optimistic feedback,
+and the session-bus Home/Star monitor.
 """
 import glob
 import json
@@ -28,7 +29,10 @@ import decode_curve_log  # noqa: E402
 
 IFACE = "vcan0"
 PORT = 18088
+PT_PORT = 18198
 DAEMON = os.path.join(os.path.dirname(__file__), "..", "src", "battery_daemon")
+PT_DAEMON = os.path.join(os.path.dirname(__file__), "..", "..", "power-telemetry",
+                         "src", "power-telemetryd")
 
 
 def can_socket():
@@ -162,17 +166,40 @@ def main():
         except FileNotFoundError:
             pass
 
-    daemon = subprocess.Popen(
-        [DAEMON, "--iface", IFACE, "--port", str(PORT),
-         "--status-file", "/tmp/battery_status.json",
-         "--micom-send", stub,
-         "--micom-bin", stub,
-         "--temp-hold-ms", "1000",
-         "--stats-dir", stats_dir,
-         "--curve-dir", curve_dir,
-         "--session-bus-file", bus_file],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    feed_dir = tempfile.mkdtemp(prefix="battery_feed_")
+    feed_sock = os.path.join(feed_dir, "feed.sock")
+
+    def pt_http(path):
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{PT_PORT}{path}", timeout=2) as r:
+            return json.loads(r.read().decode())
+
+    pt_proc = subprocess.Popen(
+        [PT_DAEMON, "--iface", IFACE, "--aux-iface", "",
+         "--port", str(PT_PORT), "--socket", feed_sock,
+         "--micom-bin", stub, "--sample-ms", "20", "--no-gps"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    daemon = None
     try:
+        for _ in range(50):
+            try:
+                pt_http("/health")
+                break
+            except Exception:
+                time.sleep(0.05)
+        else:
+            raise AssertionError("power-telemetryd did not start")
+
+        daemon = subprocess.Popen(
+            [DAEMON, "--feed-socket", feed_sock, "--port", str(PORT),
+             "--status-file", "/tmp/battery_status.json",
+             "--micom-send", stub,
+             "--micom-bin", stub,
+             "--temp-hold-ms", "1000",
+             "--stats-dir", stats_dir,
+             "--curve-dir", curve_dir,
+             "--session-bus-file", bus_file],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         for _ in range(50):
             try:
                 http("/health")
@@ -344,16 +371,22 @@ def main():
         assert os.path.isfile(os.path.join(exports[-1], "charge_model.tsv"))
         assert os.path.isfile(os.path.join(exports[-1], "README.txt"))
         print("stats 0x30E / env / trust heuristic / export ok")
-        # A cached-frame probe killed at its 2 s timeout must not be counted
-        # as a failed micom send or trigger an error dump.
+        # A cached-frame probe killed at its 2 s timeout is counted by the
+        # telemetry feed (not as a battery micom send failure or error dump).
+        before_timeouts = pt_http("/status")["cache_timeouts"]
         before_fail = http("/status")["send_fail"]
         open(cache_sleep, "w").close()
-        time.sleep(3.5)
+        deadline = time.time() + 6.0
+        while time.time() < deadline:
+            if pt_http("/status")["cache_timeouts"] > before_timeouts:
+                break
+            time.sleep(0.1)
         os.unlink(cache_sleep)
-        time.sleep(0.5)
+        time.sleep(0.2)
+        assert pt_http("/status")["cache_timeouts"] > before_timeouts, pt_http("/status")
         st = http("/status")
         assert st["send_fail"] == before_fail, st
-        print("cache-child SIGTERM not counted as send failure ok")
+        print("cache-child timeout counted by telemetry, not battery send failure ok")
         send(s, 0x326, CABLE_NONE)
         send(s, 0x2FC, [0x0A, 0, 7, 8, 0, 0, 0x90, 0x9D])
         send(s, 0x2AD, [0, 0x01, 0, 0x40, 0xFF, 0xFF, 0xFF, 0x0F])
@@ -713,7 +746,7 @@ def main():
             raise AssertionError(f"daemon2 state {want!r} not reached; last={st}")
 
         proc2 = subprocess.Popen(
-            [DAEMON, "--iface", IFACE, "--port", str(PORT2),
+            [DAEMON, "--feed-socket", feed_sock, "--port", str(PORT2),
              "--status-file", "/tmp/battery_status2.json",
              "--stats-dir", stats_dir2, "--curve-dir", curve_dir,
              "--micom-send", stub, "--no-session-monitor",
@@ -955,34 +988,39 @@ def main():
         wait_state("idle", timeout=8)
         print("conditioning-mode enable + settle ok")
 
-        # ---- bus sniffer --------------------------------------------
-        proc = subprocess.Popen(
-            [DAEMON, "--iface", IFACE, "--sniff", "1"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        for _ in range(12):
-            send(s, 0x2FC, [0x0A, 0, 7, 8, 0, 0, 0x90, 0x9D])
-            send(s, 0x326, CABLE_NONE)
+        # ---- power-telemetry snapshot -------------------------------
+        snap = None
+        for _ in range(40):
+            snap = pt_http("/snapshot")
+            if abs(snap.get("soc_pct", 0) - 78.5) < 0.01:
+                break
             time.sleep(0.05)
-        out, err = proc.communicate(timeout=5)
-        assert proc.returncode == 0, (proc.returncode, err)
-        assert "0x2FC" in out and "0x326" in out, out
-        print("sniff ok:", out.splitlines()[0])
+        assert abs(snap["soc_pct"] - 78.5) < 0.01, snap
+        assert snap["valid"] != 0, snap
+        print("power-telemetry snapshot ok")
 
         print("ALL TESTS PASSED")
         return 0
     finally:
-        daemon.terminate()
+        if daemon is not None:
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+            out, err = daemon.communicate()
+            if err.strip():
+                print("daemon stderr:", err.strip(), file=sys.stderr)
+        pt_proc.terminate()
         try:
-            daemon.wait(timeout=3)
+            pt_proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            daemon.kill()
-        out, err = daemon.communicate()
-        if err.strip():
-            print("daemon stderr:", err.strip(), file=sys.stderr)
+            pt_proc.kill()
         bus.terminate()
         bus.wait(timeout=3)
         shutil.rmtree(stub_dir, ignore_errors=True)
         shutil.rmtree(bus_dir, ignore_errors=True)
+        shutil.rmtree(feed_dir, ignore_errors=True)
         shutil.rmtree(curve_dir, ignore_errors=True)
         shutil.rmtree(stats_dir2, ignore_errors=True)
 

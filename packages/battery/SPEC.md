@@ -9,13 +9,17 @@
 | Platform | x86-64 Linux, Qt 5.4 / QML |
 | UI process | `/app/bin/AppHomeScreen` (AppLauncher app ID 11) |
 | QML root | `/app/share/AppHomeScreen/qml_eco3.0/` |
-| `can0` | **I-CAN** (temperature, SoC, charge connector) |
-| M-CAN | reached through the micom D-Bus service |
-| Deployment | `initial_root` USB failsafe (`run_stuff.sh` as root) |
+| `can0` | **I-CAN** (temperature, SoC, charge connector) — read by `power-telemetryd` |
+| M-CAN | cached reads and commands through the micom D-Bus service |
+| Feed | `/run/power-telemetry/feed.sock` from package `power-telemetry` |
+| Deployment | managed packages (`battery` requires `scourge.power-telemetry@1`); the legacy USB payload also bundles and starts `power-telemetryd` (WIP until car-tested) |
 
 The head unit's `can0` is I-CAN, not M-CAN. M-CAN data (gear, READY, BMS
 precondition state, charge-door module) is not visible there; the QML page
-reads those from `AppPHEVModel` / `AppNModeModel`. M-CAN commands are sent
+reads those from `AppPHEVModel` / `AppNModeModel`. In Battery 2.0.0
+`power-telemetryd` owns all passive CAN reads, cached-frame polling and GPS;
+`battery_daemon` consumes the feed and retains M-CAN transmit, state-machine,
+QML HTTP (8088), statistics and curve-log duties. M-CAN commands are sent
 through `com.lge.car.micom` `/Can` `SetCANMicomRecv`.
 
 ## 2. Goals
@@ -64,7 +68,7 @@ through `com.lge.car.micom` `/Can` `SetCANMicomRecv`.
 |---|---|---|
 | `0x2FC` | SoC and battery temperature | byte7 / 2 = percent; byte2 = minimum °C (the factory `CANService` `m_nEVMinBattTempVal`). Byte 3 is not used. |
 | `0x326` | charge connector | `(byte3 >> 2) & 3` non-zero = cable connected; `byte4 & 3` non-zero = charging |
-| `0x30E` | DC charge power (can1) | byte6 = kW; 0xFF/over-250 is unavailable. Read on `can1` by a second filtered socket (`--stats-iface`, default `can1`), with the cached-frame path as fallback. |
+| `0x30E` | DC charge power (can1) | byte6 = kW; 0xFF/over-250 is unavailable. `power-telemetryd` reads `--aux-iface` (default `can1`) and the cached-frame fallback; `battery_daemon` consumes `charge_kw` from the feed. |
 
 There is no `0x152` fallback: the factory `CANService` only decodes `0x2FC`.
 The daemon holds the last non-zero value through a transient 0 (`--temp-hold-ms`,
@@ -254,8 +258,9 @@ connected vetoes it.
 
 A stop completes as soon as the burst is done and the BMS reports off
 (`0x00`) or idle (`0x01`); without any `0x2AD` on the bus the completed burst
-itself is the confirmation. Every distinct `0x2AD` value is logged
-(`battery_daemon: bms 0x..`) for diagnosis.
+itself is the confirmation. Preconditioning state transitions arrive through
+the `power-telemetry` feed (`PT_VALID_PRECOND`); the legacy
+`battery_daemon: bms 0x..` transition log is no longer emitted.
 
 Door frames are byte-identical to the decompiled factory TmsRemoteApp
 (`EVRemoteChargeDoorOpen/Close`): open = all-FF `0x4A2` then `0x4A2` with
@@ -375,11 +380,22 @@ members and bumps `home_seq` (`home_source` = `home` or `star`, plus
 stripped so the monitor reconnects after a bus restart. Options:
 `--session-bus-file PATH`, `--dbus-monitor PATH`, `--no-session-monitor`.
 
-### 5.8 Bus sniffer
+### 5.8 Telemetry feed inspection
 
-`battery_daemon --sniff [seconds]` opens `can0` without a filter and prints the
-IDs seen, frame counts, and last payloads. Use it to confirm which bus the head
-unit exposes.
+Battery 2.0.0 opens no CAN sockets.  `power-telemetryd` owns the I-CAN/aux/M-CAN
+cached reads and publishes `/run/power-telemetry/feed.sock` plus loopback HTTP
+`127.0.0.1:8098`.  For diagnosis on the unit:
+
+```sh
+wget -qO- http://127.0.0.1:8098/snapshot
+wget -qO- http://127.0.0.1:8098/status
+```
+
+`/status` reports `can0_open`, `aux_open`, `subscribers`, cache poll counters
+and GPS updates; `/snapshot` carries the same fields with per-source ages.
+`battery_daemon /status` shows `telemetry_connected`, `telemetry_seq` and
+`telemetry_age_ms`.  The old `battery_daemon --sniff` mode was removed with
+the CAN read path.
 
 ### 5.9 Logging and USB dumps
 
@@ -400,11 +416,11 @@ Each bundle is `battery_logs_<UTC>/` on the stick and contains:
   256 KB), `result.txt`, `status.json`, `smack_expected`
 - `preheat/` and `charge/` `.sbc` curve logs copied from `--curve-dir`
 - `state.txt`: version/reason, `uname`, mounts, date/uptime, filtered `ps`,
-  `systemctl status/is-enabled battery-daemon`, `ip -details -statistics link
-  show can0`, `/proc/net/can/*`, daemon/helper `SMACK64`/`SMACK64EXEC`, live
-  `/proc/<pid>/attr/current`, `onlycap`, QML md5s/markers, `journalctl -b |
-  grep -i battery`, `dmesg | tail`, the micom D-Bus name list, and a 2 s
-  `battery_daemon --sniff` capture.
+  `systemctl status/is-enabled battery-daemon`, `power-telemetryd` status,
+  `ip -details -statistics link show can0`, `/proc/net/can/*`, daemon/helper
+  `SMACK64`/`SMACK64EXEC`, live `/proc/<pid>/attr/current`, `onlycap`, QML
+  md5s/markers, `journalctl -b | grep -i battery`, `dmesg | tail`, the micom
+  D-Bus name list, and the loopback `/snapshot` + `/status` JSON.
 
 The stick is found through `/proc/mounts` under `/media/usb`, `/media/*` or
 `/run/media/*`, preferring removable devices.  There is no filesystem-type
@@ -665,7 +681,8 @@ diagnosis, and instant power is shown even when the switch is Off.
    - otherwise abort.
 3. Back up the current Advanced QML; keep the first pre-install file as
    `backup/latest` even across reinstalls.
-4. Remount `/` rw, install assets, daemon, service and QML.
+4. Remount `/` rw, install assets, both daemons (`battery_daemon` and
+   `power-telemetryd`), their services and QML.
    - Read the installer's own SMACK label from `/proc/self/attr/current`
      (`_` in the normal initial-root/USB flow) and stamp it as
      `security.SMACK64EXEC` on the daemon and on copies of `dbus-send` /
@@ -695,7 +712,8 @@ diagnosis, and instant power is shown even when the switch is Off.
      only implements the `current` procattr, so systemd 225 fails with
      status 237/SMACK_PROCESS_LABEL.
 5. Clear QML caches.
-6. Enable and start `battery-daemon.service` while `/` is still rw.
+6. Enable and start `power-telemetryd.service`, then `battery-daemon.service`
+   (so the feed socket exists), while `/` is still rw.
 7. Remount `/` ro.
 8. Restart `AppHomeScreen` via AppLauncher app ID 11.
 
@@ -725,7 +743,7 @@ Environment overrides used by the offline test:
 
 | Test | Result |
 |---|---|
-| `tests/test_daemon.py` on `vcan0` | pass (0x2FC b2/b4 + transient-zero hold, micom 0x0C7 at 40 ms, 0x4E8/0x4CC cluster display, 0x4ED nav override, conditioning-mode enable/settle, unconfirmed timeout, cleanup stop burst, factory door frames 0x4A2 (arm/open/close), door gates, optimistic feedback, door send-fail not masked by dash frames, BMS 0x00 stop exit, cluster display without preheat, unknown-cable door, 0x25D batt_cond, 0x036 raw gear, session-bus Home/Star monitor, `/logs` tail, manual USB dump, error dump + 10 min rate limit, sniff, `0x30E` / `/stats` / `/env` / trust heuristic / stats export) |
+| `tests/test_daemon.py` on `vcan0` | pass (0x2FC b2/b4 + transient-zero hold, micom 0x0C7 at 40 ms, 0x4E8/0x4CC cluster display, 0x4ED nav override, conditioning-mode enable/settle, unconfirmed timeout, cleanup stop burst, factory door frames 0x4A2 (arm/open/close), door gates, optimistic feedback, door send-fail not masked by dash frames, BMS 0x00 stop exit, cluster display without preheat, unknown-cable door, 0x25D batt_cond, 0x036 raw gear, session-bus Home/Star monitor, `/logs` tail, manual USB dump, error dump + 10 min rate limit, `power-telemetryd` snapshot/feed, `0x30E` / `/stats` / `/env` / trust heuristic / stats export) |
 | `tests/test_stats_model.py` (host) | pass (two DC sessions → supported model, exact and nearest cells, AC session excluded, two preheat sessions → model ETA, >21 °C cutoff, cooling-step buckets, checkpoint cadence, duplicate journal/in-progress sequence skipped, torn journal tail truncated without adding samples, corrupt cell key rejected, mid-charge restart stays one session, out-of-range pack data skipped, invalid battery/SoC samples skipped, idle BMS does not reuse the live rate, required-file export success/failure, aggregate/preheat restart persistence) |
 | `tests/test_qt_preheat.py` (host Qt 6 offscreen) | pass (51 cases: preheat start/stop/READY/21 °C, optimistic/timeout affordances, factory watts, model markers and per-marker sources, ETA formatting and off-state visibility, stopping/unconfirmed-stop lockout, stopped-by-vehicle advisory, hidden-overlay heartbeat, stale-model clear, daemon-only door guardrail, stats export endpoint, layout budget at 1920/1280, header separation, honest charge-state copy when the service is down, block-reason priority over the READY gate, live heater power line, target-reached ETA copy, Details close) |
 | `tests/test_logdump.sh` | pass (bundle contents, reason, pruning to 5, no-USB failure) |
@@ -770,7 +788,9 @@ yet been deployed to the car.
   byte4.  The footer shows both bytes so one car run settles it.
 - The page is a QML overlay inside `AppHomeScreen`, not a separate process/app
   ID.
-- The daemon assumes `can0` is I-CAN; other interfaces can be selected with
-  `--iface`.  Charge power is read on `--stats-iface` (default `can1`).
+- Passive bus selection moved to `power-telemetryd` (`--iface` default
+  `can0`, `--aux-iface` default `can1`).  `battery_daemon` consumes
+  `--feed-socket` (default `/run/power-telemetry/feed.sock`); legacy
+  `--iface`/`--stats-iface` arguments are accepted as no-ops.
 - The gear fallback to `0x036` only works if that frame is visible; otherwise
   the QML relies on `AppNModeModel`.

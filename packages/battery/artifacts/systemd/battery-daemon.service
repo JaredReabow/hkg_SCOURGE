@@ -4,7 +4,8 @@
 Description=Battery preconditioning daemon (Ioniq 5 Gen5W)
 # Dbuslaunch.service writes the session-bus address the Home/Star monitor
 # needs, so start after it when both are in the boot transaction.
-After=multi-user.target Dbuslaunch.service
+After=multi-user.target Dbuslaunch.service power-telemetryd.service
+Wants=power-telemetryd.service
 ConditionPathExists=/rw_data/battery/battery_daemon
 
 [Service]
@@ -16,7 +17,7 @@ Environment=PATH=/bin:/sbin:/usr/bin:/usr/sbin
 # "CANService" and stays alive briefly for the micom's sender check.
 # Do not use SmackProcessLabel: the vendor 4.1.27 kernel only supports
 # /proc/attr/current and systemd reports status 237/SMACK_PROCESS_LABEL.
-ExecStart=/bin/sh -c 'exec /rw_data/battery/battery_daemon --iface can0 --port 8088 --status-file /rw_data/battery/status.json --micom-send /rw_data/battery/bin/micom-send --micom-bin /rw_data/battery/bin/CANService --dbus-monitor /rw_data/battery/bin/dbus-monitor >> /rw_data/battery/daemon.log 2>&1'
+ExecStart=/bin/sh -c 'exec /rw_data/battery/battery_daemon --feed-socket /run/power-telemetry/feed.sock --port 8088 --status-file /rw_data/battery/status.json --micom-send /rw_data/battery/bin/micom-send --micom-bin /rw_data/battery/bin/CANService --dbus-monitor /rw_data/battery/bin/dbus-monitor >> /rw_data/battery/daemon.log 2>&1'
 Restart=always
 RestartSec=3
 

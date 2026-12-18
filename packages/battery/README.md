@@ -60,33 +60,45 @@ the page is legible in both modes.
 - All controls stay available while the car is in motion; Start still requires
   READY because the BMS refuses preconditioning otherwise.
 
-## Bus split
+## Bus split and feed dependency (Battery 2.0.0)
 
-The head unit's `can0` is **I-CAN**, not M-CAN:
+Battery 2.0.0 no longer opens CAN sockets.  The companion package
+`power-telemetry` provides `power-telemetryd`, which is the single reader for
+I-CAN/M-CAN/GPS and publishes the fixed feed at
+`/run/power-telemetry/feed.sock` (and loopback HTTP `:8098`).  `battery_daemon`
+subscribes to that feed and declares the capability requirement
+`scourge.power-telemetry@1`; install `power-telemetry` first.  The battery app
+still owns its control daemon, HomeScreen UI, statistics and curve logs.
 
 | Data | Bus | Path |
 |---|---|---|
-| Battery temp, SoC, charge cable | I-CAN | daemon reads `0x2FC`, `0x326` |
-| DC charge power | can1 | daemon reads `0x30E` byte 6 (default `--stats-iface can1`; cached fallback) |
-| Gear / Park | M-CAN | QML `AppNModeModel.gearPosRightTxtImg` |
-| READY, utility | M-CAN | QML `AppPHEVModel` |
-| Battery-care instant power (`pwrInstantHeat` + `pwrInstantBattery`, W) | M-CAN | QML `AppPHEVModel`, echoed to `POST /env` every 10 s |
-| Preheat, dash, charge-door commands | M-CAN | micom D-Bus `SetCANMicomRecv` |
+| Battery temp, SoC, charge cable | I-CAN | `power-telemetryd` reads `0x2FC`, `0x326`; battery consumes feed |
+| Outside temperature | I-CAN | `power-telemetryd` reads `0x226` byte 3; battery consumes feed |
+| DC charge power | can1 | `power-telemetryd` reads `0x30E` byte 6 (cached fallback); battery consumes feed |
+| Gear / Park, READY, precondition | M-CAN | cached frames via `power-telemetryd`; QML also reads factory models |
+| Battery-care instant power (`pwrInstantHeat` + `pwrInstantBattery`, W) | QML | `AppPHEVModel`, echoed to battery `POST /env` every 10 s |
+| Preheat, dash, charge-door commands | M-CAN | battery's micom D-Bus `SetCANMicomRecv` helper |
 
-`battery_daemon --sniff [seconds]` prints the IDs visible on `can0` so the bus
-can be confirmed on a new vehicle.
+`power-telemetryd` has no file logger or status file; see
+`docs/35-power-telemetry.md`.  The managed lanes are the `power-telemetry` +
+`battery` packages (dependency enforced by the manager).  The legacy Battery
+USB payload also builds and stages both daemons and enables/restarts
+`power-telemetryd.service` before `battery-daemon.service`; that combined
+installer path is WIP until car-validated.  `run_stuff_restore.sh` removes the
+legacy `power-telemetryd.service` only when its ExecStart names
+`/rw_data/battery/power-telemetryd`, so a managed package unit is left alone.
 
 ## Layout
 
 ```
-src/battery_daemon.c        I-CAN daemon + micom commands + HTTP/JSON API
+src/battery_daemon.c        feed consumer + micom TX/state machine + HTTP/JSON API
 src/battery_stats.c         compact stats store, journal, on-device models
 src/battery_stats.h
 src/Makefile                static build
 artifacts/qml/...           BatteryPage.qml, BatteryTile.qml,
                             BatterySwitch.qml, QHMI_HomeScreenMain_Advanced.qml
 artifacts/assets/battery/   battery_icon_n.png, battery_icon_d.png
-artifacts/systemd/          battery-daemon.service
+artifacts/systemd/          battery-daemon.service (legacy USB root)
 backup/...                  original 260128 Advanced QML (hash reference)
 scripts/run_stuff.sh        installer
 scripts/run_stuff_restore.sh
@@ -147,21 +159,23 @@ The installer:
    installed before or after WiFi without deleting the other app's tile.
 3. Backs up the current Advanced QML to `/rw_data/battery/backup/<stamp>/`
    and to the USB `backup_current/`.
-4. Installs the QML, icons, daemon and systemd unit. On a reinstall, a failed
+4. Installs the QML, icons, both daemons (`battery_daemon` and
+   `power-telemetryd`) and their systemd units. On a reinstall, a failed
    QML copy is retried after unlinking the destination (and remounting `/`
    rw if it went ro); the original `cp` error is kept in the install log.
-   The daemon and the `CANService`/`dbus-monitor` helpers are stamped with
+   Both daemons and the `CANService`/`dbus-monitor` helpers are stamped with
    the installer's own SMACK label (`_` in the normal USB flow). The install
    fails if the `SMACK64EXEC` readback does not match, and reports the live
    daemon label as `daemon_smack` in `run_stuff_result.txt`.  `CANService` is
    the micom sender; the vendor service only accepts CAN sends from that
    process name.  See `docs/MICOM_WHITELIST.md`.
-5. Starts and enables `battery-daemon.service`.
+5. Enables and starts `power-telemetryd.service`, then
+   `battery-daemon.service` (the battery daemon consumes the feed socket).
 6. Restarts `AppHomeScreen` through AppLauncher app ID 11.
 
 Restore: copy `run_stuff_restore.sh` over `run_stuff.sh` and plug the stick in.
 It restores the pre-install QML (including a Hello-patched file) and removes the
-daemon, tile and service.
+daemons, tile and services (leaving a managed power-telemetry unit intact).
 
 ## Daemon API
 
@@ -381,7 +395,7 @@ dbus-send --system --type=method_call --dest=com.lge.car.micom /Can \
   Home/Star monitor, the WiCAN sequence tests (unconfirmed timeout, cleanup stop,
   cluster display), the `/logs` tail, the manual USB dump, the error dump
   with its 10-minute rate limit, the `0x30E`/`/stats`/`/env`/stats-export
-  path, the bus sniffer, the compact preheat/charge curve logs (change-only
+  path, the compact preheat/charge curve logs (change-only
   writes, decoder round-trip, live `/model` curves) and the no-1 Hz
   `status.json` mirror all pass.
 - `python3 tests/test_stats_model.py`: two DC sessions produce a supported
@@ -475,13 +489,17 @@ run remains the last car-validated battery behaviour.
   event: the daemon tails `dbus-monitor` on `/tmp/session_appmgr` for
   `NotifyRequestHomeScreen` / `custom_key_value` and bumps `home_seq`, which
   closes the overlay.
-- The daemon assumes `can0` is I-CAN; other interfaces can be selected with
-  `--iface`.  Charge power uses `--stats-iface` (default `can1`).
+- Passive buses are owned by `power-telemetryd` (`--iface`, default `can0`;
+  `--aux-iface`, default `can1`).  `battery_daemon` consumes
+  `--feed-socket` (default `/run/power-telemetry/feed.sock`); the legacy
+  `--iface`/`--stats-iface` options are accepted only as compatibility no-ops.
 
 ## Package-platform lane (WIP)
 
 `package/` contains the schema-2 package definition, adapter-path QML,
 package-owned unit, signed-bundle builder, legacy-prior inventory and tests.
-It does not modify the legacy installer or shared HomeScreen QML. See
+The package-owned unit consumes `/run/power-telemetry/feed.sock` and declares
+`requires: scourge.power-telemetry@1`; the managed manifest is 2.0.0 while the
+car-validated baseline remains 1.0.2.  See
 [`package/README.md`](package/README.md) for the current model blocker,
 build/test commands and the refresh steps after this branch's source changes.
