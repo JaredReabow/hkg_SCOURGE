@@ -127,3 +127,32 @@ python3 packages/common/test_tweaks_platform_plan.py --write-manifests
 The host tile and all ten controls set `allow_driving: true`; the owner
 explicitly wants Tweaks usable while moving. Migration/install remains
 parked-gated.
+
+## Country / region (blocked)
+
+The requested **Australia** and **United Kingdom (factory Europe)** profiles
+cover native Settings/Home and navigation. The existing time zone control
+adjusts daylight saving time. The country / region control is pending a
+verified backend for the 260128 firmware.
+
+The owner-side Settings helper can bind a hash-pinned Australian AppSetup
+candidate before the launcher starts and can detach the bind to reveal the
+verified factory executable. The separate navigation helper verifies the
+Australian payload and switches or restores the on-disk navigation pointer.
+The Australian navigation handover still follows an initial country-5 launch.
+Those helpers independently verify their own changes. There is no shared
+profile transaction that chooses the correct boot path, recovers the previous
+profile after a partial apply, and verifies both native Settings/Home and the
+running AppNavi country and map files.
+
+For a managed contribution, the backend needs an owner-authorized apply path,
+an allowlisted profile selection stored atomically, and exact preimages for
+rollback in either direction. Build the Australian assets from verified
+owner-supplied firmware and retain the factory rollback inputs locally. The
+page depends on a backend that reports the saved selection separately from
+the inspected effective profile, along with a restart requirement or apply
+error. Verify interrupted-apply recovery offline. Use a verified restore
+capture for the two-way cold-boot trial, including country 12 from the first
+Australian navigation launch. See the
+[package platform](../../docs/25-package-platform.md#6-tweaks-and-reboot-host-and-contributions)
+and [UI contribution contract](../../docs/26-ui-contributions.md).
