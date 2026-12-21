@@ -3753,29 +3753,33 @@ static void bump_state_rev(void)
 }
 
 /* --- debloat Tweaks plugins ---------------------------------------------
- * Seven persistent, default-active debloat plugins contribute ordinary
- * docs/26 toggle controls under group Debloat. State and exact restore
- * snapshots live under the core-owned /rw_data/tweaks/debloat/<short>/ tree;
- * each plugin owns its apply/restore helper under its package namespace.
- * Core reconciles installed package presence so a default-active plugin takes
- * effect when installed and a removed package restores its originals via the
- * runtime copy kept in the state tree.
+ * Seven persistent debloat plugins contribute ordinary docs/26 toggle
+ * controls under group Debloat. Six default active; systemd-tune is marked
+ * BREAKS UI LOAD and defaults off (an installed copy is left inactive until
+ * explicitly enabled). State and exact restore snapshots live under the
+ * core-owned /rw_data/tweaks/debloat/<short>/ tree; each plugin owns its
+ * apply/restore helper under its package namespace. Core reconciles installed
+ * package presence so a default-active plugin takes effect when installed,
+ * a default-inactive plugin is recorded off without running its helper, and
+ * a removed package restores its originals via the runtime copy kept in the
+ * state tree.
  */
 typedef struct {
     const char *id;
     const char *shortname;
     const char *package;
+    int default_enabled;
 } debloat_plugin_t;
 
 static const debloat_plugin_t DEBLOAT_PLUGINS[] = {
-    {"debloat.preload.enabled", "preload", "tweaks-debloat-preload"},
-    {"debloat.dlt-throttle.enabled", "dlt-throttle", "tweaks-debloat-dlt-throttle"},
-    {"debloat.home-qml.enabled", "home-qml", "tweaks-debloat-home-qml"},
-    {"debloat.plugin-trim.enabled", "plugin-trim", "tweaks-debloat-plugin-trim"},
-    {"debloat.smack-cache.enabled", "smack-cache", "tweaks-debloat-smack-cache"},
-    {"debloat.ui-gate.enabled", "ui-gate", "tweaks-debloat-ui-gate"},
-    {"debloat.systemd-tune.enabled", "systemd-tune", "tweaks-debloat-systemd-tune"},
-    {NULL, NULL, NULL},
+    {"debloat.preload.enabled", "preload", "tweaks-debloat-preload", 1},
+    {"debloat.dlt-throttle.enabled", "dlt-throttle", "tweaks-debloat-dlt-throttle", 1},
+    {"debloat.home-qml.enabled", "home-qml", "tweaks-debloat-home-qml", 1},
+    {"debloat.plugin-trim.enabled", "plugin-trim", "tweaks-debloat-plugin-trim", 1},
+    {"debloat.smack-cache.enabled", "smack-cache", "tweaks-debloat-smack-cache", 1},
+    {"debloat.ui-gate.enabled", "ui-gate", "tweaks-debloat-ui-gate", 1},
+    {"debloat.systemd-tune.enabled", "systemd-tune", "tweaks-debloat-systemd-tune", 0},
+    {NULL, NULL, NULL, 0},
 };
 
 static char g_target_root[MAX_PATH] = "";
@@ -3872,7 +3876,7 @@ static int debloat_enabled(const debloat_plugin_t *plugin)
     int got = debloat_state_get(plugin, state, sizeof(state));
     if (got > 0)
         return strcmp(state, "off") != 0;
-    return 1; /* default active */
+    return plugin->default_enabled;
 }
 
 static int debloat_state_write(const debloat_plugin_t *plugin, int enabled)
@@ -3970,25 +3974,52 @@ static void debloat_reconcile(int force)
         int installed = debloat_plugin_installed(plugin);
         int has_state = access(state_path, F_OK) == 0;
         int applied = access(applied_path, F_OK) == 0;
+        int snaps = debloat_snap_exists(state_dir);
         if (installed) {
-            if (!has_state && !applied) {
-                if (debloat_run_action(plugin, "enable", 0) == 0) {
+            if (!has_state) {
+                if (!plugin->default_enabled) {
+                    if (applied || snaps) {
+                        /* A partial or interrupted enable may have snapshots
+                         * even without an applied marker; restore before
+                         * recording the default-inactive state off. */
+                        if (debloat_run_action(plugin, "disable", 0) == 0) {
+                            debloat_state_write(plugin, 0);
+                            g_debloat_retry_after[idx] = 0;
+                            debloat_core_log("default-inactive restored %s",
+                                             plugin->shortname);
+                        } else {
+                            g_debloat_retry_after[idx] = mono_ms() + 2000;
+                            debloat_core_log("default-inactive restore failed %s; will retry",
+                                             plugin->shortname);
+                        }
+                    } else if (debloat_state_write(plugin, 0) == 0) {
+                        g_debloat_retry_after[idx] = 0;
+                        debloat_core_log("default-inactive left off %s",
+                                         plugin->shortname);
+                    } else {
+                        g_debloat_retry_after[idx] = mono_ms() + 2000;
+                        debloat_core_log("default-inactive state write failed %s; will retry",
+                                         plugin->shortname);
+                    }
+                } else if (!applied) {
+                    if (debloat_run_action(plugin, "enable", 0) == 0) {
+                        debloat_state_write(plugin, 1);
+                        g_debloat_retry_after[idx] = 0;
+                        debloat_core_log("default-active enabled %s",
+                                         plugin->shortname);
+                    } else {
+                        /* Keep the default-active state (no state file) so the
+                         * partial-install race or a transient failure retries,
+                         * never persisting `off`. */
+                        g_debloat_retry_after[idx] = mono_ms() + 2000;
+                        debloat_core_log("default-active enable failed %s; will retry",
+                                         plugin->shortname);
+                    }
+                } else {
                     debloat_state_write(plugin, 1);
                     g_debloat_retry_after[idx] = 0;
-                    debloat_core_log("default-active enabled %s",
-                                     plugin->shortname);
-                } else {
-                    /* Keep the default-active state (no state file) so the
-                     * partial-install race or a transient failure retries,
-                     * never persisting `off`. */
-                    g_debloat_retry_after[idx] = mono_ms() + 2000;
-                    debloat_core_log("default-active enable failed %s; will retry",
-                                     plugin->shortname);
                 }
-            } else if (!has_state && applied) {
-                debloat_state_write(plugin, 1);
-                g_debloat_retry_after[idx] = 0;
-            } else if (has_state) {
+            } else {
                 int on = debloat_enabled(plugin);
                 if (on && !applied) {
                     if (debloat_run_action(plugin, "enable", 0) == 0) {
@@ -3998,7 +4029,7 @@ static void debloat_reconcile(int force)
                         debloat_core_log("enable reconcile failed %s; will retry",
                                          plugin->shortname);
                     }
-                } else if (!on && applied) {
+                } else if (!on && (applied || snaps)) {
                     if (debloat_run_action(plugin, "disable", 0) != 0) {
                         g_debloat_retry_after[idx] = mono_ms() + 2000;
                         debloat_core_log("disable reconcile failed %s; will retry",

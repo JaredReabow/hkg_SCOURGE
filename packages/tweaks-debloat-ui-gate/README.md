@@ -7,7 +7,7 @@
 fixture `tweaks-debloat-plugins` run `1797430031301218481` PASS on 2026-12-16
 is the pre-narrowing baseline (narrowed VM rerun pending; disposable overlay).
 Parked-car apply/toggle + a clean reboot with the narrowed three-unit gate
-(and safe `systemd-tune`) passed on 2026-12-16; full seven-plugin clean-boot
+(and the then-narrowed `systemd-tune`, later marked **BREAKS UI LOAD — DO NOT USE** on 2026-12-21 and uninstalled from the car) passed on 2026-12-16; full seven-plugin clean-boot
 validation remains pending.**
 
 This package contributes the default-active Tweaks control

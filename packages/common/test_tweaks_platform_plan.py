@@ -327,8 +327,10 @@ esac
             if control["id"].startswith("debloat.")
         ]
         assert len(debloat_controls) == len(debloat_modules), debloat_controls
-        assert all(c["default"] is True and c["allow_driving"] is True and
-                   c["group"] == "Debloat" for c in debloat_controls)
+        for control in debloat_controls:
+            self_default = control["id"] != "debloat.systemd-tune.enabled"
+            assert control["allow_driving"] is True and control["group"] == "Debloat", control
+            assert control["default"] is self_default, control
         for package in reversed(debloat_modules):
             run([str(MANAGER), "remove", package, "--approve"], env)
             assert not (state / f"installed/{package}.json").exists(), package

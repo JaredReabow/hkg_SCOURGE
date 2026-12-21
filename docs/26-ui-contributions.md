@@ -325,10 +325,13 @@ component map.
 > **POTENTIALLY UNSTABLE / PARTLY TESTED:** not full car-boot validated; keep
 > controls off if stability matters. The removed SIGSTOP pause-gate experiment
 > and research notes live on the alternate branch `debloat/vm-test`.
+>
+> **BREAKS UI LOAD — DO NOT USE (2026-12-21):** `tweaks-debloat-systemd-tune`
+> is marked breaks UI load and was uninstalled from the car; its control is
+> not installed/enabled on the car.
 
 The seven `tweaks-debloat-*` packages contribute standard `toggle` controls
-under group `Debloat` (titles `Tweak: Debloat - preload|dlt-throttle|home-qml|plugin-trim|smack-cache|systemd-tune|ui-gate`), all `default: true` and
-`allow_driving: true`, applying to `tweaks-core`. The Tweaks host group order
+under group `Debloat` (titles `Tweak: Debloat - preload|dlt-throttle|home-qml|plugin-trim|smack-cache|systemd-tune|ui-gate`), all `allow_driving: true`, applying to `tweaks-core`; the six non-systemd-tune controls are `default: true`, while `systemd-tune` is **BREAKS UI LOAD — DO NOT USE**, now `default: false`, and uninstalled from the car. The Tweaks host group order
 includes `Debloat`; no package QML is loaded. `tweaks-core` owns
 `/rw_data/tweaks/debloat/<short>/` state and invokes the §2.6.1 exact
 snapshot/restore helpers in each plugin package; logs remain under

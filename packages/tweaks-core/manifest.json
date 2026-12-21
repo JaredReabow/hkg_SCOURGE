@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "id": "tweaks-core",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "class": "runtime",
   "display_name": "SCOURGE Tweaks core backend",
   "description": "Privileged Tweaks backend on 127.0.0.1:8091; authority for /rw_data/tweaks and the debloat helper state tree under docs/25 \u00a72.6.1.",
@@ -19,8 +19,8 @@
   "payload": [
     {
       "path": "bin/tweaks-core",
-      "sha256": "5d93cfe44fbd1c0297e829f3917cff47528e5cb16ed14f84d0868a4d9e1ccc30",
-      "size": 1166928
+      "sha256": "d359cf7a9980907d052e08dde6add261a5062c4ef67f8d99f7bd3c746fe70608",
+      "size": 1171128
     },
     {
       "path": "bin/wrandr",
@@ -42,8 +42,8 @@
     {
       "payload": "bin/tweaks-core",
       "destination": "/app/share/scourge/packages/tweaks-core/bin/tweaks-core",
-      "sha256": "5d93cfe44fbd1c0297e829f3917cff47528e5cb16ed14f84d0868a4d9e1ccc30",
-      "size": 1166928,
+      "sha256": "d359cf7a9980907d052e08dde6add261a5062c4ef67f8d99f7bd3c746fe70608",
+      "size": 1171128,
       "mode": 493,
       "uid": 0,
       "gid": 0,

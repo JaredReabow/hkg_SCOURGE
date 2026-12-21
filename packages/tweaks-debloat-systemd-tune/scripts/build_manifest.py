@@ -35,8 +35,8 @@ FILES = [
 
 CLASS = "mod"
 SCOPE = "system"
-DISPLAY_NAME = 'Tweaks Debloat Systemd Tune'
-DESCRIPTION = 'Additive priority drop-ins and hash-gated no-op stubs for six unused generators; no ordering/default-dependency edits.'
+DISPLAY_NAME = 'Tweaks Debloat Systemd Tune (BREAKS UI LOAD)'
+DESCRIPTION = 'BREAKS UI LOAD — DO NOT USE. WIP priority drop-ins and generator stubs; marked breaks UI load and uninstalled from owner car 2026-12-21.'
 LINEAGE = "scourge.tweaks-debloat-systemd-tune"
 SERVICES = []
 REQUIRES_REBOOT = True
@@ -49,10 +49,10 @@ CONTRIBUTIONS = {   'contract': 'ui.contributions@1',
     'controls': [   {   'id': 'debloat.systemd-tune.enabled',
                         'kind': 'toggle',
                         'title': 'Tweak: Debloat - systemd-tune',
-                        'description': 'Safe priority tuning and generator stubs',
+                        'description': 'BREAKS UI LOAD - DO NOT USE',
                         'group': 'Debloat',
                         'order': 70,
-                        'default': True,
+                        'default': False,
                         'allow_driving': True,
                         'apply': {'kind': 'http', 'service': 'tweaks-core'}}]}
 
@@ -99,7 +99,7 @@ def build_manifest() -> dict:
     return {
         "schema": 2,
         "id": 'tweaks-debloat-systemd-tune',
-        "version": "0.1.3",
+        "version": "0.1.4",
         "class": CLASS,
         "scope": SCOPE,
         "lineage": LINEAGE,
@@ -138,7 +138,7 @@ def build_manifest() -> dict:
                  "level": "offline-validated"},
                 {"name": "Mode V vendor-systemd-225 lab fixture tweaks-debloat-plugins",
                  "level": "vm-validated",
-                 "note": "potentially unstable and partly tested WIP; run 1797430031301218481 is the pre-narrowing baseline; narrowed VM rerun pending; disposable lab overlay, not car-validated; full seven-plugin clean boot pending"},
+                 "note": "BREAKS UI LOAD — DO NOT USE; marked by owner and uninstalled from owner car 2026-12-21; potentially unstable and partly tested WIP; host/VM evidence only, not car-validated; full seven-plugin clean boot pending"},
             ],
         },
     }

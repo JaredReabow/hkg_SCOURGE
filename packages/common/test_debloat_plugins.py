@@ -307,7 +307,8 @@ class ManifestAndDescriptorTests(unittest.TestCase):
                 self.assertEqual(control["title"], title)
                 self.assertEqual(control["group"], "Debloat")
                 self.assertEqual(control["order"], order)
-                self.assertIs(control["default"], True)
+                self.assertIs(control["default"],
+                              package != "tweaks-debloat-systemd-tune")
                 self.assertIs(control["allow_driving"], True)
                 self.assertEqual(control["apply"],
                                  {"kind": "http", "service": "tweaks-core"})
@@ -690,25 +691,30 @@ class CoreToggleTests(unittest.TestCase):
         env = self.fx.env()
         env["TWEAKS_TARGET_ROOT"] = str(self.fx.root)
         self.env = env
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.proc = None
+        self.start_core()
+
+    def start_core(self) -> None:
         self.proc = subprocess.Popen(
             [str(CORE / "src/tweaks_core"), "--rw-dir",
              str(self.fx.root / "rw_data/tweaks"), "--port", str(self.port),
              "--no-dbus"],
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             text=True)
-        self.base = f"http://127.0.0.1:{self.port}"
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             try:
                 urllib.request.urlopen(self.base + "/status", timeout=1)
-                break
+                return
             except Exception:
                 time.sleep(0.05)
-        else:
-            self.proc.kill()
-            raise AssertionError("tweaks-core did not start")
+        self.proc.kill()
+        raise AssertionError("tweaks-core did not start")
 
-    def tearDown(self) -> None:
+    def stop_core(self) -> None:
+        if not self.proc:
+            return
         self.proc.terminate()
         try:
             self.proc.wait(timeout=4)
@@ -717,6 +723,10 @@ class CoreToggleTests(unittest.TestCase):
             self.proc.wait(timeout=4)
         if self.proc.stderr:
             self.proc.stderr.close()
+        self.proc = None
+
+    def tearDown(self) -> None:
+        self.stop_core()
         self._tmp.cleanup()
 
     def get(self, path: str) -> dict:
@@ -740,13 +750,66 @@ class CoreToggleTests(unittest.TestCase):
             time.sleep(0.1)
         self.fail("default-active plugins were not applied by tweaks-core")
 
+    def test_default_inactive_restores_partial_snapshots(self) -> None:
+        fx = self.fx
+        self.wait_default_applied()
+        cid = "debloat.systemd-tune.enabled"
+        state_dir = fx.path("/rw_data/tweaks/debloat/systemd-tune")
+        state_file = state_dir / "state"
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            if (state_file.is_file()
+                    and state_file.read_text().strip() == "off"
+                    and self.get("/control/" + cid)["value"] is False):
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("systemd-tune was not default-inactive off")
+        self.stop_core()
+        helper = fx.path("/app/share/scourge/packages/"
+                         "tweaks-debloat-systemd-tune/bin/debloat-apply.sh")
+        result = subprocess.run(["sh", str(helper), "enable"], env=fx.env(),
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        dropin = fx.path("/etc/systemd/system/dbus.service.d/"
+                         "zz-scourge-systemd-tune.conf")
+        self.assertTrue(dropin.is_file())
+        self.assertTrue((state_dir / "snap").is_dir())
+        # Simulate an interrupted enable that never wrote applied and lost
+        # its state file; default-inactive reconcile must restore snapshots.
+        (state_dir / "applied").unlink()
+        state_file.unlink()
+        self.start_core()
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if (not dropin.exists()
+                    and state_file.is_file()
+                    and state_file.read_text().strip() == "off"
+                    and not (state_dir / "snap").exists()):
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("default-inactive reconcile did not restore partial snapshots")
+        self.assertIs(self.get("/control/" + cid)["value"], False)
+
     def test_default_active_toggle_off_on_uninstall_restore(self) -> None:
         fx = self.fx
         self.wait_default_applied()
-        for _short, _package, cid, _title, _order in PLUGINS:
+        for short, _package, cid, _title, _order in PLUGINS:
+            default_expected = short != "systemd-tune"
             doc = self.get("/control/" + cid)
-            self.assertIs(doc["value"], True, cid)
+            self.assertIs(doc["value"], default_expected, cid)
             rev = doc["state_revision"]
+            if not default_expected:
+                # Marked breaks-UI-load: fresh install starts off; explicit
+                # toggle-on/off/on must still work and leave it active for
+                # the later uninstall cleanup paths.
+                on = self.post(cid, "true", rev)
+                self.assertIs(on["value"], True, cid)
+                self.assertNotEqual(on["state_revision"], rev, cid)
+                doc_on = self.get("/control/" + cid)
+                self.assertIs(doc_on["value"], True, cid)
+                rev = doc_on["state_revision"]
             off = self.post(cid, "false", rev)
             self.assertIs(off["value"], False, cid)
             self.assertNotEqual(off["state_revision"], rev, cid)
@@ -767,7 +830,7 @@ class CoreToggleTests(unittest.TestCase):
         # reconcile invokes the runtime restore copy and restores originals.
         package = "tweaks-debloat-home-qml"
         shutil.rmtree(fx.root / "app/share/scourge/packages" / package)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             main_qml = fx.path("/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/"
                                "QHMI_HomeScreenMain_Advanced.qml").read_text()
@@ -788,7 +851,7 @@ class CoreToggleTests(unittest.TestCase):
         (dlt_state / "applied").unlink()
         shutil.rmtree(fx.root / "app/share/scourge/packages/"
                       "tweaks-debloat-dlt-throttle")
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             if not dlt_state.exists():
                 break

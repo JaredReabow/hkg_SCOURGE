@@ -10,10 +10,10 @@
       "id": "debloat.systemd-tune.enabled",
       "kind": "toggle",
       "title": "Tweak: Debloat - systemd-tune",
-      "description": "Safe priority tuning and generator stubs",
+      "description": "BREAKS UI LOAD - DO NOT USE",
       "group": "Debloat",
       "order": 70,
-      "default": true,
+      "default": false,
       "allow_driving": true,
       "apply": {
         "kind": "http",

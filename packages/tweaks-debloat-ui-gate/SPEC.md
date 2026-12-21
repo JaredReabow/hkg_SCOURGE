@@ -20,7 +20,7 @@ TARGET: Ioniq 5 Gen5W_L, firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
 - Authorization: installed under the owner-directed exact-snapshot
   debloat helper lane in docs/25 §2.6.1; all other platform rules stay
   unchanged. Parked-car apply/toggle exact restore and a clean reboot of the
-  narrowed three-unit gate alongside safe `systemd-tune` validated 2026-12-16;
+  narrowed three-unit gate alongside `systemd-tune` (later marked **BREAKS UI LOAD — DO NOT USE** and uninstalled 2026-12-21) validated 2026-12-16;
   full seven-plugin clean-boot validation stays pending.
 - Validation: host tests in `packages/common/test_debloat_plugins.py`
   (manifest/descriptor contract, helper enable/disable exact bytes/mode/xattr
@@ -30,7 +30,7 @@ TARGET: Ioniq 5 Gen5W_L, firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
   `1797430031301218481` PASS is the pre-narrowing baseline (old seven-unit
   gate; narrowed VM rerun pending; disposable overlay). Parked-car persistent
   validation 2026-12-16: apply/toggle exact restore, uninstall/reinstall and a
-  clean reboot with this narrowed gate plus the safe `systemd-tune` drop-ins
+  clean reboot with this narrowed gate plus the then-narrowed `systemd-tune` drop-ins (later marked **BREAKS UI LOAD — DO NOT USE** and uninstalled 2026-12-21)
   passed on the owner's car (Home UI, clock, network, audio, watchdog, CarPlay
   service, gate exited 0 via failsafe); full seven-plugin clean-boot
   validation remains pending.

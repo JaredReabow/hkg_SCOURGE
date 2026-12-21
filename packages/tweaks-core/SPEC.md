@@ -45,10 +45,14 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
   runs `/app/share/scourge/packages/tweaks-debloat-<short>/bin/debloat-apply.sh
   enable|disable` with a fixed argv (no shell), persists `on|off` under
   `/rw_data/tweaks/debloat/<short>/state`, and bumps `state_revision` on a
-  changed state. Default state when absent is **active**.
+  changed state. Default state when absent is **active** for the six
+  default-active plugins and **inactive** for `tweaks-debloat-systemd-tune`
+  (marked BREAKS UI LOAD — DO NOT USE); core writes `off` for a fresh install
+  of a default-inactive plugin without running its helper.
 - Startup plus 1 s main-loop reconciliation checks the installed helper path
-  (not merely a leftover directory), enables default-active plugins, retries
-  pending disable transitions, and on package removal invokes the runtime
+  (not merely a leftover directory), enables default-active plugins, records
+  default-inactive plugins off without applying them, retries pending
+  transitions, and on package removal invokes the runtime
   copy `/rw_data/tweaks/debloat/<short>/apply.sh disable` before deleting the
   state tree. Failed helper runs keep the previous state (or leave a default-active
   plugin without an `off` state so it retries), and log under

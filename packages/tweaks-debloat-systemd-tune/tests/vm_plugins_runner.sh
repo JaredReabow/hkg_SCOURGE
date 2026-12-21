@@ -194,6 +194,10 @@ toggle_control() {
 echo "DEBLOAT_VM_RUNNER_START"
 wait_core || fail "tweaks-core did not answer /status"
 wait_default_applied || fail "default-active helpers did not apply within timeout"
+# systemd-tune is marked BREAKS UI LOAD and defaults off; exercise its
+# explicit toggle path in this disposable lab before checking applied state.
+[ "$(json_value "$(http GET /control/debloat.systemd-tune.enabled)")" = false ]     || fail "systemd-tune must start default-off"
+toggle_control debloat.systemd-tune.enabled true     || fail "explicit systemd-tune enable failed"
 pass apply
 
 check_applied initial

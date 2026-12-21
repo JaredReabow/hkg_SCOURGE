@@ -58,13 +58,17 @@ preserved and migrated on load.
 
 The seven persistent debloat plugins (`tweaks-debloat-preload`,
 `dlt-throttle`, `home-qml`, `plugin-trim`, `smack-cache`, `systemd-tune`,
-`ui-gate`) contribute default-active toggles
-`debloat.<short>.enabled` in group `Debloat` (`allow_driving: true`). The core
+`ui-gate`) contribute toggles `debloat.<short>.enabled` in group `Debloat`
+(`allow_driving: true`): six default active, while
+`tweaks-debloat-systemd-tune` is marked BREAKS UI LOAD — DO NOT USE, defaults
+off, and core records a fresh install as `off` without running its helper
+instead of auto-enabling it. The core
 persists per-plugin state and snapshots under `/rw_data/tweaks/debloat/<short>/`
 and invokes the package-owned fixed helper path
 `/app/share/scourge/packages/<id>/bin/debloat-apply.sh enable|disable`.
-Core reconciliation runs at startup and on the main loop: installing a plugin
-defaults it active, while removing the package causes the runtime restore
+Core reconciliation runs at startup and on the main loop: installing a
+default-active plugin applies it, a default-inactive plugin is recorded off
+without running its helper, while removing the package causes the runtime restore
 copy under `/rw_data/tweaks/debloat/<short>/apply.sh` to restore exact
 original bytes/modes/owners/xattrs and remove the state tree. Debloat helper
 logs stay under `/log_data`; core's daemon log remains its existing path.

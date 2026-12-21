@@ -84,7 +84,7 @@ class SystemdTuneTests(unittest.TestCase):
         self.assertEqual(controls[0]["title"],
                          "Tweak: Debloat - systemd-tune")
         self.assertEqual(controls[0]["group"], "Debloat")
-        self.assertIs(controls[0]["default"], True)
+        self.assertIs(controls[0]["default"], False)
         self.assertIs(controls[0]["allow_driving"], True)
         files = {f["payload"]: f for f in manifest["files"]}
         self.assertEqual(len(files), 1 + 1 + len(EXPECTED_UNITS) + 1)

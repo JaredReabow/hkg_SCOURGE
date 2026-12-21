@@ -406,13 +406,18 @@ packages use the adapter paths in §3.
 > **POTENTIALLY UNSTABLE / PARTLY TESTED (2026-12-18):** the seven
 > `tweaks-debloat-*` packages and the new `tweaks-dlt` package are WIP. Host
 > tests, manager plan/apply/remove, and limited parked-car toggle/restore
-> checks passed, and the narrowed Tier-2 pair survived one clean reboot, but
-> a full seven-plugin car clean-boot has **not** validated. Treat these
-> packages as potentially unstable; do not present them as car-validated or
-> leave risky controls enabled when stability matters. The `preload` SIGSTOP
-> pause gate that was observed to strand the boot splash is excluded from
-> `main`; the pause-gate experiment and SBRIGATI research notes live only on
-> the alternate research branch (`debloat/vm-test`).
+> checks passed, but a full seven-plugin car clean-boot has **not** validated.
+> Treat these packages as potentially unstable; do not present them as
+> car-validated or leave risky controls enabled when stability matters. The
+> `preload` SIGSTOP pause gate that was observed to strand the boot splash is
+> excluded from `main`; the pause-gate experiment and SBRIGATI research notes
+> live only on the alternate research branch (`debloat/vm-test`).
+>
+> **BREAKS UI LOAD — DO NOT USE (2026-12-21):** `tweaks-debloat-systemd-tune`
+> is marked **breaks UI load** and was uninstalled from the owner's car on
+> 2026-12-21 (manager receipt/package absent, state tree cleaned, no tune
+> drop-ins or generator edits left). Do not install or enable it; historical
+> evidence below is superseded by this status.
 
 The owner explicitly directed that all SCOURGE debloat work be persistent and
 user-toggleable as Tweaks plugins covering the SBRIGATI Tier-1 and Tier-2
@@ -423,10 +428,13 @@ so the platform contract is amended for this narrow lane only:
 
 - Eligible packages are exactly the seven `tweaks-debloat-*` packages
   (`preload`, `dlt-throttle`, `home-qml`, `plugin-trim`, `smack-cache`,
-  `ui-gate`, `systemd-tune`). They declare `scope: system`,
+  `ui-gate`, `systemd-tune`; `systemd-tune` is marked BREAKS UI LOAD and
+  uninstalled from the owner's car 2026-12-21 — do not use it). They declare `scope: system`,
   `system_changes: []`, a schema-2 `ui.contributions@1` toggle control in
-  group `Debloat` with `default: true` and `allow_driving: true`, and require
-  both `tweaks.core@1` and `ui.host.tweaks@1`.
+  group `Debloat` with `allow_driving: true` and `default: true` for the six
+  non-systemd-tune packages while `systemd-tune` is **BREAKS UI LOAD — DO NOT
+  USE**, `default: false`, and left off by core on fresh install; require both
+  `tweaks.core@1` and `ui.host.tweaks@1`.
 - `tweaks-core` is the privileged authority for `/rw_data/tweaks`; it owns the
   `/rw_data/tweaks/debloat/<short>/` state tree and delegates only that
   subtree to fixed-argv package helpers
@@ -450,9 +458,10 @@ so the platform contract is amended for this narrow lane only:
   package-scope and HomeScreen-host rules. The helper lane does not authorize
   arbitrary package shell hooks, PID-1/esinit/FDE/fsck/fstab changes, or
   changes to `sinon`, `watchdogd`, network/firewall, audio, CarPlay or SMACK
-  setup ordering (critical/UI paths are never gated or priority-tuned; the
-  safe `systemd-tune` drop-ins are additive Nice-only changes on core bus /
-  launcher and DLT logging units with no DefaultDependencies/ordering edits).
+  setup ordering (critical/UI paths are never gated or priority-tuned.
+  `systemd-tune` is now marked **BREAKS UI LOAD — DO NOT USE** and uninstalled
+  from the owner's car 2026-12-21; none of its drop-ins or generator
+  replacements are active on the car).
 
 ### 2.7 Jobs, receipts and recovery
 
@@ -1081,7 +1090,7 @@ The catch-all Tweaks monolith is retired. The target split:
 | `tweaks-auto-dst` | timezone select; owns the tzdata payload |
 | `tweaks-ota-block` | OTA block toggle |
 | `tweaks-dlt` | DLT context select and runtime log level (WIP) |
-| `tweaks-debloat-*` | seven default-active Debloat toggle plugins (preload, dlt-throttle, home-qml, plugin-trim, smack-cache, ui-gate, systemd-tune) using the §2.6.1 exact-snapshot helper lane |
+| `tweaks-debloat-*` | six default-active Debloat toggle plugins (preload, dlt-throttle, home-qml, plugin-trim, smack-cache, ui-gate) plus `systemd-tune` (marked **BREAKS UI LOAD — DO NOT USE**, now `default: false`, uninstalled from the car 2026-12-21), all using the §2.6.1 exact-snapshot helper lane |
 | `reboot` | independent Reboot app, own tile/page/daemon on port 8092 |
 
 The shared UI contract is defined in `docs/26-ui-contributions.md` and is
@@ -1198,8 +1207,8 @@ integration evidence, not a platform-owned package.
 | `tweaks-debloat-home-qml` | `mod` / `system` | contributions (`debloat.home-qml.enabled`) | helper patches async Home/widget QML and optional skip-confirm cadence with exact snapshot/restore | WIP: host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); car toggle/restore + live ApplicationLauncher restart rendered Home; full boot validation pending |
 | `tweaks-debloat-plugin-trim` | `mod` / `system` | contributions (`debloat.plugin-trim.enabled`) | helper trims six inapplicable EU plugin specs with exact snapshot/restore | WIP: host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); car file toggle/restore validated; full boot validation pending |
 | `tweaks-debloat-smack-cache` | `mod` / `system` | contributions (`debloat.smack-cache.enabled`) | helper drop-in routes `smack-setup.service` to first-party sentinel-label cache wrapper; `/etc/smack_setup.sh` untouched; vendor script runs when toggle off | WIP: host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); cache-hit logs observed on car; full boot validation pending |
-| `tweaks-debloat-systemd-tune` | `mod` / `system` | contributions (`debloat.systemd-tune.enabled`) | helper applies 7 additive Nice-only drop-ins (5 core bus/launcher Nice=-10, 2 DLT loggers Nice=15; no DefaultDependencies/ordering/critical-path edits) and hash-gated no-op replacements for six unused generators; exact snapshot/restore | Parked-car apply/toggle exact restore + clean reboot of the narrowed 0.1.2 safe set alongside `ui-gate` 2026-12-16 (Home UI, clock, network, audio, watchdog, CarPlay service active); 0.1.3 removes the residual `After=dbus.socket` line for strict Service-Nice-only drop-ins; host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); full seven-plugin boot validation pending |
-| `tweaks-debloat-ui-gate` | `mod` / `system` | contributions (`debloat.ui-gate.enabled`) | `fastboot-ui-ready.service` bounded gate (8 appear / 24 exit ticks at 0.25 s, 30 s systemd timeout) + three non-UI drop-ins (busybox-syslog/klogd, MediaBrowser); UI/audio/CarPlay/network paths never gated | Parked-car apply/toggle exact restore + clean reboot alongside safe `systemd-tune` 2026-12-16 (Home UI, clock, network, audio, watchdog, CarPlay service active; gate exit 0); host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); full seven-plugin boot validation pending |
+| `tweaks-debloat-systemd-tune` | `mod` / `system` | contributions (`debloat.systemd-tune.enabled`) | **BREAKS UI LOAD — DO NOT USE:** marked breaks UI load and uninstalled from the owner's car 2026-12-21; no package, state tree, drop-ins, or generator edits remain on the car. WIP helper had applied additive Nice-only drop-ins and six generator stubs; exact snapshot/restore. | **Deprecated / breaks UI load.** Previous 2026-12-16 narrow-set evidence is superseded; do not install or enable. Manifest/README/SPEC/control are marked `BREAKS UI LOAD — DO NOT USE` (0.1.4). |
+| `tweaks-debloat-ui-gate` | `mod` / `system` | contributions (`debloat.ui-gate.enabled`) | `fastboot-ui-ready.service` bounded gate (8 appear / 24 exit ticks at 0.25 s, 30 s systemd timeout) + three non-UI drop-ins (busybox-syslog/klogd, MediaBrowser); UI/audio/CarPlay/network paths never gated | Parked-car apply/toggle exact restore + clean reboot alongside the then-narrowed `systemd-tune` (later marked **BREAKS UI LOAD — DO NOT USE** and uninstalled 2026-12-21) 2026-12-16 (Home UI, clock, network, audio, watchdog, CarPlay service active; gate exit 0); host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); full seven-plugin boot validation pending |
 | `scourge-shot` | `task` / `package` | none | on-car CLI + `scourge-shot-put` host tool; `/log_data/scourge/screenshots` 100 MiB rotation | v0.2.1 single-package car install/capture/pull/rotation 2026-12-15; manager apply path remains WIP |
 | `scourge-ui` | `platform` / `system` | one tile | none | WIP |
 | `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
@@ -1250,8 +1259,9 @@ all-seven reboot exposed a boot failure (Hyundai-logo hang): the WIP
 `systemd-tune` drop-ins had overridden DefaultDependencies/ordering on core
 boot units and lowered priority on critical paths, and `ui-gate` timed out at
 15 s while gating UI-critical `mediamanager`. Both were rolled back and fixed
-(narrowed safe additive drop-ins, three-unit gate with bounded ~8 s script and
-30 s timeout, no UI/critical gating). A parked reboot with `systemd-tune`
+(narrowed additive drop-ins, three-unit gate with bounded ~8 s script and
+30 s timeout, no UI/critical gating; `systemd-tune` was later marked
+**BREAKS UI LOAD — DO NOT USE** and uninstalled 2026-12-21). A parked reboot with `systemd-tune`
 0.1.2 + `ui-gate` 0.1.2 enabled then came up cleanly: Home UI rendered,
 clock synced, `ApplicationLauncher`, `connector`/network, watchdog, audio,
 CarPlay services and `mediamanager` active, gate exited 0, only the
@@ -1264,7 +1274,9 @@ interactions) had not yet been isolated; the pause gate is therefore excluded
 from `main` (kept with the research notes on the alternate branch), preload
 passes stock arg 3, and full seven-plugin boot validation remains pending.
 This is not a general car-validation claim for all seven plugins; the packages
-on `main` are marked potentially unstable / partly tested.
+on `main` are marked potentially unstable / partly tested. On 2026-12-21 the
+owner marked `tweaks-debloat-systemd-tune` as **BREAKS UI LOAD — DO NOT USE**
+and it was uninstalled from the car (see the 2026-12-21 note above).
 
 ---
 
