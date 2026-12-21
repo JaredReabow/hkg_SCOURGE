@@ -13,7 +13,7 @@ QtObject {
     id: root
 
     property string source: "file:///rw_data/scourge/ui/altui.json"
-    property string writerUrl: "http://127.0.0.1:8095/ui/altui"
+    property string writerUrl: "http://127.0.0.1:8105/ui/altui"
     property bool polling: true
     property int pollInterval: 1000
     property bool ready: true

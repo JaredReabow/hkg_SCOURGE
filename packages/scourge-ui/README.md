@@ -252,12 +252,12 @@ editor.
   and are dimmed during edit with a localized fixed-tile note; they are
   read-only.
 - Apply POSTs the schema-1 document to the experimental loopback writer
-  `http://127.0.0.1:8095/ui/altui`. The writer source is
+  `http://127.0.0.1:8105/ui/altui`. The writer source is
   `host/altui-configd.c`; build/run it with:
 
   ```sh
   sh scripts/build_altui_configd.sh out/altui-configd
-  ./out/altui-configd --port 8095   # root defaults to /rw_data/scourge
+  ./out/altui-configd --port 8105   # root defaults to /rw_data/scourge
   ```
 
   It accepts only `POST /ui/altui` on 127.0.0.1 with `Content-Type:

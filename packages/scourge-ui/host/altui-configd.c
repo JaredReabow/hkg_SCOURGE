@@ -23,7 +23,7 @@
 #include <unistd.h>
 
 #define DEFAULT_ROOT "/rw_data/scourge"
-#define DEFAULT_PORT 8095
+#define DEFAULT_PORT 8105
 #define MAX_HEADER 8192
 #define MAX_BODY 16384
 #define MAX_TOKEN 48
