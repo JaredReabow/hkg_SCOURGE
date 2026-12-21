@@ -146,6 +146,9 @@ manager and the car remain pending.
 **Status: Experimental / WIP.** This is an alpha platform-managed alternate
 Home grid prototype, not a finished or default Home UI. Stock Home stays the
 default and fallback; the car deployment is a prototype for evaluation only.
+VM-tested 2026-12-21 on the authentic stock-init VM at 1920x720 (vendor Qt 5.4
+AppHomeScreen); 1280x720 narrow and car validation of the hide/order/reorder
+additions remain pending.
 
 `scripts/patch_altui.py` injects the experimental **AltUI** launcher tile and a
 platform-managed Home grid overlay into either the stock AppHomeScreen host
@@ -154,18 +157,121 @@ lives in `component/scourge-altui/`:
 
 - `AltUITile.qml` — temporary launcher tile (stock VM host: Home page 2 last cell; adapter host: next allocated free slot, so it cannot overlap a package/OEM tile).
 - `AltUIPage.qml` — overlay at y=90, h=630, z=2200; two app-grid pages, no
-  widget page; stock status bar/background stay visible. On the adapter host it
-  also instantiates `AdapterRegistry`/`AdapterLayout`/`AdapterLane` for the
+  widget page; stock status bar/background stay visible. Reads
+  `/rw_data/scourge/ui/altui.json` through `AltUIConfig.qml`, provides the
+  bottom **Reorder Icons** button/edit bar, and owns the AltUI-local reorder
+  session. On the adapter host it also instantiates
+  `AdapterRegistry`/`AdapterLayout`/`AdapterLane` for the
   manager-published package tiles and the legacy `ScourgeTile` at the host's
-  `firstEmptySlot(0)` (delegating activation to the host page hosts); the stock
-  VM host leaves those disabled (`adapterHostEnabled` false).
+  `firstEmptySlot(0)` (delegating activation to the host page hosts); package
+  and Home cells are reserved so a reorder never places an OEM icon under
+  them. The stock VM host leaves adapter lanes disabled
+  (`adapterHostEnabled` false).
 - `AltUIGrid.qml` — enumerates `AllMenuPage1Display`/`2Display` and reloads on
-  the host model-update signals, preserves one grid cell per OEM model row
-  (invisible/dummy rows stay blank), supports `hiddenOemIds` and
-  `managedTiles` (defaults empty for visual equivalence), and uses the stock
-  `QMenuItemNoDrag` delegate and `EVT_MAIN_LIST_ITEMCLICKED` event.
+  the host model-update signals. With no custom `order`, it preserves one grid
+  cell per OEM model row (invisible/dummy rows stay blank; hidden rows leave a
+  blank cell in place). A custom per-page `order` compacts visible OEM icons,
+  supports moving an icon to the other page, and fails the affected page open
+  to the stock layout (with a visible notice/log) if it would overflow. It uses
+  the stock `QMenuItemNoDrag` delegate and `EVT_MAIN_LIST_ITEMCLICKED` event.
+- `AltUIConfig.qml` + `AltUILayout.js` — schema-1 host JSON reader, token
+  catalog from verified OEM itemIDs, hot reload while AltUI is visible, and
+  loopback writer client. Missing, empty, malformed or invalid JSON fails open
+  to defaults (all apps visible, stock order) and logs the reason; no partial
+  document is applied. Array lengths are bounded. `AltUITranslations.js`
+  carries all new user-facing hints/status strings for the 26 shipped
+  AppHomeScreen locales; stock labels continue through `TranslationsModel`.
+- `AltUIButton.qml` — 54 px touch button using theme roles, slide-off press
+  cancellation and stock translation keys (`STR_HOME_REARRANGE_ICONS`,
+  `STR_HOME_CANCEL`, `STR_HOME_OK`,
+  `STR_HOME_POP_TRY_AGAIN_PARKING_VEHICLE`).
 - `AltUIHomeTile.qml` — return tile (page 2, last cell) that closes AltUI to
-  stock Home.
+  stock Home. The page-2 last cell is reserved from OEM/app order; if a package
+  layout claims it, AltUI shows a collision warning instead of silently
+  overlapping.
+
+### Host JSON (`/rw_data/scourge/ui/altui.json`, experimental)
+
+The file is a plain user preference, not manager-derived registry/layout
+state. Edit it from the host; AltUI polls it once per second while visible and
+applies changes without closing the page. A schema-1 example hiding the six
+requested apps:
+
+```json
+{
+  "schema": 1,
+  "hidden": [
+    "phone", "bluelink", "hyundai-live",
+    "voice-memo", "notifications", "manual"
+  ]
+}
+```
+
+Tokens map to the stable OEM itemIDs captured on the stock-init VM: `phone`
+18, `bluelink` 20, `hyundai-live` 29, `voice-memo` 22, `notifications` 37,
+`manual` 36 (also `ev` 5, `map` 1, `navigation` 2, `phone-projection` 19,
+`valet-mode` 39, `radio` 4, `media` 401, `quiet-mode` 33, `settings` 24).
+Numbers/`"id:18"` are accepted; unknown tokens are ignored; labels/locales are
+never matched. Hidden apps leave blank cells in place unless a custom `order`
+is present (then visible OEM icons compact). Package/legacy/Home tiles remain
+managed/fixed and are not hidden or reordered by this file.
+
+Optional per-page order (left-to-right, top-to-bottom; two arrays, page 1 and
+page 2):
+
+```json
+{
+  "schema": 1,
+  "hidden": ["voice-memo"],
+  "order": [
+    ["ev", "map", "navigation", "phone"],
+    ["hyundai-live", "notifications", "manual"]
+  ]
+}
+```
+
+Unknown IDs/unlisted live apps merge deterministically (known IDs in listed
+order, then remaining default-page visible apps in stock order); an ID listed
+on the other page moves there. For richer layout changes use the on-screen
+editor.
+
+### Reorder Icons UI/UX (experimental)
+
+- Bottom-right **Reorder Icons** (`STR_HOME_REARRANGE_ICONS`, localized by the
+  stock translations; long-press 650 ms on an OEM tile is a shortcut) enters
+  AltUI-local edit mode. All new hints/errors use the 26-locale
+  `AltUITranslations.js` table. Driving restriction blocks entry with an
+  AltUI-local stock-styled parking popup (stock parking string + OK) and
+  cancels an in-progress edit, showing the same popup if it flips mid-edit.
+- Tap an icon, then tap its new position (another icon or a `+` cell). Tap the
+  page-dot buttons to switch pages while an icon is selected; tap the selected
+  icon again to deselect. Cancel (`STR_HOME_CANCEL`) discards; OK
+  (`STR_HOME_OK`) saves. Back dismisses the parking popup first, then cancels
+  edit mode; a further Back closes AltUI. Home/Star and other host close hooks
+  still close AltUI and clear edit state. Package/legacy/Home tiles stay fixed
+  and are dimmed during edit with a localized fixed-tile note; they are
+  read-only.
+- Apply POSTs the schema-1 document to the experimental loopback writer
+  `http://127.0.0.1:8095/ui/altui`. The writer source is
+  `host/altui-configd.c`; build/run it with:
+
+  ```sh
+  sh scripts/build_altui_configd.sh out/altui-configd
+  ./out/altui-configd --port 8095   # root defaults to /rw_data/scourge
+  ```
+
+  It accepts only `POST /ui/altui` on 127.0.0.1 with `Content-Type:
+  application/json`, validates schema/token format/bounds and a loopback
+  `Host` (no cross-origin `Origin`), and atomically writes `ui/altui.json`
+  under its fixed root (test-only `--root`/`--port` flags override the CLI
+  defaults, never the HTTP path). It is not yet installed as a service or
+  deployed to the car.
+- If the writer is unavailable/rejects the save, the grid reverts to the last
+  applied layout (the host file is untouched) and AltUI shows a localized
+  `Not saved: …` message; it never renders a fake saved state. An external
+  JSON edit while editing cancels the draft and shows the updated layout.
+  Overflow falls back to the stock layout and keeps a visible notice while the
+  overflowing configuration remains active (including across hidden reloads).
 
 Home/Star steering-wheel handling: QML cannot see the hardware key; AltUI
 closes on `AppHomeModel.buttonSKHomeClicked`/`buttonBackClicked`, foreground
@@ -174,3 +280,18 @@ and screen changes, and polls the existing car daemons' `home_seq` counter
 seeded baselines. In the VM the same polling is exercised with a local
 `home_seq` stub. `build_overlay.sh` runs `patch_altui.py` after
 `patch_adapter.py`; `tests/test_patcher.sh` covers both stock and adapter hosts.
+Offline gates for the new work:
+
+```sh
+sh tests/altui/test_configd.sh
+sh tests/altui/test_altui_qml.sh
+sh tests/altui/test_altui_grid_qml.sh
+```
+
+`test_altui_qml.sh` covers the config parser/writer, localization table and
+pure order/move/catalog rules; `test_altui_grid_qml.sh` stubs the stock
+delegate/theme to cover grid filtering, hidden/dummy exclusion, cross-page
+catalog entries, reserved cells, overflow fallback and edit draft cells. Full
+AltUI page chrome, parking popup, package/Home layers and lifecycle are
+covered by the stock-init VM run (2026-12-21, 1920x720; 1280x720 and car still
+pending), not by these Qt 6 stub gates.
