@@ -171,10 +171,20 @@ optimistic request state.
 The BMS / factory setting is the authority for SoC and utility mode.
 The QML **blocks Start until the car reports READY** (`AppPHEVModel.vcuEvReady`),
 because the BMS refuses `0x0C7` preconditioning in ACC/ON.  SoC < 20 % and
-utility mode remain advisory.  The daemon's one local start block is the
+utility mode remain advisory.  The daemon's local start blocks are the
 user-requested temperature cutoff: **do not start preheating when the minimum
-battery temperature is above 21 °C** (`temp_high`).  A stop already in progress
-(`stopping`) is also blocked.
+battery temperature is above 21 °C** (`temp_high`), a stop already in progress
+(`stopping`), and the required-telemetry health gate (issue #24): the
+`power-telemetry` feed must have delivered a record, be fresh (records are
+stale after 30 s) and carry a valid, fresh (15 s) min-cell temperature —
+otherwise the 21 °C cutoff would run blind on stale data.  The refusal reasons
+are `feed_missing` (no record ever received / socket dropped), `feed_stale`
+(no record within 30 s) and `invalid` (records flow but the temperature is
+invalid or stale); `/status` reports them via `ok: false`, `telemetry_reason`
+and `blocked_reason`, and the QML shows the degraded state and disables Start
+(never Stop) while they hold.  READY itself stays with the factory model and
+the BMS (section 4.3): M-CAN `0x038` is not reliably visible to the feed on
+this head unit, so an unknown READY does not block Start in the daemon.
 
 The 2026-12-08 car run was in **READY / gear 5**; Park has not been validated
 as a state where the BMS accepts the manual start.
@@ -297,7 +307,9 @@ GET  /logs?source=daemon|install|restore
 POST /logs/dump
 ```
 
-`/status` fields: `state`, `precond_raw`, `batt_min_c`, `batt_valid`,
+`/status` fields: `ok` (false while the required telemetry is unhealthy, see
+5.2), `telemetry_reason` (`""`, `feed_missing`, `feed_stale` or `invalid`),
+`state`, `precond_raw`, `batt_min_c`, `batt_valid`,
 `temp_source`, `soc_pct`, `soc_valid`, `ready`, `utility`,
 `blocked`, `blocked_reason`, `dash`, `dash_allowed`, `factory_nav`, `retries`,
 `eta_s`, `message`, `park`, `park_known`, `gear`, `cable`, `cable_known`,

@@ -138,6 +138,7 @@
 #define VEHICLE_IDLE_DEBOUNCE_MS 2000
 #define TEMP_STALE_MS 15000
 #define SOC_STALE_MS 15000
+#define FEED_STALE_MS 30000           /* SPEC: feed records stale after 30 s */
 
 typedef enum {
     ST_IDLE = 0,
@@ -264,6 +265,8 @@ static uint8_t g_display_last[8];   /* our last 0x4E8 payload */
 static int64_t g_started_timeout_ms = STARTED_TIMEOUT_MS;
 static int64_t g_start_retry_ms = START_RETRY_MS;
 static int64_t g_stop_retry_ms = STOP_RETRY_MS;
+/* Bench seam for the required-telemetry freshness bound (SPEC: 30 s). */
+static int64_t g_feed_stale_ms = FEED_STALE_MS;
 
 /* micom send health: every dbus-send child is reaped; non-zero exits are
  * logged and counted so the UI can tell a failed send from a sent frame. */
@@ -1002,13 +1005,37 @@ static bool precond_active(void)
     return g_state == ST_PREPARING || g_state == ST_ACTIVE;
 }
 
+/* Required-telemetry health gate (issue #24).  The battery package requires
+ * scourge.power-telemetry@1, so Start and the /status "ok" flag need the
+ * feed to have delivered a record, to be fresh (SPEC: records are stale
+ * after 30 s) and to carry a usable min-cell temperature — otherwise the
+ * local 21 C cutoff would run blind on stale/invalid data.  READY itself
+ * stays with the factory model and the BMS (SPEC 4.3/5.2): M-CAN 0x038 is
+ * not reliably visible to the feed on this head unit, so an unknown READY
+ * must not block Start here. */
+static const char *telemetry_block_reason(void)
+{
+    int64_t now = now_ms();
+    if (g_feed_last_ms == 0)
+        return "feed_missing";   /* no feed record ever received */
+    if (now - g_feed_last_ms > g_feed_stale_ms)
+        return "feed_stale";     /* records stopped arriving */
+    if (!g_feed_connected)
+        return "feed_missing";   /* socket dropped between records */
+    if (!g_batt_valid || now - g_batt_ms > TEMP_STALE_MS)
+        return "invalid";        /* the 21 C cutoff cannot be evaluated */
+    return "";
+}
+
 static const char *blocked_reason(void)
 {
     /* The BMS / factory setting is the authority for READY, SoC and utility.
-     * The one local rule we keep is the WiCAN temperature cutoff: do not
-     * start preheating when the minimum battery temperature is at or above
-     * 21 C. */
+     * The local rules are the required-telemetry health gate above and the
+     * WiCAN temperature cutoff: do not start preheating when the minimum
+     * battery temperature is at or above 21 C. */
     if (g_state == ST_STOPPING) return "stopping";
+    const char *telemetry = telemetry_block_reason();
+    if (telemetry[0]) return telemetry;
     if (g_batt_valid && now_ms() - g_batt_ms <= TEMP_STALE_MS &&
         g_batt_min_c >= TEMP_CUTOFF_C)
         return "temp_high";
@@ -1584,6 +1611,7 @@ static size_t build_status(char *buf, size_t sz)
         if (elapsed < STARTED_TIMEOUT_MS) eta = (int)((STARTED_TIMEOUT_MS - elapsed) / 1000);
     }
     int blocked = blocked_reason()[0] ? 1 : 0;
+    const char *telemetry_reason = telemetry_block_reason();
     bool precond_confirmed = g_precond_known &&
                              (g_precond_raw == 0x05 || g_precond_raw == 0x10 ||
                               g_precond_raw == 0x15);
@@ -1627,7 +1655,7 @@ static size_t build_status(char *buf, size_t sz)
     stats_status_json(sj, sizeof(sj));
     return (size_t)snprintf(
         buf, sz,
-        "{\"ok\":true,\"state\":\"%s\",\"precond_raw\":%d,"
+        "{\"ok\":%s,\"telemetry_reason\":\"%s\",\"state\":\"%s\",\"precond_raw\":%d,"
         "\"precond_confirmed\":%s,"
         "\"batt_min_c\":%d,\"batt_valid\":%s,"
         "\"batt_raw\":\"%s\","
@@ -1661,6 +1689,7 @@ static size_t build_status(char *buf, size_t sz)
         "\"stats_export_dir\":\"%s\","
         "\"home_seq\":%d,\"home_source\":\"%s\",\"last_app_key\":%d,"
         "\"home_monitor\":%s,\"stats\":%s}\n",
+        telemetry_reason[0] ? "false" : "true", telemetry_reason,
         state_name(), g_precond_raw,
         precond_confirmed ? "true" : "false",
         g_batt_min_c, batt_fresh ? "true" : "false",
@@ -2776,7 +2805,7 @@ static void usage(const char *argv0)
     fprintf(stderr,
             "usage: %s [--feed-socket PATH] [--port 8088] [--status-file PATH]"
             " [--micom-send PATH] [--micom-bin PATH]\n"
-            "       %s [--temp-byte 2|4] [--temp-hold-ms N]"
+            "       %s [--temp-byte 2|4] [--temp-hold-ms N] [--feed-stale-ms N]"
             " [--session-bus-file PATH]\n"
             "       %s [--dbus-monitor PATH] [--no-session-monitor]"
             " [--retry-ms N] [--started-timeout-ms N]"
@@ -2816,6 +2845,8 @@ int main(int argc, char **argv)
             g_temp_byte = (atoi(argv[++i]) == 4) ? 4 : 2;
         else if (!strcmp(argv[i], "--temp-hold-ms") && i + 1 < argc)
             g_temp_hold_opt_ms = atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--feed-stale-ms") && i + 1 < argc)
+            g_feed_stale_ms = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--micom-check")) micom_check_flag = true;
         else if (!strcmp(argv[i], "--micom-test")) micom_test_mode = true;
         else if (!strcmp(argv[i], "--session-bus-file") && i + 1 < argc) g_session_bus_file = argv[++i];
@@ -2956,7 +2987,13 @@ int main(int argc, char **argv)
             BATTERY_DAEMON_VERSION, g_feed_socket, port);
     fflush(stderr);
 
-    (void)feed_connect();
+    if (feed_connect() < 0) {
+        /* Not fatal: feed_tick() retries every second and /status reports
+         * ok=false with blocked_reason=feed_missing until the feed appears. */
+        fprintf(stderr, "battery_daemon: feed %s unavailable at startup, retrying\n",
+                g_feed_socket);
+        fflush(stderr);
+    }
     int64_t last_status_write = 0;
     int64_t last_log_cap = 0;
     char last_status_sig[2048] = "";

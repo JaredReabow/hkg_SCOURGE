@@ -224,5 +224,71 @@ Item {
             tryVerify(function() { return done }, 3000)
             tile.destroy()
         }
+
+        // Issue #24: the daemon gates /status "ok" on required-telemetry
+        // health.  The page must surface the degraded state and disable
+        // Start for feed_missing/feed_stale/invalid — but never disable
+        // Stop while preheating, because the heater may still be running.
+        function test_preheat_blocked_on_degraded_telemetry() {
+            var page = pageComponent.createObject(scene, {
+                "x": 0, "y": 0, "width": 1920, "height": 630
+            })
+            verify(page !== null)
+            // Stills only: stop the polling timers so no XHR can replace
+            // the fixture with the host's real (unavailable) daemon state.
+            for (var i = 0; i < page.data.length; i++) {
+                var child = page.data[i]
+                if (child && child.interval !== undefined
+                        && child.running !== undefined)
+                    child.running = false
+            }
+            page.requested = true
+            page.serviceOk = true
+            AppPHEVModel.setReady(true)
+
+            var healthy = statusFixture()
+            healthy.ok = true
+            healthy.telemetry_reason = ""
+            page.applyStatus(healthy)
+            compare(page.telemetryOk, true)
+            compare(page.telemetryReason, "")
+            compare(page.preheatButtonEnabled(), true)
+            compare(page.statusText, "Live")
+
+            var reasons = ["feed_missing", "feed_stale", "invalid"]
+            for (var r = 0; r < reasons.length; r++) {
+                var d = statusFixture()
+                d.ok = false
+                d.telemetry_reason = reasons[r]
+                d.blocked = true
+                d.blocked_reason = reasons[r]
+                page.applyStatus(d)
+                compare(page.telemetryOk, false)
+                compare(page.telemetryReason, reasons[r])
+                compare(page.preheatButtonEnabled(), false)
+                compare(page.preheatButtonText(), page.strings.startBlocked)
+                verify(page.statusText !== "Live")
+                verify(page.preheatHintText().indexOf("Start blocked") >= 0)
+            }
+
+            // Stop stays available while preheating on degraded telemetry,
+            // including when a previous POST refusal left blockReason set.
+            var active = statusFixture()
+            active.ok = false
+            active.telemetry_reason = "feed_stale"
+            active.blocked = true
+            active.blocked_reason = "feed_stale"
+            active.state = "active"
+            page.blockReason = "feed_stale"
+            page.applyStatus(active)
+            page.preheatRequested = true
+            compare(page.preheatOn, true)
+            compare(page.preheatButtonEnabled(), true)
+            compare(page.preheatButtonText(), page.strings.stop)
+
+            page.preheatRequested = false
+            page.close()
+            page.destroy()
+        }
     }
 }

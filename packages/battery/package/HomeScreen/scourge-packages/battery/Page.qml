@@ -186,8 +186,10 @@ Item {
     readonly property real headerHeight: headerH
     readonly property real bodyHeight: bodyH
 
-    readonly property string statusText: serviceOk ? strings.live : "Service unavailable"
-    readonly property color statusTone: serviceOk ? theme.success : theme.danger
+    readonly property string statusText: !serviceOk ? "Service unavailable"
+        : !telemetryOk ? telemetryDownText() : strings.live
+    readonly property color statusTone: !serviceOk ? theme.danger
+        : !telemetryOk ? theme.warning : theme.success
     readonly property string outsideText: outsideTemp === "--" ? "--"
                                                                  : outsideTemp + " \u00b0C"
     readonly property bool etaNumeric: /[0-9]/.test(warmEtaText())
@@ -507,6 +509,12 @@ Item {
 
     // ---- daemon state (I-CAN) ----------------------------------------
     property bool serviceOk: false
+    // Required-telemetry health reported by the daemon (issue #24): the
+    // /status "ok" flag is false when the power-telemetry feed is missing,
+    // stale or carries an invalid min-cell temperature, so a Start would
+    // run blind.  Stop is never gated on this.
+    property bool telemetryOk: true
+    property string telemetryReason: ""
     property string heaterState: "idle"
     property int precondRaw: 0
     property int battMin: 0
@@ -644,7 +652,9 @@ Item {
                 && typeof AppPHEVModel.vcuEvReady !== "undefined")
             return AppPHEVModel.vcuEvReady === true
                    || AppPHEVModel.vcuEvReady === 1
-        return daemonReady
+        // The daemon READY fallback is only trustworthy while the required
+        // telemetry is healthy; a stale feed must not read as READY.
+        return telemetryOk && daemonReady
     }
     readonly property bool utility: {
         if (typeof AppPHEVModel !== "undefined") return AppPHEVModel.utilityMode === 2
@@ -725,8 +735,18 @@ Item {
         : "21\u00b0C \u2014"
     readonly property bool chargeModelAvailable: chargeModelKw >= 0 || chargeModelKw21 >= 0
 
+    function telemetryDownText() {
+        if (telemetryReason === "feed_missing") return "Telemetry feed missing"
+        if (telemetryReason === "feed_stale") return "Telemetry feed stale"
+        if (telemetryReason === "invalid") return "Telemetry invalid"
+        return "Telemetry degraded"
+    }
+
     function reasonText(reason) {
         if (!reason) return ""
+        if (reason === "feed_missing") return "Telemetry feed missing"
+        if (reason === "feed_stale") return "Telemetry feed stale"
+        if (reason === "invalid") return "Telemetry invalid"
         if (reason === "cable_plugged") return "Unplug the charging cable first"
         if (reason === "busy") return "Busy \u2014 try again"
         if (reason === "cooldown") return "Wait a moment and try again"
@@ -799,6 +819,9 @@ Item {
         if (heaterState === "stopping") return "Wait for the stop to complete"
         if (stopUnconfirmed) return "Tap Stop again \u2014 the heater may still be on"
         if (preheatOn) return "Tap to stop at any time"
+        // Degraded required telemetry blocks Start even when the factory
+        // READY gate passes (issue #24); the Stop affordance above stays.
+        if (!telemetryOk) return telemetryDownText() + " \u2014 Start blocked"
         // The daemon's refusal is the most specific reason; the READY gate
         // and the SoC/utility advisories follow.
         if (blockReason) return "Blocked: " + reasonText(blockReason)
@@ -814,14 +837,17 @@ Item {
         if (preheatPending) return strings.sending
         if (heaterState === "stopping") return "Stopping\u2026"
         if (preheatOn) return strings.stop
-        if (!ready || tempHigh || blockReason) return strings.startBlocked
+        if (!ready || tempHigh || blockReason || !telemetryOk) return strings.startBlocked
         return strings.start
     }
 
     function preheatButtonEnabled() {
+        // Stop stays available while preheating even on degraded telemetry
+        // (the heater may be running); only Start is gated on the daemon's
+        // required-telemetry health (issue #24).
         return serviceOk && !preheatPending && heaterState !== "stopping"
-               && !blockReason
-               && (preheatOn || (ready && !tempHigh))
+               && (preheatOn
+                   || (!blockReason && telemetryOk && ready && !tempHigh))
     }
 
     readonly property var warnings: {
@@ -830,6 +856,8 @@ Item {
         // them behind "+N more".
         if (blockReason)
             w.push("Preheat request blocked: " + reasonText(blockReason) + ".")
+        if (serviceOk && !telemetryOk)
+            w.push(telemetryDownText() + " \u2014 preheat Start is blocked until the feed recovers.")
         if (doorBlockLocal)
             w.push("Charge door: " + reasonText(doorBlockLocal) + ".")
         if (heaterState === "timeout")
@@ -910,6 +938,11 @@ Item {
         retries = d.retries
         etaS = d.eta_s
         daemonMessage = d.message
+        // Required-telemetry health (issue #24): the daemon gates "ok" on
+        // the feed being present, fresh and carrying a valid min-cell
+        // temperature; surface it instead of trusting any HTTP 200.
+        telemetryOk = d.ok !== false
+        telemetryReason = (typeof d.telemetry_reason === "string") ? d.telemetry_reason : ""
 
         daemonPark = d.park === true
         daemonParkKnown = d.park_known === true
@@ -1163,7 +1196,7 @@ Item {
     function togglePreheat() {
         if (!serviceOk || preheatPending || heaterState === "stopping") return
         var wantOn = !preheatOn
-        if (wantOn && (!ready || tempHigh)) return
+        if (wantOn && (!ready || tempHigh || !telemetryOk)) return
         preheatPending = true
         preheatRetries = 0
         blockReason = ""

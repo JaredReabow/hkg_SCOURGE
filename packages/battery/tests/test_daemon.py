@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -46,8 +47,8 @@ def send(s, can_id, data):
     s.send(struct.pack("=IB3x8s", can_id, len(data), bytes(data)))
 
 
-def http(path, method="GET"):
-    req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", method=method)
+def http(path, method="GET", port=PORT):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method)
     with urllib.request.urlopen(req, timeout=2) as r:
         return json.loads(r.read().decode())
 
@@ -80,9 +81,9 @@ def read_log(path):
         return ""
 
 
-def expect_409(path, reason):
+def expect_409(path, reason, port=PORT):
     try:
-        http(path, "POST")
+        http(path, "POST", port)
         raise AssertionError(f"{path} should be blocked ({reason})")
     except urllib.error.HTTPError as e:
         body = json.loads(e.read().decode())
@@ -169,9 +170,9 @@ def main():
     feed_dir = tempfile.mkdtemp(prefix="battery_feed_")
     feed_sock = os.path.join(feed_dir, "feed.sock")
 
-    def pt_http(path):
+    def pt_http(path, port=PT_PORT):
         with urllib.request.urlopen(
-                f"http://127.0.0.1:{PT_PORT}{path}", timeout=2) as r:
+                f"http://127.0.0.1:{port}{path}", timeout=2) as r:
             return json.loads(r.read().decode())
 
     pt_proc = subprocess.Popen(
@@ -326,6 +327,17 @@ def main():
         assert st["batt_valid"] is False, st
         assert st["soc_valid"] is False, st
         assert http("/stats")["stats_samples"] == stats_before, st
+        # Issue #24: with the min-cell temperature invalid the 21 C cutoff
+        # cannot be evaluated, so Start is refused and no micom TX frame is
+        # sent (cache polls from power-telemetryd are not TX frames).
+        assert st["ok"] is False and st["blocked_reason"] == "invalid", st
+        assert st["telemetry_reason"] == "invalid", st
+        before = read_log(dbus_log)
+        expect_409("/start", "invalid")
+        time.sleep(0.3)
+        new = [l for l in read_log(dbus_log)[len(before):].splitlines()
+               if "array:byte:" in l and "AskCANMMCANMicomReq" not in l]
+        assert not new, ("refused start sent micom frames", new)
         send(s, 0x2FC, [0x0A, 0, 7, 8, 0, 0, 0x90, 0x9D])
         time.sleep(0.2)
         print("out-of-range CAN values rejected ok")
@@ -761,6 +773,12 @@ def main():
             else:
                 raise AssertionError("fast daemon did not start")
 
+            # Issue #24: Start now requires fresh required telemetry (a
+            # valid min-cell temperature), so send a 0x2FC for this daemon
+            # before the start below.
+            send(s, 0x2FC, [0x0A, 0, 7, 8, 0, 0, 0x90, 0x9D])
+            time.sleep(0.3)
+
             # No status frames: one burst, then report an UNCONFIRMED
             # request after the started timeout. Never claim heating
             # without evidence.
@@ -818,6 +836,9 @@ def main():
             time.sleep(0.1)
             http2("/stop", "POST")
             wait_state2("idle", timeout=4.0)
+            # Issue #24: refresh the required telemetry before this start.
+            send(s, 0x2FC, [0x0A, 0, 7, 8, 0, 0, 0x90, 0x9D])
+            time.sleep(0.3)
             before = read_log(dbus_log)
             r = http2("/start", "POST")
             assert r["ok"] is True, r
@@ -876,9 +897,28 @@ def main():
         r = http("/env?ambient_c=15&heat_w=1800", "POST")
         assert r["ok"] is True, r
         time.sleep(0.5)
-        preheat_files = sorted(glob.glob(os.path.join(curve_dir, "preheat", "*.sbc")))
-        assert preheat_files, "no preheat curve file created"
-        preheat_path = Path(preheat_files[-1])
+        # Issue #24 bench hygiene: Start now requires fresh telemetry, so the
+        # 0x2FC inserts for the fast-timing second instance (proc2) keep the
+        # temperature valid during proc2's section too.  proc2 shares this
+        # curve dir and leaves finalized session files behind, and the main
+        # daemon's current session may be one that started during proc2's
+        # section — so name order no longer identifies the file under test.
+        # Pick the session file actually being written (no footer yet).
+        preheat_path = None
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            for cand in reversed(sorted(glob.glob(
+                    os.path.join(curve_dir, "preheat", "*.sbc")))):
+                try:
+                    if not decode_curve_log.decode_file(Path(cand))["complete"]:
+                        preheat_path = Path(cand)
+                        break
+                except Exception:
+                    continue
+            if preheat_path is not None:
+                break
+            time.sleep(0.1)
+        assert preheat_path is not None, "no active preheat curve file"
         size_first = preheat_path.stat().st_size
         time.sleep(1.5)
         assert preheat_path.stat().st_size == size_first, \
@@ -998,6 +1038,146 @@ def main():
         assert abs(snap["soc_pct"] - 78.5) < 0.01, snap
         assert snap["valid"] != 0, snap
         print("power-telemetry snapshot ok")
+
+        # ---- required-telemetry freshness gating (issue #24) ---------
+        # A dedicated daemon + producer pair on their own socket and ports
+        # so the main suite above is untouched.  --feed-stale-ms shortens
+        # the SPEC 30 s feed bound so the stale case runs fast.
+        PORT3 = 18190
+        PT_PORT3 = 18199
+        feed_dir3 = tempfile.mkdtemp(prefix="battery_feed3_")
+        feed_sock3 = os.path.join(feed_dir3, "feed.sock")
+        stats_dir3 = tempfile.mkdtemp(prefix="battery_stats3_")
+        curve_dir3 = tempfile.mkdtemp(prefix="battery_curve3_")
+
+        def http3(path, method="GET"):
+            return http(path, method, PORT3)
+
+        def wait3(field, want, timeout=6.0):
+            end = time.time() + timeout
+            st = None
+            while time.time() < end:
+                st = http3("/status")
+                if st.get(field) == want:
+                    return st
+                time.sleep(0.05)
+            raise AssertionError(f"daemon3 {field} {want!r} not reached; last={st}")
+
+        def no_micom_tx(before, what):
+            # Transmit frames log "array:byte:..."; power-telemetryd's cache
+            # polls match too, so exclude AskCANMMCANMicomReq lines.
+            new = [l for l in read_log(dbus_log)[len(before):].splitlines()
+                   if "array:byte:" in l and "AskCANMMCANMicomReq" not in l]
+            assert not new, (what, new)
+
+        daemon3 = None
+        pt3 = None
+        try:
+            # feed_missing: daemon up with no producer on the socket.
+            daemon3 = subprocess.Popen(
+                [DAEMON, "--feed-socket", feed_sock3, "--port", str(PORT3),
+                 "--status-file", "/tmp/battery_status3.json",
+                 "--stats-dir", stats_dir3, "--curve-dir", curve_dir3,
+                 "--micom-send", stub, "--micom-bin", stub,
+                 "--no-session-monitor", "--feed-stale-ms", "1500"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+            for _ in range(50):
+                try:
+                    http3("/health")
+                    break
+                except Exception:
+                    time.sleep(0.05)
+            else:
+                raise AssertionError("daemon3 did not start")
+            st = http3("/status")
+            assert st["ok"] is False, st
+            assert st["blocked_reason"] == "feed_missing", st
+            assert st["telemetry_reason"] == "feed_missing", st
+            before = read_log(dbus_log)
+            expect_409("/start", "feed_missing", PORT3)
+            time.sleep(0.4)
+            no_micom_tx(before, "feed_missing start sent micom frames")
+            print("feed_missing refuses start with zero micom TX ok")
+
+            # The producer appears: the feed recovers and a healthy feed
+            # starts unchanged.
+            pt3 = subprocess.Popen(
+                [PT_DAEMON, "--iface", IFACE, "--aux-iface", "",
+                 "--port", str(PT_PORT3), "--socket", feed_sock3,
+                 "--micom-bin", stub, "--sample-ms", "20", "--no-gps"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+            for _ in range(50):
+                try:
+                    pt_http("/health", PT_PORT3)
+                    break
+                except Exception:
+                    time.sleep(0.05)
+            else:
+                raise AssertionError("power-telemetryd3 did not start")
+            send(s, 0x2FC, [0x0A, 0, 7, 8, 0, 0, 0x90, 0x9D])
+            st = wait3("ok", True)
+            assert st["blocked_reason"] == "" and st["telemetry_reason"] == "", st
+            before = read_log(dbus_log)
+            r = http3("/start", "POST")
+            assert r["ok"] is True, r
+            time.sleep(0.6)
+            new = [l for l in read_log(dbus_log)[len(before):].splitlines()
+                   if "0x00,0xc7,0x08" in l]
+            assert len([l for l in new if "0x40,0x03" in l]) >= 3, new
+            http3("/stop", "POST")
+            wait3("state", "idle", timeout=5.0)
+            print("feed recovery: healthy feed starts unchanged ok")
+
+            # feed_stale: SIGSTOP keeps the socket open but stops records;
+            # past --feed-stale-ms the daemon must refuse Start.
+            os.kill(pt3.pid, signal.SIGSTOP)
+            st = wait3("blocked_reason", "feed_stale")
+            assert st["ok"] is False and st["telemetry_reason"] == "feed_stale", st
+            before = read_log(dbus_log)
+            expect_409("/start", "feed_stale", PORT3)
+            time.sleep(0.4)
+            no_micom_tx(before, "feed_stale start sent micom frames")
+            os.kill(pt3.pid, signal.SIGCONT)
+            st = wait3("ok", True)
+            assert st["blocked_reason"] == "", st
+            r = http3("/start", "POST")
+            assert r["ok"] is True, r
+            http3("/stop", "POST")
+            wait3("state", "idle", timeout=5.0)
+            print("feed_stale refuses start; SIGCONT recovery starts ok")
+
+            # invalid: records flow but the min-cell temperature is out of
+            # range, so the 21 C cutoff cannot be evaluated.
+            send(s, 0x2FC, [0x0A, 0, 70, 8, 0, 0, 0x90, 0xFF])
+            st = wait3("blocked_reason", "invalid")
+            assert st["ok"] is False and st["telemetry_reason"] == "invalid", st
+            before = read_log(dbus_log)
+            expect_409("/start", "invalid", PORT3)
+            time.sleep(0.4)
+            no_micom_tx(before, "invalid start sent micom frames")
+            send(s, 0x2FC, [0x0A, 0, 7, 8, 0, 0, 0x90, 0x9D])
+            wait3("ok", True)
+            print("invalid telemetry refuses start; valid frame recovers ok")
+        finally:
+            if pt3 is not None:
+                try:
+                    os.kill(pt3.pid, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+                pt3.terminate()
+                try:
+                    pt3.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    pt3.kill()
+            if daemon3 is not None:
+                daemon3.terminate()
+                try:
+                    daemon3.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    daemon3.kill()
+            shutil.rmtree(feed_dir3, ignore_errors=True)
+            shutil.rmtree(stats_dir3, ignore_errors=True)
+            shutil.rmtree(curve_dir3, ignore_errors=True)
 
         print("ALL TESTS PASSED")
         return 0
