@@ -127,3 +127,43 @@ python3 packages/common/test_tweaks_platform_plan.py --write-manifests
 The host tile and all ten controls set `allow_driving: true`; the owner
 explicitly wants Tweaks usable while moving. Migration/install remains
 parked-gated.
+
+## Country / region (blocked)
+
+The owner requested **Australia** and **United Kingdom (factory Europe)**
+profiles covering native Settings/Home and navigation. The existing
+`tweaks-auto-dst` package is WIP and offline-tested; its separate
+`auto-dst.enabled` and `auto-dst.zone` controls only drive the DST switch
+(not country/region or the normal clock timezone) and are not car-validated.
+No country/region control exists yet; it is blocked on a verified backend
+for the 260128 EU firmware.
+
+The owner reports two owner-local, unshipped helpers outside this
+repository: one binds a hash-pinned Australian `AppSetup` candidate before
+the launcher starts and can detach the bind to reveal the factory executable;
+a separate navigation helper verifies the Australian payload and switches or
+restores the on-disk navigation pointer. That navigation helper is not
+`tools/appnavi-remote`, which only sends Map/Home ApplicationManager
+transitions. The country codes are 5 = Europe/factory and 12 = Australia;
+the AU navigation handover still follows an initial country-5 launch. Each
+helper verifies only its own change, and their hashes and capture evidence
+are not recorded here. There is no shared profile transaction that chooses
+the correct boot path, recovers the previous profile after a partial apply,
+and verifies both native Settings/Home and the running AppNavi country and
+map files.
+
+For a managed contribution, the backend needs an owner-authorized,
+platform-owned apply path and mapping, an allowlisted profile selection
+stored atomically, and exact preimages for rollback in either direction. A
+profile switch must be parked-gated with the fresh gear check at the mutation
+boundary and must not inherit the existing ten controls' `allow_driving:
+true` exception unless explicitly reviewed. Build the Australian assets from
+verified owner-supplied firmware, retain the factory rollback inputs locally,
+and add the [porting gates](../../docs/09-porting.md) and hash pins for any
+other firmware or region target. The page depends on a backend that reports
+the saved selection separately from the inspected effective profile, along
+with a restart requirement or apply error. Verify interrupted-apply recovery
+offline. Use a verified restore capture for the two-way cold-boot trial,
+including country 12 from the first Australian navigation launch. See the
+[package platform](../../docs/25-package-platform.md#6-tweaks-and-reboot-host-and-contributions)
+and [UI contribution contract](../../docs/26-ui-contributions.md).
