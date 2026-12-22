@@ -8,8 +8,10 @@ so an update run in the foreground would be killed halfway through.
 Only the daemon binary is replaced. Configuration, credentials, the SSH host
 keys, `authorized_keys`, QML and the USB-SSH boot unit are untouched.
 
-> Owner-authorized maintenance only. This procedure is not car-validated and
-> does not replace the normal bundle install/release checks.
+- Owner-authorized legacy maintenance only. This procedure is not
+  car-validated and does not replace the manager-first package install or
+  release checks (`docs/38`). Only historical build-5 artifacts and specific
+  artifacts with recorded acceptance are car-validated.
 
 ## Prerequisites
 
@@ -124,17 +126,14 @@ desktop is a separate connection and stays up. From the Pi, wait for the car
 to return and then read the staged result:
 
 ```sh
-# On the Pi (or from the desktop through the Pi):
-while ! ssh -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null \
-        -p 2224 wifi1b@10.55.0.2 \
+# On the Pi (or from the desktop through the Pi): configure host keys
+# normally first; BatchMode never prompts.
+while ! ssh -o BatchMode=yes -p 2224 wifi1b@10.55.0.2 \
         'test -f /rw_data/wifi1b/hotswap.result'; do
     sleep 2
 done
 
-ssh -o BatchMode=yes -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null \
-    -p 2224 wifi1b@10.55.0.2 \
+ssh -o BatchMode=yes -p 2224 wifi1b@10.55.0.2 \
     'cat /rw_data/wifi1b/hotswap.result; tail -100 /rw_data/wifi1b/hotswap.log'
 ```
 
@@ -189,6 +188,6 @@ silently removed.
 - Updating the daemon while the radio is owned by another app is safe for the
   USB listener: dropbear, the key files and the usb0 firewall rule do not
   mutate `wlan0`.
-- A full payload/QML/dropbear update still uses the normal USB bundle flow;
+- A full payload/QML/dropbear update still uses the legacy USB bundle flow;
   this procedure is only for a daemon binary already validated by the build
   and tests.

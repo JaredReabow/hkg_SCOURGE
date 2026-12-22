@@ -1,22 +1,33 @@
 #!/bin/sh
 # SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 # SPDX-License-Identifier: AGPL-3.0-only
-# compose.sh — assemble ONE combo USB stick with the selected SCOURGE packages.
+# compose.sh — LEGACY builder: assemble one combo USB stick with the selected
+# SCOURGE packages for historical build-5 maintenance/recovery and tests.
 #
-# Proven pattern (combo v3): each package ships its own installer as
+# DEPRECATED for new installs. New package installs and migrations use the
+# manager-first lifecycle in docs/38-installation-and-migration.md.
+#
+# Proven pattern (legacy combo v3/v4): each package ships its own installer as
 # combo/<pkg>/stage.sh (+ restore.sh); the master run_stuff.sh runs the
 # selected installers in a fixed dependency order — battery -> wifi -> tweaks
-# -> wifi1b -> migrate -> airplay — because each installer detects the current
-# QML base. AirPlay is last so it patches the canonical QML after Wifi1b/migrate.
-# and picks a matching variant.  A Wifi1b selection without wifi/migrate is
-# the standalone layout and is marked combo/standalone.
+# -> wifi1b -> airplay — because each installer detects the current QML base.
+# `migrate` is QUARANTINED historical/unsupported and is refused before any
+# build, staging or write (STOP and preserve state, docs/38 §3.1). AirPlay is
+# last so it patches the canonical QML after Wifi1b and picks a matching
+# variant.  A Wifi1b selection without wifi is the standalone layout and is
+# marked combo/standalone.
 # Restore runs in reverse. The failsafe's md5 gate re-runs the master script
 # whenever its content (the MODE= line) changes.
 #
-# Usage:
+# Usage (legacy only):
 #   compose.sh /path/to/mounted/stick [battery,wifi,tweaks]
 #   (no package list = interactive prompt)
 set -eu
+cat >&2 <<'EOF'
+DEPRECATED: packages/compose.sh builds legacy build-5 combo/standalone USB
+sticks for existing maintenance, recovery and tests. Do not use for new
+installs; see docs/38-installation-and-migration.md (manager-first).
+EOF
 HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 TARGET="${1:?usage: compose.sh /path/to/stick [pkg,pkg,...]}"
 SELECTION="${2:-}"
@@ -29,7 +40,7 @@ trap '[ -z "${BATTERY_BUILD:-}" ] || rm -rf "$BATTERY_BUILD"' EXIT
 [ "$TARGET" != "/" ] || { echo "refusing to deploy to /" >&2; exit 1; }
 
 # --- package selection -----------------------------------------------------------
-AVAILABLE="sigfree battery wifi tweaks wifi1b migrate airplay java button-gate applauncher dmclient-gate"
+AVAILABLE="sigfree battery wifi tweaks wifi1b airplay java button-gate applauncher dmclient-gate"
 DEFAULT_ORDER="battery wifi tweaks"
 WIP_STAGES="button-gate applauncher dmclient-gate"
 
@@ -41,7 +52,6 @@ if [ -z "$SELECTION" ]; then
     echo "  tweaks  — night-mode fixes, auto-DST, OTA block, disclaimer, Reboot app"
     echo "  airplay — AirPlay mirroring receiver (WIP, local branch, car-pending)"
     echo "  wifi1b  — separate CarPlay AP/client app beside WiFi (or standalone)"
-    echo "  migrate — one-way: remove WiFi, keep Battery/Tweaks and rebase Wifi1b"
     echo "  java    — headless Temurin 25 runtime for JAR apps/daemons (WIP, VM-validated, car-pending)"
     echo "  [WIP, signatureless-update research — docs/08; VM-validated, car-pending]"
     echo "  button-gate   — AppScomoDM stubs + drive wrapper + watcher (tools/update-debug)"
@@ -51,6 +61,17 @@ if [ -z "$SELECTION" ]; then
     read -r SELECTION
     [ -n "$SELECTION" ] || SELECTION="$DEFAULT_ORDER"
 fi
+
+# `packages/migrate` is quarantined historical/unsupported: refuse any
+# selection containing it before any build, staging or target write. There is
+# no environment switch or bypass for this check.
+for pkg in $(printf '%s\n' "$SELECTION" | tr ',' ' '); do
+    case "$(printf '%s' "$pkg" | tr '[:upper:]' '[:lower:]')" in
+        migrate)
+            echo "ERROR: migrate is QUARANTINED historical/unsupported: STOP and preserve state (docs/38 §3.1); refusing before build/stage/writes." >&2
+            exit 2 ;;
+    esac
+done
 
 SELECTED=""
 for pkg in $(echo "$SELECTION" | tr ',' ' '); do
@@ -82,20 +103,19 @@ BUILD_LIST="$SELECTED"
 [ "$SIGFREE" = 0 ] || BUILD_LIST="sigfree${BUILD_LIST:+ $BUILD_LIST}"
 
 # A Wifi1b-only selection beside Battery/Tweaks is the standalone layout: it
-# never reinstalls WiFi and has no one-way migration stage.  build_flat.sh
-# requests this explicitly; an interactive selection gets the same treatment.
+# never reinstalls WiFi and has no migration stage.  build_flat.sh requests
+# this explicitly; an interactive selection gets the same treatment.
 STANDALONE=0
 case " $SELECTED " in
     *" wifi1b "*)
         case " $SELECTED " in
-            *" wifi "*|*" migrate "*) ;;
+            *" wifi "*) ;;
             *) STANDALONE=1 ;;
         esac ;;
 esac
 if [ "${SCOURGE_STANDALONE:-0}" = 1 ]; then
     case " $SELECTED " in
-        *" wifi "*|*" migrate "*)
-            echo "standalone bundle must not include wifi or migrate" >&2; exit 1 ;;
+        *" wifi "*) echo "standalone bundle must not include wifi" >&2; exit 1 ;;
     esac
     for required in battery tweaks wifi1b; do
         case " $SELECTED " in
@@ -116,7 +136,7 @@ if [ "${SCOURGE_SKIP_BUILD:-0}" != "1" ]; then
                 echo "manager build failed" >&2; exit 1; }
             sh "$HERE/sigfree/scripts/build_payload.sh" >/dev/null 2>&1 || {
                 echo "sigfree bundle build failed" >&2; exit 1; } ;;
-        battery|wifi|tweaks|airplay|wifi1b|migrate|java)
+        battery|wifi|tweaks|airplay|wifi1b|java)
             echo "== building package: $pkg"
             if [ "$pkg" = battery ]; then
                 mkdir -p "$HERE/battery/out"
@@ -161,7 +181,7 @@ BUNDLE_LAYOUT=combo
 # battery,tweaks-only bundle must leave a working WiFi app alone.
 STOPS_WIFI=0
 case " $SELECTED " in
-    *" wifi "*|*" wifi1b "*|*" migrate "*) STOPS_WIFI=1 ;;
+    *" wifi "*|*" wifi1b "*) STOPS_WIFI=1 ;;
 esac
 
 stage_pkg() {
@@ -244,7 +264,7 @@ fi
 
 for pkg in $SELECTED; do
     case "$pkg" in
-    battery|wifi|tweaks|airplay|wifi1b|migrate|java) stage_pkg "$pkg" ;;
+    battery|wifi|tweaks|airplay|wifi1b|java) stage_pkg "$pkg" ;;
     *) stage_wip "$pkg" ;;
     esac
 done
@@ -550,11 +570,7 @@ run_stage(){
             [ ! -f "\$USB_DIR/\$input" ] || cp -f "\$USB_DIR/\$input" "\$stage_dir/\$input"
         done ;;
     esac
-    # A WiFi-removal bundle rebuilds the shared QML in its migrate stage, so
-    # Wifi1b must not fail on unknown current bytes or patch them first.
-    _defer=""
-    [ "\$name" = wifi1b ] && [ -f "\$COMBO/migrate/stage.sh" ] && _defer=1
-    USB_DIR="\$stage_dir" SCOURGE_STICK_DIR="\$STICK_DIR" WIFI1B_DEFER_QML="\$_defer" \
+    USB_DIR="\$stage_dir" SCOURGE_STICK_DIR="\$STICK_DIR" \
         /bin/sh "\$script" >> "\$LOG" 2>&1
     stage_rc=\$?
     status=\$(sed -n 's/^status=\([^ ]*\).*/\1/p' "\$stage_result" 2>/dev/null | tail -n 1)
@@ -734,10 +750,14 @@ EOF
 cp -f "$HERE/../payload/run_stuff.sample.sh" "$STAGE/run_stuff.sample.sh" 2>/dev/null || true
 {
 cat <<EOF
-SCOURGE combo stick
-===================
+SCOURGE combo stick (legacy build-5 maintenance/recovery)
+==========================================================
 Packages: $ORDER
 Bundle layout: $BUNDLE_LAYOUT
+
+DEPRECATED for new installs: this legacy build-5 stick is retained for
+existing maintenance, recovery and tests. Manager-first packages use
+docs/38-installation-and-migration.md.
 
 SCOURGE — The SCOURGE Project contributors (AGPL-3.0-or-later, with the
 attribution terms in the project LICENSE). Firmware: Ioniq 5 Gen5W_L 260128.

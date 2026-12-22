@@ -10,8 +10,18 @@ through managed `scourge-pkg plan/apply`, AppHomeScreen restarted through
 AppLauncher with no reboot, and a 10-minute DLT/CPU window on the car showed
 zero TweaksText/reference errors, rendered tile/page/controls, one
 Tweaks/Reboot tile, and ~14% AppHomeScreen CPU (14.1% cumulative, 13.8% over
-a 10 s sample). The separate debloat/DLT packages remain WIP/potentially
-unstable.
+a 10 s sample). This is host-scope evidence, not a general package/car
+validation. The separate debloat/DLT packages remain WIP/potentially unstable
+(all-seven debloat clean boot is not validated; `systemd-tune` is BREAKS UI
+LOAD — DO NOT USE); see `docs/38-installation-and-migration.md` for
+installation and migration.
+
+**Status: WIP. Offline/plan/apply/host-Qt tests pass; the Tweaks host 0.1.4
+scope was car-tested on 2026-12-18 (see README). The separate debloat/DLT
+packages remain WIP/potentially unstable; all-seven debloat clean boot is not
+validated and `systemd-tune` is BREAKS UI LOAD — DO NOT USE. The legacy USB
+routes are deprecated for new installs; `docs/38-installation-and-migration.md`
+is the install/migration entry point.**
 
 - Package id `tweaks`, schema 2, class `app`, scope `package`, lineage
   `scourge.tweaks`; provides `ui.host.tweaks@1` and requires `tweaks.core@1`.
@@ -34,15 +44,19 @@ unstable.
   update together. `Tile.qml` and `ControlRow.qml` import `"."` so the
   directory `qmldir` `TweaksText` singleton resolves on the car Qt 5.4.1 and
   in the offline Qt 6 test tree.
-- Reads the manager-derived docs/26 registry and the installed timezone
-  catalog under `/rw_data/scourge/packages/<id>/ui/`. The manager registry
+- Reads the manager-published docs/26 registry
+  (`/rw_data/scourge/ui/registry/tweaks.json`, derived from installed receipts)
+  and the installed timezone catalog under
+  `/rw_data/scourge/packages/<id>/ui/`. The host reads the registry, never a
+  package-supplied URL or package file directly. The manager registry
   `state_revision` is the apply handshake; the core's `/control`
   `state_revision` is its own read/liveness counter and is never sent as the
   registry generation.
 - Manager plan/apply is exercised by
   `packages/common/test_tweaks_platform_plan.py`.
-- Host scope car-tested at 0.1.4 (2026-12-18); the separate debloat/DLT
-  packages remain WIP/potentially unstable.
+- Host scope car-tested at 0.1.4 (2026-12-18), limited host-scope evidence;
+  the separate debloat/DLT packages remain WIP/potentially unstable. See
+  `docs/38-installation-and-migration.md` for installation/migration.
 
 ## Page design
 

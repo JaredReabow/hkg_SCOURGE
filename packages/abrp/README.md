@@ -23,10 +23,14 @@ WIP / offline-validated and deployed to the owner's car as 0.1.1.  0.1.0
 was live-verified against the real ABRP endpoint; 0.1.1's storage/version
 and boot-fix service checks are on-car evidence, with the owner confirming
 on 2026-12-22 that the deployed forwarder works properly after boot; full
-car-validation sign-off is still pending.  The package is not installed by
-this document.  See [`docs/36-abrp-forwarder.md`](../../docs/36-abrp-forwarder.md)
+car-validation sign-off is still pending. The 2026-12-22 source hardening
+(sample-timestamp freshness, non-finite field filtering and one bounded 8 s
+TLS deadline) is offline/host-tested only; the exact rebuilt manifest is not
+recorded as car-deployed.  The package is not installed by this document.  See
+[`docs/36-abrp-forwarder.md`](../../docs/36-abrp-forwarder.md)
 for the API contract, buffer state machine, coverage definition, security and
-validation status.
+validation status, and `docs/38-installation-and-migration.md` for the
+manager-first install/migration flow.
 
 ## Build and test
 

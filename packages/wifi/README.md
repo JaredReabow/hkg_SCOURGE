@@ -1,5 +1,17 @@
 # WiFi / Wireless CarPlay / SSH app — Ioniq 5 Gen5W (260128)
 
+> **Lane status / deprecation:** this directory is the **legacy** build-5 WiFi
+> USB installer/app (id/surface `wifi` historically, `wifi_daemon`, 8090,
+> account `car`). Its standalone/combo USB flow is deprecated for new
+> installs; retained for historical build-5 maintenance, restore/recovery,
+> migrations and host tests. The manager-first schema-2 **`wifi`** package is
+> built from the frozen Wifi1b tree under
+> [`packages/wifi1b/package/`](../wifi1b/package/README.md) and is
+> WIP/offline-tested only, not car-validated. See
+> [`docs/38-installation-and-migration.md`](../../docs/38-installation-and-migration.md).
+> Only historical build 5 is car-validated firmware; current-tree builds
+> default to build 6 WIP.
+
 A QML home-screen app plus a static C daemon that controls the head unit's
 onboard Broadcom WLAN (`wlan0`), starts a wireless CarPlay access point, and
 runs a small SSH server.
@@ -96,18 +108,21 @@ wifi_app/
 
 ---
 
-## Build
+## Build (legacy build-5 USB lane)
+
+Prerequisites: `SCOURGE_DROPBEAR=<static dropbearmulti>` (or a pinned
+`bin/dropbearmulti`) and `SCOURGE_ROOTFS=<extracted matching 260128 rootfs>`
+(or staged `work/rootfs`; used for the mDNS artifact and stock QML hashes).
 
 ```sh
 cd packages/wifi
-sh scripts/build_payload.sh
+SCOURGE_DROPBEAR=<dropbearmulti> SCOURGE_ROOTFS=<rootfs> sh scripts/build_payload.sh
 ```
 
-This builds `src/wifi_daemon`, regenerates QML artifacts and icons, copies the
-static `dropbearmulti` from the package's pinned build (or `SCOURGE_DROPBEAR`
-owner-provided static binary), and assembles the output below. Set
-`SCOURGE_ROOTFS` to your extracted, pinned 260128 rootfs if it is not staged
-at `work/rootfs`; it is also used for the disarmed mDNS experiment artifact.
+This legacy build is deprecated for new installs (see notice above). It
+builds `src/wifi_daemon`, regenerates QML artifacts and icons, copies the
+static `dropbearmulti` (from `SCOURGE_DROPBEAR` or the package's
+`bin/dropbearmulti`), and assembles the output below.
 
 ```text
 out/usb/            copied to the USB stick
@@ -146,7 +161,7 @@ not raw historical credential-bearing transcripts; original logs remain private.
 
 ---
 
-## Install
+## Install (legacy build-5 USB lane; not for new manager installs)
 
 1. Copy `out/usb/*` to the USB root.
 2. Optional: put your `wifi.txt` at the USB root (see below).

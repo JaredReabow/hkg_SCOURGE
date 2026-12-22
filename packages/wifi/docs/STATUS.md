@@ -1,3 +1,8 @@
+**Lane notice (historical):** this status records the legacy WiFi installer
+and its VM evidence. It is not validation of the current manager-first
+schema-2 `wifi` package (WIP, offline-only) or of a new combo/standalone
+install (deprecated for new installs; `docs/38`).
+
 # Status — WiFi app build
 
 **Date:** 2026-11-06

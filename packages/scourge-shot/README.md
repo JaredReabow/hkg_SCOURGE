@@ -14,58 +14,49 @@ Two pieces:
   directory.
 
 Status: **car-validated 2026-12-15 (v0.2.1)** on firmware 260128 for the
-install, on-car capture, log_data storage/rotation and desktop pull; see
-`docs/STATUS.md` for the receipts, hashes, upgrade trail and the temporary
-apply-gate note. Host tests pass. This is one utility package's evidence, not
-a general validation of the manager apply path.
+upgrade install, on-car capture, log_data storage/rotation and desktop pull
+**only for the locally built 0.2.0→0.2.1 upgrade-bundle manifest**
+(`381cc679e31d0f62e2d9a5d463ad81678f229246cec873436adb41f251f25d23`);
+see `docs/STATUS.md` for the receipts, upgrade trail, disclosure of the
+unsigned-H1/root-mode/CLI Park-override devloop use and hashes. The committed
+fresh-install manifest (`0b28af2860090a76e8cdc636d69ea33056cb9353fc1ececfe8c793e6ee7c39b9`,
+`prior: absent`) remains `validation: offline-only` and is not car-validated;
+plans from it must keep that disclosure. Host tests pass. This is one utility
+package's evidence, not general validation of the manager apply/repair,
+fresh-install or signed-release path.
 
 ## Install (schema-2 manager)
 
-The car must be parked/off-road and already run the SCOURGE package manager.
-Build the clean bundle on the desktop:
+Follow `docs/38-installation-and-migration.md` §2.4/§5 for the manager-first
+flow (the legacy routes are deprecated). The car must be parked/off-road and
+already run the SCOURGE package manager. Build the clean bundle on the
+desktop:
 
 ```sh
 make -C packages/scourge-shot bundle
 ```
 
-The committed manifest is the fresh-install variant (`prior: absent`). To
-upgrade an existing install, build the upgrade variant with its exact current
-payload hash:
+The committed manifest is the fresh-install variant (`prior: absent`, sha
+`0b28af28…`). It still declares `validation: offline-only` and was not the
+car-tested artifact; its plans must retain the `validation-not-car` /
+`missing-car-evidence` Soft disclosures. Do not describe this fresh manifest
+as car-validated.
+
+For an upgrade bundle with an exact installed prior hash:
 
 ```sh
 make -C packages/scourge-shot bundle-upgrade PRIOR=<installed-sha256>
 ```
 
-Copy `packages/scourge-shot/out/bundle/scourge-shot` to the car (for example
-under `/tmp/scourge-shot-bundle`) and run:
-
-```sh
-scourge-pkg plan /tmp/scourge-shot-bundle --allow-unsigned --json
-scourge-pkg apply /tmp/scourge-shot-bundle --approve --allow-unsigned \
-  --accept-warning bundle.unsigned --confirm-h1 --consent-fp <plan-consent-fp>
-```
-
-The bundle is unsigned, so the manager raises the H1 `bundle.unsigned`
-warning. Accepting it is the owner's explicit repo-trust decision; there is no
-signing key or trust store involved. The plan also discloses that the package
-is not yet car-validated.
-
-If the manager is in `root` package mode, the plan also raises the platform
-root-mode H1. Accept it separately by the warning ID printed in that plan (the
-2026-12-12 install used `--accept-warning warn-0b48bf00483ab568`); `--confirm-h1`
-alone does not accept a warning. scourge-shot does not change the mode.
-
-If the car's `vehicle.json` is stale (no native gear/IGN writer yet, issue
-#10), the CLI's local Park check refuses the apply even when the daemon's
-`assume-parked.conf` is set. The documented development unblock must prefix
-the **CLI** command as well:
-
-```sh
-SCOURGE_ASSUME_PARKED=1 scourge-pkg apply ...
-```
-
-Never use that override while driving; it is not a safety control. Remove it
-when the native gear source lands.
+The recorded 2026-12-15 car evidence applies only to the locally built
+0.2.0→0.2.1 upgrade-bundle manifest (`381cc679…`). That record discloses the
+owner's unsigned-H1 devloop consent, the platform root-mode H1 and the
+issue-#10 CLI Park override while parked/off-road; it is historical
+single-package evidence, not a repeatable instruction, not fresh-install or
+signed-release validation, and not general manager validation. Do not copy
+its `--allow-unsigned` or Park-override devloop steps onto a car; those are
+host/VM devloop disclosures. Normal car installation requires signed release
+bundles and provisioned trust (`docs/33`, `docs/38` §2.4).
 
 Installed path:
 
@@ -74,14 +65,8 @@ Installed path:
 ```
 
 The package installs no tile, service, systemd unit, `/etc` file or `/rw_data`
-file. Remove it through the manager's normal approval flow:
-
-```sh
-scourge-pkg remove scourge-shot --approve
-```
-
-A migrated receipt's inverse may ask for its own unsigned-removal consent flags;
-`scourge-shot` is a plain, non-migrated package.
+file. Remove it through the manager's normal approval flow in `docs/38`
+§2.6; `scourge-shot` is a plain, non-migrated package.
 
 ## Use on the car
 
@@ -187,4 +172,5 @@ tests/                        host tests
 docs/STATUS.md                validation evidence
 ```
 
-Full narrative and devloop workflow: `docs/32-car-devloop.md`.
+Historical evidence: `docs/STATUS.md`. Manager-first runbook:
+`docs/38-installation-and-migration.md`.

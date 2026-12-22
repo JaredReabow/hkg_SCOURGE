@@ -9,6 +9,14 @@ TARGET: Ioniq 5 Gen5W_L (Linux), firmware 260128 (EU). Rig: Raspberry Pi
 Zero 2 W in USB-gadget mode. All Pi host/user values live in
 `config/paths.local.env` (`PI_HOST`, `PI_USER`, `PI_DIR`).
 
+**Release boundary:** this rig is for the historical car-validated build-5
+supported path. The current tree's firmware builder defaults to WIP build 6
+(`config/messages.json`, all 26 locales) and will not match the build-5 table
+in docs/03. Stop before arming or deploying as supported unless you have
+verified build-5 artifacts and have completed the manual gate in docs/05. A
+controlled owner-approved validation run of a WIP artifact requires its own
+recorded hashes/table, explicit approval and recovery plan, and stays WIP.
+
 ## Why a Pi
 
 The TOCTOU (docs/01) needs USB media whose bytes differ between the check

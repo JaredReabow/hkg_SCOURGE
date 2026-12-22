@@ -12,7 +12,15 @@ remain WIP.
 
 **Agent front door:** read `docs/37-vm-iteration.md` before choosing a lane.
 It routes by claim, defines the iteration loop and records the evidence
-standard; this page remains the capability/limits reference.
+standard; this page remains the capability/limits reference. The `scourge`
+MCP is a convenience layer, not evidence of record (docs/37 §7).
+
+**Release boundary:** VM-validated `recovery-*` and preflight scenarios are
+lab-fixture evidence only — not car A/B/updater recovery, firmware validation
+or manual acceptance. `update-preflight` checks media shape/manifests only;
+the VM boots your decrypted rootfs and does not validate stage-1 output. See
+[AGENTS.md](../AGENTS.md) and [docs/03](03-stage1-build.md) for canonical
+status and release gates.
 
 ## Why a VM
 

@@ -1,8 +1,20 @@
 # tools/rust — host-built Rust apps/daemons
 
+> **Lane / deprecation:** this kit emits the **legacy build-5 USB failsafe**
+> package shape (`run_stuff.sh`), which is deprecated for new app installs and
+> retained for existing installs, recovery, tests and the recorded VM proof.
+> For the manager-first lifecycle and its prerequisites — a pre-existing,
+> trusted manager whose firmware, architecture and manager configuration match
+> the target, plus signed release/trust inputs — start with
+> [`docs/38-installation-and-migration.md`](../../docs/38-installation-and-migration.md)
+> (see also [`docs/19-rust-apps.md`](../../docs/19-rust-apps.md)). The builder
+> and installer tests here are offline/host-only evidence; they do not validate
+> the manager lane, vendor Qt or on-car behavior.
+
 This is the **builder-side** Rust kit. The head unit never gets `rustc` or
-`cargo`; it receives a self-contained static-musl binary plus a systemd
-unit through the normal SCOURGE USB installer (docs/06).
+`cargo`; through the legacy lane it receives a self-contained static-musl
+binary plus a systemd unit from the SCOURGE USB installer (`docs/06`;
+deprecated for new installs — see `docs/38`).
 
 Runbook: `docs/19-rust-apps.md`. Pins: `config/third_party.lock`
 `[rust-toolchain]`.
@@ -18,9 +30,13 @@ bash tools/rust/scripts/package_app.sh tools/rust/examples/scourge-statusd \
     --fetch --out third_party/rust/out/scourge-statusd-usb
 ```
 
-Copy `third_party/rust/out/scourge-statusd-usb/` to a FAT/exFAT stick.
+**Legacy USB deployment (deprecated for new installs):** copy
+`third_party/rust/out/scourge-statusd-usb/` to a FAT/exFAT stick.
 The initial-root failsafe runs `run_stuff.sh`; `run_stuff_restore.sh`
-removes the binary/unit while preserving app data.
+removes the binary/unit while preserving app data. New app packages should use
+the manager-first flow in
+[`docs/38-installation-and-migration.md`](../../docs/38-installation-and-migration.md);
+its host/installer tests remain offline-only evidence.
 
 ## Layout
 

@@ -4,9 +4,15 @@ TARGET: Ioniq 5 Gen5W_L, firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
 
 Status: **car-validated 2026-12-15 (v0.2.1)** for the `scourge-shot` package
 install, on-car capture, log_data storage/rotation and desktop pull on the
-target car. The package-manager apply/repair path is still WIP generally; this
+target car, using the upgrade-bundle manifest (`sha256 381cc679…`); the
+committed fresh-install manifest (`sha256 0b28af28…`) is offline-gated only.
+The package-manager apply/repair path is still WIP generally; this
 is one utility package's evidence, recorded in
 `packages/scourge-shot/docs/STATUS.md`.
+
+See `docs/38-installation-and-migration.md` for the manager-first
+install/migration flow. The schema-2 package lanes and their `scourge-pkg`
+plan/apply/remove flow are documented in each package README.
 
 ## Why
 
@@ -57,6 +63,13 @@ A migrated receipt's inverse may ask for its own unsigned-removal consent flags;
 
 ## Install
 
+Follow `docs/38-installation-and-migration.md` §1/§2.4 and
+`docs/33-car-validation-runbook.md` for the manager-first install flow: the
+car must be parked and off-road with a fresh vehicle state, and the exact
+signed release bundles plus provisioned trust are required. A car plan with
+`trust: unsigned` is a stop; never substitute unsigned devloop consent flags
+on a car.
+
 Build the clean bundle on the desktop:
 
 ```sh
@@ -71,39 +84,14 @@ payload hash:
 make -C packages/scourge-shot bundle-upgrade PRIOR=<installed-sha256>
 ```
 
-Copy `packages/scourge-shot/out/bundle/scourge-shot` to the car (for example
-`/tmp/scourge-shot-bundle`), then plan and apply on the car:
-
-```sh
-scourge-pkg plan /tmp/scourge-shot-bundle --allow-unsigned --json
-scourge-pkg apply /tmp/scourge-shot-bundle --approve --allow-unsigned \
-  --accept-warning bundle.unsigned --confirm-h1 --consent-fp <plan-consent-fp>
-```
-
-The unsigned H1 warning is expected: package signing is deferred and this
-bundle is trusted through the owner's repo and the recorded hashes. There is
-no signing key or trust store step. This is the owner's devloop lane;
-supported releases use the signed set (docs/33).
-
-If the manager is in `root` package mode, the plan also raises the platform
-root-mode H1. Accept it separately by the warning ID printed in that plan (the
-2026-12-12 install used `--accept-warning warn-0b48bf00483ab568`); `--confirm-h1`
-alone does not accept a warning. The package does not change the mode.
-
-**Park-gate note (temporary, issue #10).** The car has no native gear/IGN
-writer for `/rw_data/scourge/vehicle.json` yet, so the state file's mtime goes
-stale while the car is off. `scourged.service.d/assume-parked.conf` sets the
-documented `SCOURGE_ASSUME_PARKED=1` development override for the daemon, but
-the **CLI** also performs the Park check locally. If `apply` refuses with
-`not parked: vehicle state is stale`, run the CLI with the same override:
-
-```sh
-SCOURGE_ASSUME_PARKED=1 scourge-pkg apply ...
-```
-
-That is the issue-#10 development unblock, never a safety control. Do not use
-it while driving; remove it when the native gear source lands. The 2026-12-12
-install used it for the CLI only, with the car parked and off-road.
+Use the built bundle only through the manager-first flow above. The recorded
+2026-12-15 v0.2.1 car run is a historical single-package disclosure, not a
+repeatable install recipe: it used the locally built upgrade-bundle manifest
+(`381cc679…`), not the committed fresh-install manifest (`0b28af28…`, still
+offline-gated only), and its record discloses unsigned-H1 devloop consent, the
+platform root-mode H1 and the issue-#10 CLI Park override while parked and
+off-road. Do not copy those devloop steps onto a car; see `docs/38` §5 and
+`packages/scourge-shot/docs/STATUS.md`.
 
 ## Use on the car
 
@@ -225,7 +213,7 @@ vendor QML parser, the logs or the install receipt.
 | `screenshooter=missing` | `/usr/libexec/weston-screenshooter` exists on 260128; use `--screenshooter` for another rootfs |
 | `save_dir_present=no` or cannot create save dir | `/log_data` mount/permissions/df; use `--save-dir` for another directory |
 | Save directory over 100 MiB | only `scourge-shot-*.png` in `--save-dir` count; the newest is always kept, and `--max-bytes` can be lowered/raised |
-| `not parked: vehicle state is stale` | issue #10 development override; see the Park-gate note above |
+| `not parked: vehicle state is stale` | stop: the manager's fresh-Park gate failed. Do not bypass it; normal car runs require a fresh parked/off-road state (`docs/38` §2.4). The historical issue-#10 CLI Park-override disclosure is in `packages/scourge-shot/docs/STATUS.md` and `docs/38` §5, not a procedure |
 | `output exists` | rerun with `--force` after reviewing the existing file |
 | `refusing to write ... repository` | write under `captures/` or use `--allow-tracked` deliberately |
 | Host-key mismatch | stop; verify the pinned car/Pi fingerprint; never disable host-key checking |
@@ -241,7 +229,9 @@ vendor QML parser, the logs or the install receipt.
   used the upgrade-bundle manifest variant (exact prior), while the committed
   manifest is the fresh-install variant. The apply recorded the car's
   root-mode H1 (the owner's manager setting, unchanged by this package) next
-  to the unsigned-bundle H1.
+  to the unsigned-bundle H1. This is the disclosed one-off owner devloop run
+  (also using the issue-#10 CLI Park override while parked/off-road), not a
+  general deployment instruction; see `docs/38` §5.
 - Default save directory `/log_data/scourge/screenshots` (0700): after the
   pulls it held 4 files / 2,823,793 bytes, under the 104,857,600-byte cap.
 - `scourge-shot --check`: `status=ok`, save directory present, max_bytes

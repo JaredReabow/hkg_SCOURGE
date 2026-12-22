@@ -12,7 +12,7 @@
 | `can0` | **I-CAN** (temperature, SoC, charge connector) — read by `power-telemetryd` |
 | M-CAN | cached reads and commands through the micom D-Bus service |
 | Feed | `/run/power-telemetry/feed.sock` from package `power-telemetry` |
-| Deployment | managed packages (`battery` requires `scourge.power-telemetry@1`); the legacy USB payload also bundles and starts `power-telemetryd` (WIP until car-tested) |
+| Deployment | managed packages (`battery` requires `scourge.power-telemetry@1`; 2.0.0 deployed as a WIP smoke on the owner car 2026-12-16, formal car validation pending; 1.0.2 is offline/VM-only and not car-validated; the only car-validated battery behaviour is the 2026-12-08 preheat run); the legacy USB payload bundles and starts `power-telemetryd` (WIP until car-tested; route deprecated for new installs, see `docs/38-installation-and-migration.md`) |
 
 The head unit's `can0` is I-CAN, not M-CAN. M-CAN data (gear, READY, BMS
 precondition state, charge-door module) is not visible there; the QML page
@@ -680,9 +680,11 @@ navigation preheat: the daemon deliberately does not adopt `0x2AD` `0x05`/`0x15`
 while idle. `/status` still reports `precond_raw` and `precond_confirmed` for
 diagnosis, and instant power is shown even when the switch is Off.
 
-## 7. Installer
+## 7. Installer (legacy USB route — deprecated for new installs)
 
-`run_stuff.sh` (revision 1) follows the Hello harness:
+Use `docs/38-installation-and-migration.md` for the manager-first installation
+and migration flow; this route is retained for existing historical/build-5
+installs and rollback. `run_stuff.sh` (revision 1) follows the Hello harness:
 
 1. Verify `manifest.md5`.
 2. Pick the Advanced variant:
@@ -727,7 +729,11 @@ diagnosis, and instant power is shown even when the switch is Off.
 6. Enable and start `power-telemetryd.service`, then `battery-daemon.service`
    (so the feed socket exists), while `/` is still rw.
 7. Remount `/` ro.
-8. Restart `AppHomeScreen` via AppLauncher app ID 11.
+8. Restart `AppHomeScreen` via AppLauncher app ID 11. The installer refuses a
+   manager-owned unit, requires fresh running payload-matched daemon processes
+   and a successful UI relaunch, and fails on systemctl/UI failures;
+   `run_stuff_restore.sh` propagates service disable/removal/reload failures as
+   `services=FAIL` and reports preserved manager-owned units as a conflict.
 
    The schema-2 package lane (1.0.1+) does not use these legacy helper paths.
    Its `vendor-copy` system change writes the owner-pinned vendor `dbus-send` to
@@ -757,7 +763,7 @@ Environment overrides used by the offline test:
 |---|---|
 | `tests/test_daemon.py` on `vcan0` | pass (0x2FC b2/b4 + transient-zero hold, micom 0x0C7 at 40 ms, 0x4E8/0x4CC cluster display, 0x4ED nav override, conditioning-mode enable/settle, unconfirmed timeout, cleanup stop burst, factory door frames 0x4A2 (arm/open/close), door gates, optimistic feedback, door send-fail not masked by dash frames, BMS 0x00 stop exit, cluster display without preheat, unknown-cable door, 0x25D batt_cond, 0x036 raw gear, session-bus Home/Star monitor, `/logs` tail, manual USB dump, error dump + 10 min rate limit, `power-telemetryd` snapshot/feed, `0x30E` / `/stats` / `/env` / trust heuristic / stats export) |
 | `tests/test_stats_model.py` (host) | pass (two DC sessions → supported model, exact and nearest cells, AC session excluded, two preheat sessions → model ETA, >21 °C cutoff, cooling-step buckets, checkpoint cadence, duplicate journal/in-progress sequence skipped, torn journal tail truncated without adding samples, corrupt cell key rejected, mid-charge restart stays one session, out-of-range pack data skipped, invalid battery/SoC samples skipped, idle BMS does not reuse the live rate, required-file export success/failure, aggregate/preheat restart persistence) |
-| `tests/test_qt_preheat.py` (host Qt 6 offscreen) | pass (51 cases: preheat start/stop/READY/21 °C, optimistic/timeout affordances, factory watts, model markers and per-marker sources, ETA formatting and off-state visibility, stopping/unconfirmed-stop lockout, stopped-by-vehicle advisory, hidden-overlay heartbeat, stale-model clear, daemon-only door guardrail, stats export endpoint, layout budget at 1920/1280, header separation, honest charge-state copy when the service is down, block-reason priority over the READY gate, live heater power line, target-reached ETA copy, Details close) |
+| `tests/test_qt_preheat.py` (host Qt 6 offscreen) | pass (51 cases: preheat start/stop/READY/21 °C, optimistic/timeout affordances, factory watts, model markers and per-marker sources, ETA formatting and off-state visibility, stopping/unconfirmed-stop lockout, stopped-by-vehicle advisory, hidden-overlay heartbeat, stale-model clear, daemon-only door guardrail, stats export endpoint, layout budget at 1920/1280, header separation, honest charge-state copy when the service is down, block-reason priority over the READY gate, live heater power line, target-reached ETA copy, Details close); package adapter Qt test adds degraded-telemetry Start-block/Stop-available coverage |
 | `tests/test_logdump.sh` | pass (bundle contents, reason, pruning to 5, no-USB failure) |
 | `tests/test_installer.sh` | pass (install, reinstall, restore, Hello, restore-after-Hello) |
 | `qmllint` (vendor Qt 5.4, 260128 VM) | syntax pass for this page layout; the visible-frame adapter and on-car deployment remain pending; host Qt 6 Quick Test compiles/loads it at 1920 and 1280 |
@@ -767,9 +773,14 @@ Environment overrides used by the offline test:
 The page layout, the statistics/model layer, the compact curve logger, the
 main-card charts and the 0x30E calibration are **offline/VM-validated only**
 (host tests plus a compat-kernel VM with synthetic vcan frames and `/env`
-posts: 118-byte preheat and 109-byte charge `.sbc` logs decoded cleanly).  The 2026-12-08 preheat run
-remains the last car-validated battery behaviour; this 1.0.2 change has not
-yet been deployed to the car.
+posts: 118-byte preheat and 109-byte charge `.sbc` logs decoded cleanly).
+Battery 2.0.0 was deployed as a WIP package smoke on the owner's car
+2026-12-16 (basic status/feed checks); formal car validation is pending. The
+2026-12-22 fresh-telemetry Start/health gate is vcan/host/package-test
+validated only. The 1.0.2 change was never deployed to the car and is not
+car-validated; the 2026-12-08 preheat run in READY/gear 5 is the only
+car-validated battery behaviour (Park and opt-in countdown not validated).
+Battery 2.0.0's 2026-12-16 car deployment is a basic status/feed smoke only.
 
 ## 10. Known limitations
 

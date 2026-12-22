@@ -4,32 +4,45 @@ TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware 260128 (EU).
 
 **Status: WIP. Offline/host validated; a 2026-12-16 parked-car bench session
 exercised the normal package (owner observation, package removed afterward)
-and found foreground, return-Home, landscape-rotation and silent-audio issues.
-The follow-up fixes are offline-validated only and need a car re-test; the
-structured car round is still pending.** The work is a WIP checkpoint on
-`airplay/wip-m1-m3`, merged to local `main` as WIP (not pushed). The primary install lane is the
-schema-2 `.scpkg` draft in `packages/airplay/docs/PACKAGE.md`: the normal
-`airplay` package is default Off, ungated (Park gating removed by owner order
-2026-12-16), registers no standalone tile, and provides the rightmost
-**AirPlay tab** in the split Networking host; the separate
-`airplay-owner-override` package keeps the historical Rust receiver and
-standalone tile. The package plans with manager 0.9.0. Runtime Start/Stop uses
-the manager's receipt-authoritative `/service` with `approve:true`; Start no
-longer requires a fresh Park state for AirPlay, Stop is receipt/guard/systemd
-gated, actions are bounded, and unknown state is never rendered as On. A
-temp-FS lifecycle test covers apply/remove, default Off, owner H1 and rollback;
-car install/removal was exercised on 2026-12-16, while owner apply/rollback and
-reboot behavior remain pending. The legacy USB lane remains for old builds.
-See `packages/airplay/docs/STATUS.md`, `CAR-VALIDATION.md`,
+and observed portrait video but found foreground, return-Home, landscape-rotation
+and silent-audio failures. Audio remains honestly unasserted (no audible car
+audio was heard); the follow-up fixes are offline-validated only and need a car
+re-test; the structured car round is still pending.** The work is a WIP
+checkpoint merged into `main`/`origin/main` (from `airplay/wip-m1-m3`), not
+car-validated. The primary install/migration path is the manager lane described
+in `docs/38-installation-and-migration.md` and the schema-2 `.scpkg` draft in
+`packages/airplay/docs/PACKAGE.md`: the normal `airplay` package is default
+Off, ungated (Park gating removed by owner order 2026-12-16), registers no
+standalone tile, and provides the rightmost **AirPlay tab** in the split
+Networking host; the separate `airplay-owner-override` package keeps the
+historical Rust receiver and standalone tile. The package plans with manager
+0.9.0. Runtime Start/Stop uses the manager's receipt-authoritative `/service`
+with `approve:true`; actual behavior after owner order 2026-12-16 is that
+Start no longer requires a fresh Park state for `airplay` and
+`airplay-owner-override` (other package Starts remain Park-gated; Stop is not
+Park-gated but still requires receipt/guard/systemd), actions are bounded, and
+unknown state is never rendered as On. That exemption is not permission for
+in-motion use: installs/tests are parked and off-road and AirPlay must not be
+used while driving. Stop requires positive Off/stopped status evidence
+(XHR status 0/network errors and `ok:false` documents are not confirmation) or
+reports a 20 s timeout; Streaming requires media progress. The supervisor
+reports video evidence only from fresh RTP media on the current connection,
+drops non-RTP datagrams, and closes on stall/disconnect. A temp-FS lifecycle
+test covers apply/remove, default Off, owner H1 and rollback; car
+install/removal was exercised on 2026-12-16, while owner apply/rollback and
+reboot behavior remain pending. The legacy USB lane is deprecated for new
+installs and retained for old builds/recovery. See
+`packages/airplay/docs/STATUS.md`, `CAR-VALIDATION.md`,
 `CAR-SESSION-20261216.md` and `TODO.md`.
 
 Offline evidence at this checkpoint: manager 0.9.0 with 345 core, 33 scourged
-and 24 harness checks; plan-evidence checks; 23 package checks; 16 packaged QML
-checks; 15 adapter-host checks; Networking 14 QML cases; 3 temp-FS lifecycle
-tests; 23 Python + 28 Rust netpolicy tests; 15 audio-parser tests; AirPlay Rust
-unit tests 14 lib + 14 receiver + 6 supervisor (including RTP SPS/marker parsing
-and replay/rotation state). None of the follow-up fixes is claimed as a fresh
-car result.
+and 24 harness checks; 14 plan-evidence checks; 23 package checks; 19 packaged
+QML checks; 17 production-adapter Qt checks (and the separate 15-check adapter
+spike); Networking 15 QML cases; 3 temp-FS lifecycle tests; 23 Python + 28 Rust
+netpolicy tests; 15 audio-parser tests; AirPlay Rust unit tests 14 lib + 14
+receiver + 11 supervisor (including RTP SPS/marker parsing, replay/rotation
+state and fresh-media/stall evidence). None of the follow-up fixes is claimed
+as a fresh car result.
 
 ## Why this shape
 
@@ -137,14 +150,16 @@ The helper links the unit's `libc` 2.25, `libdns_sd` and
 
 ## Install
 
-Copy `packages/airplay/out/usb/` to the root of a FAT/exFAT stick and plug it
-into the car (parked, owner present) for the legacy lane. The failsafe runs
-`run_stuff.sh`. The schema-2 bundles under `packages/airplay/out/scpkg/` are
-applied through the manager; the normal package is default Off and exposes the
-AirPlay tab in Networking.
+See `docs/38-installation-and-migration.md` for the manager-first
+install/migration flow. The schema-2 bundles under `packages/airplay/out/scpkg/`
+are applied through the manager; the normal package is default Off and exposes
+the AirPlay tab in Networking.
 
-Restore by copying `run_stuff_restore.sh` over the loader name (legacy lane).
-Data/config/logs under `/rw_data/airplay` are preserved unless
+**Legacy USB lane (deprecated for new installs; old builds/recovery only).**
+Copy `packages/airplay/out/usb/` to the root of a FAT/exFAT stick and plug it
+into the car (parked, owner present). The failsafe runs `run_stuff.sh`. Keep
+the restore path for existing legacy installs: copy `run_stuff_restore.sh` over
+the loader name. Data/config/logs under `/rw_data/airplay` are preserved unless
 `AIRPLAY_PURGE=1`. The schema-2 normal package's supervisor owns the loopback
 status API; the page controls Start/Stop only through manager `/service`.
 
@@ -157,8 +172,9 @@ legacy `packages/airplay/artifacts/config/airplay.json.example`. Defaults:
   `/rw_data/airplay/pin` (exactly four digits) is passed to UxPlay as `-pin`
   for legacy-raw desktop senders such as `tvpipe`.
 - video policy `always` and `allow_policy_override=true`; Park gating is
-  removed from AirPlay. `/set` remains as a legacy status field and does not
-  block the display.
+  removed in actual runtime behavior (installs/tests remain parked and
+  off-road; never enable or use AirPlay while driving). `/set` remains as a
+  legacy status field and does not block the display.
 - the package page reads `http_bind`/`data_dir` from the installed example
   config and embeds no status port; the main path runs UxPlay with a separate
   vendor `gst-launch-1.0` display child via loopback proxy ports 5000/5001,
@@ -180,18 +196,24 @@ a non-loopback `http_bind` and a `POST` without a loopback `Host` header.
 Car reachability from the AP was exercised in the 2026-12-16 bench session.
 
 `POST /set?policy=always` (or `park_only`) remains as a stored legacy field;
-Park gating is removed and it does not gate the display. The endpoint is bound
+Park gating is removed in actual runtime behavior (safe use remains
+parked/off-road only; never while driving) and it does not gate the display.
+The endpoint is bound
 to a loopback address, requires a loopback `Host` header, and carries no
 secrets. It has no authentication: any local process is already root-equivalent
 on this unit.
 
 ## Policy and safety
 
-Park gating is removed from AirPlay (owner order, 2026-12-16): config defaults
-are `video_policy=always`, `allow_policy_override=true`, the page has no
+Actual behavior (owner order, 2026-12-16): config defaults are
+`video_policy=always` and `allow_policy_override=true`, the page has no
 Park/policy controls, the supervisor does not consult Battery state, and
-manager `/service` Start skips the fresh Park check for AirPlay. Tests and
-installs are performed parked and off-road.
+manager `/service` Start skips the fresh Park check for `airplay` and
+`airplay-owner-override` (other package Starts remain Park-gated; Stop is not
+Park-gated but still requires receipt/guard/systemd). Safe use is unchanged:
+installs and tests are performed parked and off-road, and AirPlay must not be
+enabled or used while driving. Removing the software gate is not permission
+for in-motion use.
 
 ## Troubleshooting
 
@@ -202,11 +224,11 @@ installs are performed parked and off-road.
 | Picture behind Home | `airplay-helper fg 4020` (must use `-1`); supervisor retries foreground after display spawn |
 | Black screen after Stop/disconnect | `airplay-helper home AppHomeScreen` restores the window with app_id `AppHomeScreen` (not `11`); supervisor requests it on disconnect/stop |
 | Landscape rotation stalls | supervisor restarts the display child on SPS change/stall and replays buffered RTP from the latest SPS; check display.log/receiver.log |
-| Picture but no sound | UxPlay/audio log, `aplay -l`, `media_mixer`/`lge_sv_volume`, SSP/route switches; UxPlay runs with `-vsync no` (`sync=false`); confirm a direct `alsasink device=media_mixer` tone is audible before blaming the decoder |
+| Picture but no sound | UxPlay/audio log, `aplay -l`, `media_mixer`/`lge_sv_volume`, SSP/route switches; the 2026-12-16 car session heard no audible audio (FAIL, unasserted); `-vsync no` (`sync=false`) is offline-only pending car re-test; confirm a direct `alsasink device=media_mixer` tone is audible before blaming the decoder |
 | Service will not start | manager `/service` status, `airplay-supervisor`/`receiver.log`, `/rw_data/airplay/config.json` |
 | Legacy raw sender pairing fails | write a four-digit PIN to `/rw_data/airplay/pin` (for `tvpipe` set `1234`); iPhone pair-setup needs no PIN |
-| Install fails on SMACK | installer must run from the normal USB failsafe (`_` label) |
-| After firmware update | reinstall from the USB tree; `/rw_data` data is preserved |
+| Install fails on SMACK | legacy installer must run from the normal USB failsafe (`_` label); manager packages use their recorded install path |
+| After firmware update | reinstall the package through the manager (`docs/38-installation-and-migration.md`); old legacy builds retain the USB tree; `/rw_data` data is preserved |
 
 ## Car validation
 
@@ -219,7 +241,7 @@ package on the car (manager route start/stop, rightmost tab, default Off,
 exact firewall rules, portrait video after manual `iwm_request_fg(-1, 4020)`),
 found the black-screen return-Home gap, landscape stall and silent audio, and
 removed the test package. The follow-up fixes still need car re-validation
-before this work is pushed or treated as finished.
+before this work is treated as finished; audio remains unasserted.
 
 ## References
 

@@ -11,12 +11,18 @@ ships #2F6FED blue day/night icon assets. On the car: the managed
 restarted through AppLauncher with no reboot, 10 minutes of DLT showed zero
 `TweaksText`/reference errors, the tile and page controls rendered, one
 Tweaks/Reboot tile appeared, and AppHomeScreen CPU measured ~14% (14.1%
-cumulative, 13.8% over a 10 s sample). The separate debloat/DLT
-packages remain WIP/potentially unstable (see their own README/SPEC).**
+cumulative, 13.8% over a 10 s sample). This is host-scope evidence, not a
+general package/car validation. The separate debloat/DLT packages remain
+WIP/potentially unstable (all-seven clean boot not validated;
+`tweaks-debloat-systemd-tune` is BREAKS UI LOAD — DO NOT USE); see their own
+README/SPEC and `docs/38-installation-and-migration.md` for installation and
+migration.**
 
 Settings host for the split Tweaks packages. The package exposes one adapter
 tile and one page; the page renders standard `ui.contributions@1` delegates and
-calls the docs/26 control API. It never patches shared HomeScreen QML.
+calls the docs/26 control API. It never patches shared HomeScreen QML. See
+`docs/38-installation-and-migration.md` for package installation/migration
+(the legacy USB routes are deprecated for new installs).
 
 - package id: `tweaks` (schema 2, class `app`, scope `package`)
 - host capability: `ui.host.tweaks@1`; requires `tweaks.core@1`
@@ -31,8 +37,9 @@ calls the docs/26 control API. It never patches shared HomeScreen QML.
 - tile label: stock Battery/Reboot baseline with the QText default
   `HomeThemeHelper.normalTextColor` (gray), matching SCOURGE/Battery/Reboot;
   the blue identity is the day/night icon asset (#2F6FED)
-- registry: `file:///rw_data/scourge/ui/registry/tweaks.json` (the manager
-  registry writer is a later lane)
+- registry: `file:///rw_data/scourge/ui/registry/tweaks.json` (published by the
+  manager from installed receipts; the page reads the host registry, never a
+  package-supplied URL or file directly — docs/26)
 - timezone catalogs: `file:///rw_data/scourge/packages/<id>/ui/<options_file>`
 - driving: the tile and all ten controls carry `allow_driving: true`; the
   owner requires Tweaks to remain adjustable while moving. Migration/install

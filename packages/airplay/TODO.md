@@ -1,7 +1,10 @@
 # AirPlay TODO
 
-The branch is local-only. Nothing here is a claim that the feature works on the
-car. Car-blocked items are the P0 list for the structured validation round.
+The feature branch was merged into `main`/`origin/main` as WIP. Nothing here
+is a claim that the feature works on the car; it is not car-validated.
+Car-blocked items are the P0 list for the structured validation round. The
+legacy USB route is deprecated for new installs; see
+`docs/38-installation-and-migration.md` and retain the legacy restore path.
 
 ## P0 — car / real-device validation (blocked)
 
@@ -27,18 +30,29 @@ car. Car-blocked items are the P0 list for the structured validation round.
       2026-12-16 session opened the `media_mixer`/PCM2 dmix path and heard no
       audio. Confirm audibility of a direct `alsasink device=media_mixer` tone
       and of a real AAC-ELD mirror; see `docs/CAR-SESSION-20261216.md`.
-- [x] Park gating removed from AirPlay by owner order (2026-12-16):
-      `video_policy=always`, `allow_policy_override=true`, page has no
-      Park/policy controls, manager `/service` Start skips the Park check for
-      AirPlay. Legacy Rust owner-override plumbing remains historical.
+- [x] Park gating removed in actual runtime behavior by owner order
+      (2026-12-16): `video_policy=always`, `allow_policy_override=true`, page
+      has no Park/policy controls, manager `/service` Start skips the Park
+      check for `airplay`/`airplay-owner-override` only (other Starts remain
+      Park-gated). Legacy Rust owner-override plumbing remains historical.
+      This is not permission for in-motion use: safe use stays parked/off-road
+      only; never enable or use AirPlay while driving.
 - [ ] Reconnect, long session, ignition cycle, Home/standby/camera.
 - [ ] Latency, CPU, dropped frames, thermal.
 - [ ] Restore after a firmware update; `/rw_data` preservation.
 - [ ] Car re-test the 2026-12-16 foreground, return-Home, rotation and audio fixes and
       CarPlay coexistence while Off/On; the session verified the rightmost tab,
       one On/Off manager `/service` control, default Off, exact firewall rules
-      and clean stop/removal. Handle the 0.9.0 CLI remove quirk (`systemctl
-      is-active` returns `unknown` on systemd 225 for an inactive static unit).
+      and clean stop/removal. The 0.9.0 CLI remove quirk (`systemctl is-active`
+      returns `unknown` on systemd 225 for an inactive static unit) is handled
+      in the current manager's Stop/removal down predicate; Start stays strict
+      and all probes are bounded.
+- [x] Offline stop/media-evidence hardening (2026-12-22): Stop requires
+      positive Off/stopped evidence or a 20 s timeout (XHR status 0/network
+      errors and `ok:false` are not confirmation); Streaming requires media
+      progress; supervisor reports video evidence only from fresh RTP media on
+      the current connection, drops non-RTP datagrams and closes on
+      stall/disconnect; audio remains honestly unasserted.
 - [x] Car (2026-12-16 bench): manager 0.9.0 applied the normal package,
       stayed default Off, started/stopped through `/service`, opened only
       TCP/UDP 7100-7102 on `wlan0`, and removed cleanly via the factory CLI.
@@ -73,15 +87,17 @@ car. Car-blocked items are the P0 list for the structured validation round.
 - [x] Chroot + `tvpipe` protocol session with UxPlay (30.3 fps, 131 decoded
       720p frames) and `-vrtp` loopback forwarding (280 decodable frames).
 - [x] Manager 0.9.0 receipt-authoritative `/service` Start/Stop, removal
-      safety/wants/state (offline manager tests: 344 core, 33 scourged,
+      safety/wants/state (offline manager tests: 345 core, 33 scourged,
       24 harness).
-- [x] Networking curated fixed-catalog host: 14 QML cases over fixture
+- [x] Networking curated fixed-catalog host: 15 QML cases over fixture
       providers; catalog maps `airplay` to `../airplay/Page.qml` and sets
       `embedded`/geometry. Main package manifest has `ui.tiles: []`; packaged
       page/owner tile suite covers the real QML (offline Qt 6; not vendor Qt 5).
-- [x] Packaged AirPlay page/owner tile/control Qt 6 offscreen suite (16 checks).
-- [x] Adapter host contract: subtitle/glyph preservation, manifest-owned
-      `qml_generation`, page host/close, adapter-owned tile geometry (15 checks).
+- [x] Packaged AirPlay page/owner tile/control Qt 6 offscreen suite (19 checks).
+- [x] Adapter contract: production adapter gate 17 checks; separate adapter
+      spike 15 checks. Covers optional metadata override/clearing restoration,
+      subtitle/glyph preservation, manifest-owned `qml_generation`, page
+      host/close and adapter-owned tile geometry.
 - [x] Main real manager-registry adapter gate: 1 Python test / 5 QML cases
       over main's Tweaks/Battery/Reboot packages (temp FS); not an AirPlay
       claim; owner tile markers are checked by `test_scpkg.py`.
@@ -113,14 +129,17 @@ car. Car-blocked items are the P0 list for the structured validation round.
 
 - [ ] Non-DRM HLS + AAC-LC/H.265 end-to-end.
 - [x] AirPlay status tile/overlay QML and install-time base handling.
-- [x] Policy warning modal / always-while-driving status.
+- [x] Policy warning modal / legacy always-policy status (historical QML;
+      superseded by the 2026-12-16 owner order removing the runtime Park gate;
+      safe use remains parked/off-road and never while driving).
 - [ ] Tile/overlay runtime behavior on the real QML base (car).
 - [ ] Docs/status matrix updated with the car results.
 
 ## P3 — adapter host (offline complete)
 
 - [x] Adapter preserves tile-authored subtitle/glyph when the entry is empty
-      (P3a; adapter gate 15).
+      and restores tile values when metadata is cleared (production adapter
+      gate 17).
 - [x] `qml_generation` is manifest-owned and published through the registry
       (P3b; both bundles at 1, plan evidence regenerated).
 - [x] Main real manager-registry gate (P3c; 1 test / 5 QML over
@@ -146,9 +165,9 @@ car. Car-blocked items are the P0 list for the structured validation round.
 
 ## P7 — Networking (offline complete)
 
-- [x] Networking host reads `GET /packages`, intersects installed ids with a
+- [x] Networking curated fixed-catalog host reads `GET /packages`, intersects installed ids with a
       curated fixed catalog, and loads only `../<catalog-page>/Page.qml`; main
-      AirPlay is the `airplay` tab provider, rightmost after SSH (14 QML cases; offline Qt 6).
+      AirPlay is the `airplay` tab provider, rightmost after SSH (15 QML cases; offline Qt 6).
 - [x] Networking docs updated to the registry host.
 - [ ] Vendor mDNS/registry behavior on the car (P0).
 

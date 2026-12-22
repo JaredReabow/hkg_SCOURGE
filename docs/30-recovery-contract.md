@@ -1,6 +1,6 @@
 # 30 — Recovery contract: the mutation guard, journal replay and factory fallback
 
-TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware `NE.EUR.S5W_L.001.001.260128` (EU).
+TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
 
 **Status: implemented and host/VM-tested, not car-validated.** Every claim
 below is backed by the code path named with it, and by a test that runs on the
@@ -8,6 +8,16 @@ host or in the VM. Nothing here has run on the car, the manager's systemd
 restart has never executed against a real unit set, and the recovery units
 ship as inventory only (§8). Treat this as the contract the implementation
 already enforces, not as evidence that a car recovers.
+
+The manager-first build/install/verify/rollback runbook and the migration
+decision matrix are in
+[`docs/38-installation-and-migration.md`](38-installation-and-migration.md);
+the symptom → command day-2 recovery runbook is [`docs/31`](31-operations.md)
+§7. This contract remains authoritative for the guard, journal, fence,
+readiness, boot attempts and factory fallback. Never clear a marker, fence,
+journal or pending transaction by hand, and never assume a generic package
+rollback restores manager state or that a new image has automatic A/B
+fallback.
 
 Paths are relative to `packages/manager/crates/` unless stated otherwise. The
 state root defaults to `/rw_data/scourge` (`scourge-core/src/state.rs:24`).

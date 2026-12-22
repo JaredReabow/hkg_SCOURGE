@@ -10,22 +10,31 @@ removal and rollback over the real bundles
 (`tools/vm/tests/test_airplay_package_lifecycle.py`, 3 tests, fake systemctl).
 Runtime service control is implemented: `POST /service` is
 receipt-authoritative, requires `approve:true`, allows Stop with the
-receipt/guard/systemd, and bounds the action; AirPlay is exempt from the
-manager's fresh Park/verify Start gate. The main `airplay` bundle registers no
+receipt/guard/systemd, and bounds the action; `airplay` and
+`airplay-owner-override` are exempt from the manager's fresh Park/verify Start
+gate (other package Starts remain Park-gated; Stop is not Park-gated). This
+exemption is actual runtime behavior, not permission for in-motion use: keep
+installs/tests parked and off-road and never enable or use AirPlay while
+driving. The main `airplay` bundle registers no
 standalone HomeScreen tile: its page is the AirPlay tab provider for the split
 Networking host (`ui.tiles: []`, page `embedded` property) and its receiver is
 UxPlay 1.73.7 under the first-party `airplay-supervisor` with an exact TCP/UDP
 7100-7102 firewall script. The owner-override bundle keeps the historical Rust
 receiver and its standalone tile. The adapter contract is covered offline by
-the 15-test Qt 6 fixture suite and the 16-check packaged AirPlay page/tile
-suite; the real manager registry test covers main's Tweaks/Battery/Reboot
-packages, not AirPlay; the vendor Qt 5 host is unproven. The page requires live
-HTTP status (a cached mirror never promotes a cold page to On). The follow-up
-foreground, return-Home, rotation and audio fixes from the 2026-12-16 session are
-offline-validated only and need a car re-test; do not deploy these bundles to
-a vehicle as a finished package.** The normal legacy USB lane remains
-`packages/airplay/scripts/build_payload.sh` until the package-platform
-workstream validates car install/rollback, signing and UI hosting.
+the 15-test offline adapter-spike suite, the 17-check production adapter gate
+and the 19-check packaged AirPlay page/tile suite; the real manager registry
+test covers main's Tweaks/Battery/Reboot packages, not AirPlay; the vendor Qt 5
+host is unproven. The page requires live HTTP status (a cached mirror never
+promotes a cold page to On) and requires positive Off/stopped evidence for Stop
+(20 s timeout; XHR status 0/network errors and `ok:false` are not
+confirmation); Streaming requires media progress. The follow-up foreground,
+return-Home, rotation and audio fixes from the 2026-12-16 session are
+offline-validated only and need a car re-test; audio remains honestly
+unasserted (no audible car audio was heard). Do not deploy these bundles to a
+vehicle as a finished package.** The legacy USB lane (`build_payload.sh`) is
+deprecated for new installs and retained for old builds/recovery; see
+`docs/38-installation-and-migration.md` for the manager-first installation and
+migration flow.
 
 This directory holds the source manifests, config examples, and variant-specific
 notices used by `scripts/build_scpkg.py`. The script produces
@@ -127,8 +136,9 @@ mDNS/WiFi-mode change at boot. `ExecStartPre`/`ExecStopPost` run
 `airplay-firewall.sh start|stop` to open/remove exactly TCP/UDP 7100-7102 on
 `wlan0`; the vendor `mdnsd` (UDP 5353) is untouched. The page calls the
 manager's receipt-authoritative `/service` with `approve:true`; Start requires
-the stored grant (AirPlay is exempt from the fresh Park check), Stop still
-requires the receipt/guard/systemd, and the action is bounded. Both manifests
+the stored grant (`airplay`/`airplay-owner-override` only are exempt from the
+fresh Park check; safe use remains parked/off-road and never while driving),
+Stop still requires the receipt/guard/systemd, and the action is bounded. Both manifests
 declare their listeners as `services[].listen` requests: the normal package
 loopback `tcp/127.0.0.1:8096` (supervisor) plus TCP/UDP 7100-7102 on `wlan0`
 (UxPlay receiver), the owner override loopback `tcp/127.0.0.1:8096` plus
@@ -201,9 +211,10 @@ bash packages/airplay/tests/test_installer.sh
 variant relations, service semantics, config policy, absence of legacy
 installer files/references, archive layout, and an ephemeral Ed25519 round
 trip. `test_plan_evidence.py` pins the fixture-payload plan hashes in
-`docs/plan-evidence.json`. The supervisor unit tests cover RTP SPS/marker
-parsing, replay/rotation restart state and UxPlay/display argument vectors;
-the packaged page/control suite has 16 Qt 6 offscreen checks.
+`docs/plan-evidence.json`. The supervisor unit tests (14 lib + 14 receiver + 11
+supervisor) cover RTP SPS/marker parsing, replay/rotation restart state,
+fresh-media/stall evidence and UxPlay/display argument vectors; the packaged
+page/control suite has 19 Qt 6 offscreen checks.
 
 ## Known blockers
 
@@ -213,11 +224,13 @@ the packaged page/control suite has 16 Qt 6 offscreen checks.
   the owner H1 gate and rollback are exercised offline in a temp FS with fake
   systemctl; car install/removal was exercised on 2026-12-16 with the normal
   bundle (factory-side remove because the 0.9.0 CLI hit systemd 225's
-  `is-active` `unknown` state for an inactive static unit). Owner bundle car
-  classification and rollback remain pending.
-- The offline Qt 6 adapter host (15 tests) and packaged AirPlay page suite pass;
-  the real-registry test covers main's Tweaks/Battery/Reboot packages rather
-  than AirPlay; vendor Qt 5.4 adapter evidence remains pending.
+  `is-active` `unknown` state for an inactive static unit; the current manager
+  accepts that unknown answer only for Stop/removal and keeps Start strict).
+  Owner bundle car classification and rollback remain pending.
+- The offline Qt 6 adapter gates (production 17 checks; separate spike 15)
+  and packaged AirPlay page suite pass; the real-registry test covers main's
+  Tweaks/Battery/Reboot packages rather than AirPlay; vendor Qt 5.4 adapter
+  evidence remains pending.
 - The owner override is platform-classified hard/H1 and needs `--confirm-h1`
   at apply. It stays WIP for car evidence and owner-override car
   classification; do not install it as a finished package.
@@ -225,5 +238,5 @@ the packaged page/control suite has 16 Qt 6 offscreen checks.
   (`http_bind`, 8096); the manager `/service` endpoint is 8094 and is not
   embedded in the page config.
 - The follow-up foreground, return-Home, rotation and audio fixes have not been re-tested
-  on the car; audio audibility, rotation recovery, CarPlay coexistence while
-  Off/On, and structured car validation remain open. Keep this work WIP.
+  on the car; audio remains unasserted, rotation recovery, CarPlay coexistence
+  while Off/On, and structured car validation remain open. Keep this work WIP.

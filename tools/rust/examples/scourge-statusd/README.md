@@ -1,5 +1,15 @@
 # scourge-statusd — sample Rust daemon
 
+> **Legacy USB authoring lane — deprecated for new installs.** The USB
+> deployment below is the legacy build-5 failsafe package shape, retained as a
+> proof/reference for existing installs and recovery. New packages should use
+> the manager-first lifecycle in
+> [`docs/38-installation-and-migration.md`](../../../../docs/38-installation-and-migration.md),
+> which requires a pre-existing, trusted manager with matching firmware,
+> architecture and manager configuration plus signed release/trust inputs.
+> Host/installer tests here are offline-only evidence, not manager-lane, vendor
+> Qt or car validation.
+
 This is the proof app for the host-built Rust workflow in `docs/19-rust-apps.md`.
 It is **not** a production SCOURGE app and is not installed by default.
 
@@ -20,9 +30,11 @@ bash tools/rust/scripts/package_app.sh \
     --out third_party/rust/out/scourge-statusd-usb
 ```
 
-Copy the resulting USB tree to a FAT/exFAT stick and plug it in; the
-initial-root failsafe runs `run_stuff.sh` as root. Restore by copying
-`run_stuff_restore.sh` over `run_stuff.sh`.
+**Legacy USB deployment (deprecated for new installs):** copy the resulting
+USB tree to a FAT/exFAT stick and plug it in; the initial-root failsafe runs
+`run_stuff.sh` as root. Restore by copying `run_stuff_restore.sh` over
+`run_stuff.sh`. For new packages, use the manager-first flow in
+[`docs/38-installation-and-migration.md`](../../../../docs/38-installation-and-migration.md).
 
 The head unit needs no Rust toolchain and no Rust runtime: the binary is
 self-contained and statically linked against musl.

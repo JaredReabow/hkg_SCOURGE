@@ -1,7 +1,9 @@
 # Java 25 runtime — status
 
-**Overall: WIP — VM-validated, car-pending.** No car deployment or car claim
-has been made.
+**Overall: WIP — legacy USB payload, VM-validated, car-pending.** No car
+deployment or car claim has been made. It is not a schema-2 manager package;
+legacy standalone installs are deprecated for new installs (`docs/38`). This
+file records historical evidence for the legacy payload only.
 
 ## 2026-11-22 — build and VM acceptance
 

@@ -8,6 +8,14 @@ hop accounting) was validated in an earlier lane against a local TLS server
 with a throwaway certificate, never against a real forge. No part of this
 page has been exercised on the car.
 
+**Lifecycle context:** this page covers discovery and resolution only.
+Installation, verification, rollback and migration are in
+[`docs/38-installation-and-migration.md`](38-installation-and-migration.md).
+`source add`, `list`, `check`, `switch` and `reset` never install anything;
+a source pin is not a signature or trust decision, and the supported
+manager-first car flow uses the signed bundle + provisioned trust key and
+consent rules in `docs/33`/`docs/38`, not a source pin as a substitute.
+
 SCOURGE keeps three things apart on purpose:
 
 | Layer | Question | Document |
@@ -729,15 +737,19 @@ an earlier online fetch is used in place (`mode: "cache"` in `--json`).
 
 ## Coupling to installs
 
-`source` never installs. The join is `plan`/`apply --source ID
-[--channel stable|dev]`: the manager reads that id's pin out of
-`sources.lock`, refuses a missing pin (`pin-missing:`), refuses a **checkout**
-pin whose manifest digest is not this bundle's (`pin-mismatch:`), and puts
-repo, ref, kind, commit, channel, manifest and artifact digests and pin id
-into the plan — so they are part of `plan_sha256` and `consent_fp` — and into
-the receipt when the install lands. A refused signature is not involved: with
-`--allow-unsigned` the install carries the `unsigned` H1 and the `repo-trust`
-H1 described above.
+`source` never installs. The join is described in full by the manager-first
+lifecycle in [`docs/38`](38-installation-and-migration.md): install a signed
+bundle with `plan`/`apply`, verify the receipt with `status`/`verify`, and
+use `remove` (or the migrated-receipt inverse) for rollback. The optional
+source binding is `plan`/`apply --source ID [--channel stable|dev]`: the
+manager reads that id's pin out of `sources.lock`, refuses a missing pin
+(`pin-missing:`), refuses a **checkout** pin whose manifest digest is not this
+bundle's (`pin-mismatch:`), and puts repo, ref, kind, commit, channel,
+manifest and artifact digests and pin id into the plan — so they are part of
+`plan_sha256` and `consent_fp` — and into the receipt when the install lands.
+`--allow-unsigned` is the local/devloop owner-consent gate described below,
+not a car instruction: a verified signature (`signed:<key-id>`) removes the
+unsigned warning, and a car release needs the signed set (`docs/33`).
 
 An **asset** pin is exempt from that manifest-digest comparison: an asset is
 packed from the repository, so its manifest is not the commit's manifest blob.

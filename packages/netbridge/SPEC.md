@@ -25,8 +25,11 @@
   gate. 0.1.3 was applied on the owner car 2026-12-16 and verified across a
   car reboot (daemon build 0.1.3, `service_mode=pi`, managed DNS, Pi Netbridge
   tab visible with Active/Enabled, usb0 up, Pi reachable, DNS and storage).
-  0.1.4 (stale managed-backup restore safety and symlink-loop/chain refusal)
-  is offline-validated; its car deployment and live toggle check are pending.
+  0.1.4 (stale managed-backup restore safety, symlink-loop/chain refusal,
+  ENOENT vs read-error distinction and never clobbering a newer unmanaged
+  resolv.conf) is offline-validated; its car deployment and live toggle check
+  are pending. See `docs/38-installation-and-migration.md` for the
+  manager-first install/migration flow.
 - Clean-install manifests use `prior: absent`; `scripts/build_bundle.sh
   --upgrade-0.1.0|0.1.1|0.1.2|0.1.3` generates the upgrade bundle with the
   matching deployed prior hashes without changing the committed fresh-install

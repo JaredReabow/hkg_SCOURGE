@@ -1,8 +1,19 @@
 # scourge-shot package specification
 
-Status: schema-2 package contract for `scourge-shot`; host tests, manager
-plan/apply, live capture and the desktop pull were exercised on the car
-2026-12-12. Evidence and the temporary apply-gate note are in `docs/STATUS.md`.
+Status: schema-2 package contract for `scourge-shot`. Host tests pass. The
+2026-12-15 v0.2.1 upgrade/capture/pull/rotation manager plan/apply car
+evidence applies only to the locally built 0.2.0→0.2.1 upgrade-bundle manifest
+`381cc679e31d0f62e2d9a5d463ad81678f229246cec873436adb41f251f25d23` (exact
+prior hash). The committed fresh-install manifest
+`0b28af2860090a76e8cdc636d69ea33056cb9353fc1ececfe8c793e6ee7c39b9`
+(`prior: absent`) declares `validation: offline-only` and is not
+car-validated; plans from it must keep that disclosure. The recorded car run
+discloses unsigned-H1 devloop consent, root-mode H1 and the CLI Park
+override; it is single-package evidence only, not fresh-install,
+signed-release or general manager validation. Evidence and the historical
+apply-gate disclosure are in `docs/STATUS.md`; see
+`docs/38-installation-and-migration.md` for the manager-first
+installation/migration flow.
 
 ## Package identity
 

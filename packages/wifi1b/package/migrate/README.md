@@ -1,11 +1,20 @@
 # Wifi1b → wifi migration driver
 
-The driver implements the docs/25 §5 chain for a unit that still has Wifi1b:
+**Status: WIP legacy driver; offline/fake-root-tested only, not car-validated.**
+It is not a manager package install instruction. See the manager-first
+lifecycle and migration decision matrix in
+[`docs/38-installation-and-migration.md`](../../../../docs/38-installation-and-migration.md)
+§3 and `docs/25` §5.
 
-1. Refuse if old WiFi is present/active, `/rw_data/wifi` or
+The driver implements the docs/25 §5 chain for a unit that still has Wifi1b
+and no old WiFi:
+
+1. Refuse (STOP) if old WiFi is present/active, `/rw_data/wifi` or
    `wifi-daemon.service` already exists, a `wifi` account exists, or the
-   Wifi1b state is incomplete. Old WiFi removal is the one-way
-   `packages/migrate` flow and must happen first; it is never restored.
+   Wifi1b state is incomplete. If old WiFi is present, **STOP and preserve
+   state**: the historical `packages/migrate` flow is quarantined
+   (`docs/38` §3.1) and must not be built or run; there is no supported
+   old-WiFi removal path, and old WiFi is never restored.
 2. Verify every managed Wifi1b file against the captured inventory
    (`scripts/generate_inventory.py`), including exact modes and account lines.
    Unresolved `__PRIOR_*__` placeholders are a block, not a wildcard.
@@ -25,12 +34,17 @@ Test-only options (`--root`, `--systemctl`, `--skip-radio-check`,
 `--no-restart`) exist only for the fake-root suite in `../tests/test_migrate.py`.
 Real car runs require `--approve` and the default systemctl/radio checks.
 
-The marker is a guard for updated legacy migrate sticks; already-built sticks
-cannot be assumed to check it. Do not reuse an older migrate stick after the
-marker exists.
+The marker is a guard for updated historical migrate sticks; already-built
+quarantined sticks cannot be assumed to check it. Do not reuse an older
+migrate stick after the marker exists.
 
 The legacy driver preserves the Wifi1b unit's prior enabled/active state on the
 new `wifi-daemon.service` so a car that was working before the rename keeps
 running. The schema-2 manifest separately declares `enable: false` and
-`start: try`; the manager path owns that activation policy through the Phase-4
-composite and `runtime_control`.
+`start: try`; the manager path owns that activation policy through the
+`wifi-namespace-migrate@1` composite and `runtime_control` (offline-tested,
+car-pending). The WIP legacy driver remains the only executable path for a
+Wifi1b-only legacy install (old WiFi absent) because A1 adoption does not
+cover its host QML, drop-ins and accounts
+(`packages/wifi1b/package/README.md`). If old WiFi is present, STOP and
+preserve state (`docs/38` §3.1).

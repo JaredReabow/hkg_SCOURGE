@@ -96,7 +96,7 @@ exit 3
     ledger = root / "ledger"
 
     # Construct minimal fixture payloads with production manifest verification.
-    for name in ("battery", "wifi", "tweaks", "wifi1b", "migrate", "airplay"):
+    for name in ("battery", "wifi", "tweaks", "wifi1b", "airplay"):
         out = packages / name / "out/usb"
         (out / "payload").mkdir(parents=True)
         (out / "backup").mkdir()
@@ -153,6 +153,13 @@ exit 0
         (out / "manifest.md5").write_text("".join(
             f"{hashlib.md5(p.read_bytes()).hexdigest()}  {p.relative_to(out)}\n"
             for p in sorted((out / "payload").rglob("*")) if p.is_file()))
+    # Fake builders prove migrate refusal happens before any build is invoked.
+    build_called = root / "build_called"
+    for name in ("battery", "airplay", "migrate"):
+        builder = packages / name / "scripts/build_payload.sh"
+        builder.parent.mkdir(parents=True, exist_ok=True)
+        builder.write_text(f"#!/bin/sh\necho {name} >> '{build_called}'\nexit 0\n")
+        builder.chmod(0o755)
     tree = root / "tree"
     tree.mkdir()
     (root / "proc").mkdir()
@@ -183,10 +190,42 @@ exit 0
     tree_ap.mkdir()
     subprocess.run(["sh", str(packages / "compose.sh"), str(tree_ap), "airplay,wifi1b"], env=env, check=True, capture_output=True)
     assert 'STAGE_ORDER="wifi1b airplay"' in (tree_ap / "run_stuff.sh").read_text()
-    tree_am = root / "tree-am"
-    tree_am.mkdir()
-    subprocess.run(["sh", str(packages / "compose.sh"), str(tree_am), "airplay,migrate"], env=env, check=True, capture_output=True)
-    assert 'STAGE_ORDER="migrate airplay"' in (tree_am / "run_stuff.sh").read_text()
+
+    # migrate is quarantined: every selection containing it is refused before
+    # builds, staging or target writes, with no skip-build/standalone bypass.
+    def assert_migrate_refused(selection, *, interactive=False, env_extra=None):
+        target = root / f"refused-{len(list(root.glob('refused-*')))}"
+        target.mkdir()
+        sentinel = target / "sentinel"
+        sentinel.write_text("keep\n")
+        run_env = dict(env)
+        for key, value in (env_extra or {}).items():
+            if value is None:
+                run_env.pop(key, None)
+            else:
+                run_env[key] = value
+        cmd = ["sh", str(packages / "compose.sh"), str(target)]
+        kwargs = dict(env=run_env, capture_output=True, text=True)
+        if interactive:
+            kwargs["input"] = selection + "\n"
+        else:
+            cmd.append(selection)
+        proc = subprocess.run(cmd, **kwargs)
+        assert proc.returncode != 0, (selection, proc.stdout, proc.stderr)
+        assert "QUARANTINED" in proc.stderr and "STOP and preserve state" in proc.stderr, (selection, proc.stderr)
+        if interactive:
+            assert "migrate" not in proc.stdout.lower(), proc.stdout
+        assert sorted(p.name for p in target.iterdir()) == ["sentinel"], (selection, sorted(p.name for p in target.iterdir()))
+        assert sentinel.read_text() == "keep\n"
+        assert not (target / "run_stuff.sh").exists() and not (target / "combo").exists()
+        assert not build_called.exists(), (selection, build_called.read_text() if build_called.exists() else "")
+
+    for selection in ("migrate", "airplay,migrate", "battery,MIGRATE", "migrate,wifi"):
+        assert_migrate_refused(selection, env_extra={"SCOURGE_SKIP_BUILD": "1"})
+    # Without SCOURGE_SKIP_BUILD, refusal still precedes the battery/migrate builders.
+    assert_migrate_refused("battery,migrate", env_extra={"SCOURGE_SKIP_BUILD": None})
+    # Interactive selection refuses before any build/stage/target write.
+    assert_migrate_refused("migrate", interactive=True, env_extra={"SCOURGE_SKIP_BUILD": "1"})
     (tree / "wifi.txt").write_text("ssid=Fixture\npsk=fixture-key\n")
     stick = root / "stick"
     stick.mkdir()
@@ -387,4 +426,4 @@ exit 0
     archive.write_bytes(archive.read_bytes() + b"corrupt")
     assert subprocess.run(["sh", str(wrapper)], env=env, capture_output=True).returncode != 0
     assert (root / "order").read_bytes() == before
-print("PASS: real combo/wrapper order, credentials, per-stage results, beeps, reverse restore, false-success rejection, stale-result cleanup, REBOOT_REQUIRED, archive binding, sigfree integrity gate, unchanged-stage skip and revalidation")
+print("PASS: real combo/wrapper order, credentials, per-stage results, beeps, migrate refusal no-writes, reverse restore, false-success rejection, stale-result cleanup, REBOOT_REQUIRED, archive binding, sigfree integrity gate, unchanged-stage skip and revalidation")

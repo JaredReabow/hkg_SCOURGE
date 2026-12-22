@@ -43,7 +43,10 @@ package QML or shared HomeScreen file is loaded.
 - Metadata shows the selected context description, current level and trace
   status, plus an estimated log footprint scanned (read-only) from the newest
   up to 32 `*.dlt` files under `/log_data/dltlog`. No offline logs prints
-  "unavailable (no offline logs)" instead of guessing.
+  "unavailable (no offline logs)" instead of guessing. Dynamic options JSON is
+  bounded and valid, with UTF-8-safe object truncation and a
+  `__truncated__` marker when the context list overflows (2026-12-22 host
+  tests).
 - Package install/remove adds or removes only the package-owned descriptor
   file; no host file is patched.
 

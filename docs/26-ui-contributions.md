@@ -4,12 +4,18 @@ TARGET: Ioniq 5 Gen5W_L (Linux), firmware `NE_E.EUR.S5W_L.001.001.260128`
 (EU), theme `qml_eco3.0`.
 
 **Status: contract implemented in schema-2 manifests and the manager registry;
-offline-tested, car-pending.** The five Tweaks modules carry embedded
-`ui.contributions@1` descriptors, and the manager publishes the derived
-registry from installed receipts (`GET /ui/contributions?host=...`). The
+offline-tested and car-pending.** The Tweaks modules carry embedded
+`ui.contributions@1` descriptors: five base modules (`night-mode`, `deep-red`,
+`disclaimer`, `auto-dst`, `ota-block`), `tweaks-dlt`, and the seven
+`tweaks-debloat-*` plugins (the DLT/debloat packages remain WIP). The manager
+publishes the derived registry from installed receipts
+(`GET /ui/contributions?host=...`). The
 Tweaks control write route is still a target: the shipped manager does not
 serve `POST /ui/contributions/<id>` yet (docs/25 §2.8). The Network page host
-remains a separate WIP lane. Nothing here is car-validated.
+remains a separate WIP lane using a fixed reviewed catalog. Nothing in this
+contract is generally car-validated; the 0.1.4 Tweaks host and parked-car
+debloat toggle/restore checks are limited package evidence, not a general
+contract/car validation claim.
 
 ## 1. Why this contract exists
 
@@ -339,7 +345,12 @@ snapshot/restore helpers in each plugin package; logs remain under
 `1797430031301218481` PASS is the pre-narrowing baseline (narrowed VM rerun
 pending). Parked-car persistent toggle/restore validation passed 2026-12-16
 and a narrowed two-plugin clean reboot succeeded; full seven-plugin clean-boot
-validation remains pending, so all rows remain WIP.
+validation remains pending (all-seven reboots hung at the Hyundai logo), so
+all rows remain WIP. Core reconciles debloat only in long-running daemon mode;
+one-shot `--status`/`--set`/`--once` modes do not mutate debloat state. Helpers
+verify strict payload identity, mode/ownership/xattrs and atomic per-file/
+plugin markers, re-apply changed payloads, and reject unverified restores
+before clearing snapshots (2026-12-22, host/VM-tested only).
 
 ## 5. Control kinds and strict types
 
@@ -554,9 +565,15 @@ The HomeScreen adapter owns the viewport and input, not the package page:
 
 The Network host consumes the same contract with `host: "network"` and
 `type: "page"`. Each network subpackage is a SCOURGE package with its own
-manifest, legacy USB payload, and one `Page.qml` tab. The Network host owns
-the tab bar, visibility, focus, Exit, popup and error handling; the provider
-owns only its page and backend.
+manifest and one `Page.qml` tab (the `networking` host package, the
+`networking-ssh` override and `netbridge` are schema-2 bundles; the legacy
+`wifi` package retains its USB lane). The Network host owns the tab bar,
+visibility, focus, Exit, popup and error handling; the provider owns only its
+page and backend. The shipped fixed-map host currently uses `GET /packages`
+membership plus a reviewed catalog rather than the `ui.contributions@1`
+registry; dynamic registry-driven pages remain blocked pending vendor Qt 5.4
+evidence. See `docs/38-installation-and-migration.md` for the manager-first
+install/migration flow.
 
 Dynamic page loading is a **security boundary**, not a registry convenience:
 
@@ -627,6 +644,9 @@ run.
 - **Reboot independence.** Reboot has its own service/port/data. Prove
   removing Tweaks leaves Reboot working and removing Reboot leaves Tweaks
   working.
+- **Legacy routes.** The legacy USB split/restore routes are deprecated for
+  new installs; the migration decision matrix and retained restore/recovery
+  tooling are in `docs/38-installation-and-migration.md`.
 
 ## 12. Validator and tests
 

@@ -189,8 +189,8 @@ QtObject {
                 services: [{ unit: "wifi-daemon.service", state: "active", policy: "legacy installer" }],
                 capabilities: [{ name: "wifi.radio", version: 1, direction: "provides" }],
                 relations: [{ kind: "replaced_by", target: "wifi" }],
-                rollback: "No restore path. Removal through the legacy migrate flow is one-way.",
-                danger: "Deprecated old WiFi must be removed before the wifi rename; never adopt it."
+                rollback: "No restore path. STOP and preserve state: packages/migrate is quarantined (docs/38 §3.1).",
+                danger: "Deprecated old WiFi is not adoptable and blocks the wifi rename; STOP and preserve state (docs/38 §3.1)."
             }
         ]
     }
@@ -245,7 +245,7 @@ QtObject {
                       body: "The UI never hardcodes the new WiFi port." }
                 ],
                 multiStep: true,
-                steps: ["Remove old WiFi", "Adopt Wifi1b", "Rename to wifi"]
+                steps: ["STOP if old WiFi present", "Adopt Wifi1b", "Rename to wifi"]
             },
             sigfree: {
                 id: "sigfree", displayName: "Sigfree", version: "1.4.0",
@@ -410,8 +410,8 @@ QtObject {
             rollbackTarget: "Wifi1b",
             oldOneWay: true,
             steps: [
-                { title: "Remove old WiFi (one-way)",
-                  detail: "Stop the old unit, verify both radios off, archive /rw_data/wifi to the private stick.",
+                { title: "If old WiFi present: STOP and preserve state",
+                  detail: "Historical packages/migrate is quarantined (docs/38 §3.1); do not build or run it. Preserve state; no supported removal path.",
                   tone: "danger" },
                 { title: "Adopt Wifi1b exactly",
                   detail: "Verify the managed inventory, quiesce the daemon, snapshot, write legacy-adopted receipt.",
@@ -593,7 +593,7 @@ QtObject {
             return {
                 title: "Deprecated package",
                 width: 678,
-                body: "Old WiFi is superseded by the maintained wifi package and is never adoptable. Its removal through the legacy migrate flow is one-way.\n\nRollback restores Wifi1b, not old WiFi. Do not reuse an already-built legacy migrate stick.",
+                body: "Old WiFi is superseded by the maintained wifi package and is never adoptable. The historical packages/migrate tool is quarantined (docs/38 §3.1): if old WiFi is present, STOP and preserve state; do not build or run it.\n\nRollback restores Wifi1b, not old WiFi. Do not reuse an already-built legacy migrate stick.",
                 primary: "Close"
             }
         }

@@ -37,8 +37,12 @@ Do **not** carry or commit:
 - The unit is package-owned; the legacy unit is adoption prior.
 - `/rw_data/battery` is owner data and is never purged.
 - The vendor CANService copy is hash-pinned and never shipped as a payload.
-- Mark the repository and every release **WIP / offline-only** until VM and car
-  evidence exists.
+- Mark the repository and every release **WIP** until VM and car evidence
+  exists for the exact artifact; the only car-validated battery behaviour is
+  the 2026-12-08 preheat run (READY/gear 5). Battery 1.0.2 is offline/VM-only
+  and was not deployed or car-validated; 2.0.0 has only a 2026-12-16 WIP
+  deployment smoke (basic status/feed checks). Legacy USB routes
+  are deprecated for new installs (`docs/38-installation-and-migration.md`).
 
 ## Before landing any commit
 

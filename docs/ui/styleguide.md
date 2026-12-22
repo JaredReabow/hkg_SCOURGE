@@ -4,6 +4,20 @@ Firmware `NE_E.EUR.S5W_L.001.001.260128` (x86-64 Linux, Qt 5 / QML, Wayland IVI)
 Theme variant for this car: **`qml_eco3.0`** (`-gui:3`, HMC eco3 family).
 Read this *before* writing any QML for the head unit, then consult the companions:
 
+> **New package UI uses the manager-first lane.** Start with
+> [`docs/38-installation-and-migration.md`](../38-installation-and-migration.md),
+> plus the schema-2 platform and HomeScreen adapter contracts in
+> [`docs/25-package-platform.md`](../25-package-platform.md) and
+> [`docs/26-ui-contributions.md`](../26-ui-contributions.md). Managed package UI
+> requires a pre-existing, trusted SCOURGE manager whose firmware, architecture
+> and manager configuration match the target, with the signed-bundle/trust
+> prerequisites from `docs/38`/`docs/33`; packages load through the
+> platform-owned adapter and do not rewrite the shared host QML. Adapter/Qt 6
+> tests are offline-only evidence and do not establish vendor Qt 5.4 or car
+> validation. The USB/QML-patch models below are legacy research/stock-VM and
+> existing-install reference lanes, deprecated for new installs; experimental
+> AltUI is documented in [`docs/39-altui.md`](../39-altui.md).
+
 | Doc | Contents |
 |---|---|
 | `deployment-modes.md` | Every surface a custom UI can live on (modes A–L): verdicts, recipes, risks |
@@ -49,8 +63,9 @@ Facts that change how you build (all decompile-confirmed, see `reports/lifecycle
 - **AppLauncher verifies every spawned app's `.sign` ELF section** (SHA256 +
   RSA vs `/tmp/app_normal.key`). The private key is not in the firmware →
   **you cannot deploy a new official separate-process app without patching
-  AppLauncher**. This is why the recommended deployment is inside
-  AppHomeScreen (§9).
+  AppLauncher**. This is why the recommended deployment surface is inside
+  AppHomeScreen — through the platform-owned adapter for managed packages
+  (§9).
 - **QML never sees hardware keys.** Steering-wheel Home/Star, faceplate keys
   travel CAN → micom D-Bus → ApplicationManager → per-app session-bus calls
   (`NotifyRequestHomeScreen`, `swrckey`, `custom_key_value`). No `Keys.on*`
@@ -233,9 +248,21 @@ QRootScreen {                                   // page base: beep shield z 1000
 
 ## 9. Deployment models
 
-You have two working deployment shapes, plus the official one that is blocked.
-**Model A (app)** and **Model B (card)** are the two you asked for; both are
-QML patches inside AppHomeScreen (no signing, no C++ changes).
+For new SCOURGE packages, follow the manager-first lifecycle in
+[`docs/38-installation-and-migration.md`](../38-installation-and-migration.md)
+and the adapter/contribution contracts in
+[`docs/25-package-platform.md`](../25-package-platform.md) and
+[`docs/26-ui-contributions.md`](../26-ui-contributions.md). That lane requires
+a pre-existing, trusted manager with matching firmware, architecture and
+manager configuration plus the documented signed-bundle/trust prerequisites;
+its adapter/Qt 6 evidence is offline-only, not vendor-Qt or car validation.
+
+The two historical shapes below are **legacy QML-patch lanes** (retained for
+existing installs, stock-VM research and reference; standalone/flat/combo USB
+installs are deprecated for new installs — see `docs/38`). **Model A (app)**
+and **Model B (card)** both patch QML inside AppHomeScreen (no signing, no C++
+changes). Experimental AltUI is documented separately in
+[`docs/39-altui.md`](../39-altui.md).
 
 **The full catalog** (12 modes: widget plugin, system modal popup, Assistant
 Window re-enable, own Wayland process, basic-home tile, option-menu entry,
@@ -244,9 +271,10 @@ risks and live-car test checklists is in **`deployment-modes.md`**. The
 behavioral patterns (driving lockout, edit mode, foreground loss, daemon/card
 trio) are in **`ux-patterns.md`**.
 
-### Model A — "App": tile + full-screen overlay (recommended)
+### Model A — "App": tile + full-screen overlay (legacy tile + overlay)
 
-An app has an icon, opens, and gets closed. Proven by Hello/WiFi/Tweaks/Battery.
+An app has an icon, opens, and gets closed. Proven by Hello/WiFi/Tweaks/Battery
+in the legacy lane.
 
 1. **Tile** — `component/<App>Tile.qml` placed in the first *genuinely* empty
    cell of the target `QMenuPageNoDrag` grid via the shared
@@ -261,11 +289,14 @@ An app has an icon, opens, and gets closed. Proven by Hello/WiFi/Tweaks/Battery.
    all close hooks + input shield + `home_seq` daemon (§5, and
    `APP_OVERLAY_CHECKLIST.md` verbatim).
 3. **Daemon** (optional, for CAN data / Home-Star): systemd unit, HTTP status.
-4. **Install**: USB payload → `run_stuff.sh` pattern: manifest + original-hash
-   guard, backup, remount rw, copy preserving mode/owner/SMACK labels, clear
-   QML caches (`/root/.cache/AppHomeScreen`, `/root/.cache/qtshadercache`,
+4. **Install (legacy USB lane only, deprecated for new installs)**: USB payload
+   → `run_stuff.sh` pattern: manifest + original-hash guard, backup, remount
+   rw, copy preserving mode/owner/SMACK labels, clear QML caches
+   (`/root/.cache/AppHomeScreen`, `/root/.cache/qtshadercache`,
    `/tmp/qmlcache`, `/tmp/qt-qml-cache`), remount ro, restart UI via
    `applauncher terminate 11` + `launch 11 "AppHomeScreen" "/app/bin/AppHomeScreen"`.
+   For manager packages use [`docs/38-installation-and-migration.md`](../38-installation-and-migration.md)
+   instead; do not apply this recipe as a new package install.
 5. **Limitations**: no foreground ownership (must self-close), dies with
    AppHomeScreen restarts, no QML D-Bus (daemon does that), firmware updates
    revert it.

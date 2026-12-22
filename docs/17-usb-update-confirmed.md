@@ -7,17 +7,28 @@ no partition write from userspace.
 
 TARGET: Ioniq 5 Gen5W_L (Linux), firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
 
+**Scope and stop warning:** the car confirmation applies only to the exact
+historical **build-5** artifacts below. Current-tree build 6 WIP cannot
+reproduce them; V0.7, V0.3 and package-manager paths are not car-validated.
+A real ELF/hash/pin/gate mismatch stops (verified `.ver` package-map variant
+warning excepted — [AGENTS rule 4](../AGENTS.md)); offline preflight is not car
+validation, recovery proof or release approval. See
+[docs/03](03-stage1-build.md) for build status, manual acceptance and
+controlled-validation rules. Package users: [docs/38](38-installation-and-migration.md);
+AltUI: [docs/39](39-altui.md).
+
 ## What the image contains
 
-Stage-1 **build 5**: the four patched binaries with **eleven stubs**, plus
-the persistent SMACK permissive flag and the hardened failsafe.
+Historical stage-1 **build 5**: the four patched binaries with **eleven
+stubs**, plus the persistent SMACK permissive flag and the hardened failsafe.
+The table below records that historical patch inventory; it is not a new
+procedure and offsets are build-specific.
 
-> **Build 6 (all-language boot message) is WIP; the package-platform image
-> is TOCTOU V0.7, currently experimental; VM-booted, not car-validated (docs/25).** Changing the message `.qm`
-> files does not alter the eleven stubs or the security model, but it changes
-> every rootfs-derived hash. The artifacts below are the car-validated build 5;
-> a build-6 image needs its own table and car validation. An already-rooted car
-> can take the message refresh over SSH without rebuilding the image (docs/08).
+> **Historical build 5 only:** build 6 and V0.7 are WIP and not
+> car-validated ([docs/03](03-stage1-build.md), [docs/25](25-package-platform.md)).
+> Changing message `.qm` files changes every rootfs-derived hash; the
+> artifacts below remain the car-validated build 5. The message-only SSH
+> refresh is also WIP ([docs/08](08-postroot-updates.md)).
 
 | Binary | Function | File offset | Patch |
 |---|---|---:|---|
@@ -53,10 +64,21 @@ The image also carries:
 - the hardened stage-3 failsafe (starts before the UI, raw-mounts sticks,
   writes `/rw_data/initial_root_boot.txt`).
 
-## Build
+## Build (historical build 5 cannot be rebuilt from current tree)
+
+Historical build 5 is the car-validated artifact. The current tree's
+`scripts/build_all.sh` and `scripts/03_patch_payload.py` default to **build 6
+WIP** (`config/messages.json`, all 26 locales), and `scripts/05_verify_rootfs.py`
+/ `verify/verify_package.py` check that current all-locale input. They do not
+produce the build-5 hashes below. `config/message.txt` (en-gb/en-au) used by
+build 5 is retired and absent. A current build 6 is not a supported
+deployment. Before an owner-approved, controlled parked-car validation run,
+record its own complete hash table and recovery plan; owner manual
+parked-car acceptance is the release gate after results.
 
 ```sh
-scripts/build_all.sh     # payload -> repack -> verify -> wrapper
+scripts/build_all.sh     # CURRENT TREE: WIP build 6, NOT historical build 5
+                        # payload -> repack -> verify -> wrapper
                         # -> packages -> usb.img -> preflight
 ```
 
@@ -64,10 +86,10 @@ Prerequisites: `scripts/00_env.sh`, `scripts/00_fetch_third_party.sh`,
 `scripts/01_stage_inputs.sh`, `scripts/02_decrypt_rootfs.sh` (docs/03).
 
 The standard TOCTOU image build (`scripts/08_build_usb_image.sh`, run by
-`scripts/build_all.sh`) uses the same `out/stage1.te2`; a fresh TOCTOU flash
-therefore has this USB path ready without a deployer.
+`scripts/build_all.sh`) uses the same `out/stage1.te2`; a historical build-5
+TOCTOU flash therefore has this USB path ready without a deployer.
 
-## Car-validated artifacts
+## Historical build-5 car-validated artifacts (not current builder output)
 
 | Artifact | Value |
 |---|---|
@@ -112,8 +134,10 @@ Record the actual output before treating gate 6 as car-validated.
 
 ## Procedure
 
-1. Build `out/package_wrapper` (patched wrapper). The stock-wrapper
-   `package_second` is the fallback variant.
+1. Use a verified **historical build-5** `out/package_wrapper` matching the
+   table above; the current tree cannot rebuild it. The stock-wrapper
+   `package_second` is an alternate stock-wrapper variant, not the
+   car-validated wrapper path.
 2. Copy the **contents** of the package to the root of an exFAT stick. The
    hidden `.lge.upgrade.xml` and `.whatsnew.tar.gz` must be copied too.
 3. Insert the stick; open `Settings > General > Software Update >
@@ -132,12 +156,21 @@ Record the actual output before treating gate 6 as car-validated.
   not a signature check. Keep `/rw_data` free (the failsafe/deployer
   writes backups), keep the UI stack healthy, and capture the screen/DLT
   if the screen stalls.
-- The A/B slot remains the recovery path; a failed install falls back on
-  reboot. The TOCTOU rig plus a stock 260128 package remain the full
-  recovery path.
+- **Do not rely on an automatic A/B rollback.** The update writes the
+  inactive slot by design, but fallback/recovery after a failed or
+  interrupted install is not established. The TOCTOU rig plus a stock
+  260128 package are an owner-approved recovery attempt, not a guarantee.
+- **Preflight and manual acceptance:** `09_preflight.sh` and
+  `VERIFY: OK`/`PREFLIGHT: OK` are offline artifact checks only; they do not
+  validate car behavior, recovery or post-boot SMACK values. Only the exact
+  historical build-5 artifacts are car-confirmed here; any rebuild or build 6
+  requires its own recorded hash table before controlled validation and owner
+  manual parked-car acceptance as the release gate.
 - The class-`0xf5` OEM signature is invalid by construction. The eleven
-  stubs are the acceptance mechanism; do not describe this as a valid
-  signed update.
+  stubs are the historical build-5 acceptance mechanism; do not describe this
+  as a valid signed update.
 
 See `docs/08-postroot-updates.md` for the full gate history and the
-already-rooted-car deployers.
+already-rooted-car deployers. For package users, start with
+[docs/38-installation-and-migration.md](38-installation-and-migration.md);
+experimental AltUI is documented in [docs/39-altui.md](39-altui.md).

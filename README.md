@@ -10,15 +10,36 @@ We have a [Discord channel](https://discord.gg/8ZRxTg58XU)!
 
 Research & implementation of SCOURGE and its addons on the Gen5W Ioniq 5 costs electricity, time, and tokens. If you want to donate money either via GitHub or directly, this is always appreciated. *(Donation links coming soon.)*
 
-## Status (2026-11-23)
+## Start here
 
-The supported installation runbook is still the **car-validated stage-1 build 5**
-path in `docs/03`–`docs/05`. **TOCTOU V0.7 is experimental and untested on a
-car.** It was built and preflight-verified on the documented 260128 EU
-package, and it booted in the VM lab (Mode V and Mode C), but it has no car
-validation and its baked SMACK labels are unmeasured. Vendor Qt 5 page
-rendering remains limited. Do not flash V0.7 expecting a supported install
-yet.
+**Existing user with SCOURGE packages?** For package installation, migration,
+verification and rollback, start with
+[docs/38-installation-and-migration.md](docs/38-installation-and-migration.md)
+(manager-first; not generally car-validated). Experimental AltUI is in
+[docs/39-altui.md](docs/39-altui.md). Legacy build-5 maintenance and package
+authoring remain in [docs/06](docs/06-run-stuff.md)–[docs/07](docs/07-packages.md).
+For historical migration, a missing WiFi transaction ledger or unverified
+radio state is a stop — do not run the quarantined `packages/migrate` tool
+([docs/38 §3.1](docs/38-installation-and-migration.md)).
+
+**Firmware support decision:** the only car-validated firmware is the
+**historical stage-1 build 5** for the 260128 EU package
+([docs/03-stage1-build.md](docs/03-stage1-build.md),
+[docs/17-usb-update-confirmed.md](docs/17-usb-update-confirmed.md)). The
+current tree's builder and verifiers default to **build 6 WIP**
+(`config/messages.json`, all 26 locales) and cannot reproduce the retired
+build-5 inputs (`config/message.txt`, en-gb/en-au only). Build 6, TOCTOU V0.7
+and Unsigned V0.3 are **not car-validated**; do not present or deploy them as
+supported. A controlled, owner-approved parked validation of WIP remains
+allowed and stays WIP ([docs/03](docs/03-stage1-build.md)).
+
+**Stop warning:** a real ELF/hash/pin/gate mismatch stops (the one exception is
+a verified `.ver` package-map variant whose header identity and consumed rows
+verify — AGENTS rule 4). Never bypass a gate. Offline `VERIFY: OK` /
+`PREFLIGHT: OK` and VM PASS are not car validation or owner manual acceptance,
+and no automatic A/B recovery is established. Full conditions:
+[AGENTS.md](AGENTS.md) “Release stop conditions” and
+[docs/12-safety.md](docs/12-safety.md).
 
 ## Warning
 
@@ -27,6 +48,22 @@ SCOURGE is subject to the GNU AGPL 3.0 License. You can read the full agreement 
 We like credit, so the license carries two additional terms (under Section 7 of the AGPL): you must preserve the SCOURGE project attribution (the copyright notices in the source files and the LICENSE notice), and modified versions must be marked as modified. Fork away — just don't pass it off as your own.
 
 Everything in this repo comes with zero warranty. You are fully responsible for all risks associated with installing and running user-supplied code on your head unit. Flashing firmware is never a zero-risk operation, *especially* when the firmware in question is your own.
+
+## Quick start: historical build-5 firmware installation
+
+> **Historical build-5 path only.** Verify exact build-5 artifacts against
+> [docs/03-stage1-build.md](docs/03-stage1-build.md) and complete the manual
+> gates before proceeding; current-tree build 6 is WIP and must not be
+> substituted. Existing package users: start with
+> [docs/38-installation-and-migration.md](docs/38-installation-and-migration.md).
+
+- Clone this repo
+- Set up a fresh / blank Debian install on your Raspberry Pi & make sure it's accessible via SSH
+- Point your AI harness/model/provider at this repo. Only prepare a stage1 "toctou" setup if you have verified historical build-5 artifacts matching the `docs/03` table and accepted the parked-car gate; stop if the only output available is WIP build 6.
+- At some point, it'll tell you to connect the SD card for the Pi to copy files onto it directly. Do so.
+- Tell it to prepare a "run_stuff.sh" payload for the flash drive. It *SHOULD* ask about packages/tweaks; package users should use `docs/38`, while legacy authoring/maintenance uses `docs/06`–`docs/07` (`packages/compose.sh` is the deprecated legacy combo builder: it builds selected packages then assembles a stick; `SCOURGE_SKIP_BUILD=1` reuses outputs).
+- Go to your car, plug in both the power supply & USB gadget cables on the Pi, and perform a "same version" update. Expect ~1–1.5 h; do **not** use "install after shutdown" (the Pi's power state during car shutdown is unknown).
+- When the update completes, connect the flash drive containing `run_stuff.sh`; you should see additional apps on the homescreen afterwards. Have fun!
 
 ## Hardware Requirements
 
@@ -63,13 +100,16 @@ This is likely readily adaptable to other cars & environments, but I am noting t
 
 | Component | Status |
 |---|---|
-| TOCTOU delivery + stage-1 root firmware (sideloading, failsafe) | Validated on the target car |
-| Updater signature-check bypass baked into the firmware (unsigned normal-USB update) | Validated on the target car (2026-11-15); see `docs/17-usb-update-confirmed.md` |
+| TOCTOU delivery + stage-1 root firmware (sideloading, failsafe) | **Historical build 5 only** validated on the target car; current builder output is WIP build 6 |
+| Updater signature-check bypass baked into the firmware (unsigned normal-USB update) | Validated on the target car for **historical build 5** (2026-11-15); see `docs/17-usb-update-confirmed.md`. Build 6/V0.7/V0.3 are not car-validated |
 | Battery / WiFi+SSH / Tweaks (incl. Reboot) app packages | Work-in-progress; the WiFi package is VM-validated on the vendor kernel/Qt (on-car retest pending). Reboot's clean path and daemon endpoint are host/QML-tested; the micom hard-reset fallback is host-tested with a fake D-Bus helper and derived from the vendor script (car pending) |
 | Rust apps/daemons (host-built static musl) | WIP — host build/package path offline-validated; sample `scourge-statusd` VM-validated on the vendor kernel; car pending. No Rust toolchain or runtime is installed on the unit; see `docs/19-rust-apps.md` |
 | Java 25 runtime (headless, JAR apps/daemons) | WIP — Temurin 25.0.5.1+2 jlink runtime VM-validated on the vendor and compat kernels; car pending. Installs under `/rw_data/java`, app JARs in `/rw_data/java-apps`; no GUI/X11 and no `javac` in the default build; see `docs/21-java-runtime.md` |
 | HUD Nav backend (`packages/hudnav`, WIP) | Car-proven only on the owner's AU Ioniq 5 `NE_E.AUS.S5W_L.001.001.260319` with factory HUD; every other firmware, region, trim and platform is untested. Host tests and VM loader/replay proofs pass; see `packages/hudnav/docs/STATUS.md` |
-| AirPlay mirroring receiver (experimental, WIP) | WIP — static-musl Rust receiver + vendor `mfxdecode`/`mfxsink` renderer; offline/host validated, video mirror car-observed, audio car-observed silent (FAIL, isolation pending). WIP checkpoint on `main`, not car-validated; see `docs/27-airplay.md` |
+| Projection+ (`packages/projection`, WIP) | Installed/run once on the same contributor AU 260319 car; restore, settings and Android Auto paths remain unvalidated. Not a general release; see `packages/projection/docs/STATUS.md` |
+| AltUI alternate Home grid (`packages/scourge-ui`, experimental/WIP) | VM-tested 2026-12-21 at 1920×720; 1280×720 and car validation pending; not the default Home. See [docs/39-altui.md](docs/39-altui.md) and `packages/scourge-ui/README.md` |
+| Power Telemetry + ABRP forwarder (WIP) | Single-reader feed (`docs/35`) and forwarder (`docs/36`) deployed as WIP packages on the owner's car; basic live feed/status checks and live ABRP send verified 2026-12-16, boot-order recheck 2026-12-18 and owner post-boot confirmation 2026-12-22; 2026-12-22 source hardening offline-only, formal car validation/sign-off pending |
+| AirPlay mirroring receiver (experimental, WIP) | WIP, not car-validated — normal main `airplay` package runs UxPlay 1.73.7 under static-musl `airplay-supervisor` (Networking tab, default Off). Actual behavior by owner order removes the Park gate (including manager Start for `airplay`/`airplay-owner-override`); this is not permission for in-motion use: safe use remains parked/off-road and never while driving. Parked-car bench found foreground/Home/rotation/silent-audio issues, follow-up fixes offline-only; separate `airplay-owner-override`/legacy keeps the historical Rust receiver. See `docs/27-airplay.md` and `packages/airplay/docs/STATUS.md` |
 | Tweaks: safety-disclaimer auto-accept | Working reliably |
 | Kia EV6 MY22–24 (EU, Gen5W_L), `CV_E.EUR.S5W_L.001.001.260128` | Fixture captured; payload byte-identical to the Ioniq 5 260128 package. Target wiring/build is WIP — not car-validated (docs/20) |
 | Any other firmware, region or vehicle | Untested — see the porting runbook before trying |
@@ -91,19 +131,6 @@ silence it. Inspect by hand with:
 scripts/01b_audit_inputs.py --layout package --root /path/to/IONIQ5_EU
 ```
 
-## Quick Installation Guidance
-
-- Clone this repo
-- Set up a fresh / blank Debian install on your Raspberry Pi & make sure it's accessible via SSH
-- Using the AI harness, model, and provider, of your choice (e.g. OpenCode), point it to this repo & tell it to prepare a stage1 "toctou" setup
-- At some point, it'll tell you to connect the SD card for the Pi to copy files onto it directly. Do so.
-- Tell it to prepare a "run_stuff.sh" payload for the flash drive. It *SHOULD* ask you about which packages/tweaks you want to build and install.
-- Go to your car, plug in both the power supply & usb gadget USB cables on the Pi & perform a "same version" update.
-	- This will take approx. 1 hour to 1.5 hours to run. I/O from the Pi is slower than from an actual flash drive.
-	- It is best if you do NOT use the "install after shutdown" firmware update option, since you might be relying on the 12V power supply to keep the Pi powered & I don't know if this shuts off.
-- When the update completes, you should have an obvious startup-screen message letting you know you're jailbroken. Connect the flash drive containing your run_stuff.sh script. The system might lag for a bit, and then it'll reboot.
-- You should see additional apps on your homescreen afterwards. Have fun!
-
 ## Networking
 
 - The run_stuff.sh installer can enable networking on your car & an SSH server.
@@ -117,11 +144,11 @@ scripts/01b_audit_inputs.py --layout package --root /path/to/IONIQ5_EU
 As a general rule of thumb:
 
 - If you are not yet rooted, but you think you might want to root, DO NOT install updates from Hyundai without first checking this repo / the discord to see whether it blocks the initial jailbreak.
-- If you are rooted, DO NOT install stock OEM updates out of the box. Custom firmware can be installed as an ordinary USB update through the patched updater; the normal-USB flow is validated on the target car (see `docs/08-postroot-updates.md` and `docs/17-usb-update-confirmed.md`).
+- If you are rooted, DO NOT install stock OEM updates out of the box. Custom firmware can be installed as an ordinary USB update through the patched updater; the normal-USB flow is validated on the target car only for **historical build 5** (see `docs/08-postroot-updates.md` and `docs/17-usb-update-confirmed.md`). The current tree builds WIP build 6 and has not been validated.
 
 ## Optional / Further in Development Steps
 
-- The patched-updater custom-firmware update path is **confirmed on the car**. Stage-1 build 5 carries the eleven updater/launcher stubs (including the FUMO engine gate) and the SMACK permissive flag, so a plain exFAT flash drive can install a custom 260128 rootfs through `Settings > General > Software Update > Update via USB` — faster and more reliable than the Pi rig. See `docs/17-usb-update-confirmed.md`.
+- The patched-updater custom-firmware update path is **confirmed on the car for historical stage-1 build 5**. Build 5 carries the eleven updater/launcher stubs (including the FUMO engine gate) and the SMACK permissive flag, so a plain exFAT flash drive can install a custom 260128 rootfs through `Settings > General > Software Update > Update via USB` — faster and more reliable than the Pi rig. See `docs/17-usb-update-confirmed.md`. Current-tree build 6 is WIP and not car-validated.
 - An alternative semi-tethered jailbreak that does not require building and deploying an entire 27GB firmware image is being validated. Others are also investigating an option that strips this down to a ~8GB image, which is faster and easier to deploy.
 - A "dealer mode" firmware image that is rooted & has disabled signature checks, but which has no obvious visible signs of being rooted. We can also try password protecting the update path.
 - Packaging & making it easier to sideload apps
@@ -130,9 +157,10 @@ As a general rule of thumb:
 - A **headless Java 25 runtime** (Temurin, `jlink`-built) for JAR apps and
   daemons, installed under `/rw_data/java`; WIP — VM-validated on the vendor
   and compat kernels, car-pending — see `docs/21-java-runtime.md`
+- **Power telemetry + ABRP forwarder (WIP)** — one passive reader (`power-telemetryd`, `docs/35-power-telemetry.md`) feeds Battery and the ABRP telemetry forwarder (`docs/36-abrp-forwarder.md`); deployed as WIP packages on the owner's car with live checks, formal car sign-off pending.
 - A QEMU/KVM **VM lab** for bench-testing packages, installers and patches against your own decrypted firmware before they go near the car — see `docs/14-vm-lab.md`. The first-party build lane produces fidelity and usable workspaces from your own staged inputs (`docs/22-vm-build.md`, `scripts/22_build_vm.sh`); the fidelity GPT boot has been locally validated to systemd Multi-User, while full stock/HMI fidelity remains WIP.
 - **Car asset capture/extraction** for runtime UI/QML/theme/database/update data that is not in the nudl package or decompilation; read-only or USB-dump tools, local-only outputs — see `docs/23-car-assets.md`, `tools/car-assets/`, `scripts/23_capture_assets.sh`. A read-only car SSH/UI pull was exercised 2026-12-08; the USB dump path remains WIP.
-- **Car UI devloop screenshots** — the schema-2 `scourge-shot` package captures the live Weston UI from an SSH session; screenshots go to `/log_data/scourge/screenshots` (pruned to 100 MiB, oldest first), and `scourge-shot-put` pulls single frames or timed bursts into gitignored `captures/`. Car-validated 2026-12-15 for install/capture/pull and rotation (v0.2.1; single package; the CLI used the issue-#10 `SCOURGE_ASSUME_PARKED` dev override) — see `docs/32-car-devloop.md` and `packages/scourge-shot/`.
+- **Car UI devloop screenshots** — the schema-2 `scourge-shot` package captures the live Weston UI from an SSH session; screenshots go to `/log_data/scourge/screenshots` (pruned to 100 MiB, oldest first), and `scourge-shot-put` pulls single frames or timed bursts into gitignored `captures/`. Car-validated 2026-12-15 for install/capture/pull and rotation (v0.2.1; single package; the CLI used the issue-#10 `SCOURGE_ASSUME_PARKED` dev override) — the car evidence used the upgrade-bundle manifest (`sha256 381cc679…`); the committed fresh-install manifest (`sha256 0b28af28…`) is offline-gated only. See `docs/32-car-devloop.md` and `packages/scourge-shot/`.
 - **External stock-init VM** for authentic userland/Home UI evidence: the public CloudPapi reference boots the firmware's own `esinit`, systemd, Weston and applications under a mainline kernel and software GL. It is not vendored (no license) and its firmware/screenshots are local-only — see `docs/24-reference-vm.md`.
 - **Agent MCP control plane** (`tools/mcp/`) with one `scourge` server for the VM lanes and the car through a configurable SSH route (owner default: the Pi USB-SSH jumpbox; direct and custom jump hosts work too). Car reads are allowlisted and read-only by default; writes use a prepared, single-use confirmation token. See `docs/37-vm-iteration.md` §7 and `tools/mcp/README.md`.
 - Separate-process custom apps: the platform's AppLauncher RSA-verifies the `.sign` section of startup-group/preload spawns (on-demand `request.launch` spawns already skip it), which blocks the "official app" route. A sigstub for those paths ships in stage-1 build 5 and is car-validated (`docs/07-packages.md`), and there is a second route (an own Wayland process outside AppLauncher) that needs no patch at all. See `docs/07-packages.md` and `docs/ui/deployment-modes.md`.
@@ -198,9 +226,13 @@ layer, not evidence; see `docs/37-vm-iteration.md` §7 and
 The Rust package manager (`packages/manager/`) provides hash-gated
 transactions, durable receipts, rollback/recovery, protected platform
 packages, a local root terminal backend, and the MICOM/log helper daemons.
-The first protected package is `sigfree` (Signatureless Updates + DeSMACK):
-it re-packages the already car-validated build-5 gates without shipping OEM
-bytes. The SCOURGE tile and utility page live in `packages/scourge-ui/`.
+The recovery and day-2 operations contracts (`docs/30`, `docs/31`) are
+host/VM-tested only and **not car-validated**; recovery units ship as
+inventory only and car recovery remains car-pending. No automatic A/B
+fallback is assumed. The first protected package is `sigfree` (Signatureless
+Updates + DeSMACK): it re-packages the already car-validated build-5 gates
+without shipping OEM bytes. The SCOURGE tile and utility page live in
+`packages/scourge-ui/`.
 
 Two release shapes are defined but not car-validated:
 
@@ -209,16 +241,20 @@ Two release shapes are defined but not car-validated:
 - **Unsigned V0.3** — the unsigned normal-USB firmware package carrying
   `scourge-micomd` and `scourge-logd`.
 
-Build-5 remains the car-validated reference until V0.7 has its own hash
-table, preflight, and parked-car acceptance. See `docs/25-package-platform.md`.
+Build 5 remains the only car-validated reference. See
+[docs/03-stage1-build.md](docs/03-stage1-build.md) and [AGENTS.md](AGENTS.md)
+for current build/acceptance status and stop conditions. Package users start
+with [docs/38-installation-and-migration.md](docs/38-installation-and-migration.md);
+platform details remain in [docs/25-package-platform.md](docs/25-package-platform.md).
 
 ## Rust apps and daemons (WIP)
 
 Rust is a **builder-side** app language, not an on-unit runtime. Apps are
 built on the owner's host into self-contained static-musl binaries and
-installed with the same USB failsafe as the other packages; the unit gets
-no `rustc`, no Cargo and no shared `libstd`. A Tokio sample daemon, a
-project template and a generic SMACK-aware installer live under
+installed with the legacy build-5 USB failsafe (deprecated for new installs —
+package users start with [docs/38](docs/38-installation-and-migration.md));
+the unit gets no `rustc`, no Cargo and no shared `libstd`. A Tokio sample
+daemon, a project template and a generic SMACK-aware installer live under
 `tools/rust/`; the runbook is `docs/19-rust-apps.md`.
 
 Status: host build/package path offline-validated; the sample
@@ -236,11 +272,11 @@ If a markdown file in this repo is handwritten, I will highlight that. The READM
 
 | Path | What |
 |---|---|
-| `docs/01–37` | The runbooks: TOCTOU explainer, firmware format, stage-1 build, Pi rig, car install, failsafe/packages, post-root updates (confirmed), porting, Ghidra re-derivation, troubleshooting, safety/legal, upstream references, VM lab, MICOM research, unsigned normal-USB update confirmation, a tentative writable-data reference, host-built Rust apps/daemons (WIP), firmware fixtures, the headless Java 25 runtime (WIP), VM build scripts (fidelity boot locally validated), car asset capture/extraction (read-only car pull exercised), the external authentic-UI reference VM (local-only), the package platform / TOCTOU V0.7 / Unsigned V0.3 release rules (WIP), the `ui.contributions@1` contract (TS0), the experimental AirPlay receiver (WIP), the daemon network policy (docs/28), package sources (docs/29), the recovery contract (docs/30), the V0.8/V0.9 car-online package validation runbook (docs/33, host-only preparation, WIP), day-2 operations (docs/31), the car UI devloop screenshots (docs/32), the Orange Pi USB gadget / recovery / NAT runbook (docs/34), the single-reader power telemetry feed (docs/35), the ABRP telemetry forwarder (docs/36) and the agent VM iteration playbook + MCP control plane (docs/37) |
+| `docs/01–39` | The runbooks: TOCTOU explainer, firmware format, stage-1 build, Pi rig, car install, failsafe/packages, post-root updates (confirmed for historical build 5), porting, Ghidra re-derivation, troubleshooting, safety/legal, upstream references, VM lab, MICOM research, unsigned normal-USB update confirmation, a tentative writable-data reference, host-built Rust apps/daemons (WIP), firmware fixtures, the headless Java 25 runtime (WIP), VM build scripts (fidelity boot locally validated), car asset capture/extraction (read-only car pull exercised), the external authentic-UI reference VM (local-only), the package platform / TOCTOU V0.7 / Unsigned V0.3 release rules (WIP), the `ui.contributions@1` contract (TS0), the experimental AirPlay receiver (WIP), the daemon network policy (docs/28), package sources (docs/29), the recovery contract (docs/30), the V0.8/V0.9 car-online package validation runbook (docs/33, host-only preparation, WIP), day-2 operations (docs/31), the car UI devloop screenshots (docs/32), the Orange Pi USB gadget / recovery / NAT runbook (docs/34), the single-reader power telemetry feed (docs/35), the ABRP telemetry forwarder (docs/36), the agent VM iteration playbook + MCP control plane (docs/37), the package installation/migration guide (docs/38) and the experimental AltUI guide (docs/39) |
 | `docs/ui/` | The Gen5W UI/UX research: styleguide, deployment modes (A–L), UX behavior patterns, design tokens, component library, glossary, and 15 evidence reports |
 | `scripts/` | The build pipeline (fetch → stage → decrypt → patch → repack → verify → package → image → preflight → Pi deploy), plus the VM build and car-asset capture dispatchers |
 | `payload/` | What gets baked into the rootfs: the failsafe, the eleven-stub patch tables, the sample run_stuff.sh |
-| `packages/` | Battery, Power Telemetry, ABRP forwarder, WiFi (+CarPlay+SSH), Tweaks (incl. the Reboot overlay), HUD Nav (WIP backend for Projection+), Projection+ (sources, patchers, installers), the Rust package manager, the protected `sigfree` platform package, the SCOURGE UI, the schema-2 `scourge-shot` devloop utility and the `netbridge` Pi Netbridge provider plugin — plus `compose.sh` (the combo-stick builder) |
+| `packages/` | Battery, Power Telemetry, ABRP forwarder, WiFi (+CarPlay+SSH), Tweaks (incl. the Reboot overlay), HUD Nav (WIP backend for Projection+), Projection+ (sources, patchers, installers), the Rust package manager, the protected `sigfree` platform package, the SCOURGE UI (including experimental AltUI), the schema-2 `scourge-shot` devloop utility and the `netbridge` Pi Netbridge provider plugin — plus `compose.sh` (the legacy combo-stick builder) |
 | `tools/` | First-party firmware-format tools, the update-debug (dmclient_gate/button_gate) tooling, the optional Ghidra/carve porting aids, `tools/micom/` (command/signal-table and MCU-image readers), the VM build/fidelity scripts, `tools/car-assets/` (car runtime asset capture/extraction) and `tools/mcp/` (the `scourge` agent MCP server) |
 | `verify/` | Offline package verification |
 | `config/` | `firmware_locks.env` (the compatibility pins), `third_party.lock` (fetch pins), paths/key examples |

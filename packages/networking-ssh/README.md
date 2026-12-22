@@ -1,6 +1,9 @@
 # Networking SSH component (`networking-ssh`) — schema 2
 
-**Status: WIP / offline-validated only — not car-validated.**
+**Status: WIP / offline-validated only — not car-validated.** The package is
+built by its own `scripts/build_bundle.sh`; see
+`docs/38-installation-and-migration.md` for the manager-first
+installation/migration flow.
 
 Additive provider component for the Networking host (`ui.host.network@1`).
 

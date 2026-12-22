@@ -30,7 +30,9 @@ guard scripts, tests and metadata profiles — **no firmware, no OEM binaries, n
 ## Validation status (honest)
 
 Car-proven on **one** vehicle and firmware only: the contributor's AU Hyundai Ioniq 5,
-`NE_E.AUS.S5W_L.001.001.260319`, HUD fitted (2026-11-25…27 sessions). Host tests and
+`NE_E.AUS.S5W_L.001.001.260319`, HUD fitted (2026-11-25…30 sessions and a
+few days of test drives; later premount/stat-stamp/CarPlay-focus changes were
+tested only on that same car). Host tests and
 VM loader/replay proofs pass; several fields are still marked `PROVISIONAL` or
 `INFERENCE` in the docs. Every other firmware, region, model, trim, AR/non-AR variant
 and platform is **untested**. EU `260128` / EV6 `260128` exist only as pins/fixtures;
@@ -47,7 +49,11 @@ from Google Maps.
 This package is **reference code for an agent (or a careful human) to build and deploy
 from**, not a supported installer. The `persist/` installer and the session kits are
 documented as they were run on the contributor's car, and they stay WIP. They are not
-promised to cover the whole boot set, and a failed gate is a stop. Structured
+promised to cover the whole boot set, and a failed gate is a stop. The legacy
+USB/SSH install routes are deprecated for new installs; see
+`docs/38-installation-and-migration.md` for the manager-first installation and
+migration flow and retain the recovery/rollback scripts below for existing installs.
+Structured
 package-management and the CarPlay / managed-networking package are expected to take
 over installation and activation; the display work (cluster + HUD) is meant to live
 there rather than as a separate HUD Nav package. Until then:

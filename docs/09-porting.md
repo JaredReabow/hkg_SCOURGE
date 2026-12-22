@@ -21,8 +21,8 @@ the new firmware's own content, never copied blindly.
 
 | Item | Where pinned | Porting action |
 |---|---|---|
-| AppUpgrade engine: 4 stub offsets + stock bytes + size + sha256 | `firmware_locks.env` | re-derive (docs/10) |
-| AppScomoDM button gate: 2 stub offsets + stock bytes + size + sha256 | `firmware_locks.env` | re-derive (docs/10) |
+| AppUpgrade engine: 5 stub entries (four SCOMO + FUMO) + stock bytes + size + sha256 | `firmware_locks.env` | re-derive (docs/10; current inventory in docs/08/17) |
+| AppScomoDM, AppDMClient and AppLauncher gates: 2 entries each + stock bytes + size + sha256 | `firmware_locks.env` | re-derive (docs/10; current inventory in docs/08/17) |
 | Embedded engine ELF offset (0x7C64 on 260128) | `firmware_locks.env` | verify with `tools/carve_engine.py --scan` |
 | Rootfs container size/md5/IV, tar entry count | `firmware_locks.env` | recompute from the new package |
 | `.ver` row IDs (341174/341142), stock `.ver` size/hash | `firmware_locks.env` | find rows by filename in the new `.ver` |
@@ -59,9 +59,14 @@ New firmware / region / vehicle
       (/app/bin/AppUpgrade, /media/usb, /rw_data, systemd).
 └─► Gate 5 — data patches: .qm keys + message budget; .ver rows; QML
       base hashes; CAN/micom confirmation on the bench.
-└─► Full rebuild via docs/03 with the new locks; every offline gate green.
-└─► Bench unit first. Always. Then the car (docs/05), with the recovery
-      plan.
+└─► Rebuild via the current docs/03 pipeline (WIP build 6 input path) with
+      the new locks; every offline gate green. Record the new target's own
+      complete hash table and stop on any mismatch (except a verified `.ver`
+      package-map variant whose header identity and rows verify, AGENTS rule 4).
+└─► Bench unit first. Always. Then a controlled, owner-approved parked-car
+      validation run (docs/05) with the recorded hashes/table and recovery
+      plan; record manual acceptance only for a release claim. Never reuse
+      build-5 or another target's hashes/validation; until accepted, WIP.
 ```
 
 ## Adding a new target to this repo
@@ -89,8 +94,11 @@ signature bytes to another Gen5W build.
   relevant).
 - Any patch that has not at least passed its offline + VM gates.
   Car-unvalidated patch sets are clearly marked WIP everywhere they
-  appear — today the Reboot app and the Battery preheat flow are the
-  examples (docs/07) — and are never presented as finished. The
-  signatureless-update chain itself (eleven stubs, build 5) is
-  car-validated; the SMACK flag is baked in but its post-boot effect
-  remains pending measurement (docs/08 gate 6). See docs/08 and docs/17.
+  appear — examples include build 6, TOCTOU V0.7, Unsigned V0.3, the
+  experimental AirPlay/HUD paths and package-manager work (docs/25, docs/27,
+  docs/37); Battery preheat has READY/gear-5 car evidence only, with Park and
+  countdown pending (docs/07) — and are never presented as finished. The
+  signatureless-update chain itself (eleven stubs) is car-validated only in
+  **historical build 5**; the SMACK flag is baked in but its post-boot effect
+  remains pending measurement (docs/08 gate 6). Build 6 and V0.7/V0.3 are WIP.
+  See docs/08 and docs/17.

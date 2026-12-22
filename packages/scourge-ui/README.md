@@ -46,7 +46,11 @@ generation-keyed URL, and a late load after `close()` cannot reopen the host.
 Home/Star is not a host-global hook: the steering-wheel key is a session-bus
 event QML never sees. It is a page/package-daemon concern — a page that
 receives its own daemon `home_seq`/`star_seq` can close the host via
-`closeRequested`.
+`closeRequested`. `AdapterRegistry`/`AdapterTile` treat title/subtitle/glyph as
+optional non-empty overrides and restore tile-authored values when same-key
+metadata is cleared; `AdapterPageHost` warning labels fall back
+title → id → `This app`. The production adapter Qt gate is **17/17**
+(2026-12-22), including metadata regression fixtures.
 
 P1 limits, stated honestly: All Apps overflow is shown as a visible BLOCKED
 banner, not rendered (the OEM All Apps host integration is P1.5). Legacy
@@ -58,8 +62,10 @@ the adapter helper; run them in that order (as `build_overlay.sh` does).
 The production adapter is Qt 6 offscreen-tested only. Vendor Qt 5.4, the
 external stock-init VM and the car are pending; nothing here is car-validated.
 
+Run from `packages/scourge-ui/`:
+
 ```sh
-sh scripts/make_icons.py
+python3 scripts/make_icons.py   # no CLI args; optional SCOURGE_ICON_OUT overrides output dir
 SCOURGE_STOCK_QML=/path/to/QHMI_HomeScreenMain_Advanced.qml \
     sh scripts/build_overlay.sh out/qml_eco3.0
 # The stock HomeScreen/main.qml is required as a sibling (or set
@@ -122,26 +128,31 @@ compatibility stays unmeasured rather than validated.
 
 ## Networking prototype (WIP)
 
-This branch carries a prototype **Networking** tab host for the package
-platform. It is not installed by the legacy HomeScreen patcher and it is not
-car-validated.
+The schema-2 `networking` package (current manifest 0.1.7) ships this
+fixed-catalog **Networking** tab host; `networking-ssh` 0.1.0 overrides the SSH
+tab and `netbridge` 0.1.4 adds the Pi Netbridge tab. Car evidence is
+0.1.5/0.1.6-era (the rightmost AirPlay tab and Pi Netbridge tab were observed
+on the owner car 2026-12-16); the 0.1.7 AirPlay-order merge is offline/VM
+validated only pending a car re-test, and nothing here is vendor-Qt/car
+validated as a finished release. See `docs/38-installation-and-migration.md`
+for installation/migration.
 
 - `HomeScreen/scourge-packages/networking/Page.qml` — curated tab host.
 - `component/scourge-packages/networking/Tile.qml` — adapter tile.
-- `docs/NETWORKING-APP.md` — contract, allowlist and `docs/26-ui-contributions.md` (TS0 landed; host wiring TS1+) with the fixed-map fallback.
+- `docs/NETWORKING-APP.md` — contract, allowlist and `docs/26-ui-contributions.md` (TS0 landed; dynamic registry host wiring still WIP) with the fixed-map fallback.
 - `tests/networking/` — Qt 6 offscreen test and manager stub.
 
 The host queries `GET http://127.0.0.1:8094/packages`, intersects the returned
-ids with a static catalog (AirPlay, WiFi Client, CarPlay, SSH), and loads only
-the reviewed `../<catalog-page>/Page.qml` path. A manager response can never
-supply a QML source, URL or path.
+ids with a static catalog (WiFi sections, SSH override, AirPlay, Pi Netbridge),
+and loads only the reviewed `../<catalog-page>/Page.qml` path. A manager
+response can never supply a QML source, URL or path.
 
 ```sh
 sh tests/networking/test_networking_qml.sh
 ```
 
-The test is offline Qt 6 only; vendor Qt 5, the adapter host, the schema-2
-manager and the car remain pending.
+The test is offline Qt 6 only (15 QML cases); vendor Qt 5 and a fresh car
+run of the current host remain pending.
 
 ## AltUI (experimental / WIP)
 
@@ -150,7 +161,8 @@ Home grid prototype, not a finished or default Home UI. Stock Home stays the
 default and fallback; the car deployment is a prototype for evaluation only.
 VM-tested 2026-12-21 on the authentic stock-init VM at 1920x720 (vendor Qt 5.4
 AppHomeScreen); 1280x720 narrow and car validation of the hide/order/reorder
-additions remain pending.
+additions remain pending. The configuration/evaluation guide is
+[`docs/39-altui.md`](../../docs/39-altui.md).
 
 `scripts/patch_altui.py` injects the experimental **AltUI** launcher tile and a
 platform-managed Home grid overlay into either the stock AppHomeScreen host
@@ -173,14 +185,18 @@ lives in `component/scourge-altui/`:
   the host model-update signals. With no custom `order`, it preserves one grid
   cell per OEM model row (invisible/dummy rows stay blank; hidden rows leave a
   blank cell in place). A custom per-page `order` compacts visible OEM icons,
-  supports moving an icon to the other page, and fails the affected page open
-  to the stock layout (with a visible notice/log) if it would overflow. It uses
+  supports moving an icon to the other page, and falls the affected page open
+  to the base stock-cell layout inside AltUI (with a visible notice/log) if it
+  would overflow. It uses
   the stock `QMenuItemNoDrag` delegate and `EVT_MAIN_LIST_ITEMCLICKED` event.
 - `AltUIConfig.qml` + `AltUILayout.js` — schema-1 host JSON reader, token
   catalog from verified OEM itemIDs, hot reload while AltUI is visible, and
   loopback writer client. Missing, empty, malformed or invalid JSON fails open
-  to defaults (all apps visible, stock order) and logs the reason; no partial
-  document is applied. Array lengths are bounded. `AltUITranslations.js`
+  inside AltUI to defaults (all apps visible, stock OEM row order; AltUI stays
+  open and does not switch to stock Home) and logs the reason; no partial
+  document is applied. Array lengths are bounded. In-flight GETs are
+  invalidated on save so a stale poll cannot overwrite saved text.
+  `AltUITranslations.js`
   carries all new user-facing hints/status strings for the 26 shipped
   AppHomeScreen locales; stock labels continue through `TranslationsModel`.
 - `AltUIButton.qml` — 54 px touch button using theme roles, slide-off press
@@ -262,18 +278,24 @@ editor.
   ./out/altui-configd --port 8105   # root defaults to /rw_data/scourge
   ```
 
-  It accepts only `POST /ui/altui` on 127.0.0.1 with `Content-Type:
-  application/json`, validates schema/token format/bounds and a loopback
-  `Host` (no cross-origin `Origin`), and atomically writes `ui/altui.json`
-  under its fixed root (test-only `--root`/`--port` flags override the CLI
-  defaults, never the HTTP path). It is not yet installed as a service or
+  It binds loopback only, serves `GET /health` and accepts writes on `POST
+  /ui/altui` with a JSON content type (415 otherwise); when `Host`/`Origin`
+  headers are present it checks that their values start with loopback forms,
+  otherwise it does not reject the request. It validates schema-1 JSON and
+  bounded tokens, rejects malformed/oversize bodies and atomically writes
+  `ui/altui.json` under its
+  fixed root (test-only `--root`/`--port` flags override the CLI defaults,
+  never the HTTP path). The QML client expects HTTP 200 and treats any other
+  status or network error as `Not saved`, keeping the last applied layout. It
+  is not a hardened HTTP service or installed as a service, and is not
   deployed to the car.
 - If the writer is unavailable/rejects the save, the grid reverts to the last
   applied layout (the host file is untouched) and AltUI shows a localized
   `Not saved: …` message; it never renders a fake saved state. An external
   JSON edit while editing cancels the draft and shows the updated layout.
-  Overflow falls back to the stock layout and keeps a visible notice while the
-  overflowing configuration remains active (including across hidden reloads).
+  Overflow falls back the affected page to the base stock-cell layout inside
+  AltUI and keeps a visible notice while the overflowing configuration remains
+  active (including across hidden reloads).
 
 Home/Star steering-wheel handling: QML cannot see the hardware key; AltUI
 closes on `AppHomeModel.buttonSKHomeClicked`/`buttonBackClicked`, foreground
@@ -291,9 +313,12 @@ sh tests/altui/test_altui_grid_qml.sh
 ```
 
 `test_altui_qml.sh` covers the config parser/writer, localization table and
-pure order/move/catalog rules; `test_altui_grid_qml.sh` stubs the stock
-delegate/theme to cover grid filtering, hidden/dummy exclusion, cross-page
-catalog entries, reserved cells, overflow fallback and edit draft cells. Full
+pure order/move/catalog rules (2026-12-22: 15/15); `test_altui_grid_qml.sh`
+stubs the stock delegate/theme to cover grid filtering, hidden/dummy
+exclusion, cross-page catalog entries, reserved cells, distinct edit slot
+indexes, overflow fallback and edit draft cells (6/6); `test_configd.sh`
+covers the writer's schema/token/bounds, request-header handling,
+malformed/oversize refusal and atomic-write rules. Full
 AltUI page chrome, parking popup, package/Home layers and lifecycle are
 covered by the stock-init VM run (2026-12-21, 1920x720; 1280x720 and car still
 pending), not by these Qt 6 stub gates.

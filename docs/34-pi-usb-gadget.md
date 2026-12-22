@@ -12,6 +12,12 @@ technical health checks passed and the owner confirmed BlueLink works. A
 persistence check across a car reboot and the visual empty-volume check remain
 pending. Do not describe those as finished until the table records them.
 
+This document covers the Orange Pi Zero 2W USB gadget, recovery volume and
+manual routing/DNS helpers. For manager-first package installation and
+migration (including the `netbridge` package), see
+`docs/38-installation-and-migration.md`; this runbook remains the reference
+for the Pi gadget/provisioning and rollback tooling.
+
 ## What this provides
 
 The Pi presents one composite USB device to the head unit with:
@@ -188,15 +194,21 @@ while preserving cellular and BlueLink routes:
 - While `usb0` has its `10.55.0.0/24` route and `ping 10.55.0.1` succeeds:
   - adds the cellular default as a fallback at metric 400 (if needed);
   - replaces the metric-0 default with `default via 10.55.0.1 dev usb0`;
-  - writes `/tmp/resolv.conf` with `nameserver 10.55.0.1`, `1.1.1.1`,
-    `8.8.8.8` (the original is saved at `/run/opi-car-net.resolv.orig`).
+  - writes `/etc/resolv.conf`/`/tmp/resolv.conf` with `nameserver 10.55.0.1`,
+    `1.1.1.1`, `8.8.8.8` after recording the absent-or-present original
+    atomically under `/run/opi-car-net.resolv.orig.state` while preserving the
+    original symlink target. An unreadable existing target is refused rather
+    than overwritten.
 - All non-default routes are left untouched, including the cellular-specific
   host routes on `rmnet_usb0` / `rmnet_usb1` (BlueLink/DNS paths) observed on
   the car. They remain more-specific than the Pi default.
 - If the Pi link disappears or stops answering, the watcher removes the Pi
   default, restores the cellular metric-0 default, and restores the original
-  DNS file. On reboot, the ro rootfs unit starts the watcher again and the
-  same reconciliation runs.
+  DNS file (or removes only its own marked file when the original was absent).
+  A live file that is no longer opi-car-net-managed is left in place/conflict-
+  reported instead of clobbered, and a failed removal keeps the state file for
+  retry. On reboot, the ro rootfs unit starts the watcher again and the same
+  reconciliation runs.
 - A periodic `wifi-daemon` USB0 helper may delete a default route on `usb0`;
   the watcher's 2 s reconcile is what keeps the Pi default in place.
 
@@ -229,23 +241,28 @@ not proof of a successful BlueLink transaction (docs/bluelink).
 
 `packages/netbridge` is the schema-2 provider plugin for the Networking app:
 it installs `netbridge-daemon.service` on `127.0.0.1:8097` and
-`HomeScreen/scourge-packages/netbridge/Page.qml`; the `networking` 0.1.6
-package (0.1.5 on the car before upgrade) carries the fixed catalog entry for
-the `Pi Netbridge` tab. On the owner car (2026-12-16) the 0.1.1 Page.qml
+`HomeScreen/scourge-packages/netbridge/Page.qml`; the current `networking`
+package is **0.1.7** (0.1.6-era car install carried the fixed catalog entry for
+the `Pi Netbridge` tab). On the owner car (2026-12-16) the 0.1.1 Page.qml
 (default loopback port 8097) and 0.1.3 daemon were applied and verified after
 a car reboot: API/route/DNS state healthy, and the Pi Netbridge tab visually
 showed Active/Enabled, `usb0 up`, Pi reachable, the DNS list and mounted USB
-storage. 0.1.4 (stale managed-backup restore safety and symlink-loop/chain
-refusal) is offline-validated; its car deploy and the live toggle check
-remain pending. The package supersedes the
-standalone `/rw_data/pi-gadget/opi-car-net` watcher: stop/disable that manual
-`opi-car-net.service` before installing `netbridge`.
+storage. 0.1.4 (stale managed-backup restore safety, symlink-loop/chain
+refusal, ENOENT-vs-read-error distinction, and never clobbering a newer
+unmanaged resolv.conf) is offline-validated; its car deploy and the live
+toggle check remain pending. The `networking` 0.1.7 merge that restores the
+rightmost AirPlay-tab ordering is also offline/VM-only pending a car re-test.
+The package supersedes the standalone `/rw_data/pi-gadget/opi-car-net` watcher:
+stop/disable that manual `opi-car-net.service` before installing `netbridge`.
+For the manager-first package installation/migration flow, see
+`docs/38-installation-and-migration.md`; this runbook covers the Pi gadget,
+recovery volume and manual fallback tooling.
 
 ## Validation status
 
 | Check | State | Evidence |
 |---|---|---|
-| Offline `tools/vm/tests/test_pi_gadget.py` | PASS | 13 tests: image/route/DNS/installer staging + shell syntax checks |
+| Offline `tools/vm/tests/test_pi_gadget.py` | PASS | 17 tests: image/route/DNS/installer staging + shell syntax checks, including symlink preservation, unreadable-target refusal, atomic absent/present state and removal-failure retry |
 | Pi gadget config scripts parse / installer staging | PASS | offline tests |
 | Live Pi three-function bind | PASS with fallback | `net+serial+storage` hit MUSB endpoint limit and fell back to `net+storage`; ECM + mass storage bound, UDC configured, SSH `2225` stayed up |
 | Empty exFAT recovery volume on the car | PASS | 64 MiB MBR/exFAT mounted as `/dev/sda1` at `/media/usb/...`; empty at arm before car writes |
@@ -256,12 +273,19 @@ standalone `/rw_data/pi-gadget/opi-car-net` watcher: stop/disable that manual
 | Persistence across car reboot | WIP | not rebooted during validation |
 | Empty volume does not trigger update UI | WIP | volume mounts cleanly; visual UI/update-prompt check pending owner |
 
+The `netbridge` package supersedes the manual watcher. For current package
+installation/migration see `docs/38-installation-and-migration.md`; the
+rollback steps below remain the manual fallback.
+
 ## Rollback
 
 1. Car: `sudo sh /tmp/pi-gadget/install-car.sh --uninstall` (or stop
    `opi-car-net.service`, then run `/rw_data/pi-gadget/opi-car-net restore`)
    to restore the cellular default and original DNS; verify `ip route` and
-   `/tmp/resolv.conf`.
+   `/etc/resolv.conf`/`/tmp/resolv.conf`. If restore reports a DNS conflict
+   (a live file not managed by opi-car-net), leave that file and the saved
+   state in place and resolve it deliberately; a failed removal keeps the
+   state file for retry.
 2. Pi: restore backed-up scripts/configs from
    `/var/backups/opi-gadget/<stamp>/` (or run `opi-usb-mode net+serial` to
    drop mass storage from the gadget).

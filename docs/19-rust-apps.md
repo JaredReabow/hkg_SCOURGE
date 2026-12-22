@@ -7,6 +7,10 @@ sample daemon is VM-validated on the vendor kernel. There is no on-car
 validation yet, and the systemd start path is not exercised by the research
 boot. Do not present this as a finished app platform.
 
+**Package users:** start with [docs/38-installation-and-migration.md](38-installation-and-migration.md)
+for package installation and migration. This page documents the legacy USB
+failsafe authoring path (docs/06–docs/07); package-manager paths remain WIP.
+
 ## The model
 
 Rust is a **builder-host** toolchain, not a head-unit runtime:
@@ -15,7 +19,8 @@ Rust is a **builder-host** toolchain, not a head-unit runtime:
   `third_party/rust/` on the builder.
 - Cargo resolves and vendors crates on the builder.
 - The unit receives a **self-contained static-musl binary** plus a systemd
-  unit through the normal SCOURGE USB installer (docs/06).
+  unit through the legacy build-5 USB failsafe installer (docs/06; deprecated
+  for new installs — package users start with docs/38).
 - No Rust toolchain, no Cargo, and no shared Rust runtime are installed on
   the unit.
 
@@ -73,7 +78,7 @@ bash tools/rust/scripts/package_app.sh \
 ```
 
 Copy `third_party/rust/out/scourge-statusd-usb/` to a FAT/exFAT stick. The
-initial-root failsafe runs `run_stuff.sh` as root; `run_stuff_result.txt`
+legacy initial-root failsafe runs `run_stuff.sh` as root; `run_stuff_result.txt`
 reports the result. Restore by copying `run_stuff_restore.sh` over
 `run_stuff.sh`.
 
@@ -212,7 +217,7 @@ recorded for humans but does not order upgrades; the sha256 is the identity.
 | C build failure in a crate | a `-sys`/`cc` crate needs a musl C compiler; the sample is pure Rust |
 | `APP_DATA_DIR must be under /rw_data/` | move the app data under `/rw_data/`; do not write into `/etc` or `/app` |
 | `manifest verification failed` | re-copy the whole USB tree; do not edit `payload/` after building |
-| `exec label readback failed` / `cannot read back SMACK64EXEC` | the installer is not running under a usable SMACK label, or `chsmack`/`getfattr` is missing; install through the normal USB failsafe |
+| `exec label readback failed` / `cannot read back SMACK64EXEC` | the installer is not running under a usable SMACK label, or `chsmack`/`getfattr` is missing; install through the legacy build-5 USB failsafe (docs/06); package users use docs/38 |
 | `service start failed` | read `/rw_data/<app>/install.log` and `systemctl status <APP_SERVICE>`; verify `ExecStart` uses the installed binary |
 | `start=skipped:no-systemd` | expected in the VM research boot; on the car systemd should start the unit |
 | Installer says `up-to-date` but the daemon is down | `systemctl status <APP_SERVICE>`; the installer restarts an inactive unit when systemd is present |

@@ -1,3 +1,10 @@
+> **Lane notice (historical):** this log records the legacy WiFi installer
+> and V11 combo skip mechanism, retained for build-5 maintenance/recovery and
+> tests. Standalone/combo new installs are deprecated; see
+> [`docs/38`](../../../docs/38-installation-and-migration.md). The
+> manager-first path is schema-2 `wifi` under `packages/wifi1b/package`
+> (WIP, offline-only).
+
 # V11 — unchanged-package skip for fast iteration
 
 Status: **offline-tested; on-car validation pending.**

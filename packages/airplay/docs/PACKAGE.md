@@ -8,14 +8,22 @@ security-reduction warning). The main `airplay` bundle is a page provider for
 the split Networking tab (no standalone HomeScreen tile; manifest
 `ui.tiles: []`) and runs UxPlay 1.73.7 under the first-party `airplay-supervisor`;
 the owner-override bundle keeps the historical Rust receiver, its standalone
-tile and legacy classification. Park gating is removed from AirPlay (owner
-order, 2026-12-16): runtime Start is not gated on vehicle/Park state, the
-page has no Park/policy controls, and config defaults are
-`video_policy=always`, `allow_policy_override=true`. A parked-car bench
+tile and legacy classification. Actual runtime behavior after owner order
+2026-12-16: Start is not gated on vehicle/Park state, the page has no
+Park/policy controls, and config defaults are `video_policy=always`,
+`allow_policy_override=true`. This is not permission for in-motion use:
+installs/tests remain parked and off-road, and AirPlay must not be used while
+driving. A parked-car bench
 session on 2026-12-16 exercised the normal package on the car (see
-`docs/CAR-SESSION-20261216.md`) and found and fixed foreground, return-Home,
-rotation and silent-audio issues in the supervisor/helper; those follow-up
-fixes are offline-validated only and need a car re-test. Runtime control is
+`docs/CAR-SESSION-20261216.md`) and found foreground, return-Home, rotation and
+silent-audio failures; follow-up helper/supervisor/UI fixes are
+offline-validated only and need a car re-test, while audio remains honestly
+unasserted (no audible car audio was heard). Later 2026-12-22 offline fixes
+require positive Off/stopped status evidence for Stop (XHR status 0/network
+errors and `ok:false` documents are not confirmation; 20 s timeout), require
+media progress for Streaming, and have the supervisor report video evidence
+only from fresh RTP media on the current connection (non-RTP datagrams dropped,
+close on stall/disconnect). Runtime control is
 implemented receipt-first:
 the page posts `{"id","action","approve":true}` to the manager's loopback
 `/service`, Start requires a matching `service_specs` grant, Stop requires the
@@ -103,16 +111,20 @@ package does not self-certify or downgrade that warning.
 - Start is labelled **On, may interrupt CarPlay**; Stop tears down the receiver,
   firewall rules, mDNS advertisement, helpers, pipelines and the ivi surface,
   then returns Home only after positive Off/stopped status evidence from the
-  supervisor. A silent or unconfirmed status waits to the 20 s bound and
+  supervisor. XHR status 0/network errors and `ok:false` status documents are
+  not confirmation; a silent or unconfirmed status waits to the 20 s bound and
   reports timeout instead of assuming the receiver stopped.
 - Every reboot returns to Off because runtime Start does not enable the unit.
   Removal refuses a running declared unit, stops file-only units, and sweeps
   stale `*.wants` links inside the transaction.
-- Park gating is removed: the normal config ships `video_policy=always` and
-  `allow_policy_override=true`; the supervisor does not consult Battery Park
-  state before starting the display; manager `/service` Start skips the fresh
-  Park check for `airplay` and `airplay-owner-override`. The legacy
-  owner-override bundle installs the `UNSAFE-OWNER-OVERRIDE.txt` marker and
+- Park gating is removed in actual runtime behavior: the normal config ships
+  `video_policy=always` and `allow_policy_override=true`; the supervisor does
+  not consult Battery Park state before starting the display; manager
+  `/service` Start skips the fresh Park check for `airplay` and
+  `airplay-owner-override` only (other package Starts remain Park-gated; Stop
+  is not Park-gated but requires receipt/guard/systemd). Safe use remains
+  parked and off-road only; do not enable or use AirPlay while driving. The
+  legacy owner-override bundle installs the `UNSAFE-OWNER-OVERRIDE.txt` marker and
   seeds its own `/rw_data/airplay-owner-override/config.json`, helper paths and
   data directory; an existing config is preserved.
 
@@ -226,8 +238,9 @@ declared port in a grant must be covered, with the supervisor row on
 - Audio: the main path configures UxPlay's `alsasink device=media_mixer` with
   `-vsync no` (`sync=false` after the 2026-12-16 car session found the
   synchronised path silent); the owner-override Rust helper feeds raw AAC-ELD
-  through `airplay-audio`. No audible car audio result exists yet; the
-  `-vsync no` fix is car re-test pending.
+  through `airplay-audio`. No audible car audio result exists yet (car
+  observation: FAIL, silent); `-vsync no` is offline-only and car re-test
+  pending, so audio remains honestly unasserted.
 - The historical owner-override rust-airplay receiver advertises RAOP `cn=3`
   (AAC-ELD) via its pinned vendored patch; ALAC/audio-only AirPlay is
   unsupported there. UxPlay is the main receiver; ALAC/audio-only, HLS, H.265,
@@ -278,8 +291,10 @@ exact manifest bytes. `--allow-unsigned` is for local smoke only.
 The package does not migrate or overwrite a legacy USB install automatically.
 Its unit destination is `/etc/systemd/system/airplay-receiver.service` and every
 fresh-install payload entry is `prior: absent`, so an existing legacy unit is a
-clean plan-time conflict. Run the legacy restore first, then apply the package.
-The `/rw_data/airplay` owner data is preserved; legacy binaries under
+clean plan-time conflict. The legacy USB install route is deprecated for new
+installs; see `docs/38-installation-and-migration.md`. For an existing legacy
+install, run the legacy restore first, then apply the package. The
+`/rw_data/airplay` owner data is preserved; legacy binaries under
 `/rw_data/airplay/bin` must not be left as the executable path. A future
 manager adoption path needs an exact inventory and is not in this draft.
 
@@ -307,8 +322,8 @@ manager adoption path needs an exact inventory and is not in this draft.
   `tests/test_plan_evidence.py` recomputes it): normal `plan_id`
   `plan-5315c564249ef1fe`, `plan_sha256`
   `5315c564249ef1feeef70605a6171225ab847ec34fbec23bc24c309c9d4f25d9`
-  writes 13 files; owner `plan_id` `plan-deab6870e12d86cd`, `plan_sha256`
-  `deab6870e12d86cd0f059f511a81048927e3c88989981787a87896e7b7d8a03b`
+  writes 13 files; owner `plan_id` `plan-6ec60a90a67ff84d`, `plan_sha256`
+  `6ec60a90a67ff84dde14ee2dbb0ca51b46234e4c7e70e10cc9b0d30f0d11b0b5`
   writes 12 files. Both emit `unsigned-bundle` hard/H1 (the smoke bundle is
   unsigned), `missing-car-evidence` soft and `validation-not-car` soft
   warnings; the owner plan also emits `package-ui` hard and
@@ -332,14 +347,17 @@ manager adoption path needs an exact inventory and is not in this draft.
 - `test_scpkg.py` first-start/fixture checks include the owner config seed and
   owner `status.json` path; the Rust config tests cover first-start defaults.
 - Adapter host: `packages/ui-adapter-spike/tests/test_adapter.sh` runs 15 Qt 6
-  offscreen cases over a fixture registry (subtitle/glyph preservation,
-  manifest-owned `qml_generation`, page host/close, adapter-owned tile
-  geometry). The main `tools/vm/tests/test_adapter_real_registry.py` test (1
-  Python test plus 5 QML cases) covers the main Tweaks/Battery/Reboot packages,
-  not AirPlay; the AirPlay owner-override tile markers are checked by
-  `test_scpkg.py` and the packaged page/tile contract is checked by
-  `test_package_qml.sh`. Neither is vendor Qt 5 or the car.
-- Networking host: 14 Qt 6 offscreen QML cases (12 test functions plus
+  offscreen cases over a fixture registry; the production adapter gate
+  `packages/scourge-ui/tests/adapter/test_adapter_qml.sh` runs 17 cases
+  (including optional metadata override/clearing preservation). Both cover
+  subtitle/glyph preservation, manifest-owned `qml_generation`, page host/close
+  and adapter-owned tile geometry. The main
+  `tools/vm/tests/test_adapter_real_registry.py` test (1 Python test plus 5 QML
+  cases) covers the main Tweaks/Battery/Reboot packages, not AirPlay; the
+  AirPlay owner-override tile markers are checked by `test_scpkg.py` and the
+  packaged page/tile contract is checked by `test_package_qml.sh`. Neither is
+  vendor Qt 5 or the car.
+- Networking host: 15 Qt 6 offscreen QML cases (13 test functions plus
   init/cleanup) over the curated fixed-catalog host. The tests load fixture
   provider pages (including the `airplay` fixture as `../airplay/Page.qml`)
   and assert the AirPlay tab is rightmost after SSH plus `embedded`/geometry

@@ -2,10 +2,12 @@
 # SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 # SPDX-License-Identifier: AGPL-3.0-only
 # TARGET: Gen5W_L EU 260128
-# Legacy Wifi1b -> wifi namespace migration driver.
+# Legacy Wifi1b -> wifi namespace migration driver (Wifi1b-only).
 #
-# Old WiFi is a removal prerequisite: this driver refuses while old WiFi is
-# present or active. It verifies the exact Wifi1b adoption inventory, snapshots
+# Old WiFi present is a STOP: this driver refuses while old WiFi is present or
+# active. The historical packages/migrate tool is quarantined as unsupported
+# (docs/38 §3.1): do not build or run it; STOP and preserve state. It verifies
+# the exact Wifi1b adoption inventory, snapshots
 # managed files and owner data, stops Wifi1b, restores the pre-Wifi1b shared
 # QML from the legacy transaction ledger, moves owner data, renames the account
 # and unit, installs the adapter QML, rebuilds the legacy registry bridge and
@@ -251,15 +253,15 @@ if has_old_wifi; then
         enabled=$(sc is-enabled wifi-daemon.service || true)
         case "$active" in active|activating)
             block "old-wifi-active" "unit=wifi-daemon.service" \
-                  "action=remove old WiFi through packages/migrate first" ;;
+                  "action=STOP: old WiFi present; packages/migrate is quarantined (docs/38 §3.1); preserve state; no supported removal path" ;;
         esac
         case "$enabled" in enabled|enabled-runtime)
             block "old-wifi-enabled" "unit=wifi-daemon.service" \
-                  "action=remove old WiFi through packages/migrate first" ;;
+                  "action=STOP: old WiFi present; packages/migrate is quarantined (docs/38 §3.1); preserve state; no supported removal path" ;;
         esac
     fi
     block "old-wifi-present" "path=/rw_data/wifi or wifi-daemon.service or WifiPage/WifiTile" \
-          "action=remove old WiFi through the one-way packages/migrate flow first"
+          "action=STOP: old WiFi present; packages/migrate is quarantined (docs/38 §3.1); preserve state; no supported removal path"
 fi
 if [ -e "$RW_NEW" ]; then
     block "rw_data_wifi_collision" "path=/rw_data/wifi" \
@@ -369,7 +371,8 @@ else
     done
 fi
 
-# Old WiFi must be gone, but the final service must not already own the names.
+# Old WiFi present is a STOP (packages/migrate is quarantined; docs/38 §3.1);
+# the final service must not already own the names.
 [ -e "$UNIT_NEW" ] && block "wifi-unit-collision" "path=$UNIT_NEW"
 [ -e "$RW_NEW" ] && block "rw_data_wifi_collision" "path=$RW_NEW"
 

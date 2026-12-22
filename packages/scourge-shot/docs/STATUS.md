@@ -8,16 +8,23 @@ Package version: **0.2.1** (log_data storage + 100 MiB rotation).
 | Manifest/hash/scope | `python3 scripts/verify_bundle.py` | host: PASS |
 | On-car CLI | `bash tests/test_cli.sh` (stream save, rotation, keep-newest, FIFO, newline, timeout) | host: PASS |
 | Desktop client | `python3 tests/test_shot_put.py` (fake ssh, car-save/rotation, tracked/relative guards, SSH failure) | host: PASS |
-| Manager plan | `scourge-pkg plan` on the car | car: PASS (2026-12-15) |
-| Manager apply | `scourge-pkg apply` 0.2.0 → 0.2.1 | car: PASS (2026-12-15) |
+| Manager plan | `scourge-pkg plan` on the car (upgrade bundle only) | car: PASS (2026-12-15; manifest `381cc679…`) |
+| Manager apply | `scourge-pkg apply` 0.2.0 → 0.2.1 (upgrade bundle only) | car: PASS (2026-12-15; manifest `381cc679…`) |
 | Live capture / storage | default `/log_data/scourge/screenshots`, `--check` | car: PASS (2026-12-15) |
 | Rotation | shell-only cap test in `/log_data/scourge/screenshots-test` | car: PASS (2026-12-15) |
 | Desktop pull | `scourge-shot-put` over SSH port 2225 | car: PASS (2026-12-15) |
 
-The manifest still declares `validation: offline-only` because it was built
-before this run. The evidence below is the record for the next manifest
-revision; one utility package does not validate the manager apply/repair path
-generally.
+The committed manifest is the fresh-install variant (`prior: absent`, sha256
+`0b28af2860090a76e8cdc636d69ea33056cb9353fc1ececfe8c793e6ee7c39b9`) and still
+declares `validation: offline-only`. It was **not** the car-tested artifact:
+plans from it must keep the `validation-not-car` / `missing-car-evidence` Soft
+disclosures, and it must not be called car-validated. The 2026-12-15 car
+evidence below applies only to the locally built 0.2.0→0.2.1 **upgrade-bundle**
+manifest sha256
+`381cc679e31d0f62e2d9a5d463ad81678f229246cec873436adb41f251f25d23` (exact
+prior hash), not to the committed fresh manifest, not to fresh installs, and
+not to signed release policy or the manager apply/repair path generally. No
+new manifest revision is claimed here.
 
 ## Car evidence (2026-12-15)
 
@@ -67,25 +74,28 @@ generally.
   0.2.0 car rotation test with a cap smaller than the new frame deleted that
   frame. Transaction `scourge-shot-1797324626-9806-0`.
 - Upgrades used an exact `prior` sha256. The committed manifest is the
-  fresh-install variant (`prior: absent`, sha `0b28af28…`); the car used the
-  upgrade-bundle manifest (`--prior-sha256`, sha `381cc679…`). The payload
-  `da7ba9c2…` is shared by both.
+  fresh-install variant (`prior: absent`, sha256
+  `0b28af2860090a76e8cdc636d69ea33056cb9353fc1ececfe8c793e6ee7c39b9`,
+  `validation: offline-only` and not car-validated); the car used the locally
+  built upgrade-bundle manifest (`--prior-sha256`, sha256
+  `381cc679e31d0f62e2d9a5d463ad81678f229246cec873436adb41f251f25d23`). The
+  payload `da7ba9c2…` is shared by both, but only the recorded upgrade-bundle
+  manifest carries the car evidence.
 
-### Apply-gate note (temporary)
+### Apply-gate disclosure (historical; not an instruction)
 
-The car's `scourged.service.d/assume-parked.conf` sets
-`SCOURGE_ASSUME_PARKED=1` for the daemon, but the CLI also performs the Park
-check locally. With the car off, the `vehicle.json` mtime was stale, so the
-CLI refused with `not parked: vehicle state is stale`. The applies used the
-same documented development override in the CLI environment:
+The car's `scourged.service.d/assume-parked.conf` sets a development
+assume-parked setting for the daemon, but the CLI also performs the Park check
+locally. With the car off, `vehicle.json` was stale, so the CLI refused with
+`not parked: vehicle state is stale`. The recorded 2026-12-15 applies used the
+same documented issue-#10 development override in the CLI environment while
+the car was parked and off-road.
 
-```sh
-SCOURGE_ASSUME_PARKED=1 scourge-pkg apply ...
-```
-
-This is the issue-#10 development unblock, not a scourge-shot feature or a
-safety control. Never use it while driving; remove it when the native gear/IGN
-source replaces the placeholder.
+That is a historical disclosure, not a repeatable instruction: it is not a
+scourge-shot feature or a safety control, never a bypass to copy while driving
+or as a general car procedure, and is to be removed when the native gear/IGN
+source replaces the placeholder. Normal car releases require signed bundles
+and provisioned trust (`docs/38` §2.4/§5, `docs/33`).
 
 ### Root mode
 

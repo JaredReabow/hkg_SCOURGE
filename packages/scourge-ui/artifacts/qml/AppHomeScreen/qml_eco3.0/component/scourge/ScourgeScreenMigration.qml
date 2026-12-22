@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 // SPDX-License-Identifier: AGPL-3.0-only
-// WiFi migration: old WiFi (deprecated, one-way) -> Wifi1b -> wifi.
+// WiFi migration: old WiFi (deprecated, quarantined) -> Wifi1b -> wifi.
 // Three steps; review goes through the separate multi-step warnings screen.
 import QtQuick 2.0
 import "../common"
@@ -47,7 +47,7 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 24
             anchors.verticalCenter: parent.verticalCenter
-            text: "old WiFi is one-way"
+            text: "old WiFi is quarantined"
             tone: "danger"
         }
     }
@@ -70,7 +70,7 @@ Item {
             border.color: theme.danger
             QText { x: 16; y: 12; text: root.migration.oldName || "Old WiFi"; color: theme.danger; font.pixelSize: theme.fontSmall; font.bold: true; elide: Text.ElideRight; width: parent.width - 32 }
             QText { x: 16; y: 46; text: (root.migration.oldVersion || "") + " · deprecated · never adoptable"; color: theme.secondary; font.pixelSize: theme.fontMicro; elide: Text.ElideRight; width: parent.width - 32 }
-            QText { x: 16; y: 74; text: "remove first · no restore path"; color: theme.danger; font.pixelSize: theme.fontMicro }
+            QText { x: 16; y: 74; text: "STOP if present · no restore path"; color: theme.danger; font.pixelSize: theme.fontMicro }
         }
         QText {
             width: 24
@@ -174,7 +174,7 @@ Item {
         y: 410
         width: parent.width - 48
         text: "Rollback restores " + (root.migration.rollbackTarget || "Wifi1b")
-              + ", not old WiFi. The old WiFi removal is one-way; the final steady state has no wifi1b package id."
+              + ", not old WiFi. Old-WiFi removal is quarantined (one-way, no restore path): STOP and preserve state (docs/38 §3.1)."
         color: theme.warning
         font.pixelSize: theme.fontMicro
         wrapMode: Text.WordWrap

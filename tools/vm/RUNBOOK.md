@@ -1,10 +1,18 @@
 # vm-lab runbook — Mode V and Mode C
 
 Status: **VM-validated** where stated; this is a research harness, not a stock
-head-unit replica. Start with [PLAN.md](../PLAN.md), read
-[NOTES.md](../NOTES.md) for dated evidence, and use
-[FIDELITY.md](../FIDELITY.md) plus [compat/FIDELITY.md](../compat/FIDELITY.md)
-for the limits.
+head-unit replica. Start with [docs/14-vm-lab.md](../../docs/14-vm-lab.md) for
+capabilities and limits, [docs/37-vm-iteration.md](../../docs/37-vm-iteration.md)
+for the claim-based agent route, and [BUILD.md](BUILD.md) for building
+workspaces. The dated design/progress history lives in
+[docs/14-vm-lab-plan.md](../../docs/14-vm-lab-plan.md); its `PLAN.md`,
+`NOTES.md`, `FIDELITY.md` and `compat/FIDELITY.md` names refer to the external
+VM repo, not files in this checkout.
+
+**Boundary:** VM PASS, `recovery-*` scenarios and update preflight are lab
+evidence only — not car A/B/updater recovery, firmware release validation or
+manual acceptance. Canonical rules: [AGENTS.md](../../AGENTS.md) and
+[docs/03](../../docs/03-stage1-build.md).
 
 ## Capability matrix
 
@@ -660,6 +668,10 @@ desktop session but cannot be validated on this headless host.
 
 ## Recovery smoke
 
+These scenarios exercise lab fixtures and assert specific VM-side behaviors.
+They are **not** evidence of the car's A/B fallback, updater crash recovery or
+brick recovery; do not promote them to a car claim.
+
 ```sh
 python3 -B launch.py run --profile conformance --scenario recovery-reboot \
   --timeout 120
@@ -885,8 +897,9 @@ without launching `AppUpgrade`, decrypting the package or staging an update:
 - no `AppUpgrade`/`dmengine` process and no `/tmp/AppUpgrade` staging
 
 A real run with `update-k.img` passes all five checks in about six seconds.
-This is a preflight only; it does not verify the encrypted envelope or run the
-engine.
+This is an offline media-shape preflight only; it does not verify the
+encrypted envelope, run the engine, validate car recovery or satisfy the
+manual parked-car acceptance gate for a firmware release.
 
 The negative variant proves the guest checks fail closed:
 

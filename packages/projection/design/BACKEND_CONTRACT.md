@@ -1,6 +1,6 @@
 # Projection+ backend contract (v1, 2026-11-27)
 
-The single source of truth between the three parts. Status: WIP; car-run once on one AU 260319 car (install, tile, status); restore VM-only; settings writes and AA status not yet car-tested.
+The single source of truth between the three parts. Status: WIP; car-run once on one AU 260319 car (install, tile, status); restore fake-root host-tested only; settings writes and AA status not yet car-tested. Legacy USB/SSH install route deprecated for new installs (`docs/38-installation-and-migration.md`); not car-tested on EU 260128.
 
 - **hudnavd** (HUD Nav daemon, `packages/hudnav` — WIP, car-proven on one AU 260319 car only): applies settings, publishes status.
 - **projection_daemon** (`01_SCOURGE_REPO/packages/projection/src`): HTTP/JSON on `127.0.0.1:8092` for the QML page.

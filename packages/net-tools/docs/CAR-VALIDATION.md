@@ -3,7 +3,10 @@
 **Status: PASS on 2026-12-15 for install, SFTP, modern/legacy SCP and wget;
 see Result at the bottom. The ro-remount restore bug found in that run is
 fixed offline and needs one re-run on the next car session; uninstall was not
-run on the car.**
+run on the car.** This is the legacy live-installer validation record; the
+route is deprecated for new installs (see
+`docs/38-installation-and-migration.md`). The commands are retained for
+existing installs, rollback/uninstall checks and evidence review.
 
 Preconditions: the car is parked and off-road, the wifi core (0.9.0) is
 healthy, the key-only SSH listener answers on 2225, and

@@ -1,15 +1,32 @@
-> **Status:** this runbook builds the car-validated **stage-1 build 5**.
-> **TOCTOU V0.7 is experimental; it booted in the VM lab but is not car-validated**; see `docs/25` and
-> `config/v0.7.lock`. Do not use V0.7 as the default flashing path yet.
+> **Status and release stop conditions — read first.**
+> The only car-validated firmware is the **historical stage-1 build 5**.
+> **Build 6 is WIP**: the current tree's builder and verifiers default to the
+> all-language boot-message path (`config/messages.json`, all 26 locales),
+> have no build-6 known-good hash table, and have not run on a car.
+>
+> **Builder/verifier mismatch (stop before deploying as supported):** current
+> `scripts/03_patch_payload.py`, `scripts/build_all.sh`,
+> `scripts/05_verify_rootfs.py` and `verify/verify_package.py` use
+> `config/messages.json`. They cannot reproduce historical build 5, whose
+> retired `config/message.txt` (en-gb/en-au only) is not in this tree. A
+> current build will not match the build-5 table below and must not be
+> flashed as supported.
+>
+> **Stop on any hash/ELF/pin/gate mismatch — except the verified package-map
+> variant whose header identity and consumed rows verify, which is a warning,
+> not a stop (AGENTS rule 4; docs/02, docs/09, docs/11). Do not use the
+> build-5 table to bless build 6.** `VERIFY: OK` and `PREFLIGHT: OK` are
+> offline checks only; they do not validate the car or recovery and do not
+> replace the owner's manual parked-car acceptance. **TOCTOU V0.7 is
+> experimental; it booted in the VM lab but is not car-validated** (see
+> `docs/25` and `config/v0.7.lock`).
 
 # 03 — Stage-1 firmware build (agent runbook)
 
 TARGET: Ioniq 5 Gen5W_L (Linux), firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
 
 The stage-1 firmware is the modified rootfs delivered by the TOCTOU rig
-(docs/01, docs/04, docs/05). **Build 5 is the car-validated image; build 6
-is the all-language boot-message refresh (WIP, offline-validated only).**
-Both builds carry:
+(docs/01, docs/04, docs/05). Historical build 5 and WIP build 6 carry:
 
 1. The **boot message** patched into every AppStandbyClock
    safety-disclaimer translation. Build 5 used `config/message.txt` and only
@@ -59,12 +76,19 @@ different firmware (docs/09).
 24 GB tree where it is; export `STOCK_PACKAGE=<tree>` for the package/image
 builds (`06_build_package.sh`, `08_build_usb_image.sh`).
 
-## Build
+## Build (current tree: WIP build 6, not historical build 5)
+
+The commands below run the current WIP build-6 path. `03_patch_payload.py`
+uses `config/messages.json` and patches all firmware locales; `05_verify_rootfs.py`
+checks that same input. They do not reconstruct historical build 5. Run
+offline as WIP; once its own artifact hashes/table and recovery plan are
+recorded, an owner-approved, parked, controlled validation run is allowed and
+remains WIP. Do not present it as a supported install.
 
 ```sh
 scripts/02_decrypt_rootfs.sh          # -> work/stock-plain.tar.gz (879,109,759 B)
 source scripts/lib.sh                 # selects $PYTHON and the local paths
-"$PYTHON" scripts/03_patch_payload.py # -> work/payload/{AppUpgrade,AppScomoDM,AppDMClient,AppLauncher}.patched + .qm
+"$PYTHON" scripts/03_patch_payload.py # -> work/payload/{AppUpgrade,AppScomoDM,AppDMClient,AppLauncher}.patched + all-locale .qm
 scripts/04_repack_rootfs.sh           # -> 03b SMACK patch + surgery + failsafe + flag -> out/stage1.te2
 load_te2_key
 "$PYTHON" scripts/05_verify_rootfs.py
@@ -83,21 +107,25 @@ tar. It replaces `/etc/smack_setup.sh` via `surgery.py`, appends the four
 failsafe entries plus the flag, and fixes the appended entries' mtimes so
 the TE2 hash is deterministic.
 
-## The build is deterministic — your output MUST match
+## Historical build-5 known-good table (not current builder output)
 
 The chain (in-place tar surgery → fixed-order append with fixed mtimes →
 libdeflate L10 → exact-size padding → TE2-encrypt with the stock envelope
-as metadata template) reproduces byte-identical artifacts. **Compare every
-artifact against this table; any mismatch means stop and investigate.**
+as metadata template) is deterministic, but the current tree's inputs differ
+from historical build 5. **For historical build 5, compare every artifact
+against this table; any mismatch means stop and investigate. Do not expect a
+current-tree build to match it.**
 
-> **Build 6 (all-language boot message) is WIP.** The message refresh changes
-> all patched `.qm` files, so it changes every rootfs-derived hash below. The
-> values are the car-validated **build 5** and remain the reference for the
-> image on the car. Re-record the table from a full build and validate the new
-> image on the car before calling build 6 known-good. The `.qm`-only SSH
-> refresh (`tools/deploy_boot_messages.sh`) does not use this table.
+> **Build 6 (all-language boot message) is WIP and has no known-good table.**
+> Current inputs use `config/messages.json` for all 26 locales; the retired
+> build-5 `config/message.txt` (en-gb/en-au only) is not present. The message
+> refresh changes every patched `.qm` file and therefore every rootfs-derived
+> hash below. Re-record a complete table from a full build and complete owner
+> manual parked-car acceptance before calling build 6 known-good or releasing
+> it. The `.qm`-only SSH refresh (`tools/deploy_boot_messages.sh`) does not use
+> this table and is itself WIP.
 
-| Artifact | Property | Known-good value (build 5) |
+| Artifact | Property | Historical build-5 known-good value |
 |---|---|---|
 | `out/stage1.te2` | size / sha256 | 879,126,179 / `d1eec7cb8861c25facb77a558348bfb648bbd7b72d30f16ad082145d19b21dde` |
 | `work/stage1.padded.tar.gz` | sha256 | `f66f1a9b91e7bef630b1ef0b0bbe74c740ccb25acdf93101ada96aa911ae275b` |
@@ -121,14 +149,17 @@ against the matching base — not every mismatch is a bad build.
 
 Build-6 input (WIP): `config/messages.json` sha256
 `f9929bf437ba0bdd763e744b3a1ec47cbfd910973431b88272a346ceb4a266f6`.
+There is no build-6 artifact hash table yet; do not publish or deploy build-6
+output as known-good.
 
 Envelope shape: class `0xe0`, IV `5412d68d2f22bf3d30f3c1ff1e715326`, body
 879,109,759 B, tar entries 66,841 (genuine 66,836 + four failsafe entries +
 the SMACK flag).
 
-## Verification gates
+## Verification gates and their limits
 
-`05_verify_rootfs.py` prints `VERIFY: OK` only when all of these hold:
+`05_verify_rootfs.py` prints `VERIFY: OK` only when all of these hold on the
+current tree:
 
 - envelope size == 879,126,179; TE2 metadata integrity valid under the
   basename `mango-rootfs.tar.gz`
@@ -140,22 +171,57 @@ the SMACK flag).
   each in `app/bin/AppScomoDM` and `app/bin/AppDMClient`; two
   `b8 01 00 00 00 c3` stubs in `app/bin/AppLauncher` (eleven total)
 - the patched `smack_setup.sh` carries the flag logic in both write sites
-- every patched `.qm` file carries its locale's boot message
+- **all 26 locales** from `config/messages.json` carry their boot message
+  (current build-6 verifier input; historical build 5 would not pass this
+  check because only en-gb/en-au were patched)
 
-`09_preflight.sh` additionally runs `verify/verify_package.py` over both
-package variants (stock diff, `.ver` rows 341174/341142, signed XML, class
-`0xf5` wrapper, manifests). It is fail-closed: a missing `stage1.te2`,
-`package_second/`, `package_wrapper/`, `usb.img` (unless
-`SCOURGE_SKIP_USB_IMAGE=1`) or `OUT_DIR/clean.json` stops the run before
-`PREFLIGHT: OK` and names the missing path.
+It prints the container sha256 but **does not compare it with the historical
+build-5 pins** in this file or `config/firmware_locks.env`. `VERIFY: OK`
+therefore says the current tree has the expected current-tree structure, not
+that it is build 5 or car-validated.
+
+`09_preflight.sh` runs `verify/verify_package.py` over both package variants
+(stock diff, `.ver` rows 341174/341142, signed XML, class `0xf5` wrapper,
+manifests, current all-locale `.qm` expectations). It is fail-closed for the
+files it checks: a missing `stage1.te2`, `package_second/`,
+`package_wrapper/`, `usb.img` (unless `SCOURGE_SKIP_USB_IMAGE=1`) or
+`OUT_DIR/clean.json` stops the run before `PREFLIGHT: OK` and names the missing
+path. `SCOURGE_SKIP_USB_IMAGE=1` makes `PREFLIGHT: OK` a payload-only result
+without checking the USB image.
 
 `OUT_DIR/clean.json` is the release inventory the build writes after the
 packages and the USB image exist: every shipped file with its sha256 and
 size. Preflight verifies it against the tree, so a deleted, changed or
-extra file under a shipped root fails. `21_sbom.py --check` then requires
-every inventory artifact to be accounted for in `release/clean.sbom.json`
-by a component or by an exemption with a reason; a new shipped artifact
-needs an SBOM entry.
+extra file under a shipped root fails. This is self-consistency with the
+inventory generated by the same build, not an independent attestation.
+`21_sbom.py --check` then requires every inventory artifact to be accounted
+for in `release/clean.sbom.json` by a component or by an exemption with a
+reason; a new shipped artifact needs an SBOM entry.
+
+**Preflight limits:** none of `05_verify_rootfs.py`, `verify_package.py` or
+`09_preflight.sh` checks build-5 hash pins, verifies booting on the head unit,
+tests recovery/A-B behavior, measures post-boot SMACK state, or grants release
+approval. They are offline artifact gates only.
+
+## Manual parked-car acceptance gate
+
+A green build, `VERIFY: OK` and `PREFLIGHT: OK` do not make a build
+car-validated. Before a new build/release is called known-good, the owner must
+manually accept that exact artifact on their own parked, off-road car and
+record:
+
+- the exact artifact hashes and a complete hash table for that build (never
+  reuse build-5 hashes for build 6);
+- complete offline verification/preflight output and the build inputs;
+- install/reboot result, boot message, failsafe execution, updater-stub
+  readback and actual post-boot SMACK/onlycap values where applicable;
+- the "not tested" list and any accepted warnings; any failure is a stop.
+
+Until that manual gate is complete, the build is **WIP** and must not be
+released as supported. Acceptance does not block the controlled validation run
+needed to gather that evidence (own hashes/table + recovery plan, explicit
+owner approval, parked/off-road, labelled WIP). Historical build-5 acceptance
+applies only to its exact recorded artifacts.
 
 ## Pitfalls (all hit at least once during development)
 
@@ -171,9 +237,14 @@ needs an SBOM entry.
   mtimes to absolute epochs so the TE2 hash does not depend on the host
   timezone or checkout time.
 - **Do not "fix" the loader's "ten" comments:** `run_stuff_loader.sh` is
-  byte-frozen as part of the car-validated tar; editing either comment
-  changes `out/stage1.te2` from `d1eec7cb…`. The guard actually re-applies
-  eleven stubs; docs/06 records the discrepancy.
+  byte-frozen as part of the car-validated payload; editing either comment
+  changes the output and breaks the historical build-5 `d1eec7cb…` reference.
+  The guard actually re-applies eleven stubs; docs/06 records the discrepancy.
+- **Current build hashes differ from the build-5 table:** the current tree
+  defaults to build-6 all-locale input. Stop; do not edit pins or the table
+  to make the hashes agree. Build 6 needs its own recorded artifact
+  hashes/table before controlled validation and manual acceptance before any
+  release claim.
 - **PyQt5 absent:** the `.qm` runtime check is skipped, not failed — the
   byte-level check still runs.
 
@@ -182,5 +253,7 @@ needs an SBOM entry.
 - No changes beyond the eleven stubs, the SMACK flag, the boot message, and
   the hardened failsafe: the boot images stay genuine (bootloader RSA
   valid) and the signed `.lge.upgrade.xml` stays stock.
+- Build 5 patched only en-gb/en-au; build 6 patches all 26 locales and is WIP.
 - The AppDMClient/AppLauncher/FUMO stubs and the normal-USB path are
-  car-validated (2026-11-15); see docs/08 and docs/17.
+  car-validated (2026-11-15) only in historical build 5; see docs/08 and
+  docs/17. Build 6 and TOCTOU V0.7/Unsigned V0.3 are not car-validated.

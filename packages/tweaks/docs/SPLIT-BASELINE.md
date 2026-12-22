@@ -1,6 +1,10 @@
-# Monolith freeze and split baseline (TS1)
+# Monolith freeze and split baseline (TS1; historical)
 
-**Status: frozen at the TS0-landed main base; WIP, offline-only.**
+**Status: historical TS1 checkpoint, frozen at the TS0-landed base.** The
+split packages have since landed as WIP schema-2 sources under their own
+directories (`tweaks-core`, `tweaks-host` id `tweaks`, modules, `reboot`);
+see `docs/38` and `docs/25` for current status. This baseline records why the
+legacy monolith must not receive new features during the split.
 
 The existing `packages/tweaks/` monolith is frozen for behavior. It remains the
 source of truth for the daemon primitives until `tweaks-core`, the host,
@@ -37,10 +41,14 @@ modules, Reboot and migration land in their own checkpoints.
 - Reboot must remain independent in both directions.
 - No package-manager path is car-validated; label evidence honestly.
 
-## Known gaps
+## Known gaps (historical TS1)
 
 - `tweaks-core` is currently a copied daemon scaffold; Reboot and monolithic
   configuration are still inside it.
 - No managed manifest/signed bundle/installer for the split packages yet.
 - No host contributions, module packages, Reboot package or migration tooling
   in this checkpoint.
+
+Current WIP status is in `docs/38` and the split package READMEs; none of it
+is car-validated, and `tweaks-debloat-systemd-tune` is BREAKS UI LOAD — DO
+NOT USE.

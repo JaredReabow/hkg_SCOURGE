@@ -3,8 +3,12 @@
 Status: **owner-observed parked bench session, not the structured R1–R4
 round.** Vehicle parked/off-road, owner present and operating the head unit.
 The normal `airplay` package (manager 0.9.0, networking 0.1.5) was installed,
-exercised, and removed at the end of the session. The follow-up source fixes
-listed at the bottom are **offline-validated only** and need a car re-test.
+exercised, and removed at the end of the session. The work is merged into
+`main`/`origin/main` as WIP. The follow-up source fixes listed at the bottom
+are **offline-validated only** and need a car re-test; audio remains honestly
+unasserted (no audible car audio was heard). See
+`docs/38-installation-and-migration.md` for the manager-first install/migration
+flow; the legacy USB lane is deprecated for new installs.
 
 ## What was verified on the car
 
@@ -62,6 +66,13 @@ and is not committed.
   SPS so the new decoder starts on config/keyframe data.
 - UxPlay is launched with `-vsync no` so `alsasink` uses `sync=false`; the
   display `udpsrc` uses a 1 MiB socket buffer. Both need a car re-test,
-  including a phone-tone audibility check on `media_mixer` and rotation tests.
+  including a phone-tone audibility check on `media_mixer` and rotation tests;
+  audible audio is not claimed.
 - The page no longer displays a fabricated `audio_frames` denominator; video
-  frame counts come from actual RTP marker frames.
+  frame counts come from fresh RTP media marker frames on the current
+  connection (non-RTP datagrams dropped, close on stall/disconnect), and audio
+  stays unasserted.
+- Later 2026-12-22 offline fixes require positive Off/stopped status evidence
+  before Stop returns Home (20 s timeout; XHR status 0/network errors and
+  `ok:false` rejected), reject `ok:false` status documents, and require media
+  progress for Streaming.

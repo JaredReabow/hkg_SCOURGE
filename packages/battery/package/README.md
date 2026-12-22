@@ -1,10 +1,21 @@
 # Battery package — schema-2 platform definition
 
-Status: **WIP / offline-only**. No package-manager path is car-validated.
-Battery 2.0.0 consumes the `power-telemetry` feed and declares
-`requires: scourge.power-telemetry@1`. The legacy USB installer now builds and
-stages both daemons (also WIP until car-validated); the shared HomeScreen patch
-is untouched.
+Status: **WIP; the manager package path is not generally car-validated and
+Battery 2.0.0 has only a 2026-12-16 WIP deployment smoke on the owner's car
+(basic status/feed checks); formal car validation is pending.** Battery 2.0.0
+consumes the `power-telemetry` feed and declares
+`requires: scourge.power-telemetry@1`; the only car-validated battery
+behaviour is the 2026-12-08 preheat run in READY/gear 5 (Park and opt-in
+countdown not validated). Battery 1.0.2 is offline/VM-only and was not
+deployed or car-validated; 2.0.0 has only a 2026-12-16 WIP deployment smoke
+(basic status/feed checks). The 2026-12-22 fresh-telemetry
+Start/health gate is vcan/host/package-test validated only. The legacy USB
+installer builds and stages both daemons (WIP until car-validated; the route
+is deprecated for new installs — see `docs/38-installation-and-migration.md`);
+the shared HomeScreen patch is untouched. The legacy installer refuses a
+manager-owned unit, requires fresh payload-matched daemon processes and a
+successful UI relaunch, and fails on systemctl/UI failures; its restore
+reports `services=FAIL` and preserved manager units as a conflict.
 
 This directory is the package-platform lane, not a replacement for the legacy
 installer. It defines:
@@ -213,12 +224,16 @@ package file. See `tests/test_apply_fixture.py`.
 `manager_min` is `0.8.0`, matching `packages/manager/Cargo.toml`. Schema-2
 adoption shipped in the `0.7.0` manager; the `0.8.0` platform adds stable
 warning codes, the paired consent audit, `Installed.trust` and the real
-`home-ui-refresh`. The A2 `migrate` command is still pending. The guard test
+`home-ui-refresh`. A2 `migrate` is implemented and offline-tested (car-pending);
+the shipped Battery catalog example has `host_variants: []`, so a real restore
+variant is an owner capture, and `remove_migrated` remains WIP/internal
+(`docs/25` §4.1–4.2). The guard test
 `tests/test_manifest.py::test_manager_min_is_within_the_platform_floor` fails
 if the template drops below the 0.8.0 floor or claims a version the platform
-does not provide. The package remains
-offline/VM-validated only (the 1.0.2 daemon facet has synthetic-VM evidence
-only; not car-validated).
+does not provide. The package remains WIP: 2.0.0 has only the 2026-12-16 car
+deployment smoke (basic status/feed checks); the only car-validated battery
+behaviour is the 2026-12-08 preheat run, and 1.0.2 has synthetic-VM/offline
+evidence only and is not car-validated.
 
 ## Unit and data
 
@@ -292,4 +307,9 @@ BATTERY_VENDOR_SOURCE=<vendor dbus-send> \
 `run_all.sh` runs the first three and skips the fixtures when their manager or
 owner-provided inputs are absent. The Qt test is host Qt 6 offscreen, not the
 vendor Qt 5.4 runtime. The existing Battery daemon/stats tests remain in
-`packages/battery/tests/`; no car claim is made.
+`packages/battery/tests/`; the vcan daemon bench includes degraded-telemetry
+refusal/zero-TX/recovery, and the package Qt adapter test covers degraded
+Start-block/Stop-available behavior. No full car validation claim is made; the
+2026-12-16 2.0.0 deployment is a WIP smoke only. See
+`docs/38-installation-and-migration.md` for installation/migration (legacy
+routes deprecated).

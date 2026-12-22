@@ -20,11 +20,14 @@ Ownership:
 
 ## compose.sh
 
-Not integrated. The existing combo-stick order is
-`battery → wifi → tweaks → wifi1b → migrate`. A `hudnav` entry needs a `stage.sh` /
-`restore.sh` pair and a documented dependency order. Projection+'s owner requirement
-(build the tile patch from each car's own files, then integrate with `compose.sh`)
-is a separate gate that this package does not satisfy.
+Not integrated. `packages/compose.sh` is the deprecated legacy combo builder
+for new installs; the manager-first installation/migration flow is in
+`docs/38-installation-and-migration.md`. The legacy combo-stick order is
+`battery → wifi → tweaks → wifi1b → migrate`. A `hudnav` entry would need a
+`stage.sh` / `restore.sh` pair and a documented dependency order, and remains
+retained for legacy build-5 maintenance only. Projection+'s owner requirement
+(build the tile patch from each car's own files, then integrate with
+`compose.sh`) is a separate gate that this package does not satisfy.
 
 ## Profile / hash gates
 

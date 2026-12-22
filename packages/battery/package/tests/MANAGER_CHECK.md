@@ -207,8 +207,14 @@ it; `/app` host QML stays A2 `migrate`, never A1 adoption.
   from the migration snapshot entry, before `daemon-reload` and before the
   legacy unit starts; the unprivileged suite exercises the fail-closed branch
   when a declared label cannot be applied.
-- `host_variants`, `restore_source`, `migration` and `provides` are parsed and
-  validated only; consuming them is A2 `migrate`.
+- `host_variants`, `restore_source`, `migration` and `provides` are consumed
+  by A2 `migrate` (implemented offline, car-pending); the shipped Battery
+  catalog example still has `host_variants: []` pending an owner capture, and
+  `remove_migrated` remains WIP/internal (`docs/25` §4.1–4.2). 2.0.0 has only
+  a 2026-12-16 car deployment smoke (basic status/feed checks); 1.0.2 was
+  never deployed or car-validated, and the 2026-12-08 preheat run in
+  READY/gear 5 is the only car-validated battery behaviour (Park and opt-in
+  countdown not validated).
 
 ## P0.2 — tracked Battery QML/icon provenance audit
 

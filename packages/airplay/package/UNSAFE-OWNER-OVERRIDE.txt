@@ -15,5 +15,5 @@
 # an owner who has explicitly accepted the safety and legal responsibility, on
 # their own vehicle.
 #
-# Do not install this variant on a vehicle you do not own. Check local law and
-# safety before enabling video while driving.
+# Do not install this variant on a vehicle you do not own. Safe use is parked
+# and off-road only; never enable or use AirPlay while driving.

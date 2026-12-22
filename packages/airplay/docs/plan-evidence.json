@@ -35,8 +35,8 @@
     "airplay-owner-override": {
       "version": "0.1.0",
       "files": 12,
-      "plan_id": "plan-deab6870e12d86cd",
-      "plan_sha256": "deab6870e12d86cd0f059f511a81048927e3c88989981787a87896e7b7d8a03b",
+      "plan_id": "plan-6ec60a90a67ff84d",
+      "plan_sha256": "6ec60a90a67ff84dde14ee2dbb0ca51b46234e4c7e70e10cc9b0d30f0d11b0b5",
       "warnings": [
         {
           "id": "warn-0459474aa4f898b8",

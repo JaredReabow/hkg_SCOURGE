@@ -2,10 +2,19 @@
 # SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 # SPDX-License-Identifier: AGPL-3.0-only
 # TARGET: Ioniq 5 Gen5W_L EU 260128
-# Build locally only; never format a drive or touch a car.
+# LEGACY builder: build the standalone Battery/Tweaks/Reboot/Wifi1b flat USB
+# bundle locally only; never format a drive or touch a car.
+# DEPRECATED for new installs (existing build-5 maintenance/recovery/tests):
+# manager-first lifecycle is docs/38-installation-and-migration.md.
 # Usage: sh packages/build_flat.sh [output directory]
 # Owner input: SCOURGE_WIFI_TXT=/private/path (never a repository default).
 set -eu
+cat >&2 <<'EOF'
+DEPRECATED: packages/build_flat.sh builds the legacy standalone
+Battery/Tweaks/Reboot/Wifi1b USB bundle for existing build-5 maintenance,
+recovery and tests. Do not use for new installs; see
+docs/38-installation-and-migration.md (manager-first).
+EOF
 HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 OUT=${1:-"$HERE/../out/appcombo-flat"}
 mkdir -p "$OUT"
@@ -70,6 +79,8 @@ cat > "$OUT/README.txt" <<'EOF'
 SCOURGE AppComboFlatV23MicomStandalone — Battery, Tweaks/Reboot and Wifi1b
 =========================================================================
 Version: V23 (BlueLink-safe modem routing + Orange Pi USB-SSH integration)
+DEPRECATED for new installs: legacy build-5 maintenance/recovery/test bundle;
+use docs/38-installation-and-migration.md for the manager-first lifecycle.
 This bundle does NOT install the WiFi app, does NOT reinstall WiFi, and has
 NO one-way migration stage. It installs Battery, Tweaks/Reboot and Wifi1b on
 the canonical standalone Battery/Tweaks base. Wifi1b also works beside an

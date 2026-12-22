@@ -1,11 +1,20 @@
 # Tweaks monolith split migration (TS6, WIP)
 
-**Status: offline/synthetic-tested only. Not car-validated.**
+**Status: offline/synthetic-tested only. Not car-validated.** This applies to
+the composite migration/rollback tool itself; the limited host 0.1.4/core
+0.2.4 car evidence does not validate this migration tool. Migrate only a unit
+that has the **legacy monolith** installed. Do not use it on a fresh manager
+image or as part of the `docs/33` fresh eight-package run; the manager-first
+lifecycle and migration decision matrix are in
+[`docs/38-installation-and-migration.md`](../../../docs/38-installation-and-migration.md)
+§3. Only historical build 5 is car-validated firmware.
 
 This is the composite migration from the legacy Tweaks monolith to:
 
 - `tweaks-core` (8091, `/rw_data/tweaks` writer),
-- the `tweaks` host and the five module packages,
+- the `tweaks` host and the five default module packages (`tweaks-night-mode`,
+  `tweaks-deep-red`, `tweaks-disclaimer`, `tweaks-auto-dst`,
+  `tweaks-ota-block`),
 - the independent `reboot` package (8092).
 
 The tool is `packages/tweaks/migration/tweaks_split_migrate.py`. It drives the
@@ -38,8 +47,17 @@ against the real manager with synthetic files only.
    upgraded.
 5. The OEM Home layout capture at `/rw_data/scourge/ui/oem_layout.json`.
    Without it the manager refuses to publish a layout.
-6. Split bundles for `tweaks-core`, `tweaks`, the five modules and `reboot`.
-   Signed bundles are preferred; `--allow-unsigned` is local-only.
+6. Split bundles for `tweaks-core`, `tweaks`, the five default modules and
+   `reboot`. The tool's `spec.example.json` lists those bundle ids and paths;
+   the source tree has no prebuilt signed release bundles. Each split package
+   stages `out/usb/payload` (where its build script exists), and the shared
+   manager fixture (`packages/common/test_tweaks_platform_plan.py`) assembles
+   and validates manifest + payload for offline tests. Signed bundles are
+   required for any car release; unsigned/devloop flags are local-only and
+   are not car instructions (`docs/38`). Optional WIP packages (`tweaks-dlt`,
+   `tweaks-debloat-*`) are not part of the default spec example; the debloat
+   set stays potentially unstable and `tweaks-debloat-systemd-tune` is
+   **BREAKS UI LOAD — DO NOT USE** (`docs/25` §2.6.1).
 
 ## Catalog shape
 
@@ -62,7 +80,8 @@ or mismatched hash. Important fields:
 
 - `bundles`: ordered split bundle directories. `required_ids` must be a subset
   of the declared bundle ids, so a missing core/host/Reboot bundle stops the
-  run before any write.
+  run before any write. The split packages are manager WIP; `docs/33` does not
+  cover this migration.
 - `stock_backup`: the monolith's backup root `/rw_data/tweaks/backup`. A
   `restore` value is relative to that root: `latest/HomeScreen/...`,
   `latest/component/...`, `latest/AppStandbyClock/...` and `wrandr.orig`.
@@ -97,7 +116,9 @@ python3 packages/tweaks/migration/tweaks_split_migrate.py \
 ```
 
 The tool prints each bundle's `plan_id` and the split marker. The runbook must
-capture those IDs in the owner's record.
+capture those IDs in the owner's record. The manager binary is found through
+`SCOURGE_MANAGER_BIN`/`--manager` or `packages/manager/out/bin/scourge-pkg`
+(build it with `packages/manager/scripts/build.sh` first).
 
 ## Safety and limits
 

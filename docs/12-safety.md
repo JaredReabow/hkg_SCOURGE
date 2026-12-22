@@ -9,17 +9,30 @@
   package that sends commands (battery preconditioning, charge door) are
   for a stationary vehicle with an adequately charged 12 V battery. Never
   interact with these tools while driving.
-- **Never interrupt an update.** A firmware update writes the inactive A/B
+- **Never interrupt an update.** A firmware update writes the inactive rootfs
   slot; interrupting it (unplugging, power loss) is the main brick risk.
-  The A/B fallback and the rig (docs/04) are the recovery paths.
+  **Do not rely on an automatic A/B fallback:** no fallback/recovery after a
+  failed or interrupted install has been established. The rig (docs/04) plus a
+  stock package is an owner-approved recovery *attempt*, not a guarantee.
+- **Unvalidated builds are not releases.** Only historical stage-1 build 5 is
+  car-validated. Build 6 (WIP), TOCTOU V0.7, Unsigned V0.3 and unvalidated
+  package paths stay WIP/off supported paths; a controlled, owner-approved,
+  parked validation with recorded hashes/table and recovery plan is allowed
+  and stays WIP. Any real hash/pin/gate mismatch stops (verified `.ver`
+  package-map exception in [AGENTS rule 4](../AGENTS.md)); never bypass a
+  gate. Offline `VERIFY: OK`/`PREFLIGHT: OK` or VM PASS is not car validation
+  or release approval. See [AGENTS.md](../AGENTS.md) “Release stop
+  conditions” and [docs/03](03-stage1-build.md).
 - **Weston is watchdog-protected.** A Wayland crash triggers a MICOM
   watchdog reset of the whole head unit (docs/ui, Mode G). Any UI
   experiment follows the phased, parked-car procedures in the UI docs.
-- **AirPlay video is parked-only by default.** The experimental AirPlay
-  receiver (`docs/27`) fails closed unless the Battery park status is fresh.
-  `video_policy=always` is an explicit owner override that bypasses the stock
-  driving lockout; it is the owner's responsibility to check local law and
-  never to use it as a driver distraction.
+- **AirPlay is experimental/WIP and default Off.** Actual behavior: by owner
+  order 2026-12-16 the normal `airplay` and `airplay-owner-override` packages
+  do not consult Battery Park state, and manager `POST /service` Start exempts
+  those two package IDs from the fresh Park check (`docs/27`). Safe use does
+  not change: installs and tests are parked and off-road, and do not enable or
+  use AirPlay video/audio while driving. Removing the software gate is not
+  permission to use it in motion.
 - **The failsafe is a root channel.** Any stick with a changed
   `run_stuff.sh` executes as root on the unit. Treat your USB sticks like
   root keys; do not plug in sticks you do not control. Change the default

@@ -17,6 +17,11 @@ SCOURGE builds two local VM workspaces from the owner's own decrypted rootfs:
 No firmware, OEM binaries or assets are committed. Inputs are staged under
 `input/`/`work/` and outputs under `work/vm/`, all gitignored.
 
+**Boundary:** this builds local VM workspaces from your decrypted rootfs; it
+does not build or validate stage-1 firmware. VM evidence is never car
+validation, recovery proof or manual acceptance; see [AGENTS.md](../AGENTS.md)
+and [docs/03](03-stage1-build.md) for canonical status/gates.
+
 ## Prerequisites
 
 ```sh

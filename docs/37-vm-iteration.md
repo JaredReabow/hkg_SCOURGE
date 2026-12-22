@@ -5,14 +5,14 @@ bench-tested before the car. This is the front door; the deep references stay
 in docs/14 (lab overview), docs/22 (build), docs/24 (stock-init VM) and
 `tools/vm/RUNBOOK.md`.
 
-Current local state (2026-12-13): Mode V `boot` PASS on the vendor kernel and
-through the `scourge` MCP. The authentic-UI bench is installed and exercised
-here (car profile `UNECE=0`, stock Home frame, hardware keys and batched
-input). The car read-only MCP lane is exercised (status, logs, `scourge-pkg`
-read/audit, read/list/pull). A remote Bluelink wake gives SSH with the panel
-dimmed or off, so a black `car_screenshot` there is expected, not a fault.
-Car writes are implemented but not car-validated; the bench controller
-install is a one-time owner step on a fresh clone.
+Last recorded local state (2026-12-13): Mode V `boot` PASS on the vendor
+kernel and through the `scourge` MCP. The authentic-UI bench is installed and
+exercised here (car profile `UNECE=0`, stock Home frame, hardware keys and
+batched input). The car read-only MCP lane is exercised (status, logs,
+`scourge-pkg` read/audit, read/list/pull). A remote Bluelink wake gives SSH
+with the panel dimmed or off, so a black `car_screenshot` there is expected,
+not a fault. Car writes are implemented but not car-validated; the bench
+controller install is a one-time owner step on a fresh clone.
 
 The one rule that matters most: **route by the claim, not by the tool.** A VM
 is not a smaller car and not every VM lane can support every claim.
@@ -30,6 +30,23 @@ is not a smaller car and not every VM lane can support every claim.
 
 If the `scourge` MCP is registered, call `scourge_status` first; otherwise use
 the CLI. The MCP is a convenience layer, never the evidence of record.
+
+## Release stop conditions
+
+- A VM PASS, stock-init PASS, MCP result, `update-preflight` or `check-run`
+  is evidence for that lane only — not car validation, recovery proof or
+  owner manual acceptance.
+- The Mode V `recovery-*` scenarios exercise lab fixtures; they do not
+  establish car A/B/updater recovery.
+- Only historical build 5 is car-validated; current-tree build 6 WIP
+  (`config/messages.json`, 26 locales), V0.7, V0.3 and package-manager paths
+  must not be presented as supported.
+- Any real hash/pin/schema/test/host-key mismatch stops (verified `.ver`
+  package-map warning excepted); no workaround. See
+  [AGENTS.md](../AGENTS.md) “Release stop conditions” and
+  [docs/03](03-stage1-build.md) for canonical status, manual acceptance and
+  controlled-validation rules (controlled WIP validation stays allowed and
+  stays WIP).
 
 ## 1. Truth labels
 
@@ -66,7 +83,9 @@ ls -l bzImage rootfs.img tools.*.img 2>/dev/null
 
 The images are gitignored and built from the owner's own firmware
 (docs/22). A missing image is a setup task, not a reason to improvise.
-`doctor` also validates every scenario/profile contract and the compat pin.
+`doctor` also validates every scenario/profile contract and the compat pin;
+`doctor` and `check-run` validate the harness/scenarios, not a firmware
+release, car recovery or manual parked-car acceptance.
 
 Stock-init VM (bench):
 
@@ -412,7 +431,8 @@ WIP, and the handoff says so.
 - `check-run` passes for Mode V/C results.
 - The “not tested” list names the rows this does not prove.
 - No gate was bypassed; no secret/OEM data entered git.
-- For a car change: the parked-car test is planned or done; until then WIP.
+- For a car change: the owner's manual parked-car acceptance for the exact
+  artifact is recorded, or the result stays WIP.
 - If a commit was made without a human reading the diff: one independent
   DeepSeek V4.1 Flash-Max review with a `Second-Opinion:` trailer (rule 11).
 
@@ -423,6 +443,10 @@ WIP, and the handoff says so.
 - docs/23 — car asset capture (read-only inventory / USB dump).
 - docs/24 — external stock-init VM and its exact differences.
 - docs/25 / docs/26 — package platform and UI contribution contract.
+- docs/38-installation-and-migration.md — package installation and migration.
+- docs/39-altui.md — experimental AltUI guide.
+- `packages/hudnav/docs/STATUS.md`, `packages/projection/docs/STATUS.md` —
+  HUD Nav / Projection+ WIP status (one AU 260319 car only).
 - `tools/vm/RUNBOOK.md` — the command reference for Mode V/C.
 - `tools/mcp/README.md` — MCP setup, tool table and car safety.
 - `config/mcp.local.env.example` — local MCP configuration template.

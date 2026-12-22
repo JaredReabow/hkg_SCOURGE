@@ -2,8 +2,13 @@
 # SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 # SPDX-License-Identifier: AGPL-3.0-only
 # TARGET: Gen5W_L EU 260128
-# Build the WiFi-removal migration USB payload tree.
+# QUARANTINED historical WiFi-removal migration builder: mothballed; do not
+# build or produce new packaging. Historical runner/restore sources remain in
+# this tree for audit only (STOP and preserve state, docs/38 §3.1).
 set -eu
+echo "ERROR: packages/migrate is QUARANTINED historical/unsupported; STOP and preserve state (docs/38 §3.1); new packaging is disabled." >&2
+exit 2
+# Historical packaging source below is retained for audit only.
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$HERE")
 OUT=${1:-"$ROOT/out/usb"}
@@ -65,30 +70,17 @@ chmod 755 "$OUT/run_stuff.sh" "$OUT/run_stuff_restore.sh"
 printf 'WiFi-removal migration archives are written here.\n' > "$OUT/backup/README.txt"
 
 cat > "$OUT/README.txt" <<'EOT'
-WiFi removal / Wifi1b rebase
-============================
+WiFi removal / Wifi1b rebase — QUARANTINED historical artifact
+==============================================================
 
-One-way migration for an existing Battery + Tweaks + WiFi + Wifi1b install.
-It removes the WiFi app, keeps Battery/Tweaks/Reboot and Wifi1b, and rebases
-Wifi1b's restore point onto the no-WiFi canonical home screen.
+HISTORICAL / UNSUPPORTED — DO NOT BUILD, COPY, DISTRIBUTE OR RUN ON A VEHICLE.
+The historical builder is mothballed and refuses new packaging.
+STOP and preserve state (docs/38 §3.1); no supported migration path exists.
 
-Guards:
-  * current, pre-WiFi and rebuilt Wifi1b QML must match the shipped ledger;
-  * both radios must report Off before anything is removed;
-  * /rw_data/wifi is archived to this stick before deletion;
-  * system accounts and files created by WiFi are removed only when the WiFi
-    transaction ledger proves they were not pre-existing.
-
-Install:
-  1. Copy this USB tree to a FAT/exFAT stick.
-  2. Plug it in; check run_stuff_result.txt for status=OK.
-  3. Reboot if the result says REBOOT_REQUIRED.
-
-Restore:
-  This stage is intentionally one-way. Its restore is a no-op; to put WiFi
-  back after migrating, use the original WiFi-bearing bundle and reinstall
-  WiFi before Wifi1b. Keep the archived wifi-pre-migration-*.tar.gz private:
-  it contains WiFi configuration and credentials.
+Historical restore only:
+  This stage was intentionally one-way. Its restore is a no-op; there is no
+  old-WiFi restore path. Keep any historical archives and restore scripts
+  intact and private; do not use legacy restore as a migration path.
 EOT
 
 python3 scripts/package_release.py "$OUT" --metadata-only

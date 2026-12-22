@@ -8,6 +8,10 @@ runtime is headless: the vendor rootfs has no X11 libraries, so AWT/Swing
 GUI applications are unsupported. Do not present this as a finished app
 platform.
 
+**Package users:** start with [docs/38-installation-and-migration.md](38-installation-and-migration.md)
+for package installation and migration. This page documents the legacy USB
+failsafe package lane (docs/06–docs/07); package-manager paths remain WIP.
+
 ## The model
 
 Java is a **head-unit runtime**, unlike the host-built Rust workflow in

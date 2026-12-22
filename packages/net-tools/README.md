@@ -6,6 +6,12 @@ read-only-remount retry fix made after that run is offline-validated only and
 will be re-confirmed on the next car session; uninstall was exercised in a
 fake root, not on the car.**
 
+**Legacy install route (deprecated for new installs).** `net-tools` remains a
+legacy live installer, not a schema-2 manager package; use
+`docs/38-installation-and-migration.md` for current installation/migration.
+The install path below is retained for existing installs, diagnosis and the
+documented uninstall/rollback; keep its hash gate and SMACK checks intact.
+
 Adds `scp`, `sftp` and `wget` to the head unit without adding a daemon, a
 listener, an account or a service. The wifi core keeps sole ownership of the
 radio, dropbear, the key-only SSH account and `/rw_data/wifi`; this package
@@ -44,7 +50,12 @@ contain short `exec` wrappers. The installer also writes
 `/app/share/scourge/packages/net-tools/etc/wgetrc`, `NOTICE` and an
 `installed.sha256` ownership record.
 
-## Install on the car
+## Install on the car (legacy live installer — deprecated for new installs)
+
+See `docs/38-installation-and-migration.md` for the manager-first
+installation/migration flow. This standalone legacy live installer is retained
+for existing installs and rollback/uninstall; the commands below are not a new
+car installation route.
 
 ```sh
 # on the desktop

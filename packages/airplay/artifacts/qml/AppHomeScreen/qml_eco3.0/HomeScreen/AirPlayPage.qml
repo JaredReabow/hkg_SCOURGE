@@ -166,7 +166,7 @@ Item {
             y: 276
             width: panel.width - 88
             wrapMode: Text.WordWrap
-            text: "On the iPhone: Control Center > Screen Mirroring > IONIQ5 AirPlay. Check local law and safety before using video while driving."
+            text: "On the iPhone: Control Center > Screen Mirroring > IONIQ5 AirPlay. Parked and off-road only; never use while driving."
             font.pixelSize: 21
             color: "#a8b6c0"
         }

@@ -1,6 +1,15 @@
-# Ioniq 5 Gen5W — VM Lab plan (final, decisions applied)
+# Ioniq 5 Gen5W — VM Lab plan (historical)
 
 **Date:** 2026-11-07 · **Workspace:** `~/ioniq/vm` (→ dedicated repo) · **Sync target:** this repository (SCOURGE)
+
+> **Historical plan and dated log — not the current runbook.** Start with
+> [docs/14-vm-lab.md](14-vm-lab.md), [docs/37-vm-iteration.md](37-vm-iteration.md),
+> [tools/vm/RUNBOOK.md](../tools/vm/RUNBOOK.md) and
+> [tools/vm/BUILD.md](../tools/vm/BUILD.md). Names such as `PLAN.md`,
+> `NOTES.md`, `FIDELITY.md`, `compat/FIDELITY.md` and `docs/RUNBOOK.md`
+> below refer to the external VM repo or early layout, not files in this
+> checkout. VM evidence here never establishes car recovery, firmware
+> validation or release acceptance.
 
 Prioritized TODO + project plan for the Ioniq 5 Gen5W VM harness. This file is
 the master plan; it becomes the VM repo's `PLAN.md` and seeds

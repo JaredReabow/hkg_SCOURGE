@@ -1607,15 +1607,19 @@ fn wifi_composite_mutations(
     }
     if paths.host(WIFI_NEW_ROOT)?.exists() {
         bail!(
-            "{WIFI_NEW_ROOT} already exists; old WiFi removal or a partial migration is unresolved"
+            "{WIFI_NEW_ROOT} already exists; old WiFi present or a partial migration is unresolved; STOP and preserve state (docs/38 §3.1)"
         );
     }
     if paths.host("/etc/systemd/system/wifi-daemon.service")?.exists() {
-        bail!("old WiFi unit /etc/systemd/system/wifi-daemon.service is present; remove old WiFi first");
+        bail!(
+            "old WiFi unit /etc/systemd/system/wifi-daemon.service is present; STOP and preserve state (packages/migrate is quarantined; docs/38 §3.1); no supported migration path"
+        );
     }
     for rel in ["HomeScreen/WifiPage.qml", "component/WifiTile.qml"] {
         if paths.host(&format!("/app/share/AppHomeScreen/qml_eco3.0/{rel}"))?.exists() {
-            bail!("old WiFi QML {rel} is present; run the one-way packages/migrate flow first");
+            bail!(
+                "old WiFi QML {rel} is present; STOP and preserve state (packages/migrate is quarantined; docs/38 §3.1); no supported migration path"
+            );
         }
     }
     for rel in WIFI_SHARED_QML {
@@ -1623,7 +1627,9 @@ fn wifi_composite_mutations(
         if host.exists() {
             let text = fs::read_to_string(&host).unwrap_or_default();
             if text.contains("WIFI_PAYLOAD_260128") {
-                bail!("old WiFi shared QML marker in {rel}; remove old WiFi first");
+                bail!(
+                    "old WiFi shared QML marker in {rel}; STOP and preserve state (packages/migrate is quarantined; docs/38 §3.1); no supported migration path"
+                );
             }
         }
     }
@@ -1663,7 +1669,7 @@ fn wifi_composite_mutations(
     let ledger = old_root.join("backup/latest/transaction/files");
     if !ledger.is_file() {
         bail!(
-            "Wifi1b shared-QML ledger is missing: {}; restore the Wifi1b backup or use the legacy driver",
+            "Wifi1b shared-QML ledger is missing: {}; STOP and preserve state (packages/migrate is quarantined, docs/38 §3.1); restore the Wifi1b backup only as owner-directed recovery",
             ledger.display()
         );
     }

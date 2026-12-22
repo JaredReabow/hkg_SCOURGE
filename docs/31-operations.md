@@ -1,6 +1,6 @@
 # 31 — Operations: audit, support bundles, logs and the recovery runbook
 
-TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware `NE.EUR.S5W_L.001.001.260128` (EU).
+TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
 
 **Status: implemented and host/VM-tested, not car-validated.** The audit trail,
 the support bundle, the health document and the log sink are covered by Rust
@@ -109,7 +109,11 @@ faked (`support.rs:433`).
 The archive is written to `<out>.tmp-<pid>` mode `0600`, fsynced and renamed; a
 failure removes the temp (`support.rs:296`). Output inside `data/`, `logs/`,
 `audit/`, `jobs/`, `backups/`, `trust/`, `state/`, `run/`, over a symlink, or
-with `..` is refused (`support.rs:190`).
+with `..` is refused (`support.rs:190`). The loopback manager route
+`POST /logs/dump` (docs/25 §2.8) writes the same redacted allowlisted bundle
+under `/rw_data/scourge/support/scourge-support-<stamp>.tar.gz` and returns
+its path, byte count, sha256, entry count and redaction count; it has no
+non-redacted mode.
 
 Tests: `support.rs:587`; `scourge-core/tests/ops.rs:193` (seeded owner note,
 passphrase, token and SSH key absent from the archive bytes), `ops.rs:255`
@@ -179,7 +183,9 @@ consistent with being diagnostic rather than evidential.
 Package daemons keep their own runtime surfaces outside the manager log sink:
 `battery_daemon` keeps `/rw_data/battery/daemon.log`, `status.json`, feature
 stats under `/rw_data/battery/stats` and curve logs under
-`/log_data/scourge/battery`; `power-telemetryd` writes no logs or status files
+`/log_data/scourge/battery`; its `/status` gates `ok` on fresh feed telemetry
+(`feed_missing`/`feed_stale`/`invalid`, with `telemetry_reason` and
+`blocked_reason`). `power-telemetryd` writes no logs or status files
 and exposes loopback `GET :8098/status|/snapshot`; `abrp-forwarder` writes no
 log, exposes loopback `GET :8099/status` for queue/coverage, writes
 `/log_data/scourge/abrp/metrics.json` on driving-session ends/shutdown and
@@ -209,9 +215,12 @@ so the post-recovery state matches the natural end state
 and free inodes per filesystem and refuses when the projected backup total
 exceeds `max_total_backup_bytes` (`transaction.rs:2924`). The limits are
 `max_payload_file_bytes`, `max_total_backup_bytes` and
-`free_space_margin_bytes` (`scourge-core/src/gates.rs:54`), and their numeric
-values live in the generated, gitignored `config/update_gates.json`, not in
-this repo — so the numbers cannot be quoted from here.
+`free_space_margin_bytes` (`scourge-core/src/gates.rs:54`). Their source values
+are in `tools/gen_update_gates.py:153-157`, which generates the gitignored
+`config/update_gates.json` copied into the manager build; the generated table
+is what the manager embeds. See
+[`docs/38-installation-and-migration.md`](38-installation-and-migration.md)
+§2.1 for the clean-checkout generation step.
 
 **The manager keeps no previous-generation backup.** `self apply` deletes only
 an unpublished candidate; a previous generation is reverted by moving the

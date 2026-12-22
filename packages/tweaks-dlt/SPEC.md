@@ -30,6 +30,8 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
 - Log footprint: read-only scan of the newest up to 32 `*.dlt` files in
   `/log_data/dltlog` (lexicographic filename order), parsing the 16-byte
   storage header (`DLT\x01`) and big-endian message length; cached 30 s.
+  Dynamic options JSON is bounded and valid, with UTF-8-safe object truncation
+  and a `__truncated__` marker on overflow (host-tested 2026-12-22).
 - WIP. Offline manager-plan/apply and host Qt 6 tests pass; Mode C research VM
   probes passed on 2026-12-15: fake `dlt-control`/synthetic records run
   `1797372626295855379`, and real vendor `dlt-daemon`/`dlt-system`/

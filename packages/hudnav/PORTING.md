@@ -6,9 +6,11 @@ wants to reproduce or extend HUD Nav. This is a guide, not a claim of support.
 ## Status — read this first
 
 - **Proven:** exactly one car and one firmware — the contributor's **AU Hyundai Ioniq 5,
-  `NE_E.AUS.S5W_L.001.001.260319`, HUD fitted, RHD/LHT**. Later 2026-11-25/26/27 notes record
-  car-proven HUD display (CAN `0x4E8` + CAN-TP `F2` arrow), a working Android Auto event path,
-  CarPlay guidance (Apple Maps) tested over a few days of test drives, and the Projection+ tile and live status page on that car
+  `NE_E.AUS.S5W_L.001.001.260319`, HUD fitted, RHD/LHT**. Later 2026-11-25…30 notes
+  record car-proven HUD display (CAN `0x4E8` + CAN-TP `F2` arrow), a working Android
+  Auto event path, CarPlay guidance (Apple Maps) tested over a few days of test drives,
+  the premount boot path/stat stamp, `cp-focus-enable` (boot + replug) and the
+  Projection+ tile and live status page on that car
   (changing settings from the page is not yet car-tested).
   See `docs/hudnav/HUD_NAV_REPORT.md`, `README.md`, and
   `packages/projection/docs/STATUS.md`.
@@ -85,7 +87,7 @@ If any gate fails, stop. Do not "try the 260319 kit anyway".
 ```sh
 sh packages/hudnav/scripts/test.sh
 python3 packages/hudnav/scripts/smoke.py
-python -I packages/hudnav/tools/port_check.py \
+python3 -I packages/hudnav/tools/port_check.py \
   --input work/stock-plain.tar.gz --report
 ```
 
@@ -172,7 +174,7 @@ code and never writes OEM bytes into the profile (hashes, offsets, strings and s
 From the `packages/hudnav` tree:
 
 ```sh
-python -I tools/port_check.py \
+python3 -I tools/port_check.py \
   --input work/stock-plain.tar.gz \
   --firmware-id NE_E.AUS.S5W_L.001.001.260319 \
   --report --output profile.260319.json
@@ -262,7 +264,7 @@ before sharing; publish only frame bytes, hashes, offsets and redacted logs.
 ## 7. Safe test ladder — do not skip rungs
 
 1. **Host, offline.** `sh scripts/test.sh` (all host checks), `python3
-   scripts/smoke.py`, `python -I tools/port_check.py --report`, static build
+   scripts/smoke.py`, `python3 -I tools/port_check.py --report`, static build
    `sh scripts/make-car-kit.sh`. Any red is a stop.
 2. **VM, read-only where possible.** SCOURGE `tools/vm` lab (`docs/14-vm-lab.md`, WIP, not packaged
    in-repo) plus HUD Nav's `tests/vm/` scripts. Prove loader binding A/B with

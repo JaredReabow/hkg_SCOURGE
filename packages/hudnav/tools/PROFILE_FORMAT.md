@@ -10,12 +10,12 @@ binary is modified, and **no OEM binary is copied into the profile** — only sh
 hashes, offsets, strings and symbol names.
 
 ```
-python -I tools/port_check.py \
-    --input work/stock-plain.tar.gz \
-    --output profile.260319.json
+python3 -I tools/port_check.py \
+  --input work/stock-plain.tar.gz \
+  --output profile.260319.json
 
-python -I tools/port_check.py \
-    --input /path/to/extracted-rootfs --report
+python3 -I tools/port_check.py \
+  --input /path/to/extracted-rootfs --report
 ```
 
 JSON has no comment syntax, so the SPDX headers are carried as the two

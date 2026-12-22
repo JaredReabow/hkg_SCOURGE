@@ -6,11 +6,15 @@ with the July 2022 changeover).
 
 **Status: WIP / offline-validated and VM-testable; deployed as WIP packages
 to the owner's car on 2026-12-16 (`power-telemetry` 0.1.0, `battery` 2.0.0)
-with basic live status/feed checks, formal car validation and sign-off
+with basic live status/feed smoke checks, formal car validation and sign-off
 pending.** The individual CAN/D-Bus decodes below were exercised on the
-owner's car on 2026-12-15; `power-telemetryd` and the battery feed consumer
-have host/VM tests and only deployed smoke checks so far. Nothing here is
-flashed or installed by this document.
+owner's car on 2026-12-15 as read-only source research, not a 1.0.2 package
+validation; `power-telemetryd` and the battery feed consumer have host/VM
+tests. The 2026-12-22
+feed-parsing hardening (minimum DLC, finite/range DMS/GPS, guarded JSON) is
+offline/vcan-validated only; the exact rebuilt manifest is not recorded as
+car-deployed. Nothing here is flashed or installed by this document. For the
+manager-first install/migration flow see `docs/38-installation-and-migration.md`.
 
 ## 1. Why a single reader
 
@@ -51,7 +55,10 @@ curve logs.  Its `--feed-socket` replaces its CAN/GPS reads.
 The micom cached-frame poll asks for `0x2AD`, `0x25D`, `0x2FC`, `0x326`,
 `0x036` and `0x30E` one at a time every 300 ms. Unknown sources are exposed
 with their validity bit clear and an age of `-1`; consumers must not turn a
-missing value into zero.
+missing value into zero. Each CAN ID enforces its minimum DLC before decoding
+(short/truncated frames are ignored rather than reading stale bytes), and
+GPS/DMS parsing rejects non-finite or out-of-range values. Serialized numeric
+fields are guarded against non-finite output.
 
 ### 2.1 Fields the head unit cannot supply
 
@@ -187,13 +194,18 @@ hash-pinned `vendor-copy` system change to copy the unit's own
 `/usr/bin/dbus-send` to the package's `bin/CANService`; no vendor bytes are
 committed.
 
-For the legacy USB path, `packages/battery/scripts/build_payload.sh` also
-builds `power-telemetryd`, copies it to `/rw_data/battery/power-telemetryd` and
-rebases the shared unit onto that path plus `/rw_data/battery/bin/CANService`;
-`run_stuff.sh` enables/starts it before `battery-daemon.service`, and
-`run_stuff_restore.sh` removes the legacy unit only when its ExecStart names
-`/rw_data/battery/power-telemetryd` (so a managed package unit is left alone).
-That combined USB path is WIP until car-tested.
+The legacy USB path (`packages/battery/scripts/build_payload.sh`) is
+deprecated for new installs (see `docs/38-installation-and-migration.md`); it
+also builds `power-telemetryd`, copies it to `/rw_data/battery/power-telemetryd`
+and rebases the shared unit onto that path plus
+`/rw_data/battery/bin/CANService`. It enables/starts it before
+`battery-daemon.service`, and `run_stuff_restore.sh` removes the legacy unit
+only when its ExecStart names `/rw_data/battery/power-telemetryd` (a managed
+package unit is left alone). The legacy installer refuses a manager-owned unit,
+requires fresh payload-matched daemon processes and a successful UI restart,
+and fails on systemctl/UI errors; restore reports `services=FAIL` rather than
+masking a service failure. Keep the restore path for existing legacy installs;
+the combined USB path is WIP until car-tested.
 
 ## 5. Package and tests
 
@@ -203,11 +215,23 @@ That combined USB path is WIP until car-tested.
   require it.  Install order is `power-telemetry`, then `battery` and/or
   `abrp`; the manager refuses planning a consumer before the provider receipt
   exists and refuses removing the provider while a consumer is installed.
-  Do not mix the legacy USB battery install with managed packages on the same
-  unit without restoring the legacy install first (both own the
-  `/etc/systemd/system/power-telemetryd.service` name).
+  `battery` 2.0.0 gates Start and `/status ok` on fresh feed telemetry
+  (`feed_missing`, `feed_stale` or `invalid` via `telemetry_reason` /
+  `blocked_reason`) while keeping Stop available; the only car-validated
+  battery behaviour is the 2026-12-08 preheat run in READY/gear 5 (0x2AD 0x10,
+  18→21 °C). Battery 1.0.2 is offline/VM-only and was not deployed or
+  car-validated; 2.0.0 has only its 2026-12-16 deployment smoke.  Do not mix the legacy USB battery install with
+  managed packages on the same unit without restoring the legacy install first
+  (both own the `/etc/systemd/system/power-telemetryd.service` name). The
+  legacy USB install route is deprecated for new installs; see
+  `docs/38-installation-and-migration.md` and retain the legacy restore
+  scripts for existing installs. The legacy installer preserves manager-owned
+  units, requires fresh payload-matched daemon processes, and fails on
+  systemctl/UI failures; restore reports `services=FAIL` instead of masking a
+  disable/removal/reload failure.
 - `packages/power-telemetry/tests/test_decode.c`: host decode/GPS test
-  (passes on the builder).
+  (passes on the builder, including minimum-DLC and non-finite/out-of-range
+  DMS/GPS rejection).
 - `packages/power-telemetry/tests/test_feed.py`: vcan/VM feed + HTTP test
   (skips cleanly when vcan is unavailable).
 - `packages/power-telemetry/scripts/build_bundle.sh` produces
@@ -217,10 +241,10 @@ Validation matrix:
 
 | Check | State |
 |---|---|
-| CAN/GPS decoders host test | offline pass |
+| CAN/GPS decoders host test | offline pass (includes minimum-DLC and finite/range checks, 2026-12-22) |
 | Feed/HTTP vcan integration | pass in isolated netns `vcan0` (2026-12-16) |
-| Battery 2.0 feed consumer regression | `packages/battery/tests/test_daemon.py` pass in isolated netns with `power-telemetryd` |
+| Battery 2.0 feed consumer regression | `packages/battery/tests/test_daemon.py` pass in isolated netns with `power-telemetryd`, including Start refusal/zero-TX/recovery under missing/stale/invalid telemetry |
 | Manager plan/apply (schema/dependency/vendor pin) | offline scratch-state plan + apply pass against built bundle; reverse-dependency remove guard blocks removal of the provider |
-| On-car service + battery 2.0 split | WIP, not yet run |
+| On-car service + battery 2.0 split | WIP — `power-telemetry` 0.1.0 and `battery` 2.0.0 deployed 2026-12-16 with basic live status/feed smoke checks only; formal on-car split validation pending; later 2026-12-22 source hardening is offline/vcan-only, exact rebuilt artifacts not recorded on car |
 | Max temp / HV fields from head unit | confirmed unavailable (2026-12-15 tests) |
 | WiCAN OBD `220101` read | external reference only; not polled here |

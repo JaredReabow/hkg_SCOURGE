@@ -1,14 +1,22 @@
-> **Status:** the supported package runbook is the existing build-5 flow.
-> The `sigfree` platform pre-stage and TOCTOU V0.7 are experimental;
-> V0.7 booted in the VM lab but is not car-validated. They are opt-in, not
-> the default stick.
+> **Status / deprecation:** the canonical package build/install/verify/rollback
+> runbook is `docs/38-installation-and-migration.md` (manager-first).
+> This page documents the historical initial-root failsafe and legacy USB
+> package format used by the car-validated **stage-1 build 5** (`docs/03`–`docs/05`).
+> Current-tree builds default to **build 6 WIP** and must not be substituted
+> for build 5. Legacy standalone, flat and combo USB installs are **deprecated
+> for new installs**; they are retained for existing build-5 maintenance,
+> restore/recovery, migration prerequisites and tests. Do not remove the
+> failsafe, loader or restore/diagnostic paths while the legacy lane is needed.
+> The experimental `sigfree` platform pre-stage and TOCTOU V0.7/Unsigned V0.3
+> lanes are not car-validated; they are opt-in and not the default stick.
 
 # 06 — The run_stuff failsafe and package authoring
 
 The failsafe is the "standing door" the TOCTOU opens: a tiny systemd
 service that, on every boot, watches the head unit's USB mounts and runs a
-`run_stuff.sh` script from any stick whose content changed — as root. All
-SCOURGE packages (docs/07) deploy through it.
+`run_stuff.sh` script from any stick whose content changed — as root. Legacy
+SCOURGE packages (docs/07) deploy through it; manager-first schema-2 packages
+install through `scourge-pkg plan`/`apply` instead (`docs/38`).
 
 ## The contract (what a package author can rely on)
 
@@ -42,9 +50,13 @@ script wins; runs with `USB_DIR` set; logs to
 `/rw_data/initial_root.log`, falling back to `/tmp/initial_root.log` when
 the `/rw_data` directory is absent (the loader tests `[ -d /rw_data ]`).
 
-## Writing a package (the house rules)
+## Writing a package (legacy USB format house rules)
 
-A package stick carries, at its root:
+Use this legacy format only for build-5 maintenance/recovery or an explicitly
+documented migration prerequisite. New packages use schema-2 manifests and
+the manager-first runbook in `docs/38`; packages must not add arbitrary root
+scripts to the manager lane (`docs/25`). A legacy package stick carries, at
+its root:
 
 ```
 run_stuff.sh            installer
@@ -95,18 +107,33 @@ proof (uid, SMACK label, mounts), a file copied each way between stick and
 `/rw_data`, optional stock-updater restore (with `stock/KEEP_STOCK` to
 leave it stock), and result files. Start from it.
 
-## Combo sticks
+## Combo sticks (legacy; deprecated for new installs)
 
-`packages/compose.sh` assembles several packages onto one stick with a
+> **Deprecated for new installs.** `packages/compose.sh` (and
+> `packages/build_flat.sh`) build legacy build-5 maintenance/recovery and test
+> media only; use `docs/38` for manager-first package installs. Both scripts
+> print a deprecation notice and their generated `README.txt` carries it.
+> Existing combo restore/recovery behaviour and the shared cleanup helpers
+> are preserved.
+
+`packages/compose.sh` assembles several legacy packages onto one stick with a
 master `run_stuff.sh` (MODE= line) that runs the per-package installers in
-dependency-safe order — battery → wifi → tweaks, since each installer
-detects the current QML base — and a reverse-order restore mode. See
-docs/07.
+dependency-safe order. The current legacy order is `battery → wifi → tweaks →
+wifi1b → migrate → airplay` (plus `java`/WIP gate stages when selected); the
+`migrate` stage/tool is **quarantined historical/unsupported — do not select
+or run it** (`docs/38` §3.1). AirPlay is last because it patches the shared
+QML after Wifi1b/migrate. Restore runs in reverse order; `MODE=<package>`
+reruns one stage. A Battery/Tweaks/Wifi1b-only selection without WiFi or
+migrate is the standalone layout (`combo/standalone`) built by
+`build_flat.sh`; it neither reinstalls WiFi nor has a migration stage. That
+standalone/flat flow is also deprecated for new installs. See
+`packages/README.md`, `docs/07` and `docs/38`.
 
 The protected `sigfree` platform pre-stage (Signatureless Updates + DeSMACK)
 is **opt-in** on older builds and image-baked in TOCTOU V0.7. When selected,
 it installs the manager to `/app/share/scourge/bin`, units to
 `/etc/systemd/system`, then runs `scourge-pkg apply-builtin sigfree`. It has no
 combo `skip.map`; it is not a normal stage. `run_stuff.sh` remains a root
-escape hatch and can still run arbitrary owner scripts. The V0.7 platform and
-Unsigned V0.3 packaging rules are in docs/25.
+escape hatch and can still run arbitrary owner scripts on a legacy stick; it
+is not the manager package model. The V0.7 platform and Unsigned V0.3
+packaging rules are in docs/25; both are experimental and not car-validated.

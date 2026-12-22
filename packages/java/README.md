@@ -1,11 +1,21 @@
 # Java 25 runtime — Ioniq 5 Gen5W (260128)
 
+> **Lane status / deprecation:** this is a **legacy build-5 USB payload**
+> (initial-root failsafe installer), not a schema-2 manager package. Legacy
+> standalone installs are deprecated for new installs; retained for existing
+> build-5 maintenance/recovery, bench/VM work and migration prerequisites. The
+> manager-first lifecycle is
+> [`docs/38-installation-and-migration.md`](../../docs/38-installation-and-migration.md).
+> Only historical build 5 is car-validated firmware; the Java runtime itself
+> is WIP — VM-validated, car-pending.
+
 A pinned, headless **Eclipse Temurin 25** runtime for JAR-based apps and
 daemons on the head unit. It installs under `/rw_data/java` and is built as a
 `jlink` image; no firmware, `/app`, `/etc`, updater or bootloader file is
 touched.
 
-**Status: WIP — VM-validated (vendor kernel and compat kernel); car-pending.**
+**Status: WIP — legacy USB payload, VM-validated (vendor kernel and compat
+kernel); car-pending.** There is no schema-2 manager package for it yet.
 See `docs/STATUS.md` for run IDs and exact evidence.
 
 ## What you get
@@ -35,7 +45,7 @@ The AWT X11 libraries are deliberately absent from the vendor rootfs, so
 `java.awt` works only in headless mode (ImageIO/buffered images). Do not
 expect Swing or AWT windows.
 
-## Build
+## Build (legacy USB lane)
 
 ```sh
 sh packages/java/scripts/fetch_jdk.sh
@@ -59,7 +69,7 @@ JAVA_EXTRA_MODULES=jdk.compiler,jdk.jartool sh packages/java/scripts/build_paylo
 The default export is `packages/java/out/usb`, with `manifest.md5`,
 `run_stuff.sh`, restore and diagnostics scripts.
 
-## Install
+## Install (legacy build-5 USB lane; deprecated for new installs)
 
 Copy the whole `out/usb` tree to the root of a FAT/exFAT stick, plug it into
 the car, and wait for the initial-root failsafe. The installer:

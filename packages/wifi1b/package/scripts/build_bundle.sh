@@ -171,10 +171,12 @@ The package identity is `wifi` (display WiFi, lineage scourge.wifi). It
 installs only the adapter QML paths from docs/25 §3; it never rewrites the
 shared HomeScreen QML. The legacy Wifi1b tree is the frozen adoption source.
 
-Migration:
-  - Old WiFi must be removed first through the one-way packages/migrate flow.
-  - The driver verifies the Wifi1b inventory, snapshots, moves owner data,
-    renames the account/unit and retires the legacy shared-QML patch.
+Migration (Wifi1b only; old WiFi absent):
+  - If old WiFi is present, STOP and preserve state. The historical
+    packages/migrate tool is quarantined (docs/38 §3.1): do not build or run it.
+  - The driver refuses old WiFi, verifies the Wifi1b inventory, snapshots,
+    moves owner data, renames the account/unit and retires the legacy
+    shared-QML patch.
   - Rollback restores Wifi1b, never old WiFi.
   - Marker: /rw_data/wifi/.scourge-wifi-package. Do not reuse an older
     migrate stick after this marker exists.

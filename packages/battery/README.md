@@ -9,6 +9,25 @@ deployed from an `initial_root` USB stick, with backup and restore. The daemon
 is a static x86-64 binary in `/rw_data/battery/`; nothing is flashed and the
 updater, bootloader and partitions are untouched.
 
+**Status: WIP. The only car-validated battery behaviour is the 2026-12-08
+preheat run in READY/gear 5 (0x2AD 0x10, 18→21 °C); Park and the opt-in
+cluster countdown were not car-validated. Battery 1.0.2 (compact curve logs,
+models and main-card charts) is offline/VM-validated only and was not
+deployed to the car; there is no 1.0.2 car-validation claim. Battery 2.0.0
+consumes `power-telemetry` and was deployed as a WIP package to the owner's
+car on 2026-12-16 with basic live status/feed smoke checks only; formal
+on-car validation and sign-off remain pending. Later Start/health
+fresh-telemetry gating (2026-12-22) is vcan/host/package-test validated only.
+The legacy USB install route is deprecated for new installs; see
+`docs/38-installation-and-migration.md` and retain its restore script for
+existing installs.**
+
+The page surfaces the degraded telemetry state in the preheat band when required
+feed telemetry is unhealthy (`feed_missing`, `feed_stale` or `invalid`),
+disables Start and keeps Stop available. `/status` reports `ok:false`,
+`telemetry_reason` and `blocked_reason` in that state (see `SPEC.md` §5.2 and
+`docs/35-power-telemetry.md`).
+
 ## What it shows
 
 The main page is one preheat-decision dashboard: a 64 px app bar, a full-width
@@ -81,12 +100,20 @@ still owns its control daemon, HomeScreen UI, statistics and curve logs.
 
 `power-telemetryd` has no file logger or status file; see
 `docs/35-power-telemetry.md`.  The managed lanes are the `power-telemetry` +
-`battery` packages (dependency enforced by the manager).  The legacy Battery
-USB payload also builds and stages both daemons and enables/restarts
+`battery` packages (dependency enforced by the manager).  Battery 2.0.0 gates
+Start and `/status ok` on fresh feed telemetry: `feed_missing` (no record or
+dropped socket), `feed_stale` (record older than 30 s) and `invalid` (min-cell
+temperature missing/stale beyond 15 s). Stop stays available while degraded;
+the page surfaces the degraded state and blocks preheat Start (never Stop).
+`run_stuff.sh` refuses a manager-owned unit. The legacy Battery USB payload
+also builds and stages both daemons and enables/restarts
 `power-telemetryd.service` before `battery-daemon.service`; that combined
-installer path is WIP until car-validated.  `run_stuff_restore.sh` removes the
-legacy `power-telemetryd.service` only when its ExecStart names
-`/rw_data/battery/power-telemetryd`, so a managed package unit is left alone.
+installer path is WIP until car-validated and the route is deprecated for new
+installs (`docs/38-installation-and-migration.md`). `run_stuff_restore.sh`
+removes the legacy `power-telemetryd.service` only when its ExecStart names
+`/rw_data/battery/power-telemetryd`, so a managed package unit is left alone;
+it reports `services=FAIL` rather than masking a disable/removal/reload
+failure and preserves manager-owned units as a reported conflict.
 
 ## Layout
 
@@ -145,7 +172,13 @@ python3 scripts/patch_advanced.py \
 sh scripts/build_payload.sh /tmp/battery_usb
 ```
 
-## Install
+## Install (legacy USB route — deprecated for new installs)
+
+Use `docs/38-installation-and-migration.md` for the manager-first
+installation/migration flow. This legacy `run_stuff.sh` route is retained for
+existing build-5/historical installs and rollback; do not create a new car
+install with it. It refuses manager-owned units and fails closed on missing or
+stale payload-matched daemons, systemctl failures or a failed UI relaunch.
 
 Copy `run_stuff.sh`, `payload/`, `backup/`, `backup_current/`, `manifest.md5`
 and `README.txt` to the root of a FAT/exFAT stick and plug it into the head
@@ -171,11 +204,17 @@ The installer:
    process name.  See `docs/MICOM_WHITELIST.md`.
 5. Enables and starts `power-telemetryd.service`, then
    `battery-daemon.service` (the battery daemon consumes the feed socket).
-6. Restarts `AppHomeScreen` through AppLauncher app ID 11.
+6. Restarts `AppHomeScreen` through AppLauncher app ID 11 and requires a fresh
+   running payload-matched daemon for both services plus a successful UI
+   relaunch; systemctl/UI failures set `status=FAIL`. It refuses to clobber a
+   manager-owned unit that references `/app/share/scourge/packages/`.
 
 Restore: copy `run_stuff_restore.sh` over `run_stuff.sh` and plug the stick in.
-It restores the pre-install QML (including a Hello-patched file) and removes the
-daemons, tile and services (leaving a managed power-telemetry unit intact).
+It restores the pre-install QML (including a Hello-patched file) and removes
+the legacy daemons, tile and services (leaving a managed power-telemetry unit
+intact). Service disable/removal/reload failures propagate as `services=FAIL`;
+a preserved manager-owned unit is reported as `status=CONFLICT` (not silently
+removed), and a failed UI relaunch sets `status=FAIL`.
 
 ## Daemon API
 
@@ -445,8 +484,13 @@ dbus-send --system --type=method_call --dest=com.lge.car.micom /Can \
 **Status:** the page layout, the statistics/model layer and the `0x30E`
 decode are offline/VM-validated only (the 1.0.2 curve-logger VM run uses a
 compat kernel, synthetic vcan frames and `/env` posts; it is not a car test).
-This 1.0.2 change has not yet been deployed to the car; the 2026-12-08 preheat
-run remains the last car-validated battery behaviour.
+Battery 2.0.0 was deployed as a WIP package to the owner's car on 2026-12-16
+with basic live status/feed smoke checks only; formal on-car validation is
+pending. The Start/health fresh-telemetry gate and other 2026-12-22 hardening
+are vcan/host/package-test validated only and are not recorded as a car
+deployment. The 1.0.2 change was never deployed to the car and is not
+car-validated; the 2026-12-08 preheat run is the only car-validated battery
+behaviour (Park and the opt-in countdown were not validated).
 
 ## Known limitations
 
@@ -499,7 +543,13 @@ run remains the last car-validated battery behaviour.
 `package/` contains the schema-2 package definition, adapter-path QML,
 package-owned unit, signed-bundle builder, legacy-prior inventory and tests.
 The package-owned unit consumes `/run/power-telemetry/feed.sock` and declares
-`requires: scourge.power-telemetry@1`; the managed manifest is 2.0.0 while the
-car-validated baseline remains 1.0.2.  See
-[`package/README.md`](package/README.md) for the current model blocker,
-build/test commands and the refresh steps after this branch's source changes.
+`requires: scourge.power-telemetry@1`; the managed manifest is 2.0.0. The
+only car-validated battery behaviour is the 2026-12-08 preheat run in
+READY/gear 5; 1.0.2 is offline/VM-only and was never deployed or
+car-validated, and 2.0.0 has only its 2026-12-16 WIP smoke deployment
+(basic status/feed checks). Formal car validation is pending, and the A2
+migration
+inverse remains WIP/internal. See [`package/README.md`](package/README.md) for
+the current model blocker, build/test commands and the refresh steps after
+this branch's source changes, and `docs/38-installation-and-migration.md` for
+the install/migration flow.

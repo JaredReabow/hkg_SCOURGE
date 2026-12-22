@@ -13,8 +13,12 @@ HUD Nav settings (Android Auto / CarPlay turn-by-turn on the head-up display), p
 Requires the HUD Nav kit in `/rw_data/hudnav` (installed separately); without it the page shows
 "not available" and changes nothing.
 
-## Install / uninstall (WIP: car-tested on one AU 260319 car)
+## Install / uninstall (legacy reference lane — deprecated for new installs)
 
+Use `docs/38-installation-and-migration.md` for the manager-first
+installation/migration flow. This package is a WIP legacy USB/SSH reference
+lane, not a schema-2 package; the install/restore commands below are retained
+for the contributor's one AU 260319 car, existing installs and rollback.
 Build (host):
 
 ```sh
@@ -22,6 +26,10 @@ python3 scripts/build_artifacts.py   # patched layouts -> build/qml_eco3.0 + bui
 make payload                         # static daemon + stage build/usb/
 make test                            # daemon + installer tests (fake root)
 ```
+
+This section documents the legacy reference installation as it was run on the
+contributor's car, retained for existing installs and rollback. For current
+package installation/migration see `docs/38-installation-and-migration.md`.
 
 `build/usb/` holds `run_stuff.sh`, `run_stuff_restore.sh`, `manifest.txt` (sha256 of every file,
 plus the car base sha256 each layout replaces) and `payload/`.

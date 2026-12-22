@@ -1,5 +1,15 @@
 # Rust daemon template
 
+> **Legacy USB authoring lane — deprecated for new installs.** The generated
+> USB tree below is the legacy build-5 failsafe package shape, retained for
+> existing installs, recovery and tests. New packages should start with the
+> manager-first lifecycle in
+> [`docs/38-installation-and-migration.md`](../../../docs/38-installation-and-migration.md),
+> which requires a pre-existing, trusted manager with matching firmware,
+> architecture and manager configuration plus signed release/trust inputs.
+> This kit's build/installer checks are offline/host-only evidence, not
+> manager-lane, vendor-Qt or car validation.
+
 Copy this directory to a new project, then edit at least:
 
 - `Cargo.toml` (`name`, `version`, `description`, dependencies)
@@ -22,4 +32,7 @@ The first `--fetch` resolves and vendors crates (network) and writes
 (`cargo build --release --locked --offline`).
 
 The deployed binary is static musl. The head unit needs no Rust toolchain
-and no Rust runtime. See `docs/19-rust-apps.md`.
+and no Rust runtime. See `docs/19-rust-apps.md` for the legacy authoring
+walkthrough and
+[`docs/38-installation-and-migration.md`](../../../docs/38-installation-and-migration.md)
+for the manager-first package lifecycle.

@@ -1,7 +1,12 @@
 # Tweaks core backend (WIP)
 
-**Status: schema-2 provider manifest, manager-plan/apply validated offline;
-not car-validated.**
+**Status: WIP. Offline/plan/apply/package tests pass; the owner-car parked
+debloat evidence is limited (apply/remove, control API, exact restore and a
+narrowed two-plugin clean reboot on 2026-12-16; all-seven reboots hung at the
+Hyundai logo), not a general car-validation claim. The 2026-12-22 safety fixes
+and bounded DLT options JSON are host/VM-tested only.** This package is WIP and
+its install/migration path follows `docs/38-installation-and-migration.md`
+(legacy USB routes deprecated).
 
 Shared privileged backend for the split Tweaks packages. It owns the existing
 display/DST/OTA primitives and is the authority for `/rw_data/tweaks` in the
@@ -25,7 +30,9 @@ restore. It provides `tweaks.core@1` to the host and modules.
   `dlt_log_dir` (`/log_data/dltlog`) default when absent. Levels are
   runtime-only: `/rw_data/dlt/dlt.conf` is never edited and DLT writes do not
   rewrite `config.conf`. Footprint metadata read-only scans the newest up to
-  32 `.dlt` files (30 s cache). WIP: offline + host tests + Mode C research VM
+  32 `.dlt` files (30 s cache). Options JSON is bounded and valid (UTF-8-safe
+  truncation with a `__truncated__` marker) on overflow. WIP: offline + host
+  tests + Mode C research VM
   probes with fake `dlt-control` (`1797372626295855379`) and real vendor
   `dlt-daemon`/`dlt-system`/`dlt-control` (`1797373196692846077`, synthetic
   offline log), plus combined A2/A3/E1/E9 run `1797375290091977976`; not
@@ -56,6 +63,13 @@ preserved and migrated on load.
 
 ## Debloat plugin controls (WIP, VM-tested)
 
+> **Hang risk:** the first all-seven car reboot hung at the Hyundai logo; a
+> later all-seven reboot with the remaining five plugins still hung there with
+> AppHomeScreen not shown. Only a narrowed two-plugin clean reboot passed.
+> `tweaks-debloat-systemd-tune` is **BREAKS UI LOAD — DO NOT USE** and was
+> uninstalled from the car 2026-12-21. Keep debloat controls off if stability
+> matters; full seven-plugin clean-boot validation is pending.
+
 The seven persistent debloat plugins (`tweaks-debloat-preload`,
 `dlt-throttle`, `home-qml`, `plugin-trim`, `smack-cache`, `systemd-tune`,
 `ui-gate`) contribute toggles `debloat.<short>.enabled` in group `Debloat`
@@ -66,19 +80,28 @@ instead of auto-enabling it. The core
 persists per-plugin state and snapshots under `/rw_data/tweaks/debloat/<short>/`
 and invokes the package-owned fixed helper path
 `/app/share/scourge/packages/<id>/bin/debloat-apply.sh enable|disable`.
-Core reconciliation runs at startup and on the main loop: installing a
+Core reconciles debloat only in long-running daemon mode: installation of a
 default-active plugin applies it, a default-inactive plugin is recorded off
-without running its helper, while removing the package causes the runtime restore
-copy under `/rw_data/tweaks/debloat/<short>/apply.sh` to restore exact
-original bytes/modes/owners/xattrs and remove the state tree. Debloat helper
-logs stay under `/log_data`; core's daemon log remains its existing path.
+without running its helper, and package removal uses the runtime restore copy
+under `/rw_data/tweaks/debloat/<short>/apply.sh` to restore exact original
+bytes/modes/owners/xattrs and remove the state tree. One-shot `--status`,
+`--set` and `--once` modes never invoke helpers or mutate debloat state.
+Helpers enforce strict payload identity, verify mode/ownership/xattrs, write
+atomic per-file/per-plugin markers, re-apply changed payloads, and refuse an
+unverified restore before clearing a snapshot (2026-12-22 host/VM-tested only).
+Debloat helper logs stay under `/log_data`; core's daemon log remains its
+existing path.
 
-Offline evidence: `packages/common/test_debloat_plugins.py` (helpers, exact
-xattr restore, wrapper JIT/stock-arg launch, core loopback controls, uninstall
-cleanup), `packages/common/test_tweaks_platform_plan.py` (real manager
+Offline evidence: `packages/common/test_debloat_plugins.py` (helpers, strict
+payload identity, atomic markers, exact xattr restore, refusal to clear an
+unverified snapshot, wrapper JIT/stock-arg launch, core loopback controls,
+daemon-only reconciliation and uninstall cleanup),
+`packages/common/test_tweaks_platform_plan.py` (real manager
 plan/apply/remove of all seven packages) and `packages/common/test_manifest_conformance.py`.
 Mode V vendor-systemd-225 lab fixture `tweaks-debloat-plugins` run
 `1797430031301218481` PASS is the pre-narrowing baseline (narrowed VM rerun
 pending; disposable overlay). Parked-car manager apply/remove, control API,
 helper exact restore and a narrowed two-plugin clean reboot were validated on
-2026-12-16; full seven-plugin clean-boot validation remains pending.
+2026-12-16; all-seven reboots hung at the logo and full seven-plugin clean-boot
+validation remains pending. See `docs/25-package-platform.md` §2.6.1/§7 and
+`docs/38-installation-and-migration.md` for installation/migration constraints.

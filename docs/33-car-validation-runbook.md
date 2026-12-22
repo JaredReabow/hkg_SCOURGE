@@ -1,19 +1,30 @@
-# 33 — Car-online validation runbook (V0.8/V0.9 packages)
+# 33 — Car-online validation runbook (eight TS6 packages on a supplied manager image)
 
 TARGET: Ioniq 5 Gen5W_L (Linux x86-64), firmware
 `NE_E.EUR.S5W_L.001.001.260128` (EU), theme `qml_eco3.0`.
 
 **Status: executable runbook, host-only preparation. Not car-validated.** This
 document and `tools/car-day/` describe and check the first package-manager
-on-car run. They do not execute anything on a car and do not claim car
-validation. The owner's own parked, off-road vehicle only (docs/12). The
-supported car-validated install remains the stage-1 build-5 runbook
-(docs/03–docs/05); this lane is separate and WIP.
+on-car run for the exact owner-supplied image and signed bundles. They do not
+execute anything on a car and do not claim car validation. The owner's own
+parked, off-road vehicle only (docs/12). The only car-validated firmware and
+install baseline remains historical **stage-1 build 5**
+(`docs/03`–`docs/05`); current-tree builds default to **build 6 WIP** and are
+not car-validated. This lane is separate and WIP; see the manager-first
+lifecycle and migration matrix in `docs/38-installation-and-migration.md`.
+
+No V0.8/V0.9 image is built, released or known-good by this runbook.
+`config/v0.8-candidate.lock` records one VM-qualified candidate only, not a
+car acceptance. Do not treat an arbitrary "fresh" or "latest" image as
+validated or as automatically carrying the prerequisites below; record the
+exact supplied image hash and validate the prerequisites with preflight.
 
 ## 1. Scope and authorization
 
-In scope: install and verify the eight TS6 packages on a freshly flashed
-V0.8/V0.9 image:
+In scope: install and verify the eight TS6 packages on an owner-supplied,
+already flashed manager-bearing image that has the package manager and the
+image-baked adapter host, and for which Package Management supplies the exact
+image identity/hash and signed bundles:
 
 `tweaks-core`, `tweaks` (host), `tweaks-night-mode`, `tweaks-deep-red`,
 `tweaks-disclaimer`, `tweaks-auto-dst`, `tweaks-ota-block`, `reboot`.
@@ -25,14 +36,19 @@ Out of scope and deliberately excluded:
   externally by Package Management/release tooling.
 - **The production adapter host.** The five
   `component/scourge-adapter/*.qml` files are platform-owned and image-baked
-  (docs/25 §3): they are a platform prerequisite supplied by the fresh-root
-  V0.8/V0.9 image, not something this package runbook builds, patches or
+  (docs/25 §3): they are a platform prerequisite that the supplied image must
+  already carry, not something this package runbook builds, patches or
   validates. No adapter vendor-Qt or car validation is claimed here. The host
   must be present because the §6 tile/page checks depend on it; the preflight
   fails if any of the five files is missing.
-- The Network page loader (still WIP, not part of this run).
-- Legacy monolith migration (`tweaks_split_migrate.py`). This is a fresh-root
-  install, not an upgrade of a stock/legacy Tweaks install.
+- **The Network page loader** (still WIP, not part of this run).
+- **Legacy monolith migration (`tweaks_split_migrate.py`).** This is a
+  fresh-install package check on the supplied image, not an upgrade of a
+  stock/legacy Tweaks install. Legacy migration has its own WIP matrix row in
+  `docs/38`.
+- **Other package migrations and providers.** Battery/`power-telemetry`,
+  WiFi/Wifi1b, debloat/DLT and legacy USB lanes are not part of this run;
+  install dependencies before consumers if any of them is used (`docs/38`).
 - `sigfree` and every firmware/rootfs patch path.
 
 **Car validation is blocked if the signed bundles or their trust key are
@@ -43,8 +59,8 @@ keys on the car.
 
 | Input | Supplied by | Notes |
 |---|---|---|
-| Fresh-root V0.8/V0.9 image | Package Management | Flashed before this run; record its image hash. Not built here. |
-| Adapter host QML | Fresh-root image | The five platform-owned files under `<HomeScreen>/component/scourge-adapter/`: `AdapterRegistry.qml`, `AdapterLayout.qml`, `AdapterLane.qml`, `AdapterTile.qml`, `AdapterPageHost.qml`. A prerequisite, not validated by this run (docs/25 §3); the preflight fails if one is missing. |
+| Supplied image | Package Management (exact name and sha256 recorded) | Already flashed before this run by the owner/owner-authorized process; not built or claimed known-good here. Must carry the package manager and the five adapter-host files. Only build 5 is car-validated as a firmware image; this run's evidence is for the recorded supplied image only. |
+| Adapter host QML | Supplied image | The five platform-owned files under `<HomeScreen>/component/scourge-adapter/`: `AdapterRegistry.qml`, `AdapterLayout.qml`, `AdapterLane.qml`, `AdapterTile.qml`, `AdapterPageHost.qml`. A prerequisite, not validated by this run (docs/25 §3); the preflight fails if one is missing. |
 | Eight signed bundles | External release tooling | Each directory has `manifest.json`, `manifest.sig` and `payload/`. |
 | Trust public key | Owner/release process | Provisioned under `/rw_data/scourge/trust/<key-id>.pub` before planning. Never commit it. |
 | OEM Home layout capture | Owner | `/rw_data/scourge/ui/oem_layout.json`; the adapter/layout allocator reads it. |
@@ -72,9 +88,10 @@ presence, `oem_layout.json` (non-empty, plus a schema check), the adapter pair
 and contribution registry hashes, and the boot ID. Every `FAIL` is a stop.
 Warnings are recorded in the evidence file and accepted explicitly.
 
-The adapter-host check is presence only: it proves the fresh-root image
+The adapter-host check is presence only: it proves the supplied image
 carries the platform files the tiles/pages need, not that the host behaves
-correctly. Adapter behavior is not validated by this runbook (§1).
+correctly or that the image is validated. Adapter behavior is not validated
+by this runbook (§1).
 
 `PENDING` is a third status: the check could not run on this side. It does not
 fail the script, but it is not validation either — record it and resolve it
@@ -101,41 +118,21 @@ Record the full output verbatim in the evidence file.
 
 ## 4. Install order
 
-Order is dependency-driven, not cosmetic:
-
-1. `tweaks-core` — provides `tweaks.core`, the privileged 8091 backend.
-2. `tweaks` — host tile/page; requires `tweaks.core@1`.
-3. `tweaks-night-mode`, `tweaks-deep-red`, `tweaks-disclaimer`,
-   `tweaks-auto-dst`, `tweaks-ota-block` — each requires both
-   `ui.host.tweaks@1` and `tweaks.core@1`.
-4. `reboot` — independent: no requires, own 8092 daemon, own data.
-
-Run the per-package plan/consent/apply/verify loop below in that order. Do not
-batch the first run: the plan and receipt of each package are evidence.
+Order is dependency-driven: `tweaks-core` (provides `tweaks.core@1`) →
+`tweaks` host (provides `ui.host.tweaks@1`) → the five modules
+(`tweaks-night-mode`, `tweaks-deep-red`, `tweaks-disclaimer`,
+`tweaks-auto-dst`, `tweaks-ota-block`); `reboot` is independent and may be
+installed with its own 8092 daemon. The full capability graph and removal
+order are in `docs/38` §2.5. Do not batch the first run: the plan and receipt
+of each package are evidence.
 
 ## 5. Plan, consent, apply, verify
 
-For each bundle, on the car:
+For each bundle, on the car, run the manager-first plan → consent → apply →
+`status`/`verify` loop from `docs/38` §2.4, in the order above. Read and keep
+each plan JSON, `plan_id`, `consent_fp`, accepted warning IDs and receipt.
 
-```sh
-# 1. Plan. Read the whole JSON: files, services, warnings, trust, plan_id,
-#    consent_fp. No mutation.
-scourge-pkg plan <bundle-dir> --json
-
-# 2. Consent. Accept every Hard warning by its exact ID; there is no
-#    wildcard. An H1 warning also needs --confirm-h1. Pass the consent_fp
-#    from step 1.
-scourge-pkg apply <bundle-dir> --approve \
-    --consent-fp <consent_fp> \
-    --accept-warning <hard-warning-id> \
-    [--confirm-h1]
-
-# 3. Verify. Keep both JSON documents as evidence.
-scourge-pkg status <package-id> --json
-scourge-pkg verify <package-id> --json
-```
-
-Rules:
+Car-run rules:
 
 - A changed plan, bundle, trust decision, registry revision, firmware, Park or
   live state clears consent. Re-plan; never reuse a stale `consent_fp`.
@@ -143,9 +140,8 @@ Rules:
   missing capability, ownership/prior-hash mismatch) has no override. Stop.
 - `start: "try"` service failures are Soft warnings in the receipt; record
   them. A `require` failure rolls the transaction back; stop and report.
-- Keep the `plan_id`, `consent_fp`, accepted warning IDs and receipt for every
-  package.
-- Do not continue past an unexplained `verify` failure.
+- Do not continue past an unexplained `verify` failure. A plan with
+  `trust: unsigned` is a stop on a car; never substitute `--allow-unsigned`.
 
 The shipped CLI applies synchronously. The detached job API exists
 (`POST /jobs`) but is not required for this runbook; if used, poll `GET
@@ -188,18 +184,23 @@ Record both directions if it is performed.
 
 Choose one and record it before applying anything:
 
-- **Package rollback:** `scourge-pkg remove <package-id> --approve` in reverse
-  install order (`reboot`, modules, host, `tweaks-core`). Each removal restores
-  the receipt's prior files/services. Removing a required provider is blocked;
-  remove dependants first.
-- **Image rollback:** reflash the supplied V0.8/V0.9 image and restore the
-  `/rw_data` backup. This is the fallback when a transaction is incomplete or
-  the manager reports a rollback-incomplete state.
+- **Package rollback:** run the manager-first package rollback in `docs/38`
+  §2.6 in reverse install order (`reboot`, modules, host, `tweaks-core`).
+  These eight packages are fresh installs, not migrated receipts: if `remove`
+  instead prints a dry-run consent document for a migration inverse, stop and
+  consult `docs/38` §2.6; do not guess flags.
+- **Image rollback:** reflash the exact owner-supplied image that was recorded
+  in the evidence (same identity; not a different "fresh" build) and restore
+  the `/rw_data` backup. This is the fallback when a transaction is incomplete
+  or the manager reports a rollback-incomplete state. Guard/recovery refusals
+  (exit 17/18) use `docs/38` §2.6 / `docs/31` §7; do not clear markers or
+  bypass them.
 
 Do not use an old monolith Tweaks restore stick: the split has no `replaces`
 fan-out to the legacy package, and the legacy restore path is not a supported
-rollback here. A rollback-incomplete state is reported loudly and is never
-called success.
+rollback here. Do not assume an automatic A/B rollback or a new image's
+validity; a rollback-incomplete state is reported loudly and is never called
+success. Broader rollback and migration choices are in `docs/38`.
 
 ## 9. Evidence capture
 
@@ -223,7 +224,8 @@ Stop, do not improvise, on any of:
 
 - a preflight `FAIL`, an unknown firmware string, or a missing/invalid
   `oem_layout.json` (the schema check is part of the gate), a missing signed
-  bundle, `manifest.sig` or trust key;
+  bundle, `manifest.sig` or trust key, or a supplied image whose identity does
+  not match the recorded hash;
 - an unresolved `PENDING` before the action it guards: validate the copied
   capture host-side before the first apply and record the result, not at
   sign-off only;
@@ -240,7 +242,10 @@ Stop, do not improvise, on any of:
 - a boot that is not clean, or a post-reboot package/service that does not
   come back;
 - any request to bypass a gate, use `--allow-unsigned`, or publish secrets,
-  keys or OEM material.
+  keys or OEM material;
+- any drift toward calling a preflight/VM PASS or a "fresh" image car-validated
+  without the owner's manual parked-car acceptance and evidence for this exact
+  artifact.
 
 Report the failure with the evidence collected so far. A failed gate is a
 stop, not a workaround.

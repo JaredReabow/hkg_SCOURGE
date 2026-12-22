@@ -48,6 +48,9 @@ running. Full contract: [`../projection/design/BACKEND_CONTRACT.md`](../projecti
 3. The optional persistent boot path (`persist/`) is **DISABLED by default**. It
    requires `install-persist.sh --yes`, an armed boot guard (`bootguard/`) and a
    settings-store guard (`storeguard/`), and must never precede the Phase-4 soak.
+   Its legacy USB/SSH install route is deprecated for new installs; see
+   `docs/38-installation-and-migration.md` and retain the recovery/uninstall
+   scripts for existing installs.
 4. Every activation is hash-gated against the stock ELF pin in the selected profile.
    A mismatch, an `AMBIGUOUS` signature or an unexpected byte is a hard stop.
 5. Revert: `recovery/ssh_revert.sh --yes` (one command, hash-verified), then a full

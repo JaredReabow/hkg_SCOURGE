@@ -122,11 +122,15 @@ via the wrapper's `fixed <idhi> <idlo> <start> <size> <data>` mode; the raw
 `micom-send <array>` form is unchanged (and `raw <array>` is an explicit
 alias). Tweaks uses `fixed` for CAN 0x063F status/level writes.
 
-The package lane (Battery 1.0.1+) keeps the same mechanism but owns its copy:
-the manager's `vendor-copy` system change writes the owner-pinned vendor
-`dbus-send` to `/app/share/scourge/packages/battery/bin/CANService`, and the
-package unit and wrapper default to that path. The legacy `/rw_data/battery/`
-paths above remain the legacy installer and adoption/migration prior.
+The package lane (Battery 1.0.1+, including 2.0.0) keeps the same mechanism
+but owns its copy: the manager's `vendor-copy` system change writes the
+owner-pinned vendor `dbus-send` to
+`/app/share/scourge/packages/battery/bin/CANService`, and the package unit and
+wrapper default to that path. The legacy `/rw_data/battery/` paths above
+remain the legacy installer and adoption/migration prior. Legacy USB install
+routes are deprecated for new installs; see
+`docs/38-installation-and-migration.md` and retain the legacy restore path for
+existing installs.
 
 The basename `CANService` is on the vendor list. `--print-reply` keeps the
 `dbus-send` process alive for up to 500 ms while the micom resolves

@@ -1,7 +1,12 @@
 # Networking package (`networking`) — schema 2
 
 WIP/offline-validated manager-lane package that exposes the existing curated
-Network host tile and page through the HomeScreen adapter registry.
+Network host tile and page through the HomeScreen adapter registry. The
+current manifest is 0.1.7; car evidence is 0.1.5/0.1.6-era (the rightmost
+AirPlay tab and Pi Netbridge tab were observed on the owner car 2026-12-16).
+The 0.1.7 merge restoring the AirPlay tab ordering is offline/VM-validated
+only pending a car re-test. See `docs/38-installation-and-migration.md` for
+the manager-first installation/migration flow.
 
 - package id: `networking` (lineage `scourge.networking`, version `0.1.7`)
 - no daemon, no services, no data directory

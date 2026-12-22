@@ -26,7 +26,14 @@ Switches: `/rw_data/hudnav/enabled` (master), `/rw_data/hudnav/aa-nav-enable` (A
 screen whenever the phone connects; it lives in aa_shim.so, so it also mounts the AppProjection copy. `/rw_data/hudnav/cp-rg-enable` is the CP library
 gate created by the premount unit and removed by uninstall-persist.sh.
 
-## Install / undo
+## Install / undo (legacy reference route — deprecated for new installs)
+
+See `docs/38-installation-and-migration.md` for the manager-first
+installation/migration flow. This persistent kit is reference/WIP and its
+legacy USB/SSH install route is retained only for the contributor's car,
+existing installs and rollback. `uninstall-persist.sh`, the recovery stick and
+the boot guard remain the rollback path.
+
 - Install: `sh install-persist.sh` (report) then `--yes`, from the kit folder. Tests: `tests/test_persist.sh`.
 - Disable without removing: `rm /rw_data/hudnav/enabled` (next boot is stock).
 - Remove: `sh /rw_data/hudnav/bin/uninstall-persist.sh --yes`.

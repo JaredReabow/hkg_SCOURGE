@@ -1,9 +1,23 @@
 # Gen5W deployment modes — every surface a custom UI can live on
 
 Firmware `260128`, theme `qml_eco3.0`. Companion to `styleguide.md` (§9 has the
-two proven modes in brief; this is the full catalog with recipes, risks and
+two legacy modes in brief; this is the full catalog with recipes, risks and
 evidence). UX behavior rules (driving lockout, edit mode, foreground loss,
 trio/daemon) are in `ux-patterns.md`. Raw research: `reports/` (both rounds).
+
+> **New package UI uses the manager-first lane.** Start with
+> [`docs/38-installation-and-migration.md`](../38-installation-and-migration.md)
+> and the schema-2/HomeScreen adapter contracts in
+> [`docs/25-package-platform.md`](../25-package-platform.md) and
+> [`docs/26-ui-contributions.md`](../26-ui-contributions.md). Managed package UI
+> requires a pre-existing, trusted manager with matching firmware, architecture
+> and manager configuration, plus the signed-bundle/trust prerequisites in
+> `docs/38`/`docs/33`; packages load through the platform-owned adapter and do
+> not patch shared host QML. Adapter/Qt 6 results are offline-only and do not
+> establish vendor Qt 5.4 or car validation. The modes and file-patching recipes
+> below are stock/vendor-surface research and legacy/existing-install lanes,
+> deprecated for new package installs; experimental AltUI is in
+> [`docs/39-altui.md`](../39-altui.md).
 
 ## Verdict table
 
@@ -27,8 +41,9 @@ Modes A/B/C are documented in `styleguide.md` §9 and `reports/lifecycle.md`
 against `/tmp/app_normal.key`; the private key is not in the firmware). The
 rest are below.
 
-**Common deployment mechanics** (all file-patching modes): patch only
-`qml_eco3.0`; keep a stock backup with the 260128 hash guard; copy preserving
+**Common deployment mechanics (legacy/stock-VM file-patching modes only; not
+the manager package path — see `docs/38`)**: patch only `qml_eco3.0`; keep a
+stock backup with the 260128 hash guard; copy preserving
 mode/owner/SMACK labels; remount `/` rw only during install; clear QML caches
 (`/root/.cache/AppHomeScreen`, `/root/.cache/qtshadercache`, `/tmp/qmlcache`,
 `/tmp/qt-qml-cache`); restart the owning process via the AppLauncher D-Bus

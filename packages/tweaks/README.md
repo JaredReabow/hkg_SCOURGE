@@ -1,6 +1,22 @@
 # Tweaks app — Ioniq 5 Gen5W (260128)
 
-The Tweaks package ships **two home-screen apps**: the Tweaks controls and a
+> **Lane status / deprecation:** this directory is the **legacy Tweaks
+> monolith** build-5 USB installer (Tweaks + bundled Reboot overlay, daemon
+> 8091). Legacy standalone/combo new installs are deprecated; it is retained
+> for historical build-5 maintenance/recovery, the WIP split-migration
+> snapshot and tests. The manager-first lane uses the schema-2 packages
+> `tweaks-core`, `tweaks` (source dir `packages/tweaks-host/`), the module
+> packages, and the independent `reboot` package (8092). Split status is WIP
+> with limited car evidence only: host `0.1.4` car-tested 2026-12-18 in host
+> scope only, and `tweaks-core` 0.2.4 parked-car debloat
+> apply/remove/restore plus a narrowed two-plugin clean reboot 2026-12-16
+> (all-seven reboots hung; current core 0.2.5 / 2026-12-22 fixes are
+> host/VM-only). Modules, split migration/rollback and `reboot` remain
+> car-pending; this is not general split validation. See
+> [`docs/38-installation-and-migration.md`](../../docs/38-installation-and-migration.md)
+> §5 and `docs/25`. Only historical build 5 is car-validated firmware.
+
+The legacy Tweaks package ships **two home-screen apps**: the Tweaks controls and a
 fourth **Reboot** overlay, plus the shared daemon.
 
 **Night mode:**
@@ -161,14 +177,22 @@ closes on Back, Home/Star (`home_seq`), app switch, screen/page changes, and
 This is a QML tile/page inside `AppHomeScreen`, the same deployment model as
 the Hello and WiFi apps — not a separate AppLauncher app ID or GUI process.
 
-## Build
+## Build (legacy build-5 USB lane)
+
+Prerequisite: an extracted matching 260128 vendor rootfs via
+`SCOURGE_ROOTFS=<rootfs>` (or staged `work/rootfs`) containing the vendor
+glibc/PCL (`usr/lib/libpersistence_client_library.so.7.1.1`) for
+`tweaks_persist` and the stock QML tree. The build fetches/caches IANA tzdata
+(set `TZDATA_TARBALL=<local-tarball>` for an offline build) and needs host
+`zic`.
 
 ```sh
-cd ~/ioniq/tweaks_app
-sh scripts/build_payload.sh
+cd packages/tweaks
+SCOURGE_ROOTFS=<rootfs> sh scripts/build_payload.sh
 ```
 
-This builds the static daemon/wrapper, builds `tweaks_persist` against the
+This legacy build is deprecated for new installs. It builds the static
+daemon/wrapper, builds `tweaks_persist` against the
 vendor 260128 rootfs, generates the QML variants/icons, downloads and compiles
 the latest IANA tzdata with host `zic`, and assembles:
 
@@ -202,9 +226,9 @@ path separately, so the materialized tree still verifies with
 
 Copy the **contents** of `out/usb/` to the root of a FAT/exFAT stick.
 
-## Install
+## Install (legacy build-5 USB lane; deprecated for new installs)
 
-Plug the stick into the head unit. The `initial_root` failsafe runs
+Plug the legacy stick into the head unit. The `initial_root` failsafe runs
 `run_stuff.sh` as root. Check `run_stuff_result.txt`.
 
 The installer:
@@ -404,9 +428,19 @@ SMACK label gates.
 
 ## Split migration (TS6 WIP)
 
-The monolith can be adopted and replaced by `tweaks-core`, the host, the
-modules and the independent Reboot package. The composite, snapshot/rollback
-runbook is `docs/SPLIT-MIGRATION.md`; the synthetic manager test is
-`tools/vm/tests/test_tweaks_split_migration.py`. Real catalog hashes, the
-legacy stock backup and the OEM layout capture are owner-supplied. Offline
-only; no car-validation claim.
+The legacy monolith can be adopted and replaced by `tweaks-core`, the `tweaks`
+host, the default five module packages and the independent `reboot` package
+through the **WIP** composite tool `packages/tweaks/migration/tweaks_split_migrate.py`.
+The snapshot/rollback runbook is `docs/SPLIT-MIGRATION.md`; the synthetic
+manager test is `tools/vm/tests/test_tweaks_split_migration.py`. Real schema-2
+catalog hashes, the legacy stock backup and the OEM layout capture are
+owner-supplied and are **not** in the repo. This composite migration tool
+remains offline/synthetic only: the limited host 0.1.4 / core 0.2.4 car
+evidence does not validate the split migration or rollback, no
+VM/vendor-Qt/car-validation claim is made for the tool, and it is not part of
+the `docs/33` fresh eight-package run. The migration decision matrix
+(including when not to use this tool) is `docs/38` §3. A fresh manager install
+with no legacy monolith needs no split migration; install the signed split
+bundles in dependency order instead (`docs/38` §2.5). Do not reuse legacy
+restore media after the split marker `/rw_data/tweaks/.scourge-split-v1`
+exists.

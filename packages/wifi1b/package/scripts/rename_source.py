@@ -4,8 +4,9 @@
 """Generate the `wifi` runtime source tree from the frozen Wifi1b sources.
 
 The legacy Wifi1b tree is deliberately left untouched: the existing Wifi1b
-installer, the `packages/migrate` bundle and the adoption inventory depend on
-its exact bytes.  This script copies that tree into a build directory and
+installer, the quarantined `packages/migrate` audit bundle and the adoption
+inventory depend on its exact bytes.  This script copies that tree into a
+build directory and
 applies one explicit, auditable rename map.  The generated tree must contain
 no `wifi1b` identity at all; the migration/cleanup module keeps the legacy
 references it needs and is not produced here.
@@ -31,10 +32,11 @@ REPLACEMENTS: list[tuple[str, str]] = [
      "#ifndef DEFAULT_HTTP_PORT\n#define DEFAULT_HTTP_PORT 8093\n#endif"),
     ("#define SSH_DEFAULT_PORT  2224",
      "#ifndef SSH_DEFAULT_PORT\n#define SSH_DEFAULT_PORT  2224\n#endif"),
-    # There is no peer old-WiFi app after the removal prerequisite.  The
-    # shared radio lock still reclaims a verifiably dead owner.
+    # There is no peer old-WiFi app; old WiFi present is a STOP (packages/migrate
+    # is quarantined; docs/38 §3.1).  The shared radio lock still reclaims a
+    # verifiably dead owner.
     ('radio_configure("wifi_daemon", "/rw_data/wifi/status.json");',
-     'radio_configure("", "");  /* no peer: old WiFi removal is a prerequisite */'),
+     'radio_configure("", "");  /* no peer: old WiFi present is STOP; packages/migrate quarantined (docs/38 §3.1) */'),
     # The live watchdog must not keep looking for the removed app's marker.
     ('    if (pid_by_executable("supplicantmanager") > 0 ||\n'
      '        pid_by_cmdline("/rw_data/wifi/entropy.bin") > 0)\n',
@@ -45,7 +47,7 @@ REPLACEMENTS: list[tuple[str, str]] = [
     ('for (int i = 11; i < 25; i++) if (!isdigit((unsigned char)name[i])) return false;',
      'for (int i = 10; i < 24; i++) if (!isdigit((unsigned char)name[i])) return false;'),
     # Do not let the new QML marker look like the old WiFi marker used by
-    # the one-way migrate flow.
+    # the historical quarantined migrate flow.
     ("WIFI1B_PAYLOAD", "WIFI_PACKAGE_PAYLOAD"),
     # Display text and the passwd GECOS field.
     ("WiFi 1b", "WiFi"),

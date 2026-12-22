@@ -39,9 +39,17 @@ repo.
    counter moves between repacks), not a failed gate.
    `scripts/01b_audit_inputs.py` reports it as a warning. A row, file or
    ELF that disagrees still stops.
-5. **Match the known-good table.** Builds are deterministic; docs/03's
-   hash table is the acceptance test. A mismatched build is never
-   deployed.
+5. **Match the known-good table.** The historical stage-1 **build 5** is the
+   only car-validated firmware; docs/03's hash table is its acceptance test.
+   The current builder and verifiers default to **build 6 WIP**
+   (`config/messages.json`, all 26 locales) and cannot reproduce build 5
+   (its retired `config/message.txt` is absent). A current-tree build will
+   not match the build-5 table and must never be deployed as supported.
+   Record a new build's own artifact hashes/table before an owner-approved,
+   parked, controlled validation run; that run stays WIP, and owner manual
+   parked-car acceptance of the recorded result is the release gate. A
+   mismatch is always a stop (except the verified package-map variant in
+   rule 4).
 6. **Information minimization.** Do not document or publish unused
    vulnerabilities (e.g. a possible automount command injection was deliberately
    absent until proven unviable). Platform gates (AppLauncher.sign`) are documented as
@@ -53,9 +61,11 @@ repo.
    car-validated as of 2026-11-15 (docs/17); the SMACK flag is baked in
    but its post-boot effect is still pending measurement (docs/08 gate 6).
    Newer patch sets carry their own evidence and stay WIP until the car
-   validates them. The `tools/update-debug/` deployers remain for cars
-   rooted with earlier builds. Never present a car-unvalidated patch set
-   as finished.
+   validates them: this includes build 6, TOCTOU V0.7, Unsigned V0.3 and
+   the package-manager paths unless a specific artifact has its own recorded
+   validation. The `tools/update-debug/` deployers remain for cars rooted
+   with earlier builds. Never present a car-unvalidated patch set as
+   finished.
 8. **Destructive steps ask first.** Formatting USB drives, deploying to
    the Pi, and anything touching the car get an explicit confirmation
    from the user.
@@ -86,30 +96,66 @@ repo.
     warns, but cannot verify, that the trailer exists — the real check is
     the recorded review.
 
+## Release stop conditions
+
+Stop, do not present or deploy as supported, and never work around a gate when:
+
+- any ELF/hash/CRC/pin, manifest, inventory, SBOM, preflight or test gate
+  disagrees — **except** a verified `.ver` package-map variant whose header
+  identity and consumed rows verify, which is a warning, not a stop (rule 4;
+  docs/02, docs/09, docs/11). A row, file, ELF, lock or other gate
+  disagreement still stops;
+- current-tree **build 6 (WIP)** output is compared with the historical
+  build-5 table, or is offered as supported without its own recorded artifact
+  hashes/table;
+- the artifact is presented or released as supported while build 6, TOCTOU
+  V0.7, Unsigned V0.3, or another car-unvalidated patch/package set;
+- `09_preflight.sh`/`VERIFY: OK` or a VM PASS is the only evidence — preflight
+  is offline artifact-only and neither checks on-car behavior/recovery nor
+  replaces the owner's manual parked-car acceptance;
+- recovery depends on an assumed automatic A/B fallback (none is established);
+- a historical migration input lacks its required transaction ledger or
+  verified radios-off state (missing ledger or unverified radio is a stop; do
+  not rely on warning/forced-down fallbacks — `docs/38` §3.1);
+- a build/release is treated as accepted without owner manual parked-car
+  acceptance and recorded evidence for that exact artifact.
+
+These are release/claim gates, not a ban on controlled validation: after
+recording the WIP artifact's own hashes/table, an explicit owner-approved,
+parked, off-road test with an owner-approved recovery plan is allowed and
+remains labelled WIP. Any gate failure stops that run, and permission to test
+is not acceptance or release approval. Report the failed gate; do not bypass
+it. See docs/03, docs/05, docs/12 and docs/17.
+
 ## Task routing
 
 | The user wants… | Read, then do |
 |---|---|
-| To root the car (first time) | docs/03 → docs/04 → docs/05 |
+| To root the car (first time) | docs/03 → docs/04 → docs/05; only historical build-5 artifacts are car-validated. Current builder is WIP build 6 — do not present it as supported; controlled validation follows docs/03. |
 | Setup warns about a hash/CRC on a correct official package | `scripts/01b_audit_inputs.py` (docs/11); fix the stale pin, never the download |
-| To install the apps | docs/06 → docs/07 → `packages/compose.sh` |
+| To install, migrate or manage packages | docs/38-installation-and-migration.md (manager-first; not generally car-validated) |
+| To author or maintain a legacy USB package | docs/06 → docs/07 (legacy build-5 maintenance/migration; new packages use schema-2/docs/38). `packages/compose.sh` is the deprecated legacy combo builder: it builds selected legacy packages then assembles a stick (`SCOURGE_SKIP_BUILD=1` reuses existing outputs). |
+| To configure or evaluate AltUI (experimental/WIP) | docs/39-altui.md → `packages/scourge-ui/README.md` |
 | To build or review a managed package / HomeScreen adapter / UI contributions | docs/25 → docs/26 |
 | To run the managed-package car-day validation (host-only preparation) | docs/33 → `tools/car-day/preflight.sh` → `tools/car-day/evidence-template.md` |
 | To build a Rust app/daemon | docs/19 → `tools/rust/scripts/package_app.sh` |
 | To run a Java app/daemon | docs/21 → `packages/java` |
-| AirPlay receiver work (experimental) | docs/27 → `packages/airplay`; local-only branch, car-pending |
-| A custom firmware update on a rooted car | docs/08 (confirmed; docs/17 is the one-pager) |
+| AirPlay receiver work (experimental/WIP, not car-validated) | docs/27 → `packages/airplay`; main bundle is UxPlay 1.73.7 + supervisor (Networking tab), `airplay-owner-override`/legacy keeps the Rust receiver; actual runtime/manager Start Park-gate exemption is not safe-use permission — keep parked/off-road and never use while driving; see `packages/airplay/docs/STATUS.md` |
+| Power telemetry feed (WIP, deployed smoke checks; formal car sign-off pending) | docs/35-power-telemetry.md → `packages/power-telemetry/` |
+| ABRP telemetry forwarder (WIP, deployed/live-checked; sign-off pending) | docs/36-abrp-forwarder.md → `packages/abrp/` |
+| HUD Nav / Projection+ (experimental/WIP, one AU 260319 car only) | docs/09 → `packages/hudnav/README.md` → `packages/hudnav/docs/STATUS.md`; `packages/projection/docs/STATUS.md` |
+| A custom firmware update on a rooted car | docs/08 (confirmed for historical build 5; docs/17 is the one-pager); build 6/V0.7/V0.3 are WIP |
 | To port to another firmware/region/car | docs/09 gates first; docs/10 only if hashes differ |
-| To build/fix a package's UI | `docs/ui/styleguide.md` → `deployment-modes.md` → `ux-patterns.md` → the overlay checklist, before writing any QML |
+| To build/fix a package's UI | `docs/ui/styleguide.md` → `deployment-modes.md` → `ux-patterns.md` → the overlay checklist, before writing any QML (AltUI: docs/39-altui.md) |
 | To debug a failure | docs/11; rig issues also docs/04 + the upstream field journal (docs/13) |
-| A mutation is refused (exit 17/18) or a manager handoff is fenced | docs/30 → `scourge-pkg recover`, then `self status` / `self healthcheck` |
-| To run day-2 operations (audit trail, support bundle, logs, health) | docs/31 |
+| A mutation is refused (exit 17/18) or a manager handoff is fenced | docs/30 → `scourge-pkg recover`, then `self status` / `self healthcheck`; host/VM-tested only, not car-validated (recovery units are inventory; car-pending) |
+| To run day-2 operations (audit trail, support bundle, logs, health) | docs/31; host/VM-tested only, not car-validated |
 | To investigate writable-data usage | docs/18 for the tentative reference and read-only report |
 | To bench-test something in the VM lab before the car | docs/37 (route by claim) → docs/14 → docs/22; `tools/vm/RUNBOOK.md` |
 | To build a fidelity or usable VM from your own firmware | docs/22 → `scripts/22_build_vm.sh` → `tools/vm/build_vm.py` |
 | To capture runtime assets from your own car | docs/23 → `tools/car-assets/` (read-only inventory or USB dump) |
 | To provision the Orange Pi USB gadget, recovery volume or Pi NAT | docs/34 → `tools/pi-gadget/` |
-| To screenshot or debug the live car UI (devloop) | docs/32 → `packages/scourge-shot/` |
+| To screenshot or debug the live car UI (devloop) | docs/32 → `packages/scourge-shot/` (single-package car evidence used the upgrade-bundle manifest `381cc679…`; fresh-install manifest `0b28af28…` is offline-only) |
 | To see authentic userland/Home UI evidence in the external stock-init VM | docs/24 (local-only checkout; no code is vendored) |
 | To drive the VM and the car from an agent control plane | docs/37 §7 → `tools/mcp/README.md`; read-only car by default |
 | To understand the exploit | docs/01 (no mitigation content in ours; upstream's is linked via docs/13) |
@@ -157,7 +203,11 @@ not by the tool:
   sudoers entry) and to enable `SCOURGE_CAR_MODE=apply` for car writes.
 - Explicit approval of each prepared car write (`car_prepare` summary →
   `car_apply`); destructive car steps still need their own confirmation.
-- Which packages to put on a combo stick (`packages/compose.sh` prompts).
+- Owner manual parked-car acceptance evidence for the exact artifact before
+  calling any new build or package release validated (this gates release
+  claims, not an owner-approved controlled WIP validation run).
+- Which packages to put on a legacy combo stick (`packages/compose.sh`
+  prompts; deprecated for new installs — see docs/38).
 - The car host/user/port and access route for asset capture (docs/23); do
   not guess LAN details or credentials.
 - An alternative reviewer only if the rule-11 DeepSeek 4.1 Flash-Max reviewer
@@ -205,7 +255,7 @@ not by the tool:
     material never gets our header.
 - Package installers follow the docs/06 house rules (manifest, stock-hash
   guards, backups, idempotency, explicit status lines).
-- Docs are numbered `docs/01–37` (open-ended); UI research lives in `docs/ui/`.
+- Docs are numbered `docs/01–39` (open-ended); UI research lives in `docs/ui/`.
 - `tools/car-assets/` is a first-party capture/extraction lane. Its outputs
   (`captures/`, `car-assets/`) are local-only and gitignored; tests live under
   `tools/vm/tests/` so the VM gate covers them.

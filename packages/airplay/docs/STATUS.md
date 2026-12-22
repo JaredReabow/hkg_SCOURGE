@@ -1,7 +1,7 @@
 # AirPlay validation status
 
-Updated: 2026-12-16. Branch: `airplay/wip-m1-m3`, merged to local `main` as
-WIP (not pushed; not car-validated as a finished package).
+Updated: 2026-12-22. Branch: `airplay/wip-m1-m3`, merged into
+`main`/`origin/main` as WIP (not car-validated as a finished package).
 
 Evidence levels: **offline** (unit/build checks), **host** (builder-side run),
 **VM** (vendor kernel/rootfs harness), **car** (parked vehicle). A blank car
@@ -15,9 +15,11 @@ The main `airplay` bundle now runs UxPlay 1.73.7 (GPL-3.0-or-later) as
 the loopback `127.0.0.1:8096` `/status` API, UxPlay, and a separate vendor
 `gst-launch-1.0` display child fed by `-vrtp` on loopback UDP 5000
 (`mfxdecode live-mode=true ! ... ! mfxsink`, fixed 1920x720). Park gating is
-removed from AirPlay: the display child runs regardless of Battery/vehicle
-state, the page has no Park/policy controls, and manager `/service` Start
-skips the Park check for AirPlay. It
+removed from AirPlay in actual runtime behavior: the display child runs
+regardless of Battery/vehicle state, the page has no Park/policy controls, and
+manager `/service` Start skips the Park check for `airplay` and
+`airplay-owner-override` only. Safe use remains parked and off-road only;
+never enable or use AirPlay while driving. It
 reads an optional validated `/rw_data/airplay/pin` (four digits) for legacy-raw
 senders such as `tvpipe`. The unit's `airplay-firewall.sh` opens exactly
 TCP/UDP 7100-7102 on `wlan0` only while the unit starts and removes those
@@ -46,14 +48,14 @@ override/legacy USB lanes.
 | Netpolicy grant | VM PASS (23 Python + 28 Rust) | pinned AirPlay grant is TCP/UDP 7100-7102 with all grant ports required; supervisor has loopback 8096 row; owner override keeps tcp/7100 |
 | UxPlay iPhone discovery/pairing | Car observed (informal) | Pi bridge advertised the service; iPhone connected to 7101; legacy pairing; 30 fps `-FPSdata`; `fakesink` only |
 | UxPlay display (`mfxsink`) | Car observed (2026-12-16) | portrait video visible after manual `iwm_request_fg(-1, 4020)`; display indexes 0..4 did not raise surface 4020; follow-up foreground/Home/rotation fixes are offline-only pending car re-test |
-| UxPlay audio (`media_mixer`) | Car observed silent (FAIL) | UxPlay logged AAC-ELD audio start and opened PCM2 dmix; `lge_sv_volume` 255, SSP0/SSP1 on, codec0/media0 route on, but no audible audio; `-vsync no` (`alsasink sync=false`) fix is offline-only pending car re-test |
+| UxPlay audio (`media_mixer`) | Car observed silent (FAIL, unasserted) | UxPlay logged AAC-ELD audio start and opened PCM2 dmix; `lge_sv_volume` 255, SSP0/SSP1 on, codec0/media0 route on, but no audible audio; `-vsync no` (`alsasink sync=false`) fix is offline-only pending car re-test; audio remains unasserted |
 | UxPlay package apply on car | Car observed (2026-12-16) | manager 0.9.0 applied/started/stopped normal package; default Off, rightmost Networking tab and exact firewall verified; removed via factory CLI (0.9.0 CLI remove hit systemd 225 `is-active=unknown` on inactive static unit) |
 
 | Area | Offline | Host | VM | Car | Notes |
 |---|---|---|---|---|---|
-| Rust unit tests | PASS (34: 14 lib + 14 receiver + 6 supervisor) | — | — | — | config/variant first start, identity, renderer gate, exact ELD marker, always-fit video args, LOAS/ADTS, HTTP/Host, mDNS readiness, pipeline writer; supervisor RTP SPS/marker, replay/rotation state and UxPlay/display args |
+| Rust unit tests | PASS (39: 14 lib + 14 receiver + 11 supervisor) | — | — | — | config/variant first start, identity, renderer gate, exact ELD marker, always-fit video args, LOAS/ADTS, HTTP/Host, mDNS readiness, pipeline writer; supervisor RTP SPS/marker, replay/rotation state, fresh-media/stall evidence and UxPlay/display args |
 | Schema-2 plan | PASS (14 plan-evidence checks; both variants, manager 0.9.0) | — | — | — | Phase 1B `scourge-pkg plan`; 13 files normal / 12 owner; owner has hard/H1 `airplay-owner-override`; plan evidence only, lifecycle row covers offline apply/remove |
-| `/service` runtime control | PASS (manager core/route tests) | — | — | — | receipt-authoritative exact unit; `approve:true`; AirPlay Start exempt from fresh Park check; Stop receipt/guard/systemd; bounded deadline |
+| `/service` runtime control | PASS (manager core/route tests) | — | — | — | receipt-authoritative exact unit; `approve:true`; AirPlay Start exempt from fresh Park check (`airplay`/`airplay-owner-override` only; safe use remains parked/off-road only); Stop receipt/guard/systemd; bounded deadline |
 | Removal safety | PASS (manager core/fault/VM tests) | — | — | — | running declared unit refuses 409; file-only stop; journaled wants sweep; state record lifecycle; no car |
 | Manager test counts | PASS (manager 0.9.0; 345 core, 33 scourged, 24 harness) | — | — | — | targeted manager core/route/removal tests plus the Python harness |
 | Full VM suite | — | PASS (gate; 774, known 4F+2E) | — | — | host-run `tools/vm` unittest discovery; the 4 failures + 2 errors match the reviewed `scripts/known_test_failures.txt`, 88 skipped (environment-dependent); not a clean pass and not a car run |
@@ -71,16 +73,16 @@ override/legacy USB lanes.
 | iPhone discovery/pairing | — | — | — | — | host spike planned for Rust lane |
 | iPhone mirror video | — | — | — | PASS (car-observed) | >2600 frames, 0 steady drops; owner observation, not the full structured round |
 | Audio through media_mixer | — | — | — | FAIL (silent) | helper accepted frames but no audible audio; ALSA/decoder isolation pending |
-| Park gate with Battery status | REMOVED (owner order 2026-12-16) | — | — | — | AirPlay runtime/display/page/service Start no longer gate on Park; `airplay_start_is_not_park_gated` covers manager Start |
+| Park gate with Battery status | REMOVED in actual runtime (owner order 2026-12-16) | — | — | — | AirPlay runtime/display/page and manager Start (`airplay`/`airplay-owner-override` only) no longer gate on Park; `airplay_start_is_not_park_gated` covers manager Start; safe use remains parked/off-road only, never while driving |
 | Installer/restore | PASS (host sandbox, manual) | — | — | — | `tests/test_installer.sh` incl. tampered-manifest refusal and effective config; VM pending |
 | M3 tile/overlay patcher | PASS | — | — | — | stock/Hello/battery/wifi variants + vendor qmllint; base hash/marker guard; install/restore sandbox PASS (legacy lane) |
 | Compose order | PASS | — | — | — | AirPlay after Wifi1b/migrate; `packages/common/test_combo.py` |
 | HTTP policy trust | PASS | — | — | — | loopback-only bind + loopback Host check; local API is root-equivalent |
 | M3 tile/overlay runtime | — | — | — | — | car-pending |
 | Schema-2 package scaffold | PASS (23) | — | — | — | draft manifests, two variants, build/sign scripts, unsigned smoke bundles |
-| Networking tab host | PASS (Qt 6 offscreen, 14 QML cases); car-observed (2026-12-16) | — | — | — | fixed reviewed catalog reads `GET /packages`; tests load fixture providers including the `airplay` fixture as `../airplay/Page.qml` (rightmost tab, after SSH) and assert `embedded`/geometry on the WiFi component fixture; car observed rightmost AirPlay tab/default Off; not vendor Qt 5 |
-| Packaged AirPlay page | PASS (Qt 6 offscreen, 16) | — | — | — | 1280/630 and 1920/630 render, Start/Stop `approve:true` bodies, Stop-wait/`goHome`, unknown honesty, cold-page cached-mirror regression, owner tile contract; not vendor Qt 5 |
-| Adapter host contract | PASS (Qt 6 offscreen, 15) | — | — | — | fixture registry; subtitle/glyph preservation, manifest-owned `qml_generation`, page host/close and adapter-owned tile geometry; not vendor Qt 5 |
+| Networking tab host | PASS (Qt 6 offscreen, 15 QML cases); car-observed (2026-12-16) | — | — | — | fixed reviewed catalog reads `GET /packages`; tests load fixture providers including the `airplay` fixture as `../airplay/Page.qml` (rightmost tab, after SSH) and assert `embedded`/geometry on the WiFi component fixture; car observed rightmost AirPlay tab/default Off; not vendor Qt 5 |
+| Packaged AirPlay page | PASS (Qt 6 offscreen, 19) | — | — | — | 1280/630 and 1920/630 render, Start/Stop `approve:true` bodies, Stop-wait/positive-Off/goHome, dead-port and 20 s timeout honesty, `ok:false` rejection, Streaming progress, cold-page cached-mirror regression, owner tile contract; not vendor Qt 5 |
+| Adapter host contract | PASS (Qt 6 offscreen, production 17; spike 15) | — | — | — | production gate covers optional metadata overrides and clearing restoration, subtitle/glyph preservation, manifest-owned `qml_generation`, page host/close and adapter-owned tile geometry; not vendor Qt 5 |
 | Real manager registry | PASS (1 test / 5 QML; temp FS) | — | — | — | covers main's Tweaks/Battery/Reboot packages, not AirPlay; AirPlay main page is a Networking tab provider and the owner tile markers are checked by `test_scpkg.py`; not the car |
 | Package lifecycle | PASS (3; temp FS) | — | — | — | real bundles apply/remove, default Off, owner H1 and rollback in a throwaway FS with fake systemctl; manager does not create/record declared data dirs; no car apply/rollback |
 | Audio isolation parser (P5a) | PASS (15) | — | — | — | strict u32-LE dump walk, exact marker exclusion, truncation/size rejects; synthetic fixtures only |
@@ -100,6 +102,15 @@ removal of the fake audio-frame denominator) are offline-validated only;
 rotation recovery, audible audio, CarPlay coexistence and a fresh car round
 remain pending. Evidence from the session is kept local-only outside the repo.
 
+## 2026-12-22 offline stop/media-evidence fixes
+
+Stop no longer treats XHR status 0/network errors as confirmation; it waits for
+explicit Off/stopped evidence or times out honestly at 20 s, and rejects
+`ok:false` status documents. Streaming requires media progress. The supervisor
+reports video evidence only from fresh RTP media on the current connection,
+drops non-RTP datagrams and closes on stall/disconnect; audio remains honestly
+unasserted. These fixes are offline/Qt-tested only and need a car re-test.
+
 ## Known evidence limits
 
 - The host has no Intel MFX, no vendor ivi socket and no vehicle audio, so the
@@ -114,5 +125,8 @@ remain pending. Evidence from the session is kept local-only outside the repo.
   this is vendor Qt 5 or the car; the table's car column remains the only car
   evidence.
 - The car rows above are the owner’s informal observations on the parked bench,
-  not the structured R1–R4 round; the audio failure is recorded as a failure,
-  not a pass.
+  not the structured R1–R4 round; the audio failure is recorded as a failure
+  and remains unasserted, not a pass.
+- The legacy USB route is deprecated for new installs; use the manager-first
+  flow in `docs/38-installation-and-migration.md` and retain the legacy restore
+  path for existing installs.

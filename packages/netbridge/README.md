@@ -11,11 +11,14 @@ dangling symlink and `nslookup` resolved via 10.55.0.1. The installed
 Networking tab was opened on the car and visually showed Active/Enabled,
 `usb0 up`, `Pi reachable: yes`, the DNS list and mounted USB storage (no
 "Service unavailable"). 0.1.4 hardens `restore_resolv()` so a stale managed
-backup can never delete a live non-managed resolv.conf, and makes symlink
-loops/over-long chains fail safely instead of overwriting a link; 0.1.4
-car deployment and the live toggle check remain pending.** The standalone
-`tools/pi-gadget` Pi/recovery/routing lane is separately recorded in
-`docs/34-pi-usb-gadget.md`.
+backup can never delete a live non-managed resolv.conf, distinguishes ENOENT
+from read errors, makes symlink loops/over-long chains fail safely instead of
+overwriting a link, and refuses to clobber a newer unmanaged resolv.conf while
+keeping the backup; 0.1.4 car deployment and the live toggle check remain
+pending.** The standalone `tools/pi-gadget` Pi/recovery/routing lane is
+separately recorded in `docs/34-pi-usb-gadget.md` and retained for manual
+fallback/recovery. See `docs/38-installation-and-migration.md` for the
+manager-first installation/migration flow.
 
 Provider plugin for the Networking app (`ui.host.network@1`):
 
@@ -33,7 +36,11 @@ Provider plugin for the Networking app (`ui.host.network@1`):
 
 ## Behaviour
 
-The daemon reconciles the car-side route and DNS every 2 s:
+The daemon reconciles the car-side route and DNS every 2 s; the `restore_resolv()`
+path distinguishes ENOENT from read errors, keeps a live target that is still
+byte-identical to what netbridge wrote (`# Managed by netbridge…` or the exact
+wanted text) as its own, and refuses to clobber a newer unmanaged
+resolv.conf (keeping the backup and reporting a conflict):
 
 - when **enabled** and the Pi USB link is present/reachable (`usb0`,
   `10.55.0.0/24`, ping to `10.55.0.1`):
@@ -43,7 +50,9 @@ The daemon reconciles the car-side route and DNS every 2 s:
   - leaves all more-specific cellular/BlueLink host routes untouched.
 - when **disabled** or the Pi link is missing/unreachable:
   - restores the cellular metric-0 default;
-  - restores the pre-managed resolv.conf from the per-boot backup.
+  - restores the pre-managed resolv.conf from the per-boot backup, or keeps a
+    newer unmanaged live file and reports the conflict rather than overwriting
+    it.
 - stopping the daemon cleanly also restores the cellular default and DNS.
 
 The QML page polls `GET /status` (with a `/rw_data/netbridge/status.json`
@@ -75,17 +84,18 @@ for every file). The bundle is written to `packages/netbridge/out/bundle/netbrid
 `--upgrade-0.1.X` patches only the generated bundle manifest with the exact
 prior hashes for that deployed version (daemon, unit, and `Page.qml`).
 
-Deploy it with the manager's owner/unsigned devloop flow (docs/32, using the
-matching `--upgrade-0.1.X` bundle when upgrading the car). On the owner car
-the manager apply replaced the daemon binary without restarting an already
-running `netbridge-daemon`, so restart the unit and verify `/status` reports
-the new `build` before relying on the upgrade:
+Deploy it through the manager-first flow in
+`docs/38-installation-and-migration.md` §1/§2.4 and the car runbook
+`docs/33-car-validation-runbook.md` (use the matching `--upgrade-0.1.X`
+bundle when upgrading the car). The car must be parked and off-road with a
+fresh vehicle state; a car plan with `trust: unsigned` is a stop, never
+substitute unsigned devloop consent flags on a car, and supported car runs
+require the signed release bundle set and provisioned trust.
 
-```sh
-scourge-pkg plan /tmp/netbridge-bundle --allow-unsigned --json
-scourge-pkg apply /tmp/netbridge-bundle --approve --allow-unsigned \
-  --accept-warning bundle.unsigned --confirm-h1 --consent-fp <plan-consent-fp>
-```
+Historical owner-car note: the manager apply replaced the daemon binary
+without restarting an already running `netbridge-daemon`. After an approved
+upgrade, restart the unit and verify `/status` reports the new `build` before
+relying on it.
 
 The normal `home-ui-refresh` system change reloads the Networking host; on the
 current car the provider page must be installed before the updated Networking

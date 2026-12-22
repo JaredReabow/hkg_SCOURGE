@@ -87,5 +87,6 @@ No screenshots of the real screen are in the repo; do not invent any.
 - 2026-11-27: before Projection+ is submitted to the public SCOURGE repo, the installer must work on any
   owner's car regardless of which other packages (Tweaks, Wi-Fi, Battery, Hello, ...) are installed:
   build the tile patch from that car's own current home-screen files (anchor-based, refuse on doubt),
-  integrate with `packages/compose.sh`, and keep the other packages' installers/restorers working when
+  integrate with `packages/compose.sh` (the legacy combo builder is deprecated for new installs; see
+  `docs/38-installation-and-migration.md`), and keep the other packages' installers/restorers working when
   Projection+ is present (order-independent). The first install on the owner's car may be car-specific.

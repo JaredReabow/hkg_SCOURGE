@@ -7,12 +7,24 @@ userspace partition write. This document is the gate history and runbook;
 
 TARGET: Ioniq 5 Gen5W_L (Linux), firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
 
+**Scope and stop warning:** this confirmation applies only to the exact
+historical **build-5** artifacts listed in [docs/17](17-usb-update-confirmed.md).
+Current-tree build 6 WIP (`config/messages.json`, 26 locales) cannot reproduce
+build 5; V0.7, V0.3 and package-manager paths are not car-validated. A real
+ELF/hash/pin/gate mismatch stops (verified `.ver` package-map variant warning
+excepted — [AGENTS rule 4](../AGENTS.md)); offline preflight is not car
+acceptance or recovery proof. See [docs/03](03-stage1-build.md) for build
+status, acceptance and controlled-validation rules. Package users:
+[docs/38](38-installation-and-migration.md); AltUI:
+[docs/39](39-altui.md).
+
 ## The gate inventory
 
 The package-platform releases (TOCTOU V0.7 and the Unsigned V0.3 helper
 package) are defined in [docs/25](25-package-platform.md). They keep the
 build-5 gates and SMACK flag; V0.7 adds the manager, local root terminal,
-SCOURGE UI, and image-baked `sigfree`.
+SCOURGE UI, and image-baked `sigfree`. Both remain experimental/WIP and are
+not car-validated.
 
 
 The map has been revised from on-car and VM evidence. As of **build 5, all
@@ -85,13 +97,18 @@ actual output before calling gate 6 car-validated.
 - `package_second` — stock USB wrapper; the eleven stubs + SMACK flag live
   in the rootfs. Wrapper row 341142 stays stock (`609028602`).
 - `package_wrapper` — patched `0xf5` wrapper + patched `.ver` rows
-  341174/341142. **Car-validated path.**
+  341174/341142. **Car-validated path for historical build 5 only.**
 
 Both keep `.lge.upgrade.xml` byte-identical to stock and pad the `.ver` to
 2,467 B. `scripts/09_preflight.sh` verifies both through
-`verify/verify_package.py`.
+`verify/verify_package.py`; its current inputs expect all 26 locales from
+`config/messages.json` (build 6 WIP), not the historical build-5 package.
+`PACKAGE VERIFY: OK`/`PREFLIGHT: OK` do not validate the car or recovery.
 
-Build-5 hashes:
+The following are **historical build-5 hashes**; a current-tree build 6 (WIP)
+will not reproduce them and must not be deployed as supported (controlled
+owner-approved validation with its own recorded hashes/table and recovery plan
+is allowed and stays WIP):
 
 ```
 rootfs        d1eec7cb8861c25facb77a558348bfb648bbd7b72d30f16ad082145d19b21dde
@@ -168,7 +185,8 @@ is pending.
 | VM Test A — A1 stock baseline | PASS (`errAppUpgrade=0`, launch) |
 | VM Test A — A2 stubbed fix | PASS (`errAppUpgrade=0`, launch, `PHASE4_OK`) |
 | VM Test B — engine validation | VM GUI blocker; car is the real test |
-| **Car: full custom update via normal USB** | **PASS (2026-11-15)** |
+| **Car: full custom update via normal USB (historical build 5)** | **PASS (2026-11-15)** |
+| Build 6 (WIP) / TOCTOU V0.7 / Unsigned V0.3 | **Not car-validated**; do not reuse build-5 claims |
 
 ## Boot-message refresh over SSH (WIP)
 
@@ -177,7 +195,10 @@ patched `.qm` files are installed in place; the eleven stubs, the SMACK flag
 and the failsafe are untouched. The patcher and stage generation are
 offline-validated on the stock tree; the installer's verify/install/rollback
 paths are host-tested with a sandboxed mount table and label tools. Neither
-has run on a car yet — the car-validated image remains build 5.
+has run on a car yet — the car-validated image remains historical build 5.
+This path does not create or validate a build-6 image and uses the current
+`config/messages.json` (all-locale) input; record any car run as WIP until
+manually accepted.
 
 1. Generate the stage with the message-only mode (stock tree or a copy of the
    car's current `localization/` tree):
@@ -216,10 +237,12 @@ has run on a car yet — the car-validated image remains build 5.
 
 ## Recovery, always
 
-- The A/B slot: the update writes the inactive slot; a failed install
-  falls back on reboot.
-- The rig (docs/04) + a stock 260128 package remain the full recovery
-  path.
+- **Do not rely on an automatic A/B rollback.** The update writes the
+  inactive rootfs slot by design, but automatic fallback/recovery after a
+  failed or interrupted install is **not established**. No such fallback has
+  been demonstrated; do not treat the active slot or unit as guaranteed safe.
+- The rig (docs/04) + a stock 260128 package are the owner-approved recovery
+  attempt, not a guarantee.
 - `REVERT` markers restore AppLauncher + AppDMClient (dmclient_gate),
   AppScomoDM (button_gate), and the drive wrapper + `.ver` row. The
   AppUpgrade engine stubs (including FUMO) are not auto-reverted; the

@@ -16,8 +16,14 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
   client acknowledgement is not authorization.
 - Manager plan/apply is exercised by
   `packages/common/test_tweaks_platform_plan.py`.
-- WIP/offline-only; the binary is not car-validated and still carries
-  monolithic config plus idle Reboot state fields.
+- WIP; the binary still carries monolithic config plus idle Reboot state
+  fields. Owner-car parked debloat evidence (`tweaks-core` 0.2.4, 2026-12-16)
+  covers apply/remove, control API, exact restore and a narrowed two-plugin
+  clean reboot only; all-seven reboots hung at the Hyundai logo and full
+  seven-plugin clean-boot/car validation is pending.
+  `tweaks-debloat-systemd-tune` is BREAKS UI LOAD — DO NOT USE (uninstalled
+  2026-12-21). The 2026-12-22 safety reconciliation fixes are host/VM-tested
+  only.
 
 - Tweaks controls/actions are intentionally usable while moving; the core
   control API has no Park gate. The manager adoption/install/migration path
@@ -29,8 +35,10 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
   and invokes fixed-argv `dlt-control -u -l <level> -a <APID> -c <CTID>
   localhost`. `dlt_control_path` and `dlt_log_dir` are config keys with
   defaults `/usr/bin/dlt-control` and `/log_data/dltlog`; existing configs
-  without them use defaults. No write to `/rw_data/dlt/dlt.conf` and no
-  `config.conf` rewrite on DLT writes. Footprint scans newest up to 32 `.dlt`
+  without them use defaults. Options JSON is bounded and valid, with
+  UTF-8-safe object truncation on overflow. No write to
+  `/rw_data/dlt/dlt.conf` and no `config.conf` rewrite on DLT writes.
+  Footprint scans newest up to 32 `.dlt`
   files (lexicographic) with 16-byte `DLT\x01` storage header / big-endian
   message length, cached 30 s; loginfo cache ~1.5 s. Offline + Mode C research
   VM fake-tool probe (`1797372626295855379`), real vendor daemon probe
@@ -49,12 +57,17 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
   default-active plugins and **inactive** for `tweaks-debloat-systemd-tune`
   (marked BREAKS UI LOAD — DO NOT USE); core writes `off` for a fresh install
   of a default-inactive plugin without running its helper.
-- Startup plus 1 s main-loop reconciliation checks the installed helper path
+- Startup plus 1 s main-loop reconciliation exists only in long-running daemon
+  mode; one-shot `--status`, `--set` and `--once` do not invoke helpers or
+  mutate debloat state. Reconciliation checks the installed helper path
   (not merely a leftover directory), enables default-active plugins, records
   default-inactive plugins off without applying them, retries pending
   transitions, and on package removal invokes the runtime
   copy `/rw_data/tweaks/debloat/<short>/apply.sh disable` before deleting the
-  state tree. Failed helper runs keep the previous state (or leave a default-active
+  state tree. Helpers enforce strict payload identity, mode/ownership/xattr
+  verification and atomic per-file/per-plugin markers, re-apply changed
+  payloads, and reject an unverified restore before clearing snapshots.
+  Failed helper runs keep the previous state (or leave a default-active
   plugin without an `off` state so it retries), and log under
   `/log_data/debloat-core.log`; helper logs use `/log_data/debloat-<short>.log`.
   Uninstall cleanup restores whenever snapshots exist even if an earlier
@@ -62,9 +75,13 @@ TARGET: Ioniq 5 Gen5W_L, 260128.
   delete a snapshot tree when the runtime restore copy is unavailable.
 - Target root for tests is `TWEAKS_TARGET_ROOT` (unset in production `/`);
   helper env carries `DEBLOAT_ROOT`, `DEBLOAT_STATE_DIR`.
-- Validation: host tests in `packages/common/test_debloat_plugins.py`,
-  manager fixture in `packages/common/test_tweaks_platform_plan.py`, Mode V
+- Host tests in `packages/common/test_debloat_plugins.py` cover daemon-only
+  reconciliation, payload identity, atomic markers and unverified-restore
+  refusal; the manager fixture is
+  `packages/common/test_tweaks_platform_plan.py`; Mode V
   vendor-systemd-225 lab fixture `tweaks-debloat-plugins` run
   `1797430031301218481` PASS is the pre-narrowing baseline (narrowed VM rerun
   pending). Parked-car apply/remove and control/helper tests passed
-  2026-12-16; full seven-plugin clean-boot validation pending.
+  2026-12-16; all-seven reboots hung at the Hyundai logo and full seven-plugin
+  clean-boot validation pending. `systemd-tune` is BREAKS UI LOAD — DO NOT
+  USE.

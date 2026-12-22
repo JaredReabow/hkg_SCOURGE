@@ -12,7 +12,8 @@ sh tests/test_stage.sh               # root stage with redirected paths
 ```
 
 The package is image-baked on TOCTOU V0.7. On older builds it is applied by
-the opt-in combo pre-stage or a standalone `run_stuff.sh`. Removal is
+the opt-in combo pre-stage or a standalone `run_stuff.sh` (legacy routes,
+deprecated for new installs — see `docs/38-installation-and-migration.md`). Removal is
 refused: the boot guard re-applies the updater stubs. The manual deployers
 under `tools/update-debug/` remain the break-glass path.
 

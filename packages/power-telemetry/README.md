@@ -16,7 +16,10 @@ details, observed rates and the WiCAN/OBD comparison are in
 
 WIP / offline-validated; deployed to the owner's car as a WIP 0.1.0 package
 on 2026-12-16 with basic live status/feed checks; full on-car validation and
-sign-off pending.  The package is not installed by this document.
+sign-off pending. The 2026-12-22 feed-parsing hardening is offline/vcan-validated
+only; the exact rebuilt manifest is not recorded as car-deployed. The package
+is not installed by this document. See `docs/38-installation-and-migration.md`
+for the manager-first install/migration flow.
 
 ## Build and test
 

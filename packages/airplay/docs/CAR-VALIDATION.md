@@ -2,12 +2,16 @@
 
 The 2026-12-16 parked bench session is recorded in `CAR-SESSION-20261216.md`;
 it is owner-observed, not this structured round, and its follow-up fixes still
-need re-validation here.
+need re-validation here. Audio remains honestly unasserted after the silent
+FAIL; the legacy USB payload is deprecated for new installs (see
+`docs/38-installation-and-migration.md`) but the validation round is retained
+for existing builds.
 
 **Entry criteria:** owner present; vehicle parked and off-road; rooted head unit
-with SSH; an iPhone/iPad; the M1/M2 USB payload; `airplay_diag.txt` from a
-read-only probe. Every step needs explicit owner confirmation. No step here is
-to be performed while driving.
+with SSH; an iPhone/iPad; a test install (current schema-2 package through the
+manager, or the legacy USB payload only for old builds), and `airplay_diag.txt`
+from a read-only probe. Every step needs explicit owner confirmation. No step
+here is to be performed while driving.
 
 ## R0 — read-only inventory
 
@@ -37,8 +41,9 @@ not the expected 1920×720/ivi configuration.
 
 ## R2 — iPhone mirror and audio
 
-1. Start the service (Park gating is removed; config defaults to
-   `video_policy=always`, `allow_policy_override=true`).
+1. Start the service while parked/off-road (actual runtime does not gate on
+   Park; config defaults to `video_policy=always`, `allow_policy_override=true`;
+   this does not permit in-motion use).
 2. iPhone: Screen Mirroring > IONIQ5 AirPlay. Pair with no PIN (or the fixed
    PIN if configured).
 3. Record: discovery time, pairing result, picture, audio, A/V sync, dropped
@@ -62,9 +67,11 @@ not the expected 1920×720/ivi configuration.
 
 ## R3 — policy and lifecycle
 
-- Park gating is removed (owner order 2026-12-16); verify the page has no
-  Park/policy controls and `/status` keeps the legacy compatibility fields
-  without blocking video. Check local law/safety before enabling video in gear.
+- Actual runtime behavior has no AirPlay Park gate (owner order 2026-12-16):
+  the page has no Park/policy controls and `/status` keeps the legacy
+  compatibility fields without blocking video; manager Start skips the fresh
+  Park check for `airplay`/`airplay-owner-override` only. Safe use remains
+  parked and off-road only: do not enable or use AirPlay while driving.
 - Verify `AppHomeScreen` returns after Stop/disconnect and never leaves a black
   screen; check Steering-wheel Home, standby/display-off and camera activation
   do not leave a wedged surface.
@@ -73,10 +80,10 @@ not the expected 1920×720/ivi configuration.
 ## R4 — fixes and re-run
 
 Record every gap in `TODO.md`, fix on a follow-up branch, re-run R0–R3 and
-update `STATUS.md`. The WIP checkpoint was merged to local `main` by owner
-decision (not pushed) and remains WIP pending car re-test; follow-up R4 work
-stays unmerged until the owner decides otherwise, with no automatic merge to
-`main`.
+update `STATUS.md`. The WIP checkpoint was merged into `main`/`origin/main`
+by owner decision and remains WIP pending car re-test; follow-up R4 work and
+this structured round remain open/car-pending, with no automatic merge or
+finished-release claim.
 
 ## Stop conditions
 

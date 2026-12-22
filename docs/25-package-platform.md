@@ -27,14 +27,20 @@ are not.
   helper daemons onto the V0.7 base; built, preflight-verified and VM-booted,
   not car-validated.
 - **Build 5** — the supported car-validated reference; it remains the default
-  install runbook.
+  install runbook. **Build 6 (WIP)** is the current tree's all-locale
+  `config/messages.json` builder and is not car-validated; it does not
+  reproduce the build-5 hash table (`AGENTS.md` rule 5, `docs/38`).
 
 The shared UI-contribution contract is defined in
 `docs/26-ui-contributions.md`; §6 here summarizes the package side. The
 manager implements schema 2 (with schema-1 compatibility for existing
-fixtures), and the eight TS6 packages ship schema-2 manifests. The manager
-and unsigned dev bundles have been exercised on the owner's car (docs/32);
-that is devloop evidence, not a supported-release validation.
+fixtures), and the TS6 packages plus the WIP debloat/DLT packages ship
+schema-2 manifests (sixteen manifests in the conformance fixture). The manager
+and unsigned dev bundles have been exercised on the owner's car (historical
+disclosure in docs/32; see `docs/38` §5); that is devloop evidence, not a
+supported-release validation. The current tree
+defaults to **build 6 WIP** (all-locale `config/messages.json`); build 5
+remains the only car-validated firmware (`docs/03`, `docs/38`).
 
 ---
 
@@ -43,10 +49,17 @@ that is devloop evidence, not a supported-release validation.
 with the unsigned H1 consent; the car's root-mode H1 was disclosed and
 accepted for the transaction. The 0.1.x→0.2.1 upgrades used exact prior
 hashes; the final receipt/audit is `ok`, and live capture, log_data
-storage/100 MiB rotation and desktop pull were validated. This is one utility
+storage/100 MiB rotation and desktop pull were validated. The car applied the
+**upgrade-bundle manifest** with exact prior hash (`sha256 381cc679…`); the
+committed **fresh-install manifest** (`prior: absent`, `sha256 0b28af28…`) is
+offline-gated only and was not the manifest car-tested. This is one utility
 package's evidence, not a general validation of the manager apply/repair path.
-The CLI also needed the issue-#10 `SCOURGE_ASSUME_PARKED=1` development
-override for its local Park check; see `docs/32-car-devloop.md`.
+Historical disclosure only: the CLI also needed the issue-#10
+`SCOURGE_ASSUME_PARKED=1` development override for its local Park check while
+parked and off-road; see `docs/32-car-devloop.md` and
+`packages/scourge-shot/docs/STATUS.md`. That is not a procedure or a car
+instruction; normal car runs require the fresh Park gate and signed bundles
+(`docs/38` §2.4/§5).
 
 ## 1. Goals and non-goals
 
@@ -124,8 +137,11 @@ Signing is **external to this workstream and out of scope here**: generating
 `manifest.sig`, provisioning trust keys and publishing the signed release set
 belong to Package Management (`docs/26`). The car runbook (`docs/33`) requires
 the signed set for supported releases and does not authorize unsigned car
-runs. The unsigned path is the owner's devloop escape hatch documented in
-docs/32, not the supported package path.
+runs. The unsigned path is a host/VM-local devloop escape hatch
+(`--allow-unsigned` consent gate above), not the supported package path and
+not a car instruction. `docs/32-car-devloop.md` and
+`packages/scourge-shot/docs/STATUS.md` retain the 2026-12-15 car record as
+historical disclosure only (no override procedure).
 
 ### 2.1 Schema 2 manifest
 
@@ -359,9 +375,13 @@ Service entries declare lifecycle, not arbitrary unit control:
   `require_active` flag.
 - `runtime_control`: the package may expose start/stop through the manager
   service-control API. The unit must belong to the package and the action is
-  parked-gated server-side.
+  parked-gated server-side, except the documented `airplay` /
+  `airplay-owner-override` Start exemption; Stop is not Park-gated.
 - Capture the prior enabled/active state and restore it on rollback. A `try`
   failure records a Soft warning; the files and tile remain.
+- Stop and removal treat the vendor systemd 225 `unknown` answer for an
+  inactive static unit as down only at that confirmation point; Start does
+  not accept it, and service/systemctl probes are deadline-bounded.
 - A package may only control a unit it installs. Toggling an arbitrary vendor
   unit is a privileged action and is not expressed in a data-only manifest.
 - `listen`: declared listeners, schema 2 only. `scope` defaults to `loopback`
@@ -441,7 +461,13 @@ so the platform contract is amended for this narrow lane only:
   `/app/share/scourge/packages/<id>/bin/debloat-apply.sh enable|disable` on
   control changes and `$STATE/apply.sh disable` for uninstall reconciliation.
   No user input is passed into the helper argv, and no helper may execute a
-  command requested by the UI or read arbitrary paths from a request.
+  command requested by the UI or read arbitrary paths from a request. Core
+  reconciles debloat only in its long-running daemon mode; the one-shot
+  `--status`, `--set` and `--once` modes never invoke helpers or mutate
+  debloat state. Helpers enforce strict payload identity, verify
+  mode/ownership/xattrs, write atomic per-file/per-plugin markers, re-apply
+  changed payloads, and reject an unverified restore before clearing a
+  snapshot.
 - Each helper must snapshot exact original bytes, mode, uid/gid and extended
   attributes under the core state tree before any write; refuse symlinks,
   foreign pre-existing drop-ins and unknown stock patterns/hashes; keep logs
@@ -525,6 +551,7 @@ fails when this table and the router disagree.
 | `GET` | `/plan?bundle=` | shipped | read-only plan view |
 | `POST` | `/plan` | shipped | plan a bundle |
 | `POST` | `/apply` | shipped | synchronous apply with consent |
+| `POST` | `/migrate` | shipped | A2 migrate dry-run/apply with the same consent document |
 | `POST` | `/jobs` | shipped | detached apply; `202` + job id |
 | `GET` | `/jobs` | shipped | list jobs + `completion_seq` |
 | `GET` | `/jobs/{id}` | shipped | job state |
@@ -539,27 +566,34 @@ fails when this table and the router disagree.
 | `GET` | `/vehicle` | shipped | `gear`, `known`, `age_ms`, `parked` |
 | `GET` | `/receipts/last` | shipped | last receipt |
 | `GET` | `/logs?source=` | shipped | bounded log tail |
+| `POST` | `/logs/dump` | shipped | write a redacted support bundle under `/rw_data/scourge/support`; returns path/bytes/sha256/entries/redactions |
 | `GET` | `/adopt?legacy_id=` | shipped | read-only adoption inventory |
 | `POST` | `/adopt` | shipped | explicit adoption |
 | `POST` | `/remove` | shipped | explicit removal |
+| `POST` | `/service` | shipped | receipt-scoped runtime Start/Stop; `approve:true`, bounded deadline |
 | `GET` | `/probe-smack` | shipped | read-only SMACK probe |
 | `DELETE` | `/jobs/{id}` | refused | `405`; job cancellation is not supported |
 | `POST` | `/ui/contributions/{id}` | planned | control write; not served |
 | `GET` | `/trust` | planned | key listing; not served |
-| `POST` | `/logs/dump` | planned | log export; not served |
-| `POST` | `/service` | planned | package runtime service control; not served |
 | `GET` | `/bundles` | planned | USB bundle picker; not served |
 
 Planned routes stay in the specification but must not appear in a runbook or
-UI as available behavior. `scourge-pkg` covers plan/apply/remove/adopt/verify/
-layout/config/list/status today; `/trust`, `/bundles` and `/service` have no
-CLI equivalent either.
+UI as available behavior. `scourge-pkg` covers plan/apply/remove/adopt/migrate/
+verify/layout/config/list/status/registry/transfer/source/netpolicy/audit/
+support/recover/self today; `/trust` and `/bundles` have no CLI equivalent,
+and `/service` and `/ui/contributions/{id}` are manager HTTP surfaces only.
 
-Loopback is transport, not authorization. Privileged mutations require
-server-side owner authorization and a fresh trusted Park at execution; a QML
-hold/`park_confirmed` is only a UI acknowledgement. Mutating endpoints enforce
-the parked gate under the mutation lock, and browser cross-origin requests are
-rejected.
+Loopback is transport, not authorization. Most privileged mutations require
+server-side owner authorization and a fresh trusted Park at execution under
+the mutation lock (for example config changes, package apply/jobs/adopt/migrate
+and runtime Start of packages other than AirPlay). The explicit owner-order
+exception is `POST /service` Start for `airplay` and
+`airplay-owner-override`, which skips the fresh Park check in `service.rs`;
+Stop has no Park gate but still requires the receipt, guard and systemd. A QML
+hold/`park_confirmed` is only a UI acknowledgement, and browser cross-origin
+requests are rejected. The AirPlay exemption is actual runtime behavior, not a
+safe-use instruction: installs, testing and use remain parked and off-road;
+do not use AirPlay while driving (`docs/12`, `docs/27`).
 
 ### 2.9 Root mode, terminal and privileged UI
 
@@ -584,7 +618,8 @@ rejected.
   owner-approved bundles (repo trust plus hash pinning; signing is external to
   this workstream and owned by Package Management, `docs/26`) may contribute
   UI. The manager's mutating API remains server-authorized;
-  a package page cannot bypass the Park/consent gates.
+  a package page cannot bypass the Park/consent gates (the documented AirPlay
+  Start exemption is a server-side manager exception, not a page bypass).
 
 ---
 
@@ -1037,13 +1072,15 @@ The full rename:
 
 Old WiFi used account `car`, unit `wifi-daemon.service`, `/rw_data/wifi`,
 HTTP 8090 and SSH 2222. The final `wifi` package reuses the `wifi` data and
-unit names, so old WiFi must be removed first where it is present. Three
-installation paths exist:
+unit names, so old WiFi is incompatible with it. The historical
+`packages/migrate` tool is **quarantined as unsupported** (`docs/38` §3.1):
+if old WiFi is present, **STOP and preserve state**; do not build, copy or run
+that tool. Three current cases:
 
 1. **Fresh install:** no old WiFi or Wifi1b. Install `wifi` directly; no
    namespace rename.
 2. **Wifi1b only:** adopt the exact Wifi1b inventory, then rename to `wifi`;
-   no old WiFi removal. **A1 adoption cannot represent the whole Wifi1b
+   no old WiFi present. **A1 adoption cannot represent the whole Wifi1b
    install** (see §4): it takes `/rw_data/wifi1b` plus the exact
    `wifi1b-daemon.service` unit, while `/app` host QML, the unit drop-ins and
    the account rows are A2 `migrate`. The Wifi1b lane is therefore A2-only for
@@ -1052,25 +1089,29 @@ installation paths exist:
    `/rw_data/wifi1b` row is pinnable, and marks a partially pinned set
    `capture-pending` (which `adopt` and `migrate` refuse). A2 `migrate` (§4.1)
    is implemented for catalogued sets, but the Wifi1b `/app` QML, drop-in and
-   account surfaces are not yet catalogued, so the legacy driver remains the
-   only executable path for a full Wifi1b migration.
-3. **Dual install:** remove old WiFi through the legacy migrate flow first
-   (one-way archive), quiesce/verify Wifi1b, then adopt and rename.
+   account surfaces are not yet catalogued, so the WIP Wifi1b-only driver
+   (`packages/wifi1b/package/migrate/wifi_migrate.sh`) remains the only
+   executable path and refuses when old WiFi is present; it is
+   offline/fake-root-tested only, not car-validated.
+3. **Old WiFi present (with or without Wifi1b):** **STOP and preserve state**
+   (`docs/38` §3.1). The historical legacy migration flow is quarantined and
+   unsupported; no supported old-WiFi removal or dual migration path is
+   provided.
 
-The migration chain for the dual case:
+The historical dual-install migration chain (reference only; not an executable
+procedure):
 
-1. Remove old WiFi through the legacy migrate flow; archive `/rw_data/wifi`
-   to the private stick; verify both radios off. This is one-way. The old WiFi
-   retirement must precede adapter activation where the legacy tool rewrites
-   shared QML.
-2. Adopt Wifi1b exactly after quiescing it; snapshot; receipt
-   `legacy-adopted`.
+1. The historical old-WiFi removal step is **quarantined/unsupported**
+   (`docs/38` §3.1): do not build, copy or run `packages/migrate`; if old WiFi
+   is present, STOP and preserve state. It never had an old-WiFi restore path.
+2. For a Wifi1b-only unit, adopt Wifi1b exactly after quiescing it; snapshot;
+   receipt `legacy-adopted`.
 3. Rename to `wifi`: stop Wifi1b, move data, rename account/unit, install
    adapter QML, rebuild registry, write `wifi` receipt with `replaces`.
 4. Rollback restores Wifi1b, not old WiFi. Old WiFi has no restore path.
 5. Write a marker such as `/rw_data/wifi/.scourge-wifi-package`; updated
-   legacy migrate sticks refuse when it exists. Already-built sticks cannot be
-   assumed to honor it; the runbook must say not to reuse them.
+   historical legacy migrate sticks refuse when it exists. Already-built
+   sticks cannot be assumed to honor it; never reuse a legacy migrate stick.
 6. Inventory the old and intermediate runtime/helper paths, account records,
    drop-ins, keys and effective ports. Ports are manifest-owned; do not
    hardcode them in the UI.
@@ -1176,7 +1217,9 @@ still patch shared HomeScreen host QML. The §2.6 prohibition applies to
 managed packages, not those legacy installers. Installing a legacy package
 after the adapter can remove the SCOURGE tile. Migrate/remove the legacy
 installers before adapter activation, or reapply the adapter; this combination
-is WIP and not supported.
+is WIP and not supported. The legacy USB/install routes are deprecated for new
+installs; see `docs/38-installation-and-migration.md` for the manager-first
+install/migration flow and the retained restore/recovery scripts.
 
 ---
 
@@ -1184,27 +1227,35 @@ is WIP and not supported.
 
 **Potentially unstable / partly tested packages:** the seven
 `tweaks-debloat-*` rows and `tweaks-dlt` below are WIP and have not passed a
-full seven-plugin clean-boot validation. Keep the debloat controls off if
-stability matters; see the 2026-12-18 warning in §2.6.1.
+full seven-plugin clean-boot validation. The first all-seven reboot hung at
+the Hyundai logo; a later all-seven reboot with the remaining five still hung
+at the logo with AppHomeScreen not shown; only a narrowed two-plugin clean
+reboot passed. Keep the debloat controls off if stability matters; see the
+2026-12-18 warning in §2.6.1. The 2026-12-22 safety fixes (daemon-only
+reconciliation, strict payload identity/mode/owner/xattr checks, atomic
+markers, re-apply on payload change and unverified-restore refusal) are
+host/VM-tested only; full car boot validation remains pending.
 
 Battery package ownership sits with the Battery session; this platform records
 only the integration result, never a second manifest. The `battery` row is
-integration evidence, not a platform-owned package.
+integration evidence, not a platform-owned package. For the manager-first
+install/migration flow and the deprecated legacy routes, see
+`docs/38-installation-and-migration.md`.
 
 | Package | Class/scope | UI | Backend | Status |
 |---|---|---|---|---|
-| `battery` | `app` / `package` | one tile | `battery-daemon.service` + requires `scourge.power-telemetry@1` | 1.0.2 car-validated baseline; 2.0.0 feed-consumer split vcan/VM-style integration tested, car pending |
-| `power-telemetry` | `runtime` / `package` | none | `power-telemetryd.service` (loopback 8098, Unix feed) | WIP — provides `scourge.power-telemetry@1`; host decode + vcan feed tests pass; manager plan passes; deployed WIP 0.1.0 on owner car 2026-12-16 with live status/feed checks; full car validation sign-off pending |
-| `abrp` | `runtime` / `package` | none | `abrp-forwarder.service` (loopback 8099, bulk HTTPS) | WIP — requires `scourge.power-telemetry@1`; 0.1.1 deployed to owner car 2026-12-16 (0.1.0 live ABRP send/TLS verified; 0.1.1 storage/version and boot-fix service smoke only); `/log_data` 25 MiB spool defaults verified; full car sign-off pending |
+| `battery` | `app` / `package` | one tile | `battery-daemon.service` + requires `scourge.power-telemetry@1` | WIP — the only car-validated battery behaviour is the 2026-12-08 preheat run in READY/gear 5 (0x2AD 0x10, 18→21 °C; Park and opt-in countdown not car-validated); 1.0.2 curve/model/chart changes are offline/VM-only and were not deployed or car-validated; 2.0.0 deployed as a WIP smoke on the owner car 2026-12-16 (basic status/feed checks only; fresh-telemetry Start/health gate and 2026-12-22 hardening are vcan/host-validated only), formal car validation pending |
+| `power-telemetry` | `runtime` / `package` | none | `power-telemetryd.service` (loopback 8098, Unix feed) | WIP — provides `scourge.power-telemetry@1`; host decode + vcan feed tests pass; manager plan passes; deployed WIP 0.1.0 on owner car 2026-12-16 with live status/feed checks; later 2026-12-22 source hardening is offline-only, full car validation sign-off pending |
+| `abrp` | `runtime` / `package` | none | `abrp-forwarder.service` (loopback 8099, bulk HTTPS) | WIP — requires `scourge.power-telemetry@1`; 0.1.1 deployed to owner car 2026-12-16 (0.1.0 live ABRP send/TLS verified; 0.1.1 storage/version and boot-fix service smoke only); `/log_data` 25 MiB spool defaults verified; owner confirmed operation after boot 2026-12-22; later 2026-12-22 freshness/TLS hardening is offline-only, full car sign-off pending |
 | `wifi` | `app` / `system` | one tile | `wifi-daemon.service` | Wifi1b adoption/rename implemented offline; car pending |
-| `tweaks` | `app` / `package` | one tile | host only | split implemented offline; car pending |
-| `tweaks-core` | `runtime` / `package` | none | port 8091 | split implemented offline; car pending |
+| `tweaks` | `app` / `package` | one tile | host only | split implemented offline; host 0.1.4 car-tested 2026-12-18 in the host scope only; full split car validation pending |
+| `tweaks-core` | `runtime` / `package` | none | port 8091 | split implemented offline; core 0.2.4 applied/toggled on the owner car 2026-12-16 for debloat (parked-car evidence, not a general split validation); full Tweaks split car validation pending |
 | `tweaks-night-mode` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `tweaks-deep-red` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `tweaks-disclaimer` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `tweaks-auto-dst` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `tweaks-ota-block` | `mod` / `system` | contributions | core | split implemented offline; car pending |
-| `tweaks-dlt` | `mod` / `system` | contributions (`dlt.context`, `dlt.level`) | core | WIP: manager-plan + host QML Qt tests + Mode C research-VM probes with fake `dlt-control` (run `1797372626295855379`) and real vendor `dlt-daemon`/`dlt-system`/`dlt-control` (run `1797373196692846077`, synthetic offline log) plus combined A2/A3/E1/E9 Mode C run `1797375290091977976`, 2026-12-15; car DLT volume/behavior pending |
+| `tweaks-dlt` | `mod` / `system` | contributions (`dlt.context`, `dlt.level`) | core | WIP: manager-plan + host QML Qt tests + Mode C research-VM probes with fake `dlt-control` (run `1797372626295855379`) and real vendor `dlt-daemon`/`dlt-system`/`dlt-control` (run `1797373196692846077`, synthetic offline log) plus combined A2/A3/E1/E9 Mode C run `1797375290091977976`, 2026-12-15; later bounded valid options JSON with UTF-8-safe truncation is host-tested; car DLT volume/behavior pending |
 | `reboot` | `app` / `package` | one tile | port 8092 | schema-2 package implemented offline; car pending |
 | `tweaks-debloat-preload` | `mod` / `system` | contributions (`debloat.preload.enabled`) | helper writes reordered IONIQ 5 preload schedule (four A2 preloads deferred) and JIT `AppLauncher.sh` wrapper with stock arg 3; **SIGSTOP pause gate excluded from main** (alternate research branch only); exact originals snapshotted/restored | WIP: host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); car toggles/restore + live ApplicationLauncher restart rendered Home; full boot validation pending |
 | `tweaks-debloat-dlt-throttle` | `mod` / `system` | contributions (`debloat.dlt-throttle.enabled`) | helper throttles persistent `/rw_data/dlt/dlt.conf` boot keys with exact snapshot/restore | WIP: host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); car file toggle/restore validated; full boot validation pending |
@@ -1213,18 +1264,35 @@ integration evidence, not a platform-owned package.
 | `tweaks-debloat-smack-cache` | `mod` / `system` | contributions (`debloat.smack-cache.enabled`) | helper drop-in routes `smack-setup.service` to first-party sentinel-label cache wrapper; `/etc/smack_setup.sh` untouched; vendor script runs when toggle off | WIP: host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); cache-hit logs observed on car; full boot validation pending |
 | `tweaks-debloat-systemd-tune` | `mod` / `system` | contributions (`debloat.systemd-tune.enabled`) | **BREAKS UI LOAD — DO NOT USE:** marked breaks UI load and uninstalled from the owner's car 2026-12-21; no package, state tree, drop-ins, or generator edits remain on the car. WIP helper had applied additive Nice-only drop-ins and six generator stubs; exact snapshot/restore. | **Deprecated / breaks UI load.** Previous 2026-12-16 narrow-set evidence is superseded; do not install or enable. Manifest/README/SPEC/control are marked `BREAKS UI LOAD — DO NOT USE` (0.1.4). |
 | `tweaks-debloat-ui-gate` | `mod` / `system` | contributions (`debloat.ui-gate.enabled`) | `fastboot-ui-ready.service` bounded gate (8 appear / 24 exit ticks at 0.25 s, 30 s systemd timeout) + three non-UI drop-ins (busybox-syslog/klogd, MediaBrowser); UI/audio/CarPlay/network paths never gated | Parked-car apply/toggle exact restore + clean reboot alongside the then-narrowed `systemd-tune` (later marked **BREAKS UI LOAD — DO NOT USE** and uninstalled 2026-12-21) 2026-12-16 (Home UI, clock, network, audio, watchdog, CarPlay service active; gate exit 0); host tests + manager fixture + Mode V `tweaks-debloat-plugins` run `1797430031301218481` (pre-narrowing baseline; narrowed VM rerun pending); full seven-plugin boot validation pending |
-| `scourge-shot` | `task` / `package` | none | on-car CLI + `scourge-shot-put` host tool; `/log_data/scourge/screenshots` 100 MiB rotation | v0.2.1 single-package car install/capture/pull/rotation 2026-12-15; manager apply path remains WIP |
+| `scourge-shot` | `task` / `package` | none | on-car CLI + `scourge-shot-put` host tool; `/log_data/scourge/screenshots` 100 MiB rotation | v0.2.1 single-package car install/capture/pull/rotation 2026-12-15 used the upgrade-bundle manifest (`sha256 381cc679…`); committed fresh-install manifest (`sha256 0b28af28…`) is offline-gated only; manager apply path generally WIP |
 | `scourge-ui` | `platform` / `system` | one tile | none | WIP |
 | `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
 | `java` | `runtime` / `package` | none | self-contained runtime under `/rw_data/java` | USB payload lane (docs/21); not a managed schema-2 package yet |
-| `airplay` | `app` / `package` | Networking tab (no standalone tile) | receiver + supervisor | WIP — offline/host validated; 2026-12-16 parked-car bench session exercised the normal package (owner observation, removed afterward) and found foreground/return-Home/rotation/silent-audio issues; follow-up fixes offline-validated only, car re-test pending |
-| `netbridge` | `app` / `package` | Networking page tab | port 8097 | schema-2 provider plugin + daemon (0.1.4); 0.1.3 applied on owner car 2026-12-16 and verified after car reboot (API/route/DNS, Pi Netbridge tab visually showing Active/usb0/DNS/storage); 0.1.4 review-hardening (stale managed-backup restore safety, symlink-loop/chain refusal) offline-validated, car deploy and live toggle check pending |
-| Network host | `app` / `package` | Network tabs/pages | per provider | fixed reviewed catalog; `netbridge` adds the Pi Netbridge tab |
+| `airplay` | `app` / `package` | Networking tab (no standalone tile) | receiver + supervisor | WIP — offline/host validated; 2026-12-16 parked-car bench session exercised the normal package (owner observation, removed afterward) and observed portrait video, silent audio (FAIL, unasserted), and foreground/return-Home/rotation issues; follow-up stop/media-evidence and helper changes are offline-validated only, car re-test pending |
+| `netbridge` | `app` / `package` | Networking page tab | port 8097 | schema-2 provider plugin + daemon (0.1.4); 0.1.3 applied on owner car 2026-12-16 and verified after car reboot (API/route/DNS, Pi Netbridge tab visually showing Active/usb0/DNS/storage); 0.1.4 review-hardening (stale managed-backup restore safety, symlink-loop/chain refusal, ENOENT vs read-error distinction, never clobbering a newer unmanaged resolv.conf) offline-validated, car deploy and live toggle check pending |
+| `networking` | `app` / `package` | one tile | fixed catalog tab host; provides `ui.host.network@1`, `home-ui-refresh` | WIP — 0.1.7 current manifest is offline/VM-validated; car evidence is 0.1.5/0.1.6-era (rightmost AirPlay tab and Pi Netbridge tab observed 2026-12-16), 0.1.7 AirPlay-order merge not car-retested |
+| `networking-ssh` | `app` / `package` | Networking SSH tab override (no tile) | page only; requires `ui.host.network@1` + `wifi.radio@1`; no services/data | WIP/offline-only — manager manifest/source tests and Qt 6 host fixture; not car-validated |
+| Network host | `app` / `package` | Network tabs/pages | per provider | fixed reviewed catalog; `netbridge` adds the Pi Netbridge tab and `networking-ssh` overrides SSH when installed |
+
+Non-schema-2 legacy/reference lanes in the same workspace:
+
+- `net-tools` — legacy live installer (not a schema-2 package): car-validated
+  2026-12-15 for install, SFTP, modern/legacy SCP and HTTP/HTTPS wget with CA
+  rejection; its read-only-remount retry fix is offline-only pending a car
+  re-check, and uninstall was fake-root only. Deprecated for new installs; see
+  `docs/38-installation-and-migration.md`.
+- `hudnav` / `projection` — HUD Nav backend and Projection+ legacy USB/SSH
+  reference lane: WIP, car-proven/run only on one AU 260319 car; not
+  car-tested on EU 260128; not schema-2 manager packages. See
+  `packages/hudnav/docs/STATUS.md` and `packages/projection/docs/STATUS.md`.
 
 No package-manager path is **generally** car-validated; the single-package
-`scourge-shot` evidence above (and in `docs/32-car-devloop.md`) is the
-exception. Labels must say `offline-only`, `VM-validated`, `WIP` or
-`car-validated` with evidence.
+`scourge-shot` evidence above (historical disclosure in
+`docs/32-car-devloop.md`; see `docs/38` §5) is the
+exception, qualified to the car-tested upgrade-bundle manifest
+(`sha256 381cc679…`); the committed fresh-install manifest
+(`sha256 0b28af28…`) is offline-gated only. Labels must say `offline-only`,
+`VM-validated`, `WIP` or `car-validated` with evidence.
 
 **Car-online non-persistent validation (2026-12-16).** With the owner's
 clearance, on the owner's parked car (kernel 4.1.27-abl, vendor systemd 225,

@@ -6,7 +6,10 @@ TARGET: Ioniq 5 Gen5W_L (Linux), firmware 260128 (EU).
 rule, the rendered `nft` table, the listener audit and the daemon bind refusal
 are covered by Rust unit tests and by the `package-netpolicy` host/VM test.
 Nothing here has been exercised on the car's client-mode network yet, and the
-vendor systemd cannot express `IPAddressAllow=` (see §6).
+vendor systemd cannot express `IPAddressAllow=` (see §6). The schema-2
+`networking`/`networking-ssh` packages add no listeners or services; `netbridge`
+exposes only loopback `127.0.0.1:8097`. See
+`docs/38-installation-and-migration.md` for package installation/migration.
 
 ## 1. The rule
 
@@ -270,6 +273,21 @@ Residual, stated plainly:
 
 ## 7. Verification
 
+**Clean-checkout prerequisite:** generate the gitignored
+`config/update_gates.json` from the pinned patch tables before building or
+testing the manager: `python3 tools/gen_update_gates.py` (pass
+`--stock-tar work/stock-plain.tar.gz` when producing a provisioned release
+table). See
+[`docs/38-installation-and-migration.md`](38-installation-and-migration.md)
+§2.1. These checks are host/VM-only and do not change the car-pending status
+above. They are **not guaranteed network-free**: `packages/manager/scripts/test.sh`
+uses the pinned toolchain with a separate gitignored `CARGO_HOME`
+(`third_party/rust/cargo-home`) and `cargo test --locked` without `--offline`,
+so a cold cache can use the network; `packages/manager/scripts/build.sh` also
+runs `cargo vendor` when `--fetch` is passed or the vendor tree is missing.
+Fetch/prime the toolchain and crates first
+(`scripts/00_fetch_rust.sh`, vendor step) before treating a run as offline.
+
 ```
 sh packages/manager/scripts/test.sh                    # workspace tests
 sh packages/manager/scripts/build.sh                   # static-musl binaries
@@ -277,7 +295,9 @@ cd tools/vm && python3 -m unittest tests.test_netpolicy -v
 python3 scripts/policy_check.py all --range <base>..HEAD
 ```
 
-Covered offline: shape validation (IPv4/IPv6, wildcard, hostname, duplicates),
+Covered by host tests (offline once the pinned Rust toolchain and crate cache
+are populated; see the network caveat above): shape validation (IPv4/IPv6,
+wildcard, hostname, duplicates),
 plan rejection naming the unit and address, the AirPlay grant (media allowed,
 control loopback-only, a second unit cannot borrow it, the control port cannot
 be widened, a different executable at the granted unit is rejected), the

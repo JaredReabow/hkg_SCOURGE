@@ -17,7 +17,7 @@ Ioniq 5 Gen5W_L, 260128 (EU) unless noted.
 | `firmware audit: ver.sha ... but header identity and rows verify` | This is an official server repack: HMG changed the `.ver` header's package-id counter (e.g. `1489` → `101489`), so the file hash/size move while every row is identical. Warning only; continue. Do not "fix" the package. |
 | `ERROR: missing input/mango-rootfs.tar.gz` after `01_stage_inputs.sh --download` | Older staging bug: `--download` wrote the package tree into `input/` without copying the four staged inputs. Current `--download` downloads into `input/package_stock/` and stages from there; re-run it. |
 | `gzip -t` fails on the decrypted plaintext | Trailing 8 bytes were stripped from the genuine stream, or a non-gzip input. Re-decrypt from the staged container. |
-| Build output does not match the known-good table | Stop. Compare inputs first (locks gates), then each intermediate (`work/` artifacts) against the docs/03 table. Do not deploy a mismatched build. |
+| Build output does not match the docs/03 known-good table | Expected for the current tree: the builder/verifiers use **build-6 WIP** inputs (`config/messages.json`, all 26 locales), while docs/03's table is historical **build 5** and its retired `config/message.txt` is absent. Stop. Do not deploy as supported, edit the table, or change pins to make hashes agree. Record build 6's own hash table before an owner-approved, controlled validation run (stays WIP); owner manual parked-car acceptance is the release gate. Compare inputs/locks only when diagnosing an accidental mismatch against the matching build's own table. |
 | `ERROR: TE2 content key not set` | Run `scripts/00_fetch_third_party.sh`, or fill `config/key.local` (see `config/key.local.example`). |
 | `xz`/`venv` errors in `00_env.sh` | Install python3-venv/python3-virtualenv via your package manager first. |
 
@@ -77,7 +77,8 @@ public-internet probe failures alone do not diagnose a SIM/subscription fault.
 
 | Symptom | Cause / fix |
 |---|---|
-| `PREFLIGHT: OK` but a hash differs from docs/03 | The known-good table covers the validated message/config; a deliberately changed `config/messages.json` changes the rootfs hashes by design — re-record them and re-validate the image. |
+| `PREFLIGHT: OK` but a hash differs from docs/03 | `05_verify_rootfs.py` prints sha256 but does not enforce the historical build-5 pins, and `09_preflight.sh` checks offline structure, inventory and SBOM only. The current build-6 WIP path uses `config/messages.json` and differs from the build-5 table by design. Stop; `PREFLIGHT: OK` is not car validation or release acceptance. |
+| `PREFLIGHT: OK` with `SCOURGE_SKIP_USB_IMAGE=1` | The USB image and `regions.json` were not checked. This is payload-only preflight, not a full release gate. |
 | `PACKAGE VERIFY: FAIL` on extra files | Only `BUILD.txt` and `MANIFEST.sha256` may be extras in a package tree. |
 | Manifest verifies locally, fails on the stick | Truncated copy — re-copy and re-verify on the stick. |
 | QML loads on the host but not on the car | Host Qt vs vendor Qt mismatch. Run the firmware's own `/usr/bin/qt5/qmllint` over every shipped QML file before deploying (docs/07, "Validating without the car"). |

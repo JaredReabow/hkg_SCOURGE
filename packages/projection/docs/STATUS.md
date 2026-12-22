@@ -1,6 +1,6 @@
 # Projection+ — status (2026-11-27)
 
-**WIP. Car-run once on the contributor's AU 260319 car only (see Car log): install, tile, status page. Restore is fake-root host-tested only. Settings changes from the page and Android Auto status are not yet car-tested.**
+**WIP. Car-run once on the contributor's AU 260319 car only (see Car log): install, tile, status page. Restore is fake-root host-tested only. Settings changes from the page and Android Auto status are not yet car-tested. Not car-tested on EU 260128. The legacy USB/SSH install route is deprecated for new installs — see `docs/38-installation-and-migration.md`; the uninstall/restore tooling below is retained for existing installs/rollback.**
 
 | Part | State |
 |---|---|

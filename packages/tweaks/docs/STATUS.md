@@ -1,7 +1,19 @@
-# Status — Tweaks app build
+# Status — Tweaks app build (legacy monolith; historical)
 
 **Date:** 2026-11-17
 **Target:** Ioniq 5 Gen5W, `NE_E.EUR.S5W_L.001.001.260128`
+
+> **Lane notice:** this records the legacy build-5 Tweaks monolith installer
+> evidence and is not validation of the manager-first split packages as a
+> whole. Limited split car evidence exists only for the `tweaks` host 0.1.4
+> (car-tested 2026-12-18 in host scope: managed 0.1.3→0.1.4 upgrade,
+> AppHomeScreen restart, 10 min DLT with no errors) and `tweaks-core` 0.2.4
+> (2026-12-16 parked-car debloat apply/remove/restore + narrowed two-plugin
+> clean reboot; all-seven reboots hung; current core 0.2.5 / 2026-12-22 fixes
+> are host/VM-only). Split modules, split migration/rollback and `reboot`
+> remain WIP/car-pending; this is not general split validation.
+> `tweaks-debloat-systemd-tune` is BREAKS UI LOAD — DO NOT USE. Legacy
+> standalone/combo new installs are deprecated; see `docs/38` and `docs/25`.
 
 ## Done
 

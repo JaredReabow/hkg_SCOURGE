@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Package the migration staging tree and verify its build identity."""
+"""QUARANTINED historical migration packager; refuses new packaging."""
 import hashlib
 import json
 import os
@@ -11,11 +11,16 @@ import zipfile
 
 from build_id import build_id
 
+print("ERROR: packages/migrate is QUARANTINED historical/unsupported; STOP and "
+      "preserve state (docs/38 §3.1); new packaging is disabled.", file=sys.stderr)
+raise SystemExit(2)
+
+# Historical packaging source below is retained for audit only.
 tree = Path(sys.argv[1]).resolve()
 identity = build_id()
 (tree / "payload/build-id.txt").write_text(identity + "\n")
 metadata = {"build_id": identity, "app": "migrate",
-            "validation": "built; hardware/car validation pending",
+            "validation": "quarantined historical packaging; unsupported, not car-validated",
             "sha256": {str(p.relative_to(tree)): hashlib.sha256(p.read_bytes()).hexdigest()
                        for p in sorted(tree.rglob("*")) if p.is_file()
                        and p.name not in {"manifest.md5", "build.json"}}}
@@ -32,4 +37,4 @@ with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as output
             entry.compress_type = zipfile.ZIP_DEFLATED
             output.writestr(entry, path.read_bytes())
 os.replace(temporary, archive)
-print(f"Release build {identity}: {archive}")
+print(f"Historical audit build {identity}: {archive}")

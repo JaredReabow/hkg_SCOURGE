@@ -1,9 +1,16 @@
-# Networking app: curated fixed-map prototype (WIP)
+# Networking app: curated fixed-map host (WIP)
 
-Status: **prototype / WIP — offline Qt 6 only.** No installer ships this page
-yet and nothing here is car-validated. The package-platform adapter host and
-schema-2 manager API are separate WIP work; this note describes the contract
-the prototype assumes so the two can meet without forking the host model.
+Status: **fixed-map host shipped as the schema-2 `networking` package (current
+manifest 0.1.7); offline Qt 6 tests plus partial car observations; not a
+generally car-validated release.** The page is installed by `packages/networking`
+(0.1.5/0.1.6-era car observations: rightmost AirPlay tab and Pi Netbridge tab
+on 2026-12-16); `networking-ssh` 0.1.0 provides the additive SSH tab and
+`netbridge` 0.1.4 adds the Pi Netbridge tab. The 0.1.7 AirPlay-tab-order merge
+is offline/VM-only pending a car re-test, and vendor Qt 5 behavior on the real
+car host remains unproven. This note describes the contract the fixed-map host
+uses; dynamic `ui.contributions@1` network pages remain disabled. For the
+manager-first installation/migration flow see
+`docs/38-installation-and-migration.md`.
 
 ## 1. What the app is
 
@@ -150,11 +157,11 @@ proxy those controls.
 
 ## 4. Normative contribution contract: not defined here
 
-This prototype is a **fixed-map fallback spike**. It does not define or fork the
+This is the **fixed-map fallback host**. It does not define or fork the
 package UI-contribution contract. The normative package surface is
 `docs/25-package-platform.md` §6; the shared contract is
-`docs/26-ui-contributions.md` (TS0 landed: schema and validator only; the
-Network host wiring is TS1+ and still pending).
+`docs/26-ui-contributions.md` (schema and validator landed; the Network host
+does not consume the registry yet).
 
 Until the Network host consumes `ui.contributions@1`:
 
@@ -164,9 +171,12 @@ Until the Network host consumes `ui.contributions@1`:
 - keep dynamic package QML disabled until the vendor Qt 5.4 loader spike
   passes, per docs/25 §6.
 
-When the Network host wiring lands (TS1+), replace the static lookup with the
-host-owned `ui.contributions@1` registry (`ui.host.network@1`) and a
-host-owned fixed component map. The host still derives the QML path; no manager or package
+The shipped `networking` manifest provides `ui.host.network@1` and
+`networking-ssh` requires it plus `wifi.radio@1`, but both are served by this
+fixed catalog/`GET /packages` path rather than dynamic registry loading. When
+the Network host wiring lands, replace the static lookup with the host-owned
+`ui.contributions@1` registry (`ui.host.network@1`) and a host-owned fixed
+component map. The host still derives the QML path; no manager or package
 response may supply a URL or source path.
 
 ## 5. Why the allowlist matters
@@ -223,7 +233,8 @@ it keeps "installed package" from meaning "arbitrary UI code".
 
 `packages/scourge-ui/tests/networking/test_networking_qml.sh` runs a Qt 6
 offscreen `qmltestrunner` fixture with stub vendor singletons and a loopback
-manager stub (`manager_stub.py`). It covers:
+manager stub (`manager_stub.py`). It has **15 QML cases** (13 test functions +
+init/cleanup) and covers:
 
 - AirPlay plus the four `wifi` sections expose five tabs; switching tabs
   closes the old page and opens the new one;
@@ -260,22 +271,26 @@ Screenshots are written to `/tmp/opencode/networking-qt/` by default
 ## 8. Open items / blockers
 
 - **Package ids are reconciled for the owner build.** The catalog maps
-  `airplay`, the four sections of the monolithic `wifi` package, and the
-  `netbridge` plugin's Pi Netbridge tab; the old standalone `carplay`/`ssh`
-  ids are intentionally not mapped because those providers are owned by `wifi`
-  on this unit.
-- **Adapter host and schema 2 are not in this branch.** `ScourgePage.qml`,
-  the adapter Loader and `patch_advanced.py` live in the package-platform WIP.
-  This branch only carries the new Networking prototype; it does not wire the
-  tile into the HomeScreen precision allocator yet.
-- **The Network host does not consume `ui.contributions@1` yet.** TS0 landed
-  the contract, schema and validator only; TS1+ owns the registry/host wiring.
-  The current prototype uses `/packages` plus the static catalog as a
-  fixed-map fallback. When the host wiring lands, replace it with the
-  host-owned registry (`ui.host.network@1`); do not invent `ui.tabs`.
+  `airplay`, the four sections of the monolithic `wifi` package, the additive
+  `networking-ssh` override and the `netbridge` plugin's Pi Netbridge tab; the
+  old standalone `carplay`/`ssh` ids are intentionally not mapped because those
+  providers are owned by `wifi` on this unit.
+- **The package adapter host is present in-tree but not consumed for dynamic
+  network pages.** `networking` 0.1.7 ships this page/tile through the adapter
+  contract; the production adapter host is Qt 6 offscreen-tested only and
+  vendor Qt 5.4/car feedback on this host remains partial. The page is not
+  patched into the stock HomeScreen by a legacy patcher.
+- **The Network host does not consume `ui.contributions@1` yet.** The
+  validator/schema are landed and the Tweaks control side is separate; network
+  registry/host wiring remains pending. The current `networking` host uses
+  `/packages` plus the static catalog as a fixed-map fallback. When the host
+  wiring lands, replace it with the host-owned registry (`ui.host.network@1`);
+  do not invent `ui.tabs`.
 - **A tab for a deprecated/legacy install is deliberately absent.** Old WiFi
   (`wifi1b`/legacy `wifi`) is not mapped to a tab here; only the post-migration
   `wifi` package is. Legacy QML must not be loaded as an adapter page.
-- **Car validation remains pending.** Treat every screen here as
-  offline-tested only until the package platform and the car runbooks say
-  otherwise.
+- **Car validation is partial and version-specific.** The 0.1.5/0.1.6-era
+  host was observed on the owner car 2026-12-16 (rightmost AirPlay tab, Pi
+  Netbridge tab); the current 0.1.7 and `networking-ssh` 0.1.0 remain
+  offline/VM-only until a fresh car run. Treat every screen here as
+  offline-tested for the current artifacts.

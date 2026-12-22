@@ -11,11 +11,16 @@ works). Install Ghidra per upstream; never vendor it.
 
 ## The patch sets this applies to
 
-| Target | Stubs | Semantics |
+This is historical porting guidance, not a complete current patch inventory.
+The authoritative current counts and roles are in docs/03, docs/08 and
+docs/17; do not copy 260128 offsets to another build.
+
+| Target | Stubs in the current inventory | Semantics |
 |---|---|---|
-| `/app/bin/AppUpgrade` | 4 (two TE2-metadata wrappers, one helper, one final hash/RSA verifier) | `31 C0 C3` = `xor eax,eax; ret` — these gates return **0 on success** |
+| `/app/bin/AppUpgrade` | 5 (four SCOMO entries plus the FUMO entry; originally four in this guide's SCOMO scope) | `31 C0 C3` = `xor eax,eax; ret` — these gates return **0 on success** |
 | `/app/bin/AppScomoDM` | 2 (button-gate verifier + shared entry) | same |
-| (future) `/app/bin/AppLauncher` | 2 (`.sign` readSection gate, navi CheckSign) | `B8 01 00 00 00 C3` = `mov eax,1; ret` — these gates return **true on success** (note the different polarity!) |
+| `/app/bin/AppDMClient` | 2 (button gate) | same |
+| `/app/bin/AppLauncher` | 2 (`.sign` readSection gate, navi CheckSign) — already present since build 5, not future | `B8 01 00 00 00 C3` = `mov eax,1; ret` — these gates return **true on success** (note the different polarity!) |
 
 Always read the decompilation to confirm which polarity a gate uses before
 choosing stub bytes.
@@ -66,9 +71,11 @@ The script (first-party, `tools/ghidra/scourge_anchors.py`):
 ## Step 4 — confirm by reading
 
 The script narrows; judgment stays with you. Read the decompilation and
-confirm the four roles: the wrappers parse TE2 metadata then call the
+confirm the four SCOMO roles: the wrappers parse TE2 metadata then call the
 helper; the helper calls the final verifier; the final verifier performs
-the hash/RSA comparison. On 260128 the shape was:
+the hash/RSA comparison. FUMO and the other binaries in the current inventory
+are separate entries outside this four-role SCOMO shape. On 260128 the SCOMO
+shape was:
 
 ```
 FUN_002f5ba0 → metadata parse → FUN_002f5b60 → FUN_002f5a00 (final)
@@ -91,16 +98,23 @@ Record for each confirmed function: name, engine offset, **file offset**
 Write the new offsets/expected-bytes/hashes as a NEW
 `config/firmware_locks.env` section, then rebuild via docs/03 — the
 existing pipeline (`03_patch_payload.py`, guard, verifiers, preflight)
-enforces the new gates mechanically. Bench-test before any car session.
+enforces the new gates mechanically. The current tree's build path is WIP
+build 6; record its own complete hash table before an owner-approved,
+controlled parked-car validation run (which stays WIP). Owner manual
+parked-car acceptance in docs/03 is the release gate; do not present or
+deploy as supported before it is recorded. Bench-test before any car
+session.
 
 ## Data patches (no Ghidra needed)
 
 - **Boot message:** parse the new firmware's
   `AppStandbyClock/localization/{ts,qm}/translation_*` for the
-  `SAFETY_OBEY` keys; add every locale to `config/messages.json`. The
-  patcher locates each entry by the Qt key hash and the message must fit
-  that locale's stock slot (the tightest on 260128 is `zh-cmn`, 64 UTF-16
-  units); the patch is length-preserving UTF-16BE with U+0020 padding.
+  `SAFETY_OBEY` keys; add every locale to `config/messages.json` (current
+  build-6 WIP input; historical build 5 used the retired `config/message.txt`
+  for en-gb/en-au only). The patcher locates each entry by the Qt key hash
+  and the message must fit that locale's stock slot (the tightest on 260128
+  is `zh-cmn`, 64 UTF-16 units); the patch is length-preserving UTF-16BE
+  with U+0020 padding.
 - **`.ver` rows:** find rows by `mango-rootfs.tar.gz` / `AppUpgrade`
   filename; recompute CRCs with `tools/patch_ver*.py`.
 - **QML bases:** register the new stock QML hashes in the package
