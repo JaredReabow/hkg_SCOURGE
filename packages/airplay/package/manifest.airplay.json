@@ -120,15 +120,15 @@
       {
         "level": "offline-validated",
         "name": "manager-plan-apply",
-        "note": "scourge-pkg plan PASS on Phase 1B (manager 0.9.0); apply/remove/rollback exercised by the temp-FS lifecycle tests; car apply/rollback pending"
+        "note": "scourge-pkg plan PASS on Phase 1B (manager 0.9.0); apply/remove/rollback exercised by the temp-FS lifecycle tests; car apply exercised 2026-12-16 (owner observation), rollback pending"
       },
       {
-        "level": "unvalidated",
+        "level": "wip",
         "name": "car",
-        "note": "not installed or run on the vehicle"
+        "note": "2026-12-16 parked-car bench session exercised the normal package (owner observation, removed afterward); foreground/return-Home/rotation/silent-audio issues found; follow-up fixes offline-validated only, car re-test and structured round pending"
       }
     ],
-    "level": "offline-validated"
+    "level": "wip"
   },
   "version": "0.1.0"
 }

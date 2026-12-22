@@ -168,7 +168,7 @@ repo.
     material never gets our header.
 - Package installers follow the docs/06 house rules (manifest, stock-hash
   guards, backups, idempotency, explicit status lines).
-- Docs are numbered `docs/01–34`; UI research lives in `docs/ui/`.
+- Docs are numbered `docs/01–36` (open-ended); UI research lives in `docs/ui/`.
 - `tools/car-assets/` is a first-party capture/extraction lane. Its outputs
   (`captures/`, `car-assets/`) are local-only and gitignored; tests live under
   `tools/vm/tests/` so the VM gate covers them.

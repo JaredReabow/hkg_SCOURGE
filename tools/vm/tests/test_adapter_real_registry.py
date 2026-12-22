@@ -45,7 +45,7 @@ GATE = REPO / "packages/ui-adapter-spike/tests/test_adapter.sh"
 SUPPORT = REPO / "packages/ui-adapter-spike/tests/real-registry/support/common"
 QML_ROOT = "app/share/AppHomeScreen/qml_eco3.0"
 OEM_ROOT = "/app/share/AppHomeScreen/qml_eco3.0/"
-PACKAGES = ("tweaks-core", "tweaks", "reboot", "battery")
+PACKAGES = ("tweaks-core", "tweaks", "reboot", "power-telemetry", "battery")
 TILES = ("tweaks", "battery", "reboot")
 # Battery's page is the docs/25 contract page: requested/open()/close().
 ALLOW_DRIVING = {"tweaks": True, "reboot": True, "battery": True}
@@ -56,6 +56,8 @@ BUILDERS = (
 )
 BATTERY_SRC = "packages/battery/src"
 BATTERY_BUILDER = "packages/battery/package/build_bundle.py"
+POWER_TELEMETRY_DIR = "packages/power-telemetry"
+POWER_TELEMETRY_PAYLOAD_BUILDER = "packages/power-telemetry/scripts/build_payload.sh"
 FALLBACK_RUNNER = "/usr/lib/qt6/bin/qmltestrunner"
 
 # Vendor names the installed package QML binds. Replaced with literals in the
@@ -181,6 +183,53 @@ def build_battery_bundle(work: Path, fs: Path) -> Path:
     return bundle
 
 
+def build_power_telemetry_bundle(work: Path, fs: Path) -> Path:
+    """Build the real power-telemetry schema-2 bundle against a synthetic vendor pin.
+
+    Battery 2.0 requires the scourge.power-telemetry@1 capability, which this
+    package provides. The payload is compiled from the package's own C source
+    via its build script; the manifest hashes are refreshed to match the built
+    bytes and the vendor-copy system change is pinned to a synthetic
+    /usr/bin/dbus-send in the fixture fs root.
+    """
+    pkg = REPO / POWER_TELEMETRY_DIR
+    subprocess.run(["sh", str(REPO / POWER_TELEMETRY_PAYLOAD_BUILDER)],
+                   check=True, stdout=subprocess.DEVNULL)
+    payload_dir = pkg / "out/usb/payload"
+
+    vendor = fs / "usr/bin/dbus-send"
+    vendor.parent.mkdir(parents=True, exist_ok=True)
+    if not vendor.exists():
+        vendor.write_bytes(
+            b"#!/bin/sh\n# synthetic vendor for the adapter fixture\nexit 0\n")
+        vendor.chmod(0o755)
+
+    manifest = json.loads((pkg / "manifest.json").read_text())
+    for entry in manifest["payload"]:
+        source = payload_dir / entry["path"]
+        entry["sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+        entry["size"] = source.stat().st_size
+    for entry in manifest["files"]:
+        source = payload_dir / entry["payload"]
+        entry["sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+        entry["size"] = source.stat().st_size
+    for change in manifest.get("system_changes", []):
+        if change.get("kind") == "vendor-copy":
+            source = fs / change["source"].lstrip("/")
+            change["sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+
+    bundle = work / "bundles/power-telemetry"
+    (bundle / "payload").mkdir(parents=True, exist_ok=True)
+    for entry in manifest["files"]:
+        source = payload_dir / entry["payload"]
+        dest = bundle / "payload" / entry["payload"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+        dest.chmod(entry["mode"])
+    (bundle / "manifest.json").write_text(json.dumps(manifest) + "\n")
+    return bundle
+
+
 class AdapterRealRegistryTest(unittest.TestCase):
     maxDiff = None
 
@@ -193,7 +242,7 @@ class AdapterRealRegistryTest(unittest.TestCase):
             raise unittest.SkipTest("qmltestrunner (Qt 6) is unavailable")
         if not shutil.which("make") or not shutil.which("cc"):
             raise unittest.SkipTest(
-                "make/cc are needed to build the Reboot and Battery daemons")
+                "make/cc are needed to build the Reboot, Battery and power-telemetry daemons")
         if not shutil.which("readelf"):
             raise unittest.SkipTest(
                 "readelf is needed for the Battery static-ELF gate")
@@ -232,10 +281,13 @@ class AdapterRealRegistryTest(unittest.TestCase):
                                env=build_env, stdout=subprocess.DEVNULL)
 
             battery = build_battery_bundle(work, fs)
-            # Providers first: the Tweaks host needs tweaks-core's capability.
+            power_telemetry = build_power_telemetry_bundle(work, fs)
+            # Providers first: the Tweaks host needs tweaks-core's capability,
+            # and Battery 2.0 needs power-telemetry's scourge.power-telemetry@1.
+            custom = {"battery": battery, "power-telemetry": power_telemetry}
             for package in PACKAGES:
-                bundle = battery if package == "battery" \
-                    else helpers.build_bundle(package, bundles)
+                bundle = custom.get(package) \
+                    or helpers.build_bundle(package, bundles)
                 helpers.apply(bundle, env)
 
             registry = json.loads((root / "ui/registry.json").read_text())

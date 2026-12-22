@@ -241,8 +241,9 @@ case "$SCENARIO" in
 
         # netpolicy-allowlist: the inventory pins interface and executable,
         # with exactly seven LAN rows (main AirPlay TCP/UDP 7100-7102 plus
-        # owner-override TCP 7100) and seven loopback rows (four older control
-        # ports, Pi Netbridge 8097, AirPlay supervisor 8096 and owner 8096).
+        # owner-override TCP 7100) and nine loopback rows (four older control
+        # ports 8091/8092/8094/8095, Pi Netbridge 8097, power-telemetry 8098,
+        # ABRP forwarder 8099, AirPlay supervisor 8096 and owner-override 8096).
         apply_rc=0
         if "$PKG" netpolicy --apply --json > "$work/apply.json" 2> "$work/apply.err"; then
             apply_rc=0
@@ -257,11 +258,13 @@ case "$SCENARIO" in
         # exceptions (SSH 22 and vendor CarPlay 7000); the supervisor owns
         # the AirPlay loopback 8096 row and the main receiver owns 7100-7102.
         if [ "${lan_rows:-0}" = 7 ] && [ "${wlan_rows:-0}" = 9 ] \
-            && [ "${loop_rows:-0}" = 7 ] && [ "${lo_rows:-0}" = 7 ] \
+            && [ "${loop_rows:-0}" = 9 ] && [ "${lo_rows:-0}" = 9 ] \
             && grep -q 'airplay/bin/airplay-supervisor' "$work/apply.json" \
             && grep -q 'netbridge/bin/netbridge_daemon' "$work/apply.json" \
             && grep -q 'airplay-owner-override/bin/airplay-receiver' "$work/apply.json" \
             && grep -q '"port": 8097' "$work/apply.json" \
+            && grep -q '"port": 8098' "$work/apply.json" \
+            && grep -q '"port": 8099' "$work/apply.json" \
             && grep -q '"port": 7101' "$work/apply.json" \
             && grep -q '"port": 7102' "$work/apply.json"; then
             echo 'HARNESS_CHECK netpolicy-allowlist PASS'

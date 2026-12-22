@@ -1,6 +1,6 @@
 {
   "format": "scourge-airplay-plan-evidence-v1",
-  "recorded": "2026-12-16",
+  "recorded": "2026-12-22",
   "manager_version": "0.9.0",
   "firmware": "NE_E.EUR.S5W_L.001.001.260128",
   "payload": "fixed fixture binaries created by tests/test_plan_evidence.py; not the built receiver",
@@ -9,8 +9,8 @@
     "airplay": {
       "version": "0.1.0",
       "files": 13,
-      "plan_id": "plan-9db1403690efa3e4",
-      "plan_sha256": "9db1403690efa3e4023c29361497bfba2509596b21563ae1c3f1ccfab8f86d25",
+      "plan_id": "plan-84ce699a6ef1db05",
+      "plan_sha256": "84ce699a6ef1db0517190d971f1abe1158045e7222dde9b071dc492f62cef28d",
       "warnings": [
         {
           "id": "warn-527e0957e6f7e93f",
@@ -25,7 +25,7 @@
           "h1": false
         },
         {
-          "id": "warn-b2b77e8958f672fe",
+          "id": "warn-d0288b181046fd8b",
           "family": "validation-not-car",
           "severity": "soft",
           "h1": false

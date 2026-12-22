@@ -986,7 +986,7 @@ def main() -> int:
         print("\n".join(f"FAIL: {problem}" for problem in problems),
               file=sys.stderr)
         return 1
-    print("PASS: thirteen schema-2 manifests, contributions, QML and docs are conformant")
+    print("PASS: sixteen schema-2 manifests, contributions, QML and docs are conformant")
     return 0
 
 

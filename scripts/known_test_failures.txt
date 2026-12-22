@@ -12,7 +12,6 @@
 # build outputs (pinned compat kernel/initramfs, share trees, probe frames)
 # that exist on the author's machine but not in a clean checkout. They are
 # expected to go green wherever the tools/vm build has been run.
-test_compat_mode.CompatModeTests.test_compat_refuses_kernel_pin_mismatch :: needs the locally pinned compat kernel artifacts; clean-checkout red, passes after compat/pin-kernel.sh
 test_network.NetworkTests.test_conformance_rejects_network :: error ordering depends on the built share/compat artifacts; clean-checkout red
 test_share.ShareTests.test_missing_share_directory_is_rejected :: error ordering depends on the built share/compat artifacts; clean-checkout red
 test_usb_passthrough.UsbPassthroughTests.test_invalid_id_and_vendor_mode :: error ordering depends on the built share/compat artifacts; clean-checkout red

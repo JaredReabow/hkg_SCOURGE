@@ -1213,7 +1213,7 @@ integration evidence, not a platform-owned package.
 | `scourge-ui` | `platform` / `system` | one tile | none | WIP |
 | `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
 | `java` | `runtime` / `package` | none | self-contained runtime under `/rw_data/java` | USB payload lane (docs/21); not a managed schema-2 package yet |
-| `airplay` | `app` / `package` | one tile (adapter) | receiver + helpers | Future; separate workstream |
+| `airplay` | `app` / `package` | Networking tab (no standalone tile) | receiver + supervisor | WIP — offline/host validated; 2026-12-16 parked-car bench session exercised the normal package (owner observation, removed afterward) and found foreground/return-Home/rotation/silent-audio issues; follow-up fixes offline-validated only, car re-test pending |
 | `netbridge` | `app` / `package` | Networking page tab | port 8097 | schema-2 provider plugin + daemon (0.1.4); 0.1.3 applied on owner car 2026-12-16 and verified after car reboot (API/route/DNS, Pi Netbridge tab visually showing Active/usb0/DNS/storage); 0.1.4 review-hardening (stale managed-backup restore safety, symlink-loop/chain refusal) offline-validated, car deploy and live toggle check pending |
 | Network host | `app` / `package` | Network tabs/pages | per provider | fixed reviewed catalog; `netbridge` adds the Pi Netbridge tab |
 
@@ -1285,7 +1285,7 @@ and it was uninstalled from the car (see the 2026-12-21 note above).
 | Layer | Proves |
 |---|---|
 | Rust unit/integration | schema, planner, warnings, activation, transactions, jobs, adoption, replaces, layout, API |
-| Python | layout allocator, policy, build scripts, migrate, accepted QML, contribution validator, `test_manifest_conformance.py` (thirteen package manifests + docs table) and `test_manager_api_docs.py` (§2.8 vs router) |
+| Python | layout allocator, policy, build scripts, migrate, accepted QML, contribution validator, `test_manifest_conformance.py` (sixteen package manifests + docs table) and `test_manager_api_docs.py` (§2.8 vs router) |
 | Qt offscreen | 1920/1280, tiles/pages, controls, driving/foreground, warning/error states |
 | `tools/vm` | manager transactions, rollback, dependency removal, registry, migration, daemon network policy (`package-netpolicy`); Mode V lifecycle + A2 adopt/migrate/inverse PASS on the fidelity image with the release manager (run `1796897019189840935`); the vendor dispatch install arm PASS with the image-baked manager (run `1796897383635678034`); package-run sidecars extracted and validated with `extract-package-runs.py` and `check-package-run.py` |
 | External stock-init VM | authentic Home/All Apps and page rendering; `/app` is read-only, so use a test binding/rebuilt image |

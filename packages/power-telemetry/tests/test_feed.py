@@ -72,7 +72,7 @@ def free_port():
 def main():
     if subprocess.run(["ip", "link", "show", IFACE],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
-        print(f"skip: {IFACE} not available (run in VM with vcan)")
+        print(f"SKIP: {IFACE} not available (run in VM with vcan)")
         return 0
     if not DAEMON.exists():
         raise SystemExit(f"missing {DAEMON}; build power-telemetry first")

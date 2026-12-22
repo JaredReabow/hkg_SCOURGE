@@ -27,8 +27,17 @@ Checks:
           codified exception list (AGENTS.md, Repo conventions).
   oem     No OEM-derived file is added: path rules plus a sha256 match
           against the local `input/` tree when it exists. Scope is added
-          files only; QML/image additions warn instead of blocking
-          (grandfathered battery class, pending the un-publish decision).
+          files only. QML/image additions under `packages/` are first-party
+          warnings, not blocks, and are warned before the input/ hash check:
+          they may be legitimate first-party deltas, and firmware-archive
+          hash identity cannot be proven when the input is encrypted or not
+          staged locally (the sha256 match against `input/` is best-effort
+          for other added files and skipped when the tree is absent). The
+          warn-not-block policy for QML/images is deliberate: the
+          grandfathered battery stock-QML artifacts are pending an
+          un-publish decision, and blocking all QML additions would prevent
+          legitimate first-party UI work. Reviewers must confirm each warned
+          file is a first-party delta, not OEM bytes.
   refs    Path-like string values inside tools/vm scenario/profile JSON
           must resolve in-tree (dangling NOTES.md-style pointers block).
   ignore  The gitignore rules AGENTS.md promises actually ignore.
@@ -241,6 +250,18 @@ def input_tree_hashes() -> set[str] | None:
 
 
 def check_oem(added: list[str]) -> list[str]:
+    """Block OEM-derived additions; warn (not block) on packages/ QML/images.
+
+    QML and image files under packages/ are warned instead of blocked before
+    the input/ hash check: they may be legitimate first-party deltas (new UI
+    work) and firmware-archive hash identity cannot be proven when the
+    input/ tree is encrypted or not staged locally. The hash match below is
+    best-effort for other added files and silently skipped when input/ is
+    absent. The warn-not-block policy is deliberate: the grandfathered
+    battery stock-QML artifacts are pending an un-publish decision, and a
+    hard block would prevent first-party UI work. Reviewers must confirm
+    each warned file is a first-party delta, not OEM bytes.
+    """
     findings: list[str] = []
     hashes = input_tree_hashes()
     for path in added:

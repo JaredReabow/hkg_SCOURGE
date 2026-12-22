@@ -303,8 +303,8 @@ manager adoption path needs an exact inventory and is not in this draft.
   bundles, deterministically. The pinned evidence is the fixture-payload plan
   in `docs/plan-evidence.json` (fixed stand-in binaries;
   `tests/test_plan_evidence.py` recomputes it): normal `plan_id`
-  `plan-9db1403690efa3e4`, `plan_sha256`
-  `9db1403690efa3e4023c29361497bfba2509596b21563ae1c3f1ccfab8f86d25`
+  `plan-84ce699a6ef1db05`, `plan_sha256`
+  `84ce699a6ef1db0517190d971f1abe1158045e7222dde9b071dc492f62cef28d`
   writes 13 files; owner `plan_id` `plan-563535c64580229d`, `plan_sha256`
   `563535c64580229dccd04a4eda39fb5c359db481b846450abc0a5713663a9c2a`
   writes 12 files. Both emit `unsigned-bundle` hard/H1 (the smoke bundle is
@@ -315,7 +315,10 @@ manager adoption path needs an exact inventory and is not in this draft.
   per-warning IDs. Payload bytes are plan inputs, so a plan over the locally
   built receiver/helper/audio has different hashes and is not pinned. This is
   plan evidence only; apply/remove/rollback is exercised separately in temp FS
-  (see the lifecycle section), and car execution is not exercised.
+  (see the lifecycle section); a 2026-12-16 owner-observed bench session
+  exercised the normal package install/start/stop/remove on the car, while
+  structured car apply/rollback validation and follow-up re-tests remain
+  pending.
   `/service` Start/Stop, removal safety, wants sweep and the state record have
   separate offline manager tests.
 - `test_plan_evidence.py` (opt-in, not part of `test_scpkg.py`): rebuilds both
@@ -342,7 +345,10 @@ manager adoption path needs an exact inventory and is not in this draft.
   marker are covered by `test_package_qml.sh`/`test_scpkg.py`, not vendor Qt 5
   or the car.
 - Lifecycle: 3 temp-FS tests (apply/remove, default Off, owner H1, rollback);
-  see the lifecycle section. No car apply/rollback claim.
+  see the lifecycle section. No structured car apply/rollback validation
+  claim: the 2026-12-16 owner-observed bench session exercised the normal
+  package install/start/stop/remove, but rollback and follow-up re-tests
+  remain pending.
 - Audio parser (P5a): 15 host tests over the strict u32-LE dump walk and
   synthetic fixtures; decode/ALSA (P5b) hooks report `blocked`, never `pass`
   from the host.
@@ -377,9 +383,11 @@ manager adoption path needs an exact inventory and is not in this draft.
 - Schema-2 manager tests cover plan, exact receipt authority, `/service`
   Start/Stop (`approve:true`, bounded deadline; AirPlay Start exempt from the
   Park check), removal safety, wants sweep and service state. The temp-FS lifecycle covers
-  apply/remove/default Off/H1/rollback. Still pending: car apply/rollback,
-  default-Off-after-reboot on the car, real systemd behavior, and
-  legacy-conflict cleanup. The static bundle tests cover
+  apply/remove/default Off/H1/rollback. Still pending: structured car
+  apply/rollback validation (the 2026-12-16 owner-observed bench session
+  covered normal package install/start/stop/remove, not rollback or the
+  follow-up fixes), default-Off-after-reboot on the car, real systemd
+  behavior, and legacy-conflict cleanup. The static bundle tests cover
   manifest/service/path/prior and the Qt 6 page/adapter smoke only.
 - Do not install either bundle on a car as a finished package until vendor
   Qt 5.4 evidence, car apply/rollback and the car gates pass.

@@ -61,8 +61,18 @@ class CompatModeTests(unittest.TestCase):
                 launch.run("true", False, 5, kernel_target="compat")
 
     def test_compat_refuses_kernel_pin_mismatch(self) -> None:
-        with patch.object(launch, "verify_kernel_pin",
-                          return_value={"ok": False, "problems": ["version changed"]}):
+        # Patch the initramfs and kernel path checks to pass so only the pin
+        # check fires; this keeps the test hermetic in a clean checkout where
+        # the compat build artifacts do not exist.
+        fake_initramfs = self.root / "fake-initramfs.img"
+        fake_initramfs.write_bytes(b"fake initramfs")
+        fake_kernel = self.root / "fake-vmlinuz"
+        fake_kernel.write_bytes(b"fake kernel")
+        with patch.object(launch, "COMPAT_INITRAMFS", fake_initramfs), \
+                patch.object(launch, "compat_kernel_path",
+                             return_value=fake_kernel), \
+                patch.object(launch, "verify_kernel_pin",
+                             return_value={"ok": False, "problems": ["version changed"]}):
             with self.assertRaisesRegex(ValueError, "pin mismatch"):
                 launch.run("true", False, 5, kernel_target="compat")
 

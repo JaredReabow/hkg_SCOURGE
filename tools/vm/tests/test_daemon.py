@@ -235,6 +235,11 @@ class DaemonTests(unittest.TestCase):
         (VM / "compat" / "initramfs-linux.img").is_file(),
         "compat initramfs unavailable (public mirror)")
     def test_boot_failure_records_serial_tail_and_qemu_rc(self) -> None:
+        pin = launch.verify_kernel_pin()
+        if not pin["ok"]:
+            reason = "; ".join(pin.get("problems", [])) or pin.get(
+                "detail", "compat kernel pin unavailable")
+            self.skipTest("compat kernel pin mismatch: " + reason)
         with tempfile.TemporaryDirectory(prefix="vm-daemon-fail-") as tmp:
             root = Path(tmp)
             fake_rootfs = root / "rootfs.img"

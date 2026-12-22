@@ -78,7 +78,7 @@ def wait_for(fn, timeout=6.0):
 def main():
     if subprocess.run(["ip", "link", "show", IFACE],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
-        print(f"skip: {IFACE} not available")
+        print(f"SKIP: {IFACE} not available")
         return 0
     if not ABRP.exists() or not PT.exists():
         raise SystemExit("build power-telemetry and abrp before this test")

@@ -302,7 +302,7 @@ class ManagerBinaryTests(unittest.TestCase):
         # it arrives on any other interface, even with a 0.0.0.0 bind.
         self.assertIn('iifname != "wlan0" tcp dport 7100 drop', ruleset)
         self.assertIn('iifname != "lo" tcp dport', ruleset)
-        for port in (8091, 8092, 8094, 8095, 8096, 8097):
+        for port in (8091, 8092, 8094, 8095, 8096, 8097, 8098, 8099):
             self.assertIn(str(port), ruleset)
         check = nft_syntax_check(ruleset)
         if check is None:

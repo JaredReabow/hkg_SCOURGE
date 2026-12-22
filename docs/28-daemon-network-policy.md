@@ -144,7 +144,7 @@ table inet scourge_net {
     iifname "usb0" tcp dport 22 accept
     udp dport 5353 accept
     iifname "wlan0" tcp dport 7000 accept
-    iifname != "lo" tcp dport { 8091, 8092, 8094, 8095, 8096, 8097 } drop
+    iifname != "lo" tcp dport { 8091, 8092, 8094, 8095, 8096, 8097, 8098, 8099 } drop
   }
 }
 ```

@@ -63,12 +63,12 @@ step() {
     slug=$(printf '%s' "$name" | tr ' /' '__')
     printf '\n== %s\n' "$name"
     set +e
-    "$@" >"$TMP/$slug.out" 2>&1
+    ( set -e; "$@" ) >"$TMP/$slug.out" 2>&1
     rc=$?
     set -e
     cat "$TMP/$slug.out"
     if [ "$rc" -eq 0 ]; then
-        if grep -Eq 'skipped=[1-9]|^SKIP:' "$TMP/$slug.out"; then
+        if grep -Eiq 'skipped=[1-9]|^SKIP:|(^|; )skipping\b' "$TMP/$slug.out"; then
             printf 'SKIP %s (gate ran with skips; inspect the output)\n' "$name"
             SKIPPED=$((SKIPPED + 1))
         else
@@ -208,6 +208,75 @@ clean_image_tests() {
     sh scripts/tests/test_sbom_coverage.sh
 }
 
+airplay_suite() {
+    cd "$ROOT"
+    python3 packages/airplay/tests/test_scpkg.py &&
+    python3 packages/airplay/tests/test_plan_evidence.py \
+        --pkg-bin "$ROOT/packages/manager/out/bin/scourge-pkg" &&
+    python3 packages/airplay/tests/test_audio_isolation.py &&
+    sh packages/airplay/tests/package_qml/test_package_qml.sh
+}
+
+battery_suite() {
+    cd "$ROOT"
+    USB_DIR="$TMP/battery-usb"
+    sh packages/battery/scripts/build_payload.sh "$USB_DIR"
+    sh packages/battery/tests/test_installer.sh "$USB_DIR"
+    if command -v ip >/dev/null 2>&1 && ip link show vcan0 >/dev/null 2>&1; then
+        python3 packages/battery/tests/test_daemon.py
+    else
+        echo "SKIP: vcan0 unavailable; battery daemon bench not run"
+    fi
+    sh packages/battery/package/tests/run_all.sh
+}
+
+power_telemetry_tests() {
+    cd "$ROOT"
+    make -C packages/power-telemetry test
+}
+
+abrp_tests() {
+    cd "$ROOT"
+    sh packages/abrp/scripts/build_rust.sh &&
+    python3 packages/abrp/tests/test_forwarder.py &&
+    python3 packages/abrp/tests/test_feed_integration.py
+}
+
+debloat_plugins() {
+    cd "$ROOT"
+    python3 packages/common/test_debloat_plugins.py
+}
+
+tweaks_dlt() {
+    cd "$ROOT"
+    sh packages/tweaks-core/tests/test_dlt.sh
+}
+
+tweaks_core_remaining() {
+    cd "$ROOT"
+    sh packages/tweaks-core/tests/test_persist_read.sh &&
+    sh packages/tweaks-core/tests/test_restart.sh &&
+    sh packages/tweaks-core/tests/test_wrapper.sh
+}
+
+production_adapter_gate() {
+    cd "$ROOT"
+    # This gate already invokes check_contracts.py with its adapter dir.
+    sh packages/scourge-ui/tests/adapter/test_adapter_qml.sh
+}
+
+altui_gates() {
+    cd "$ROOT"
+    sh packages/scourge-ui/tests/altui/test_altui_qml.sh &&
+    sh packages/scourge-ui/tests/altui/test_altui_grid_qml.sh &&
+    sh packages/scourge-ui/tests/altui/test_configd.sh
+}
+
+pi_gadget_tests() {
+    cd "$ROOT/tools/vm"
+    PYTHONPATH=. python3 -m unittest tests.test_pi_gadget -q
+}
+
 # Static checklist: catches the mechanical misses that cost review cycles.
 static_checks() {
     cd "$ROOT"
@@ -251,6 +320,16 @@ step "scourge UI" ui_gate
 step "VM scenarios" vm_scenarios
 step "policy tests" policy_tests
 step "clean image tests" clean_image_tests
+step "airplay suite" airplay_suite
+step "battery suite" battery_suite
+step "power-telemetry tests" power_telemetry_tests
+step "abrp tests" abrp_tests
+step "debloat plugins" debloat_plugins
+step "tweaks dlt" tweaks_dlt
+step "tweaks core remaining" tweaks_core_remaining
+step "production adapter gate" production_adapter_gate
+step "altui gates" altui_gates
+step "pi gadget tests" pi_gadget_tests
 
 printf '\n'
 if [ "$FAILED" = 0 ]; then

@@ -253,7 +253,12 @@ class ScpkgTest(unittest.TestCase):
                              [{"path": self.paths(manifest)["data"],
                                "purge_on_remove": False}])
             self.assertNotIn("adopt", manifest)
-            self.assertEqual(manifest["validation"]["level"], "offline-validated")
+            # The normal package is WIP after the 2026-12-16 car bench
+            # session; the owner-override variant remains its own
+            # offline-validated status with an unvalidated car facet.
+            expected_level = "wip" if package_id == "airplay" \
+                else "offline-validated"
+            self.assertEqual(manifest["validation"]["level"], expected_level)
             for facet in manifest["validation"]["facets"]:
                 self.assertEqual(set(facet), {"name", "level", "note"})
             self.assertNotIn("schema_status", manifest)
