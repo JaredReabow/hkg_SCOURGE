@@ -23,8 +23,17 @@ fail() {
 
 session() {
     [ -s "$SESSION_FILE" ] || fail "HMI session file is missing: $SESSION_FILE"
-    address=$(cat "$SESSION_FILE") || fail 'cannot read HMI session file'
-    # A stale or malformed address must never cause a send on another bus.
+    address=$(
+        awk '
+            NR == 1 { address = $0 }
+            NR > 1 { bad = 1 }
+            END {
+                if (NR != 1 || bad || address ~ /\r/) exit 1
+                print address
+            }
+        ' "$SESSION_FILE"
+    ) || fail 'HMI session file must contain exactly one address line'
+    # Format validation does not establish bus freshness or identity.
     printf '%s\n' "$address" | grep -Eq '^unix:(abstract|path)=/tmp/dbus-[A-Za-z0-9]+(,guid=[0-9a-f]+)?$' ||
         fail 'HMI session address has an unexpected format'
     DBUS_SESSION_BUS_ADDRESS=$address
@@ -39,7 +48,22 @@ query() {
             --dest="$DEST" /Information \
             "com.lge.avn.appmanager.info.$member" int32:1
     ) || fail "ApplicationManager $member query failed"
-    value=$(printf '%s\n' "$result" | awk '$1 == "int32" {print $2}')
+    value=$(
+        printf '%s\n' "$result" | awk '
+            $1 == "int32" {
+                if (NF != 2 || $2 !~ /^[0-9]+$/) bad = 1
+                else if (found) bad = 1
+                else {
+                    value = $2
+                    found = 1
+                }
+            }
+            END {
+                if (bad || !found) exit 1
+                print value
+            }
+        '
+    ) || fail "ApplicationManager $member returned no valid app ID"
     case "$value" in
         ''|*[!0-9]*) fail "ApplicationManager $member returned no valid app ID" ;;
     esac
