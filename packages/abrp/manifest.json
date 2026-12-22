@@ -21,8 +21,8 @@
   "payload": [
     {
       "path": "bin/abrp-forwarder",
-      "sha256": "25f9155c76b625c0c5af8c952c1c1dfd15668e3725b46913b2a0a60528a3f779",
-      "size": 902584
+      "sha256": "1404c46b344c6ac954a7db24ae0183ae9151e1f39e5f6f569ff55e49e9a711eb",
+      "size": 936696
     },
     {
       "path": "systemd/abrp-forwarder.service",
@@ -39,8 +39,8 @@
     {
       "payload": "bin/abrp-forwarder",
       "destination": "/app/share/scourge/packages/abrp/bin/abrp-forwarder",
-      "sha256": "25f9155c76b625c0c5af8c952c1c1dfd15668e3725b46913b2a0a60528a3f779",
-      "size": 902584,
+      "sha256": "1404c46b344c6ac954a7db24ae0183ae9151e1f39e5f6f569ff55e49e9a711eb",
+      "size": 936696,
       "mode": 493,
       "uid": 0,
       "gid": 0,

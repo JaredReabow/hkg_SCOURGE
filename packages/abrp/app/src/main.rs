@@ -747,8 +747,32 @@ impl App {
         if !disconnect { self.feed = Some(stream); }
     }
 
+    /// Age of the latest sample per its own UTC timestamp, in milliseconds.
+    /// Returns None when the record's timestamp is missing, in the future
+    /// (beyond a small clock-skew tolerance), or absurdly old.
+    fn sample_age_ms(&self) -> Option<i64> {
+        if !self.have_latest { return None; }
+        let utc_ms = self.latest.utc_ms;
+        if utc_ms <= 0 { return None; }
+        let now_utc_ms = SystemTime::now().duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64).unwrap_or(0);
+        if now_utc_ms <= 0 { return None; }
+        let age = now_utc_ms - utc_ms;
+        if age < -5_000 || age > 86_400_000 { return None; }
+        Some(age.max(0))
+    }
+
     fn fresh(&self, now: Instant, max: Duration) -> bool {
-        self.have_latest && now.saturating_duration_since(self.latest_rx) <= max
+        if !self.have_latest { return false; }
+        // Liveness bound: a record must have arrived recently.
+        if now.saturating_duration_since(self.latest_rx) > max { return false; }
+        // Sample freshness: the record's own timestamp must be within max
+        // age.  Receipt time alone is not enough — a recently-received but
+        // stale sample (replayed spool, backed-up producer) is not fresh.
+        match self.sample_age_ms() {
+            Some(age) => age <= max.as_millis() as i64,
+            None => false,
+        }
     }
 
     fn make_point(&self, driving_slot: bool) -> Option<Point> {
@@ -980,26 +1004,29 @@ fn url_encode(s: &str) -> String {
 }
 
 fn build_point_json(cfg: &Config, p: &Point) -> Option<String> {
+    if p.utc_ms <= 0 { return None; }
     let mut s = format!("{{\"utc\":{}", p.utc_ms / 1000);
-    if p.valid_mask & VALID_GPS != 0 {
+    // Skip any non-finite numeric field: NaN/inf would emit invalid JSON
+    // literals that ABRP rejects and that hide the remaining good fields.
+    if p.valid_mask & VALID_GPS != 0 && p.lat.is_finite() && p.lon.is_finite() {
         s.push_str(&format!(",\"lat\":{:.6},\"lon\":{:.6}", p.lat, p.lon));
     }
-    if p.valid_mask & VALID_ELEVATION != 0 {
+    if p.valid_mask & VALID_ELEVATION != 0 && p.elevation_m.is_finite() {
         s.push_str(&format!(",\"elevation\":{:.2}", p.elevation_m));
     }
-    if p.valid_mask & VALID_HEADING != 0 {
+    if p.valid_mask & VALID_HEADING != 0 && p.heading_deg.is_finite() {
         s.push_str(&format!(",\"heading\":{:.2}", p.heading_deg));
     }
-    if p.valid_mask & VALID_SPEED != 0 {
+    if p.valid_mask & VALID_SPEED != 0 && p.speed_kmh.is_finite() {
         s.push_str(&format!(",\"speed\":{:.2}", p.speed_kmh));
     }
-    if p.valid_mask & VALID_SOC != 0 {
+    if p.valid_mask & VALID_SOC != 0 && p.soc_pct.is_finite() {
         s.push_str(&format!(",\"soc\":{:.1}", p.soc_pct));
     }
-    if p.valid_mask & VALID_TEMP_MIN != 0 {
+    if p.valid_mask & VALID_TEMP_MIN != 0 && p.batt_min_c.is_finite() {
         s.push_str(&format!(",\"batt_temp\":{:.1}", p.batt_min_c));
     }
-    if p.valid_mask & VALID_OUTSIDE != 0 {
+    if p.valid_mask & VALID_OUTSIDE != 0 && p.outside_temp_c.is_finite() {
         s.push_str(&format!(",\"ext_temp\":{:.1}", p.outside_temp_c));
     }
     if p.valid_mask & VALID_CHARGING != 0 {
@@ -1010,7 +1037,8 @@ fn build_point_json(cfg: &Config, p: &Point) -> Option<String> {
     }
     // Only a real HV source may populate ABRP's signed battery power; the
     // head-unit 0x30E DC charge-power value is not net pack power.
-    if p.valid_mask & VALID_HV != 0 {
+    if p.valid_mask & VALID_HV != 0 && p.hv_voltage_v.is_finite() &&
+       p.hv_current_a.is_finite() && p.hv_power_kw.is_finite() {
         s.push_str(&format!(",\"voltage\":{:.1},\"current\":{:.2},\"power\":{:.2}",
                             p.hv_voltage_v, p.hv_current_a, p.hv_power_kw));
     }
@@ -1064,43 +1092,85 @@ fn plain_post(host: &str, port: u16, request: &str) -> Result<Vec<u8>, String> {
     Ok(resp)
 }
 
+fn openssl_bin() -> String {
+    // Env-overridable so host tests can substitute a stalling fake openssl.
+    env::var("ABRP_OPENSSL").unwrap_or_else(|_| OPENSSL.to_string())
+}
+
 fn tls_post(host: &str, port: u16, request: &str) -> Result<Vec<u8>, String> {
     let connect = format!("{}:{}", host, port);
-    let mut child = Command::new(OPENSSL)
+    let mut child = Command::new(openssl_bin())
         .args(["s_client", "-quiet", "-connect", &connect,
                "-servername", host, "-verify_hostname", host,
                "-verify_return_error", "-CAfile", CA_FILE])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|_| "tls helper unavailable".to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        if stdin.write_all(request.as_bytes()).is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("tls write failed".to_string());
-        }
-        drop(stdin);
+
+    // One end-to-end deadline covers the stdin write, the stdout read and
+    // the child wait.  The previous code bounded only the stdout read;
+    // a child that never reads stdin or never exits could block forever.
+    const TOTAL_TIMEOUT: Duration = Duration::from_secs(8);
+    let deadline = Instant::now() + TOTAL_TIMEOUT;
+
+    fn kill_child(child: &mut std::process::Child) {
+        let _ = child.kill();
+        let _ = child.wait();
     }
+
+    // Write the request in a worker thread: a child stalled before reading
+    // stdin (e.g. stuck TLS handshake) must not block past the deadline.
+    let (write_tx, write_rx) = mpsc::channel();
+    let has_stdin = child.stdin.is_some();
+    if let Some(mut stdin) = child.stdin.take() {
+        let body = request.as_bytes().to_vec();
+        std::thread::spawn(move || {
+            let res = stdin.write_all(&body).map_err(|_| "tls write failed".to_string());
+            let _ = write_tx.send(res);
+        });
+    }
+
+    // Read the response in a worker thread.
+    let (read_tx, read_rx) = mpsc::channel();
     let mut stdout = child.stdout.take().ok_or_else(|| "tls read failed".to_string())?;
-    let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let mut take = (&mut stdout).take(65535);
-        let res = take.read_to_end(&mut buf).map(|_| buf);
-        let _ = tx.send(res);
+        let res = take.read_to_end(&mut buf)
+            .map(|_| buf)
+            .map_err(|_| "tls read failed".to_string());
+        let _ = read_tx.send(res);
     });
-    match rx.recv_timeout(Duration::from_secs(8)) {
-        Ok(Ok(buf)) => {
-            let _ = child.wait();
-            Ok(buf)
+
+    if has_stdin {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match write_rx.recv_timeout(remaining) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => { kill_child(&mut child); return Err(e); }
+            Err(_) => { kill_child(&mut child); return Err("tls timeout".into()); }
         }
-        Ok(Err(_)) => {
-            let _ = child.wait();
-            Err("tls read failed".into())
-        }
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            Err("tls timeout".into())
+    }
+
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let buf = match read_rx.recv_timeout(remaining) {
+        Ok(Ok(buf)) => buf,
+        Ok(Err(e)) => { kill_child(&mut child); return Err(e); }
+        Err(_) => { kill_child(&mut child); return Err("tls timeout".into()); }
+    };
+
+    // Bound the final wait: poll try_wait until the child exits or the
+    // deadline passes, then kill.  A child that inherited the stdout pipe
+    // or ignores EOF must not hang the caller.
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(buf),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    kill_child(&mut child);
+                    return Err("tls timeout".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return Ok(buf),
         }
     }
 }
@@ -1242,5 +1312,52 @@ fn install_signals() {
         signal(2, handle_signal as *const () as usize); // SIGINT
         signal(15, handle_signal as *const () as usize); // SIGTERM
         signal(13, 1); // SIGPIPE: SIG_IGN is 1 on Linux
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Exercise both newly bounded phases through the real tls_post helper:
+    /// a child that never reads a large stdin request (write bound), and a
+    /// child that closes stdout after replying but never exits (wait bound).
+    #[test]
+    fn tls_post_bounds_write_and_child_wait() {
+        let dir = std::env::temp_dir().join(format!(
+            "abrp-tls-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let script = dir.join("fake-openssl.sh");
+        fs::write(&script, "#!/bin/sh\n\
+case \"$*\" in\n\
+  *127.0.0.1:1*) exec sleep 999;;\n\
+  *127.0.0.1:2*) printf 'HTTP/1.1 200 OK\\r\\nContent-Length: 0\\r\\n\\r\\n'; exec 1>&-; exec sleep 999;;\n\
+  *) exit 1;;\n\
+esac\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let old = env::var("ABRP_OPENSSL").ok();
+        env::set_var("ABRP_OPENSSL", &script);
+
+        let large = "x".repeat(1024 * 1024);
+        let began = Instant::now();
+        let write_err = tls_post("127.0.0.1", 1, &large).unwrap_err();
+        let write_elapsed = began.elapsed();
+        assert!(write_err.contains("timeout"), "{write_err}");
+        assert!(write_elapsed >= Duration::from_secs(7), "{write_elapsed:?}");
+        assert!(write_elapsed < Duration::from_secs(12), "{write_elapsed:?}");
+
+        let began = Instant::now();
+        let wait_err = tls_post("127.0.0.1", 2, "small request").unwrap_err();
+        let wait_elapsed = began.elapsed();
+        assert!(wait_err.contains("timeout"), "{wait_err}");
+        assert!(wait_elapsed >= Duration::from_secs(7), "{wait_elapsed:?}");
+        assert!(wait_elapsed < Duration::from_secs(12), "{wait_elapsed:?}");
+
+        match old {
+            Some(v) => env::set_var("ABRP_OPENSSL", v),
+            None => env::remove_var("ABRP_OPENSSL"),
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -250,9 +250,32 @@ static int can_open(const char *iface, bool aux)
     return fd;
 }
 
+/* Minimum DLC per ID: the highest data[] index each decoder reads,
+ * plus one.  Frames shorter than this must not be parsed — the bytes
+ * beyond can_dlc are not driven by the sender and may hold stale data. */
+static uint8_t min_dlc_for_id(uint16_t id)
+{
+    switch (id) {
+    case ID_SPEED:        return 8; /* data[6], data[7] */
+    case ID_OUTSIDE:      return 4; /* data[3] */
+    case ID_SOC:          return 8; /* raw copy of all 8 + data[7] */
+    case ID_CHARGE:       return 5; /* data[3], data[4] */
+    case ID_BATT_COND:    return 6; /* data[5] */
+    case ID_PRECOND:      return 2; /* data[1] */
+    case ID_POWER:        return 1; /* data[0] */
+    case ID_UTIL:         return 5; /* data[4] */
+    case ID_GEAR:         return 8; /* raw copy of all 8 + data[4] */
+    case ID_CHARGEDOOR:   return 5; /* data[4] */
+    case ID_CHARGE_POWER: return 7; /* data[6] */
+    case ID_CLUSTER:      return 8; /* raw copy of all 8 */
+    default:              return 0;
+    }
+}
+
 static void handle_frame(const struct can_frame *f, int64_t now)
 {
     uint16_t id = f->can_id & CAN_SFF_MASK;
+    if (f->can_dlc < min_dlc_for_id(id)) return;
     switch (id) {
     case ID_SPEED: {
         /* CANService SendClusterSpeedToNavi: raw = d6 + ((d7&3)<<8) + 1;
@@ -444,23 +467,34 @@ static bool parse_dms(const char *line, double *out)
     while (*p == ' ' || *p == '\t') p++;
     if (*p == 'S' || *p == 'W' || *p == '-') { sign = -1.0; p++; }
     else if (*p == 'N' || *p == 'E' || *p == '+') p++;
-    while (*p && !isdigit((unsigned char)*p) && *p != '.') p++;
-    if (!*p) return false;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == ':') {
+        p++;
+        while (*p == ' ' || *p == '\t') p++;
+    }
+    /* Require the degree token to start as a number. Do not skip arbitrary
+     * letters: "nan"/"inf" must be rejected, not skipped past to later digits. */
+    if (!(isdigit((unsigned char)*p) || *p == '.')) return false;
     char *end = NULL;
     double deg = strtod(p, &end);
-    if (end == p) return false;
+    if (end == p || !isfinite(deg)) return false;
     p = end;
     double min = 0.0, sec = 0.0;
     for (int part = 0; part < 2; part++) {
-        while (*p && !isdigit((unsigned char)*p) && *p != '.') p++;
+        while (*p && (*p == ' ' || *p == '\t' || *p == '\'' || *p == '"' ||
+                       *p == '\\' || *p == ':' || *p == ',' || *p == '/' ||
+                       (unsigned char)*p >= 0x80)) p++;
         if (!*p) break;
+        if (!(isdigit((unsigned char)*p) || *p == '.')) return false;
         double v = strtod(p, &end);
-        if (end == p) break;
+        if (end == p || !isfinite(v)) return false;
         if (part == 0) min = v; else sec = v;
         p = end;
     }
     if (deg < 0 || min < 0 || min >= 60 || sec < 0 || sec >= 60) return false;
-    *out = sign * (deg + min / 60.0 + sec / 3600.0);
+    double result = sign * (deg + min / 60.0 + sec / 3600.0);
+    if (!isfinite(result)) return false;
+    *out = result;
     return true;
 }
 
@@ -507,13 +541,17 @@ static void monitor_line(const char *line, int64_t now)
             g_gps_arg_idx++;
         }
     } else if (strstr(line, "string")) {
-        if (strstr(line, "\"N:") || strstr(line, "\"S:") ||
-            strstr(line, "\"E:") || strstr(line, "\"W:")) {
+        if (strstr(line, "\"N:") || strstr(line, "\"S:")) {
             double v;
-            if (!g_tmp_has_lat && parse_dms(line, &v)) {
+            if (!g_tmp_has_lat && parse_dms(line, &v) &&
+                isfinite(v) && v >= -90.0 && v <= 90.0) {
                 g_tmp_lat = v;
                 g_tmp_has_lat = true;
-            } else if (!g_tmp_has_lon && parse_dms(line, &v)) {
+            }
+        } else if (strstr(line, "\"E:") || strstr(line, "\"W:")) {
+            double v;
+            if (!g_tmp_has_lon && parse_dms(line, &v) &&
+                isfinite(v) && v >= -180.0 && v <= 180.0) {
                 g_tmp_lon = v;
                 g_tmp_has_lon = true;
             }
@@ -635,7 +673,10 @@ static void build_record(power_telemetry_record_t *r, int64_t now)
         r->speed_kmh = g_speed_kmh;
         r->src_speed_ms = g_speed_ms;
     }
-    if (FRESH(g_gps_ms, GPS_STALE_MS) && g_gps_valid) {
+    if (FRESH(g_gps_ms, GPS_STALE_MS) && g_gps_valid &&
+        isfinite(g_lat) && isfinite(g_lon) &&
+        g_lat >= -90.0 && g_lat <= 90.0 &&
+        g_lon >= -180.0 && g_lon <= 180.0) {
         r->valid_mask |= PT_VALID_GPS;
         r->lat = g_lat;
         r->lon = g_lon;
@@ -818,6 +859,14 @@ static void build_snapshot_json(char *buf, size_t sz, int64_t now)
 {
     power_telemetry_record_t r;
     build_record(&r, now);
+    /* Defense in depth: scrub any non-finite double before it reaches
+     * JSON text, regardless of which upstream guard let it through. */
+    double *fields[] = { &r.speed_kmh, &r.lat, &r.lon, &r.elevation_m,
+        &r.heading_deg, &r.soc_pct, &r.batt_min_c, &r.batt_max_c,
+        &r.batt_temp_b2_c, &r.batt_temp_b4_c, &r.outside_temp_c,
+        &r.charge_kw, &r.hv_voltage_v, &r.hv_current_a, &r.hv_power_kw };
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
+        if (!isfinite(*fields[i])) *fields[i] = 0.0;
     size_t off = 0;
 #define APP(...) do { \
     if (off < sz) { \

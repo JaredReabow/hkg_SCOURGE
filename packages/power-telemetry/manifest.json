@@ -21,8 +21,8 @@
   "payload": [
     {
       "path": "bin/power-telemetryd",
-      "sha256": "cfa78116b77d19177faecd3d8f046895b556484d1c3fbc749193ff6cdcecc043",
-      "size": 1037328
+      "sha256": "3377c1834dfea95545abb938b6a7c523373e4881718f35891e1d789bfb029145",
+      "size": 1041424
     },
     {
       "path": "systemd/power-telemetryd.service",
@@ -34,8 +34,8 @@
     {
       "payload": "bin/power-telemetryd",
       "destination": "/app/share/scourge/packages/power-telemetry/bin/power-telemetryd",
-      "sha256": "cfa78116b77d19177faecd3d8f046895b556484d1c3fbc749193ff6cdcecc043",
-      "size": 1037328,
+      "sha256": "3377c1834dfea95545abb938b6a7c523373e4881718f35891e1d789bfb029145",
+      "size": 1041424,
       "mode": 493,
       "uid": 0,
       "gid": 0,

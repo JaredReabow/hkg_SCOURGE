@@ -468,8 +468,261 @@ def stall_no_duplicates_test() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def stale_sample_fresh_receipt_test() -> None:
+    """A recently-received but stale sample must not be treated as fresh.
+
+    Regression: freshness used only the receipt time (latest_rx), so a
+    record with an old utc_ms delivered just now was considered fresh.
+    """
+    if not BIN.exists():
+        raise SystemExit(f"missing {BIN}; run packages/abrp/scripts/build_rust.sh")
+    tmp = Path(tempfile.mkdtemp(prefix="abrp_stale_"))
+    feed_sock = tmp / "feed.sock"
+    feed_srv = start_feed(feed_sock)
+    state = MockState()
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+    api_port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    status_port = 18400
+    cfg = tmp / "config.json"
+    cfg.write_text(json.dumps({
+        "api_key": API_KEY, "user_token": USER_TOKEN,
+        "api_url": f"http://127.0.0.1:{api_port}/1/tlm/bulk",
+        "spool_dir": str(tmp / "spool"), "metrics_path": str(tmp / "metrics.json"),
+        "feed_socket": str(feed_sock), "cadence_driving_ms": 200,
+        "status_port": status_port,
+    }))
+    os.chmod(cfg, 0o600)
+    proc = subprocess.Popen([str(BIN), "--config", str(cfg)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    conn = None
+    try:
+        wait_for(lambda: http_json(status_port, "/health")["ok"])
+        feed_srv.settimeout(3.0)
+        conn, _ = feed_srv.accept()
+        conn.settimeout(2.0)
+
+        # Send a record whose sample timestamp is 60 s old but which arrives
+        # right now (fresh receipt).  The forwarder must not treat it as
+        # fresh driving data.
+        stale = FeedRecord()
+        stale.magic = 0x31544650
+        stale.version = 1
+        stale.size = ctypes.sizeof(FeedRecord)
+        stale.seq = 1
+        stale.valid_mask = VALID_SPEED | VALID_GPS | VALID_SOC | VALID_GEAR
+        stale.utc_ms = int(time.time() * 1000) - 60_000  # 60 s old
+        stale.mono_ms = int(time.monotonic() * 1000) - 60_000
+        stale.speed_kmh = 50.0
+        stale.lat = 45.0
+        stale.lon = 10.0
+        stale.soc_pct = 78.5
+        stale.gear = 5
+        stale.parked = 0
+        conn.send(bytes(stale))
+        time.sleep(0.5)
+        st = http_json(status_port, "/status")
+        assert st["mode"] == "other", f"stale sample treated as fresh: {st}"
+        assert st["coverage"]["driving_slots"] == 0, st
+        assert st["points"]["sent"] == 0, st
+
+        # Now send a genuinely fresh record; it must be accepted.
+        for i in range(10):
+            conn.send(record(100 + i, 50.0, 78.5))
+            time.sleep(0.04)
+        st = wait_for(lambda: (lambda s: s if s["coverage"]["submitted_slots"] >= 1 else None)(
+            http_json(status_port, "/status")), timeout=5)
+        assert st["mode"] == "driving", st
+        print("stale sample + fresh receipt rejected ok")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if conn is not None:
+            conn.close()
+        feed_srv.close()
+        httpd.shutdown()
+        httpd.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def nan_inf_fields_test() -> None:
+    """NaN/inf numeric fields must be omitted from emitted JSON, which must
+    still parse cleanly."""
+    if not BIN.exists():
+        raise SystemExit(f"missing {BIN}; run packages/abrp/scripts/build_rust.sh")
+    tmp = Path(tempfile.mkdtemp(prefix="abrp_nan_"))
+    feed_sock = tmp / "feed.sock"
+    feed_srv = start_feed(feed_sock)
+    state = MockState()
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+    api_port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    status_port = 18401
+    cfg = tmp / "config.json"
+    cfg.write_text(json.dumps({
+        "api_key": API_KEY, "user_token": USER_TOKEN,
+        "api_url": f"http://127.0.0.1:{api_port}/1/tlm/bulk",
+        "spool_dir": str(tmp / "spool"), "metrics_path": str(tmp / "metrics.json"),
+        "feed_socket": str(feed_sock), "cadence_driving_ms": 200,
+        "status_port": status_port,
+    }))
+    os.chmod(cfg, 0o600)
+    proc = subprocess.Popen([str(BIN), "--config", str(cfg)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    conn = None
+    try:
+        wait_for(lambda: http_json(status_port, "/health")["ok"])
+        feed_srv.settimeout(3.0)
+        conn, _ = feed_srv.accept()
+        conn.settimeout(2.0)
+
+        # Record with NaN lat, inf speed, -inf soc, NaN batt_temp.
+        r = FeedRecord()
+        r.magic = 0x31544650
+        r.version = 1
+        r.size = ctypes.sizeof(FeedRecord)
+        r.seq = 1
+        r.valid_mask = (VALID_SPEED | VALID_GPS | VALID_ELEVATION | VALID_HEADING |
+                        VALID_SOC | VALID_TEMP_MIN | VALID_OUTSIDE | VALID_GEAR)
+        now_ms = int(time.time() * 1000)
+        r.utc_ms = now_ms
+        r.mono_ms = int(time.monotonic() * 1000)
+        r.speed_kmh = float("inf")
+        r.lat = float("nan")
+        r.lon = 10.0
+        r.elevation_m = 48.0
+        r.heading_deg = 292.0
+        r.soc_pct = float("-inf")
+        r.batt_min_c = float("nan")
+        r.outside_temp_c = 12.0
+        r.gear = 0
+        r.parked = 1
+        for i in range(10):
+            r.seq = i
+            conn.send(bytes(r))
+            time.sleep(0.04)
+
+        st = wait_for(lambda: (lambda s: s if s["points"]["sent"] >= 1 else None)(
+            http_json(status_port, "/status")), timeout=5)
+        with state.lock:
+            assert state.requests, "no requests received"
+            for path, body, fail in state.requests:
+                if fail:
+                    continue
+                text = body.decode()
+                # No non-finite literals may appear in the JSON text.
+                assert "NaN" not in text and "Infinity" not in text, text
+                assert ":nan" not in text and ":inf" not in text, text
+                data = json.loads(text)  # must parse cleanly
+                for pt in data["data"][0]["tlm_list"]:
+                    # Non-finite fields are omitted; finite ones remain.
+                    assert "lat" not in pt and "lon" not in pt, pt
+                    assert "speed" not in pt, pt
+                    assert "soc" not in pt, pt
+                    assert "batt_temp" not in pt, pt
+                    assert pt.get("ext_temp") == 12.0, pt
+                    assert pt.get("elevation") == 48.0, pt
+                    assert pt.get("heading") == 292.0, pt
+                    assert pt.get("utc", 0) > 0, pt
+        print("NaN/inf fields omitted, JSON parses ok")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if conn is not None:
+            conn.close()
+        feed_srv.close()
+        httpd.shutdown()
+        httpd.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def tls_stall_bounded_test() -> None:
+    """A stalling TLS helper must fail within the end-to-end deadline,
+    not hang the forwarder forever.
+
+    Uses ABRP_OPENSSL to substitute a fake openssl that accepts the
+    connection, never reads stdin, and never exits.
+    """
+    if not BIN.exists():
+        raise SystemExit(f"missing {BIN}; run packages/abrp/scripts/build_rust.sh")
+    tmp = Path(tempfile.mkdtemp(prefix="abrp_tlsstall_"))
+    feed_sock = tmp / "feed.sock"
+    feed_srv = start_feed(feed_sock)
+
+    # Fake openssl: sleep forever without reading stdin or writing stdout.
+    fake_openssl = tmp / "fake_openssl.sh"
+    fake_openssl.write_text("#!/bin/sh\nexec sleep 999\n")
+    os.chmod(fake_openssl, 0o755)
+
+    # Local TCP server that accepts but never responds (simulates a stalled
+    # TLS endpoint).  The fake openssl never even connects, but this also
+    # exercises the case where the helper does connect and stalls.
+    stall_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    stall_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    stall_srv.bind(("127.0.0.1", 0))
+    stall_srv.listen(4)
+    stall_port = stall_srv.getsockname()[1]
+
+    status_port = 18402
+    cfg = tmp / "config.json"
+    cfg.write_text(json.dumps({
+        "api_key": API_KEY, "user_token": USER_TOKEN,
+        "api_url": f"https://127.0.0.1:{stall_port}/1/tlm/bulk",
+        "spool_dir": str(tmp / "spool"), "metrics_path": str(tmp / "metrics.json"),
+        "feed_socket": str(feed_sock), "cadence_driving_ms": 200,
+        "status_port": status_port,
+    }))
+    os.chmod(cfg, 0o600)
+    env = dict(os.environ)
+    env["ABRP_OPENSSL"] = str(fake_openssl)
+    proc = subprocess.Popen([str(BIN), "--config", str(cfg)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=env)
+    conn = None
+    try:
+        wait_for(lambda: http_json(status_port, "/health")["ok"])
+        feed_srv.settimeout(3.0)
+        conn, _ = feed_srv.accept()
+        conn.settimeout(2.0)
+
+        t0 = time.time()
+        for i in range(20):
+            conn.send(record(i, 50.0, 78.5))
+            time.sleep(0.05)
+
+        # The POST must fail within the deadline (~8 s) plus backoff, and
+        # the status endpoint must remain responsive throughout.
+        st = wait_for(lambda: (lambda s: s if s["points"]["failed"] >= 1 else None)(
+            http_json(status_port, "/status")), timeout=15)
+        elapsed = time.time() - t0
+        assert elapsed < 20.0, f"took too long: {elapsed:.1f}s"
+        assert st["points"]["failed"] >= 1, st
+        assert "tls" in st["last_error"].lower() or "timeout" in st["last_error"].lower(), st
+
+        # Status endpoint still responsive after the bounded failure.
+        # Use wait_for: the main loop may be inside another bounded tls_post
+        # attempt (up to 8 s) when we first check.
+        st2 = wait_for(lambda: http_json(status_port, "/status"), timeout=12)
+        assert st2["ok"] is True
+        print(f"tls stall bounded failure ok ({elapsed:.1f}s)")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if conn is not None:
+            conn.close()
+        feed_srv.close()
+        stall_srv.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     main()
     spool_recovery_test()
     defaults_test()
     stall_no_duplicates_test()
+    stale_sample_fresh_receipt_test()
+    nan_inf_fields_test()
+    tls_stall_bounded_test()
