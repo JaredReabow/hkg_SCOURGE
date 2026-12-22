@@ -14,7 +14,7 @@ managed package on a car. The distinction matters for release status.
 ## Build and verify
 
 ```sh
-python3 packages/weather/build_bundle.py --out out/weather-gps-0.2.1
+python3 packages/weather/build_bundle.py --out out/weather-gps-0.2.2
 cd packages/weather/backend
 go test ./...
 go vet ./...
@@ -23,8 +23,13 @@ cd ../..
 python3 -m unittest discover -s weather/ui -p 'test_*.py' -v
 ```
 
-The Go service binds to loopback by default. The UI starts hidden and exposes
-`open()`, `close()`, and `closed()` for a future host adapter. See
+The Go service binds only to its fixed IPv4 loopback listener and exposes
+forecast and health routes only. Outbound Open-Meteo HTTP and DNS sockets are
+bound to `WEATHER_EGRESS_INTERFACES` (default `wlan0`) via `SO_BINDTODEVICE`;
+proxies and default-route fallback are disabled, and `rmnet*`, `wwan*`, and
+`ncm*` modem interfaces are refused. Any other interface requires an explicit
+operator override and remains unvalidated on the car. The UI starts hidden and
+exposes `open()`, `close()`, and `closed()` for a future host adapter. See
 `backend/README.md` for endpoint details. The page displays a clear stale or
 unavailable state when the public forecast cannot be fetched.
 

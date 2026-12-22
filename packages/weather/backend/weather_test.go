@@ -164,3 +164,24 @@ func TestHTTPContractAndInvalidInputDoesNotFetch(t *testing.T) {
 		t.Fatalf("health contract failed: %d %s", health.Code, health.Body.String())
 	}
 }
+
+func TestControlRoutesAreNotServed(t *testing.T) {
+	svc, _ := testService(t, http.NotFoundHandler())
+	h := weatherHandler(svc)
+	for _, test := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/control/session"},
+		{http.MethodPost, "/control/session"},
+		{http.MethodPost, "/control/action"},
+		{http.MethodGet, "/control/next?session=test"},
+		{http.MethodPost, "/control/ack"},
+	} {
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, httptest.NewRequest(test.method, test.path, nil))
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("%s %s status = %d, want 404", test.method, test.path, response.Code)
+		}
+	}
+}

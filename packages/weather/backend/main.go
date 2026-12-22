@@ -13,16 +13,17 @@ import (
 const listenAddress = "127.0.0.1:48768"
 
 func main() {
+	egress, err := weatherEgressInterfaces()
+	if err != nil {
+		log.Fatal(err)
+	}
 	listener, err := net.Listen("tcp4", listenAddress)
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("SCOURGE live weather/control %s listening on %s", version, listenAddress)
-	mux := http.NewServeMux()
-	mux.Handle("/", weatherHandler(newWeatherService(nil)))
-	mux.Handle("/control/", controlHandler(newControlPlane()))
+	log.Printf("SCOURGE live weather %s listening on %s", version, listenAddress)
 	server := &http.Server{
-		Handler:           mux,
+		Handler:           weatherHandler(newWeatherService(newWeatherHTTPClient(egress))),
 		ReadHeaderTimeout: 2 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      fetchTimeout + 3*time.Second,

@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	version         = "0.1.7"
+	version         = "0.1.8"
 	forecastURL     = "https://api.open-meteo.com/v1/forecast"
 	maxBodyBytes    = 64 << 10
 	maxCacheEntries = 32
@@ -92,7 +92,7 @@ type weatherService struct {
 
 func newWeatherService(client *http.Client) *weatherService {
 	if client == nil {
-		client = &http.Client{Timeout: fetchTimeout}
+		client = newWeatherHTTPClient(defaultWeatherEgressInterfaces())
 	}
 	return &weatherService{client: client, now: time.Now, endpoint: forecastURL, cache: make(map[string]cacheEntry), gps: vehicleForecastPosition, gpsSlot: make(chan struct{}, 1)}
 }

@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 FILES = (
     ("bin/scourge-weather", "/app/share/scourge/packages/weather/bin/scourge-weather", 0o755),
     ("WeatherPage.qml", "/app/share/scourge/packages/weather/WeatherPage.qml", 0o644),
