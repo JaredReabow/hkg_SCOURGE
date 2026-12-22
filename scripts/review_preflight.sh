@@ -157,6 +157,12 @@ adapter_gate() {
     sh packages/ui-adapter-spike/tests/test_adapter.sh
 }
 
+connect_ui() {
+    cd "$ROOT"
+    sh packages/connect-ui/tests/test_connect.sh
+    python3 packages/common/test_manifest_conformance.py
+}
+
 adapter_real_registry() {
     cd "$ROOT"
     python3 tools/vm/tests/test_adapter_real_registry.py
@@ -242,6 +248,7 @@ step "tweaks host QML" tweaks_qml
 step "wifi package" wifi_tests
 step "package tests" package_tests
 step "adapter gate" adapter_gate
+step "connect UI" connect_ui
 step "adapter real registry" adapter_real_registry
 step "scourge UI" ui_gate
 step "VM scenarios" vm_scenarios

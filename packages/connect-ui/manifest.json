@@ -1,0 +1,128 @@
+{
+  "schema": 2,
+  "id": "connect-ui",
+  "version": "0.1.0",
+  "class": "app",
+  "scope": "package",
+  "lineage": "scourge.connect-ui",
+  "display_name": "Connect",
+  "description": "WIP read-only Connect page shell; no vehicle command bridge.",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.8.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/connect-ui/ConnectPage.qml",
+      "sha256": "208e1ac6e96f245bea2d736c74a0f727496cbf48895b4608f48e97fab51a4225",
+      "size": 4865
+    },
+    {
+      "path": "qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/connect-ui/Page.qml",
+      "sha256": "87bd57bcad54d77ad8fb32a90ae61397aceecdfc2e66a1329eda6f9e0be8f73b",
+      "size": 780
+    },
+    {
+      "path": "qml/AppHomeScreen/qml_eco3.0/component/scourge-packages/connect-ui/Tile.qml",
+      "sha256": "358f6abd6db383028d36b33aa4f986e1592cce76424193eb9aaf3825823dcc50",
+      "size": 1532
+    },
+    {
+      "path": "qml/AppHomeScreen/qml_eco3.0/component/scourge-packages/connect-ui/assets/connect_icon_n.png",
+      "sha256": "46401f26876b730aa5aebda0c84dc6bf3828de0c1f2ade956d537a567acb4082",
+      "size": 460
+    }
+  ],
+  "files": [
+    {
+      "payload": "qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/connect-ui/ConnectPage.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/connect-ui/ConnectPage.qml",
+      "sha256": "208e1ac6e96f245bea2d736c74a0f727496cbf48895b4608f48e97fab51a4225",
+      "size": 4865,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/connect-ui/Page.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/connect-ui/Page.qml",
+      "sha256": "87bd57bcad54d77ad8fb32a90ae61397aceecdfc2e66a1329eda6f9e0be8f73b",
+      "size": 780,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/AppHomeScreen/qml_eco3.0/component/scourge-packages/connect-ui/Tile.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/connect-ui/Tile.qml",
+      "sha256": "358f6abd6db383028d36b33aa4f986e1592cce76424193eb9aaf3825823dcc50",
+      "size": 1532,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/AppHomeScreen/qml_eco3.0/component/scourge-packages/connect-ui/assets/connect_icon_n.png",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/connect-ui/assets/connect_icon_n.png",
+      "sha256": "46401f26876b730aa5aebda0c84dc6bf3828de0c1f2ade956d537a567acb4082",
+      "size": 460,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [],
+  "permissions": {
+    "micom": []
+  },
+  "data": [],
+  "relations": {
+    "provides": [],
+    "requires": [],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "ui": {
+    "tiles": [
+      {
+        "tile_id": "connect",
+        "order": 60,
+        "display_name": "Connect",
+        "tile_qml": "scourge-packages/connect-ui/Tile.qml",
+        "page_qml": "scourge-packages/connect-ui/Page.qml",
+        "icon": "scourge-packages/connect-ui/assets/connect_icon_n.png",
+        "allow_driving": false
+      }
+    ],
+    "contributions": []
+  },
+  "validation": {
+    "level": "wip",
+    "facets": [
+      "QML offscreen",
+      "manifest conformance"
+    ]
+  }
+}
