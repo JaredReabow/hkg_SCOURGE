@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import QtQuick 2.0
 import HMIEVENTS 1.0
-import "../../../../common"
+import "../../common"
 
 Item {
     id: root
+    property int qmlGeneration: 1
     property bool pressActive: false
     signal activated()
 
