@@ -15,7 +15,13 @@ SEQUENCE = [
     {"schema": 1, "hidden": ["phone"]},
     {"schema": 1, "hidden": ["phone", "manual"]},
 ]
+# Held GET response for the stale-read race test: /slow.json blocks until
+# /release-slow arrives, so a test can keep a GET in flight across a save and
+# then deliver the pre-save response.
+SLOW = {"schema": 1, "hidden": ["phone"], "order": [["map"], []]}
 STATE = {"gets": 0, "last_post": None}
+SLOW_STARTED = threading.Event()
+SLOW_RELEASE = threading.Event()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -44,6 +50,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             idx = min(STATE["gets"], len(SEQUENCE) - 1)
             STATE["gets"] += 1
             body = json.dumps(SEQUENCE[idx]).encode()
+        elif path == "/slow.json":
+            SLOW_STARTED.set()
+            SLOW_RELEASE.wait(timeout=15)
+            body = json.dumps(SLOW).encode()
+        elif path == "/release-slow":
+            SLOW_STARTED.wait(timeout=5)
+            SLOW_RELEASE.set()
+            self.send_json(200, {"ok": True})
+            return
         else:
             self.send_json(404, {"ok": False})
             return
@@ -51,7 +66,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
@@ -61,6 +79,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             STATE["last_post"] = body
             if self.store:
                 pathlib.Path(self.store).write_bytes(body)
+            self.send_json(200, {"ok": True, "bytes": len(body)})
+        elif path == "/ui/altui-race":
+            # Race-test writer: accepts the save without touching the store
+            # file the main gate asserts on.
+            STATE["last_post"] = body
             self.send_json(200, {"ok": True, "bytes": len(body)})
         else:
             self.send_json(503, {"ok": False, "error": "writer unavailable"})

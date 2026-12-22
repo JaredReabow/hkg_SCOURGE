@@ -51,6 +51,85 @@ static void skip_ws(struct json_parser *p) {
     }
 }
 
+static int hex_value(char c) {
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+/* Decode one \uXXXX escape (plus a surrogate pair when present) into UTF-8,
+ * matching JSON.parse for well-formed input; unpaired surrogates are
+ * rejected. Advances p->pos past the escape digits. */
+static int parse_unicode_escape(struct json_parser *p, unsigned char *bytes,
+                                size_t *nbytes) {
+    if (p->pos + 4 > p->len) {
+        json_error(p, "truncated unicode escape");
+        return 0;
+    }
+    unsigned long code = 0;
+    for (int i = 0; i < 4; i++) {
+        int h = hex_value(p->s[p->pos + i]);
+        if (h < 0) {
+            json_error(p, "invalid unicode escape");
+            return 0;
+        }
+        code = code * 16 + (unsigned long)h;
+    }
+    p->pos += 4;
+    if (code >= 0xD800 && code <= 0xDBFF) {
+        if (p->pos + 6 > p->len || p->s[p->pos] != '\\' || p->s[p->pos + 1] != 'u') {
+            json_error(p, "unpaired surrogate escape");
+            return 0;
+        }
+        unsigned long low = 0;
+        for (int i = 0; i < 4; i++) {
+            int h = hex_value(p->s[p->pos + 2 + i]);
+            if (h < 0) {
+                json_error(p, "invalid unicode escape");
+                return 0;
+            }
+            low = low * 16 + (unsigned long)h;
+        }
+        if (low < 0xDC00 || low > 0xDFFF) {
+            json_error(p, "unpaired surrogate escape");
+            return 0;
+        }
+        p->pos += 6;
+        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+    } else if (code >= 0xDC00 && code <= 0xDFFF) {
+        json_error(p, "unpaired surrogate escape");
+        return 0;
+    }
+    if (code == 0) {
+        json_error(p, "NUL escape not allowed");
+        return 0;
+    }
+    if (code < 0x80) {
+        bytes[0] = (unsigned char)code;
+        *nbytes = 1;
+    } else if (code < 0x800) {
+        bytes[0] = (unsigned char)(0xC0 | (code >> 6));
+        bytes[1] = (unsigned char)(0x80 | (code & 0x3F));
+        *nbytes = 2;
+    } else if (code < 0x10000) {
+        bytes[0] = (unsigned char)(0xE0 | (code >> 12));
+        bytes[1] = (unsigned char)(0x80 | ((code >> 6) & 0x3F));
+        bytes[2] = (unsigned char)(0x80 | (code & 0x3F));
+        *nbytes = 3;
+    } else {
+        bytes[0] = (unsigned char)(0xF0 | (code >> 18));
+        bytes[1] = (unsigned char)(0x80 | ((code >> 12) & 0x3F));
+        bytes[2] = (unsigned char)(0x80 | ((code >> 6) & 0x3F));
+        bytes[3] = (unsigned char)(0x80 | (code & 0x3F));
+        *nbytes = 4;
+    }
+    return 1;
+}
+
 static int parse_string(struct json_parser *p, char *out, size_t cap) {
     if (p->pos >= p->len || p->s[p->pos] != '"') {
         json_error(p, "expected string");
@@ -60,6 +139,9 @@ static int parse_string(struct json_parser *p, char *out, size_t cap) {
     size_t n = 0;
     while (p->pos < p->len) {
         unsigned char c = (unsigned char)p->s[p->pos++];
+        unsigned char bytes[4];
+        size_t nbytes = 1;
+        bytes[0] = c;
         if (c == '"') {
             if (out && cap > 0)
                 out[n < cap ? n : cap - 1] = '\0';
@@ -75,31 +157,31 @@ static int parse_string(struct json_parser *p, char *out, size_t cap) {
                 return 0;
             }
             char e = p->s[p->pos++];
-            if (e == '"' || e == '\\' || e == '/')
-                c = (unsigned char)e;
-            else if (e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't')
-                c = (unsigned char)e;
-            else if (e == 'u') {
-                if (p->pos + 4 > p->len) {
-                    json_error(p, "truncated unicode escape");
+            if (e == '"' || e == '\\' || e == '/') {
+                bytes[0] = (unsigned char)e;
+            } else if (e == 'b') {
+                bytes[0] = 0x08;
+            } else if (e == 'f') {
+                bytes[0] = 0x0C;
+            } else if (e == 'n') {
+                bytes[0] = 0x0A;
+            } else if (e == 'r') {
+                bytes[0] = 0x0D;
+            } else if (e == 't') {
+                bytes[0] = 0x09;
+            } else if (e == 'u') {
+                if (!parse_unicode_escape(p, bytes, &nbytes))
                     return 0;
-                }
-                for (int i = 0; i < 4; i++) {
-                    if (!isxdigit((unsigned char)p->s[p->pos + i])) {
-                        json_error(p, "invalid unicode escape");
-                        return 0;
-                    }
-                }
-                p->pos += 4;
-                c = '?';
             } else {
                 json_error(p, "invalid escape");
                 return 0;
             }
         }
-        if (out && cap > 0 && n + 1 < cap)
-            out[n] = (char)c;
-        n++;
+        for (size_t i = 0; i < nbytes; i++) {
+            if (out && cap > 0 && n + 1 < cap)
+                out[n] = (char)bytes[i];
+            n++;
+        }
     }
     json_error(p, "unterminated string");
     return 0;
@@ -744,8 +826,13 @@ static void handle_request(int fd, const char *root) {
         }
     }
     if (origin_header[0] != '\0') {
-        int same_origin = strncmp(origin_header, "http://127.0.0.1", 16) == 0
-                          || strncmp(origin_header, "http://localhost", 16) == 0;
+        /* Mirror the Host boundary check: the loopback host must end the
+         * value or be followed by a port separator, so a prefix like
+         * http://127.0.0.1.evil.example is refused. */
+        int same_origin = (strncmp(origin_header, "http://127.0.0.1", 16) == 0
+                           && (origin_header[16] == '\0' || origin_header[16] == ':'))
+                          || (strncmp(origin_header, "http://localhost", 16) == 0
+                              && (origin_header[16] == '\0' || origin_header[16] == ':'));
         if (!same_origin) {
             send_json_error(fd, 403, "Forbidden", "cross-origin requests are refused");
             return;

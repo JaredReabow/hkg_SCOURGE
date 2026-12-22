@@ -37,6 +37,12 @@ Item {
         writerUrl: "@BASE@/ui/fail"
         polling: false
     }
+    AltUIConfig {
+        id: cfgSlow
+        source: ""
+        writerUrl: "@BASE@/ui/altui-race"
+        polling: false
+    }
 
     TestCase {
         name: "AltUILayout"
@@ -269,6 +275,43 @@ Item {
             compare(cfgFail.hiddenIds, [36])
             compare(JSON.stringify(cfgFail.orderIds), JSON.stringify([[], []]))
             cfgFail.saveFinished.disconnect(onFailed)
+        }
+
+        function test_13_stale_get_cannot_overwrite_save() {
+            // A GET that is in flight when a save starts must not apply its
+            // stale response afterwards: saveLayout invalidates the GET
+            // generation, so the late response fails the sequence check.
+            cfgSlow.source = "@BASE@/slow.json"
+            var saved = { called: false, ok: false, code: "" }
+            var onSaved = function(ok, code) {
+                saved = { called: true, ok: ok, code: code }
+            }
+            cfgSlow.saveFinished.connect(onSaved)
+            cfgSlow.saveLayout([36], [[5], [29]], true)
+            tryVerify(function() { return saved.called }, 5000)
+            compare(saved.ok, true)
+            compare(cfgSlow.hiddenIds, [36])
+            compare(JSON.stringify(cfgSlow.orderIds), JSON.stringify([[5], [29]]))
+            compare(cfgSlow.orderPresent, true)
+            var savedText = cfgSlow.lastText
+            var savedRevision = cfgSlow.revision
+
+            // Release the delayed GET; its pre-save response must be ignored.
+            var released = false
+            var xhr = new XMLHttpRequest()
+            xhr.onreadystatechange = function() {
+                if (xhr.readyState === XMLHttpRequest.DONE)
+                    released = true
+            }
+            xhr.open("GET", "@BASE@/release-slow")
+            xhr.send()
+            tryVerify(function() { return released }, 5000)
+            wait(400)
+            compare(cfgSlow.hiddenIds, [36])
+            compare(JSON.stringify(cfgSlow.orderIds), JSON.stringify([[5], [29]]))
+            compare(cfgSlow.lastText, savedText)
+            compare(cfgSlow.revision, savedRevision)
+            cfgSlow.saveFinished.disconnect(onSaved)
         }
     }
 }

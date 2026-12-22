@@ -3,6 +3,7 @@
 import QtQuick 6.0
 import QtTest 1.0
 import "component/scourge-altui"
+import "component/scourge-altui/AltUILayout.js" as AltUILayout
 
 Item {
     id: testRoot
@@ -178,6 +179,43 @@ Item {
             compare(e[4].slotIndex, 3)
             compare(JSON.stringify(grid.displayedVisibleIds()),
                     JSON.stringify([24, 5, 18]))
+
+            // Every trailing blank cell owns a distinct slot index, so an
+            // empty-cell tap maps to a unique insertion position.
+            var empties = []
+            for (var i = 4; i < e.length; i++) {
+                if (e[i].kind === "empty")
+                    empties.push(e[i])
+            }
+            compare(empties.length, 8)
+            var seenSlots = {}
+            for (var j = 0; j < empties.length; j++) {
+                verify(empties[j].slotIndex >= 0)
+                verify(seenSlots[empties[j].slotIndex] === undefined,
+                       "duplicate empty slotIndex " + empties[j].slotIndex)
+                seenSlots[empties[j].slotIndex] = true
+            }
+            compare(empties[0].slotIndex, 3)
+            compare(empties[1].slotIndex, 4)
+            compare(empties[empties.length - 1].slotIndex, 10)
+
+            // Reorder through an empty-cell tap: the page passes the cell's
+            // slotIndex as the insertion index; the move must succeed and
+            // land the selected icon at the end of the draft page (or on the
+            // other page for a cross-page move).
+            var draft = [[24, 5, 18], []]
+            var first = AltUILayout.moveSelected(draft, 24, 0, empties[0].slotIndex, 12)
+            compare(first.ok, true)
+            compare(first.pages[0], [5, 18, 24])
+            compare(first.pages[1], [])
+            var last = AltUILayout.moveSelected(draft, 24, 0,
+                                                empties[empties.length - 1].slotIndex, 12)
+            compare(last.ok, true)
+            compare(last.pages[0], [5, 18, 24])
+            var cross = AltUILayout.moveSelected(draft, 24, 1, empties[0].slotIndex, 12)
+            compare(cross.ok, true)
+            compare(cross.pages[0], [5, 18])
+            compare(cross.pages[1], [24])
         }
     }
 }

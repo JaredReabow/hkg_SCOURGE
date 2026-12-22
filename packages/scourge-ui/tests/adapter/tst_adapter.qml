@@ -314,6 +314,13 @@ Item {
             compare(home.pageHost.pageShown, false)
             var warning = findChild(home.pageHost, "adapterDrivingWarning")
             verify(warning !== null)
+            var warningBody = findChild(home.pageHost, "adapterDrivingBody")
+            verify(warningBody !== null)
+            verify(warningBody.text.indexOf("\"Alpha\" is not available") >= 0,
+                   warningBody.text)
+            compare(home.pageHost.entryLabel({title: "Title", id: "id"}), "Title")
+            compare(home.pageHost.entryLabel({id: "id"}), "id")
+            compare(home.pageHost.entryLabel({}), "This app")
             wait(120)
             captureItem(home, env.outDir + "/driving-blocked.png")
             mouseClick(findChild(home.pageHost, "adapterDrivingCancel"), 20, 20)
@@ -737,6 +744,56 @@ Item {
             compare(home.lane1.entries.length, 0)
             compare(home.lane2.entries.length, 0)
             compare(home.lane3.entries.length, 0)
+        }
+
+        function test_12_manifest_metadata_override() {
+            resetHome()
+            setSources("registry-metadata.json", "layout-metadata.json", 30)
+            home.currentPage = 1
+            compare(home.lane1.entries.length, 3)
+
+            // The registry omits subtitle/glyph unless the manifest carries a
+            // non-empty string; empty strings are omitted too.
+            var byId = {}
+            for (var i = 0; i < home.registry.manifests.length; i++) {
+                var m = home.registry.manifests[i]
+                byId[m.id] = m
+            }
+            verify(byId["meta"].subtitle === undefined)
+            verify(byId["meta"].glyph === undefined)
+            verify(byId["metaempty"].subtitle === undefined)
+            verify(byId["metaempty"].glyph === undefined)
+            compare(byId["metaoverride"].subtitle, "Manifest subtitle")
+            compare(byId["metaoverride"].glyph, "M")
+
+            // The loaded package tiles keep their authored values unless the
+            // manifest overrides them with a non-empty string.
+            var t0 = waitVerified(home.lane1, 0)
+            var t1 = waitVerified(home.lane1, 1)
+            var t2 = waitVerified(home.lane1, 2)
+            compare(t0.subtitle, "Tile-authored subtitle")
+            compare(t0.glyph, "Z")
+            compare(t1.subtitle, "Tile-authored subtitle")
+            compare(t1.glyph, "Z")
+            compare(t2.subtitle, "Manifest subtitle")
+            compare(t2.glyph, "M")
+            compare(t2.title, "MetaOverride")
+
+            // A same-key metadata update that removes the overrides must
+            // restore the tile-authored values instead of retaining stale
+            // manifest metadata.
+            setSources("registry-metadata-cleared.json",
+                       "layout-metadata-cleared.json", 31)
+            var clearedById = {}
+            for (var j = 0; j < home.registry.manifests.length; j++) {
+                var cm = home.registry.manifests[j]
+                clearedById[cm.id] = cm
+            }
+            verify(clearedById["metaoverride"].title === undefined)
+            var t2cleared = waitVerified(home.lane1, 2)
+            compare(t2cleared.title, "Authored tile")
+            compare(t2cleared.subtitle, "Tile-authored subtitle")
+            compare(t2cleared.glyph, "Z")
         }
     }
 }

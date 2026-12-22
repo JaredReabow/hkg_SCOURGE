@@ -116,6 +116,9 @@ else
     install_package nosignal TileNoSignal.qml PageV1.qml
     install_package contract TileV1.qml PageContract.qml
     install_package contractgen TileV2.qml PageContractGen.qml
+    install_package meta TileAuthored.qml PageV1.qml
+    install_package metaempty TileAuthored.qml PageV1.qml
+    install_package metaoverride TileAuthored.qml PageV1.qml
     mkdir -p "$WORK/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/gamma/tiles/g" \
              "$WORK/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/gamma/pages/g"
     cp "$HERE/tests/adapter/fixtures/TileV1.qml" \

@@ -209,14 +209,10 @@ QtObject {
                 order = item.order
             }
             var icon = typeof item.icon === "string" ? item.icon : ""
-            parsed.push({
+            var entry = {
                 id: item.id,
                 tile_id: tileId,
                 order: order,
-                title: typeof item.display_name === "string" ? item.display_name
-                       : (typeof item.title === "string" ? item.title : item.id),
-                subtitle: typeof item.subtitle === "string" ? item.subtitle : "",
-                glyph: typeof item.glyph === "string" ? item.glyph : "A",
                 icon: icon,
                 tile_qml: item.tile_qml,
                 page_qml: item.page_qml,
@@ -225,7 +221,19 @@ QtObject {
                 activationPending: generation <= 0,
                 tileUrl: root.generationUrl(item.tile_qml, generation),
                 pageUrl: root.generationUrl(item.page_qml, generation)
-            })
+            }
+            // title/subtitle/glyph are optional presentation overrides. Omit
+            // each field when the manifest carries no non-empty string so the
+            // packaged tile keeps the values it declares.
+            if (typeof item.display_name === "string" && item.display_name.length > 0)
+                entry.title = item.display_name
+            else if (typeof item.title === "string" && item.title.length > 0)
+                entry.title = item.title
+            if (typeof item.subtitle === "string" && item.subtitle.length > 0)
+                entry.subtitle = item.subtitle
+            if (typeof item.glyph === "string" && item.glyph.length > 0)
+                entry.glyph = item.glyph
+            parsed.push(entry)
         }
         parsed.sort(function(a, b) {
             if (a.order !== b.order)

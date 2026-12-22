@@ -19,6 +19,13 @@ Item {
     property var tileItem: loader.item
     property string boundKey: ""
     property var boundItem: null
+    property var authoredItem: null
+    property string authoredTitle: ""
+    property string authoredSubtitle: ""
+    property string authoredGlyph: ""
+    property bool titleOverridden: false
+    property bool subtitleOverridden: false
+    property bool glyphOverridden: false
 
     signal activated(var entry)
     signal activationRejected(var entry, string reason)
@@ -28,6 +35,10 @@ Item {
 
     function expectedGeneration() {
         return root.entry ? root.entry.qml_generation : -1
+    }
+
+    function nonEmptyString(value) {
+        return typeof value === "string" && value.length > 0
     }
 
     function connectItem() {
@@ -44,16 +55,54 @@ Item {
             })
     }
 
+    function rememberAuthored(item) {
+        if (root.authoredItem === item)
+            return
+        root.authoredItem = item
+        root.authoredTitle = item.title !== undefined ? String(item.title) : ""
+        root.authoredSubtitle = item.subtitle !== undefined ? String(item.subtitle) : ""
+        root.authoredGlyph = item.glyph !== undefined ? String(item.glyph) : ""
+        root.titleOverridden = false
+        root.subtitleOverridden = false
+        root.glyphOverridden = false
+    }
+
     function applyEntry() {
         if (!loader.item || !root.entry)
             return
         var item = loader.item
-        if (item.title !== undefined)
-            item.title = root.entry.title
-        if (item.subtitle !== undefined)
-            item.subtitle = root.entry.subtitle
-        if (item.glyph !== undefined)
-            item.glyph = root.entry.glyph
+        rememberAuthored(item)
+        // title/subtitle/glyph are optional presentation overrides: only a
+        // non-empty manifest string replaces what the packaged tile declares,
+        // and a previously applied override reverts to the authored value
+        // when a same-key metadata update omits it again.
+        if (item.title !== undefined) {
+            if (root.nonEmptyString(root.entry.title)) {
+                item.title = root.entry.title
+                root.titleOverridden = true
+            } else if (root.titleOverridden) {
+                item.title = root.authoredTitle
+                root.titleOverridden = false
+            }
+        }
+        if (item.subtitle !== undefined) {
+            if (root.nonEmptyString(root.entry.subtitle)) {
+                item.subtitle = root.entry.subtitle
+                root.subtitleOverridden = true
+            } else if (root.subtitleOverridden) {
+                item.subtitle = root.authoredSubtitle
+                root.subtitleOverridden = false
+            }
+        }
+        if (item.glyph !== undefined) {
+            if (root.nonEmptyString(root.entry.glyph)) {
+                item.glyph = root.entry.glyph
+                root.glyphOverridden = true
+            } else if (root.glyphOverridden) {
+                item.glyph = root.authoredGlyph
+                root.glyphOverridden = false
+            }
+        }
         if (item.icon !== undefined)
             item.icon = root.entry.icon
         if (item.entry !== undefined)

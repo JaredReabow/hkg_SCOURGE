@@ -103,5 +103,69 @@ assert status == 404, (status, text)
 status, text = req("POST", "/ui/altui", b" " * 17000)
 assert status == 413, (status, text)
 assert target.read_bytes() == raw
+
+# Origin boundary: a loopback prefix with an attacker-controlled suffix must
+# be refused, while exact loopback origins (with or without a port) pass.
+for bad_origin in ("http://127.0.0.1.evil.example", "http://localhost.evil.example",
+                   "https://127.0.0.1", "http://127.0.0.10"):
+    status, text = req("POST", "/ui/altui", valid, {"Origin": bad_origin})
+    assert status == 403, (bad_origin, status, text)
+    assert target.read_bytes() == raw
+for good_origin in ("http://127.0.0.1", "http://127.0.0.1:18095", "http://localhost",
+                    "http://localhost:8105"):
+    status, text = req("POST", "/ui/altui", valid, {"Origin": good_origin})
+    assert status == 200, (good_origin, status, text)
+assert target.read_bytes() == raw
+
+# Escape parity with QML JSON.parse: escaped keys/tokens decode to the same
+# characters, so the escaped and plain forms of a document are both accepted
+# and round-trip to the same logical document.
+escaped = (b'{"sche\\u006da":1,"hidden":["\\u0070hone"],'
+           b'"order":[["e\\u0076","map"],[]]}')
+status, text = req("POST", "/ui/altui", escaped)
+assert status == 200, (status, text)
+logical = json.loads(target.read_text())
+assert logical == {"schema": 1, "hidden": ["phone"],
+                   "order": [["ev", "map"], []]}, logical
+status, text = req("POST", "/ui/altui",
+                   {"schema": 1, "hidden": ["phone"], "order": [["ev", "map"], []]})
+assert status == 200, (status, text)
+assert json.loads(target.read_text()) == logical
+# Control/quote escapes in an ignored field stay valid JSON and round-trip.
+status, text = req("POST", "/ui/altui",
+                   b'{"schema":1,"hidden":[],"note":"a\\nb\\t\\"q\\"\\u00e9","order":[[],[]]}')
+assert status == 200, (status, text)
+assert json.loads(target.read_text())["note"] == 'a\nb\t"q"\u00e9'
+# Malformed escapes are rejected, matching JSON.parse.
+for bad in (b'{"schema":1,"hidden":["\\u00zz"]}',
+            b'{"schema":1,"hidden":["\\x"]}',
+            b'{"schema":1,"hidden":["\\u12"]}'):
+    status, text = req("POST", "/ui/altui", bad)
+    assert status == 400, (bad, status, text)
+# Supplementary code point via a valid surrogate pair round-trips; unpaired
+# high/low surrogates and NUL escapes are rejected before C-string handling.
+status, text = req(
+    "POST", "/ui/altui",
+    b'{"schema":1,"hidden":[],"note":"smile \\ud83d\\ude00","order":[[],[]]}')
+assert status == 200, (status, text)
+assert json.loads(target.read_text())["note"] == "smile \U0001f600"
+for bad_surrogate in (
+        b'{"schema":1,"hidden":[],"note":"\\ud800","order":[[],[]]}',
+        b'{"schema":1,"hidden":[],"note":"\\udc00","order":[[],[]]}',
+        b'{"schema":1,"hidden":[],"note":"\\ud83d\\u0041","order":[[],[]]}'):
+    status, text = req("POST", "/ui/altui", bad_surrogate)
+    assert status == 400, (bad_surrogate, status, text)
+for bad_nul in (b'{"schema\\u0000x":1}',
+                b'{"schema":1,"hidden":["phone\\u0000!"]}'):
+    status, text = req("POST", "/ui/altui", bad_nul)
+    assert status == 400, (bad_nul, status, text)
+# configd validates strictly where QML fails open: a decoded control character
+# is not a valid token character (JSON.parse would drop the unknown token).
+status, text = req("POST", "/ui/altui", b'{"schema":1,"hidden":["ph\\none"]}')
+assert status == 400, (status, text)
+# Restore the reference document for the final state check.
+status, text = req("POST", "/ui/altui", valid)
+assert status == 200, (status, text)
+assert target.read_bytes() == raw
 print("PASS: altui-configd validates schema/tokens/bounds and writes atomically")
 PY

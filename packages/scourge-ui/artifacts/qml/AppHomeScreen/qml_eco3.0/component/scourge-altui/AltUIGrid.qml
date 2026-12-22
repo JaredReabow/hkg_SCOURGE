@@ -195,10 +195,13 @@ Item {
             if (id >= 0 && byId[id] !== undefined) {
                 var e = byId[id]
                 appendEntry("oem", id, e.label, e, slot, cell)
-                slot += 1
             } else {
                 appendEntry("empty", -1, "", null, slot, cell)
             }
+            // Every non-reserved cell owns the next slot index, so trailing
+            // blank cells get distinct indices and an empty-cell tap maps to
+            // a unique insertion position.
+            slot += 1
         }
         return placed.overflow
     }

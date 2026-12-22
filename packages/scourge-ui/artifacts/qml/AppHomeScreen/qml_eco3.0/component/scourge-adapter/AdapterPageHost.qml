@@ -110,6 +110,14 @@ Item {
         return root.drivingAcknowledged
     }
 
+    function entryLabel(entry) {
+        if (entry && typeof entry.title === "string" && entry.title.length > 0)
+            return entry.title
+        if (entry && typeof entry.id === "string" && entry.id.length > 0)
+            return entry.id
+        return "This app"
+    }
+
     // Cancel a pending open and show the warning open() would have shown. The
     // loader may still cache the item; reveal stays gated by drivingAllows().
     function holdPendingForDriving() {
@@ -501,15 +509,16 @@ Item {
         }
 
         Text {
+            objectName: "adapterDrivingBody"
             x: 32
             y: 92
             width: parent.width - 64
             text: root.drivingWarningMode === "confirm"
-                  ? "\"" + (root.pendingEntry ? root.pendingEntry.title : "This app")
+                  ? "\"" + root.entryLabel(root.pendingEntry)
                     + "\" is owner-approved for use while the vehicle is moving. "
                     + "Only the owner should confirm this; do not operate it as a "
                     + "driver distraction."
-                  : "\"" + (root.pendingEntry ? root.pendingEntry.title : "This app")
+                  : "\"" + root.entryLabel(root.pendingEntry)
                     + "\" is not available while the vehicle is moving. Park the "
                     + "vehicle and try again."
             color: "#c7d5e3"

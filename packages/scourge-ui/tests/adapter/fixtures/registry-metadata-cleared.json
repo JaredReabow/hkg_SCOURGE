@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "revision": 31,
+  "manifests": [
+    {
+      "id": "meta",
+      "tile_id": "meta",
+      "order": 10,
+      "display_name": "Meta",
+      "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/meta/Tile.qml",
+      "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/meta/Page.qml",
+      "icon": "",
+      "qml_generation": 1,
+      "allow_driving": false
+    },
+    {
+      "id": "metaempty",
+      "tile_id": "metaempty",
+      "order": 20,
+      "display_name": "MetaEmpty",
+      "subtitle": "",
+      "glyph": "",
+      "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/metaempty/Tile.qml",
+      "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/metaempty/Page.qml",
+      "icon": "",
+      "qml_generation": 1,
+      "allow_driving": false
+    },
+    {
+      "id": "metaoverride",
+      "tile_id": "metaoverride",
+      "order": 30,
+      "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/metaoverride/Tile.qml",
+      "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/metaoverride/Page.qml",
+      "icon": "",
+      "qml_generation": 1,
+      "allow_driving": false
+    }
+  ]
+}

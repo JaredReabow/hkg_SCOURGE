@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "revision": 31,
+  "pages": 3,
+  "cells_per_page": 12,
+  "fallback_available": true,
+  "tiles": [
+    {
+      "tile_id": "meta",
+      "package": "meta",
+      "order": 10,
+      "page": 1,
+      "cell": 0,
+      "tile_qml": "component/scourge-packages/meta/Tile.qml",
+      "page_qml": "HomeScreen/scourge-packages/meta/Page.qml",
+      "icon": "",
+      "allow_driving": false
+    },
+    {
+      "tile_id": "metaempty",
+      "package": "metaempty",
+      "order": 20,
+      "page": 1,
+      "cell": 1,
+      "tile_qml": "component/scourge-packages/metaempty/Tile.qml",
+      "page_qml": "HomeScreen/scourge-packages/metaempty/Page.qml",
+      "icon": "",
+      "allow_driving": false
+    },
+    {
+      "tile_id": "metaoverride",
+      "package": "metaoverride",
+      "order": 30,
+      "page": 1,
+      "cell": 2,
+      "tile_qml": "component/scourge-packages/metaoverride/Tile.qml",
+      "page_qml": "HomeScreen/scourge-packages/metaoverride/Page.qml",
+      "icon": "",
+      "allow_driving": false
+    }
+  ],
+  "all_apps": []
+}

@@ -117,6 +117,16 @@ QtObject {
         xhr.send()
     }
 
+    // Invalidate any in-flight GET: bump the generation so a late response can
+    // never pass the sequence check, and detach the request so the poll loop
+    // can start a fresh one. Called around saves so a pre-save GET cannot
+    // overwrite the saved text; the detached request finishes harmlessly and
+    // its response is ignored by the sequence check.
+    function abandonGet() {
+        root.requestSeq = (typeof root.requestSeq === "number" ? root.requestSeq : 0) + 1
+        root.request = null
+    }
+
     function saveLayout(hidden, orderPages, includeOrder) {
         if (root.saving)
             return false
@@ -128,6 +138,10 @@ QtObject {
             return true
         }
         root.saving = true
+        // A GET that started before this save must not apply its stale
+        // response afterwards: invalidate the generation and detach the
+        // in-flight request so the saved text stays authoritative.
+        root.abandonGet()
         var xhr = new XMLHttpRequest()
         root.saveRequest = xhr
         xhr.onreadystatechange = function() {
@@ -143,8 +157,11 @@ QtObject {
                 root.saveFinished(false, code)
                 return
             }
-            // Apply the written document before the UI leaves edit mode so
-            // the grid never flickers back to the stale pre-edit layout.
+            // The save is authoritative: invalidate any GET that started
+            // while the POST was in flight, then apply the written document
+            // before the UI leaves edit mode so the grid never flickers back
+            // to a stale pre-edit layout.
+            root.abandonGet()
             root.applyText(body)
             root.saving = false
             console.log("ALTUI_CONFIG saved")
