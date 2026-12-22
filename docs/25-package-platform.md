@@ -1123,6 +1123,7 @@ integration evidence, not a platform-owned package.
 | `tweaks-auto-dst` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `tweaks-ota-block` | `mod` / `system` | contributions | core | split implemented offline; car pending |
 | `reboot` | `app` / `package` | one tile | port 8092 | schema-2 package implemented offline; car pending |
+| `connect-ui` | `app` / `package` | one tile (passive WIP shell) | none | WIP — schema-2 package skeleton; QML/contract tests offline-only; no command bridge; car pending |
 | `scourge-shot` | `task` / `package` | none | on-car CLI + `scourge-shot-put` host tool; `/log_data/scourge/screenshots` 100 MiB rotation | v0.2.1 single-package car install/capture/pull/rotation 2026-12-15; manager apply path remains WIP |
 | `scourge-ui` | `platform` / `system` | one tile | none | WIP |
 | `sigfree` | `mod` / `system` | none | image-baked | Apply/repair not car-validated; build-5 stubs car-validated; DeSMACK post-boot unmeasured |
@@ -1142,7 +1143,7 @@ exception. Labels must say `offline-only`, `VM-validated`, `WIP` or
 | Layer | Proves |
 |---|---|
 | Rust unit/integration | schema, planner, warnings, activation, transactions, jobs, adoption, replaces, layout, API |
-| Python | layout allocator, policy, build scripts, migrate, accepted QML, contribution validator, `test_manifest_conformance.py` (eight artifacts + docs table) and `test_manager_api_docs.py` (§2.8 vs router) |
+| Python | layout allocator, policy, build scripts, migrate, accepted QML, contribution validator, `test_manifest_conformance.py` (package manifests + docs table) and `test_manager_api_docs.py` (§2.8 vs router) |
 | Qt offscreen | 1920/1280, tiles/pages, controls, driving/foreground, warning/error states |
 | `tools/vm` | manager transactions, rollback, dependency removal, registry, migration, daemon network policy (`package-netpolicy`); Mode V lifecycle + A2 adopt/migrate/inverse PASS on the fidelity image with the release manager (run `1796897019189840935`); the vendor dispatch install arm PASS with the image-baked manager (run `1796897383635678034`); package-run sidecars extracted and validated with `extract-package-runs.py` and `check-package-run.py` |
 | External stock-init VM | authentic Home/All Apps and page rendering; `/app` is read-only, so use a test binding/rebuilt image |

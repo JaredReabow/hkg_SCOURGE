@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs" / "25-package-platform.md"
 LAYOUT_RS = ROOT / "packages/manager/crates/scourge-core/src/layout.rs"
 
-# The eight in-scope packages. `sigfree` is deliberately absent.
+# The in-scope package manifests. `sigfree` is deliberately absent.
 PACKAGES = {
     "tweaks-core": "tweaks-core",
     "tweaks": "tweaks-host",
@@ -49,6 +49,7 @@ PACKAGES = {
     "tweaks-auto-dst": "tweaks-auto-dst",
     "tweaks-ota-block": "tweaks-ota-block",
     "reboot": "reboot",
+    "connect-ui": "connect-ui",
 }
 
 CLASSES = {"app", "mod", "runtime", "task", "platform"}
@@ -83,6 +84,10 @@ CONTROL_KEYS = {
 PAGE_KEYS = {
     "id", "type", "title", "order", "path", "sha256", "generation",
     "imports",
+}
+TILE_KEYS = {
+    "tile_id", "order", "display_name", "tile_qml", "page_qml", "icon",
+    "allow_driving",
 }
 DESCRIPTOR_KEYS = {
     "contract", "schema", "host", "host_abi", "package", "type",
@@ -438,6 +443,9 @@ def validate_manifest(package: str, document: object,
             if not isinstance(tile, dict):
                 problems.append(f"{label}: not an object")
                 continue
+            unknown_tile = set(tile) - TILE_KEYS
+            if unknown_tile:
+                problems.append(f"{label}: unknown keys {sorted(unknown_tile)}")
             tile_id = tile.get("tile_id")
             if not valid_id(tile_id):
                 problems.append(f"{label}: invalid tile_id {tile_id!r}")
@@ -925,6 +933,11 @@ def negative_controls(manifests: dict[str, dict],
                   "tweaks: ui.tiles[0]: tile_qml must be under "
                   "scourge-packages/tweaks/"))
 
+    unknown_tile = copy.deepcopy(manifests["tweaks"])
+    unknown_tile["ui"]["tiles"][0]["qml_generation"] = 1
+    cases.append(("tweaks", "unknown tile key", unknown_tile,
+                  "tweaks: ui.tiles[0]: unknown keys ['qml_generation']"))
+
     slider = copy.deepcopy(manifests["tweaks-disclaimer"])
     slider["ui"]["contributions"][0]["controls"][1]["step"] = 0
     cases.append(("tweaks-disclaimer", "zero slider step", slider,
@@ -972,7 +985,7 @@ def main() -> int:
         print("\n".join(f"FAIL: {problem}" for problem in problems),
               file=sys.stderr)
         return 1
-    print("PASS: eight TS6 manifests, contributions, QML and docs are conformant")
+    print(f"PASS: {len(PACKAGES)} package manifests, contributions, QML and docs are conformant")
     return 0
 
 
