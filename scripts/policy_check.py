@@ -54,6 +54,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -421,11 +422,20 @@ def check_tests() -> tuple[list[str], list[str]]:
     findings: list[str] = []
     warnings: list[str] = []
     vm = REPO / "tools/vm"
+    # A linked-worktree git hook exports GIT_DIR/GIT_INDEX_FILE into the
+    # hook's child processes.  VM tests create throwaway git fixtures; they
+    # must discover their own repositories, never commit to the caller's.
+    test_env = os.environ.copy()
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_NAMESPACE"):
+        test_env.pop(key, None)
     try:
         proc = subprocess.run(
             [sys.executable, "-B", "-m", "unittest", "discover",
              "-s", "tests", "-q"],
-            cwd=str(vm), capture_output=True, text=True, timeout=300)
+            cwd=str(vm), env=test_env, capture_output=True, text=True,
+            timeout=300)
     except subprocess.TimeoutExpired:
         return (["tools/vm suite did not finish within 300 s"], warnings)
     output = proc.stdout + proc.stderr
