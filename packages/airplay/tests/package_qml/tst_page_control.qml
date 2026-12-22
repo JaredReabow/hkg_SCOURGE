@@ -253,5 +253,143 @@ Item {
             compare(page.errorText(), "Package manager control unavailable")
             page.destroy()
         }
+
+        function test_stop_dead_status_port_is_not_confirmation() {
+            // A refused status connection (XHR status 0) during Stop is a
+            // network error, not proof the receiver stopped: the page keeps
+            // waiting and must not return Home. visible is pinned false so
+            // the 1 s auto-poll cannot race the manual refreshes below.
+            var page = makePage(testRoot.statusUrl + "?state=streaming",
+                                testRoot.serviceUrl)
+            var spy = Qt.createQmlObject('import QtTest 1.0; SignalSpy {}',
+                                         testRoot, "goHomeSpy")
+            spy.target = page
+            spy.signalName = "goHome"
+            page.open()
+            page.visible = false
+            waitRefreshIdle(page)
+            compare(page.phase, "streaming")
+
+            var before = requests().length
+            page.requestStop()
+            compare(page.confirmMode, "stop")   // streaming asks first
+            page.confirmStop()
+            waitRequestCount(before + 1)
+            wait(300)
+            waitRefreshIdle(page)
+            compare(page.phase, "stopping")
+            compare(spy.count, 0)
+
+            // Dead port: the connection is refused (status 0). Not Off.
+            page.statusUrl = "http://127.0.0.1:1/status"
+            page.refresh()
+            waitRefreshIdle(page)
+            compare(page.phase, "stopping")
+            compare(page.statusOnline, false)
+            compare(spy.count, 0)
+            compare(page.stateText(), "Stopping")
+
+            // Positive evidence still finishes the stop and returns Home.
+            page.statusUrl = testRoot.statusUrl + "?state=off"
+            page.refresh()
+            waitRefreshIdle(page)
+            compare(page.phase, "off")
+            compare(spy.count, 1)
+            spy.destroy()
+            page.destroy()
+        }
+
+        function test_stop_times_out_honestly_without_positive_evidence() {
+            // Without positive Off evidence the only local escape is the
+            // 20 s bound, and it fails honestly instead of confirming.
+            var page = makePage(testRoot.statusUrl + "?state=on",
+                                testRoot.serviceUrl)
+            var spy = Qt.createQmlObject('import QtTest 1.0; SignalSpy {}',
+                                         testRoot, "goHomeSpy")
+            spy.target = page
+            spy.signalName = "goHome"
+            page.open()
+            page.visible = false
+            waitRefreshIdle(page)
+            compare(page.phase, "on")
+
+            var before = requests().length
+            page.requestStop()              // not streaming: no second ask
+            compare(page.confirmMode, "")
+            waitRequestCount(before + 1)
+            wait(300)
+            waitRefreshIdle(page)
+            compare(page.phase, "stopping")
+
+            page.statusUrl = "http://127.0.0.1:1/status"
+            page.refresh()
+            waitRefreshIdle(page)
+            compare(page.phase, "stopping")
+            compare(spy.count, 0)
+
+            // Even an explicit Off string inside an ok:false answer is not
+            // confirmation.
+            page.statusUrl = testRoot.statusUrl + "?state=off&ok=0"
+            page.refresh()
+            waitRefreshIdle(page)
+            compare(page.phase, "stopping")
+            compare(spy.count, 0)
+
+            page.phaseStartedAt = Date.now() - 21000
+            page.checkTimeouts()
+            compare(page.phase, "error")
+            compare(page.localError, "Stop timed out after 20 s")
+            compare(page.failedAction, "stop")
+            compare(spy.count, 0)
+            spy.destroy()
+            page.destroy()
+        }
+
+        function test_status_answers_fail_closed() {
+            var page = makePage(testRoot.statusUrl + "?state=off",
+                                testRoot.serviceUrl)
+            page.open()
+            page.visible = false
+            waitRefreshIdle(page)
+            compare(page.phase, "off")
+
+            // An explicit ok:false is negative even when a state string
+            // rides along; it must never be applied.
+            compare(page.applyStatus('{"ok":false,"state":"on"}', "http"), false)
+            compare(page.applyStatus('{"ok":false,"state":"off"}', "http"), false)
+            compare(page.phase, "off")
+
+            // A remote "streaming" claim without media progress is demoted
+            // to On: a bare claim must not render Streaming.
+            compare(page.applyStatus(
+                        '{"state":"streaming","video_active":true,"video_frames":0}',
+                        "http"), true)
+            compare(page.remotePhase(), "on")
+            compare(page.phase, "on")
+            compare(page.stateText(), "On")
+
+            // The live path fails closed on ok:false as well.
+            page.statusUrl = testRoot.statusUrl + "?state=on&ok=0"
+            page.refresh()
+            waitRefreshIdle(page)
+            compare(page.statusOnline, false)
+            compare(page.phase, "error")
+            compare(page.localError, "Receiver status unavailable")
+
+            // With decoded frames the streaming claim is honored again.
+            page.statusUrl = testRoot.statusUrl + "?state=streaming"
+            page.refresh()
+            waitRefreshIdle(page)
+            compare(page.remotePhase(), "streaming")
+            compare(page.phase, "streaming")
+            compare(page.stateText(), "Streaming")
+
+            // Explicit stopped/inactive answers are positive Off evidence.
+            compare(page.applyStatus('{"state":"stopped"}', "http"), true)
+            compare(page.remotePhase(), "off")
+            compare(page.applyStatus('{"state":"inactive"}', "http"), true)
+            compare(page.remotePhase(), "off")
+            page.destroy()
+        }
     }
 }

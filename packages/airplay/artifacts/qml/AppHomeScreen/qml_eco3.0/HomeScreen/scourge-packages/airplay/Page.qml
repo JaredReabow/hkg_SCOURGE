@@ -189,10 +189,14 @@ Item {
     }
 
     function remotePhase() {
-        // "Streaming" needs media progress, not merely an opened child. A
-        // pipeline that opened but has not decoded a frame is On/ready.
-        if (remoteState === "streaming" || (videoActive && videoFrames > 0))
+        // "Streaming" needs media progress, not merely an opened child or a
+        // remote claim. A pipeline that opened but has not decoded a frame
+        // is On/ready, and a remote "streaming" without decoded frames is
+        // demoted to On instead of being trusted.
+        if (videoActive && videoFrames > 0)
             return "streaming"
+        if (remoteState === "streaming")
+            return "on"
         if (remoteState === "off" || remoteState === "stopped"
                 || remoteState === "inactive")
             return "off"
@@ -216,6 +220,10 @@ Item {
             return false
         }
         if (!data || typeof data !== "object")
+            return false
+        // An explicit ok:false is a negative answer even when a state string
+        // rides along: fail closed and treat the answer as unconfirmed.
+        if (data.ok === false)
             return false
         // A status answer without a usable receiver state is not a
         // confirmation: do not mark the surface online and do not invent On.
@@ -407,9 +415,10 @@ Item {
                     root.phaseStartedAt = Date.now()
                     root.refresh()
                 } else if (action === "stop" && root.phase === "stopping") {
-                    // The manager accepted the stop; wait for the status
-                    // endpoint to disappear (or report off) before returning
-                    // Home. A 200 is not proof the surface is gone.
+                    // The manager accepted the stop; wait for an explicit Off
+                    // answer from the status endpoint before returning Home.
+                    // A 200 here, or the endpoint going silent, is not proof
+                    // the surface is gone.
                     root.refresh()
                 }
             } else if (action === "start" && root.phase === "starting") {
@@ -452,16 +461,13 @@ Item {
                     root.statusUnavailable()
                 return
             }
-            // A refused connection during stopping is the confirmation that
-            // the receiver process is gone.
-            if (root.phase === "stopping" && xhr.status === 0) {
-                root.refreshBusy = false
-                root.finishStop()
-                return
-            }
-            // Only a live 200 is authority. A cached status.json mirror can be
-            // one poll old and must never promote a cold page to On after stop
-            // or reboot, so a non-200 answer is always unconfirmed status.
+            // Only a live 200 is authority. Status 0 (refused connection,
+            // timeout, abort) is a network error, not evidence that the
+            // receiver stopped: during Stop the page keeps polling until an
+            // explicit Off answer or the 20 s bound in checkTimeouts(). A
+            // cached status.json mirror can be one poll old and must never
+            // promote a cold page to On after stop or reboot, so a non-200
+            // answer is always unconfirmed status.
             root.refreshBusy = false
             root.statusUnavailable()
         }

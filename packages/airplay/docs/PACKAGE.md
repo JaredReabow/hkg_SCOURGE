@@ -102,7 +102,9 @@ package does not self-certify or downgrade that warning.
   unavailable".
 - Start is labelled **On, may interrupt CarPlay**; Stop tears down the receiver,
   firewall rules, mDNS advertisement, helpers, pipelines and the ivi surface,
-  then returns Home.
+  then returns Home only after positive Off/stopped status evidence from the
+  supervisor. A silent or unconfirmed status waits to the 20 s bound and
+  reports timeout instead of assuming the receiver stopped.
 - Every reboot returns to Off because runtime Start does not enable the unit.
   Removal refuses a running declared unit, stops file-only units, and sweeps
   stale `*.wants` links inside the transaction.
@@ -286,14 +288,14 @@ manager adoption path needs an exact inventory and is not in this draft.
 - `test_scpkg.py`: 23 checks pass (manifest shape, per-file prior, payload/file
   hashes/modes, distinct variant paths, service/unit, no legacy payload,
   deterministic build, Ed25519 envelope).
-- AirPlay Rust unit tests: 14 lib + 14 receiver + 6 supervisor (RTP payload/SPS
+- AirPlay Rust unit tests: 14 lib + 14 receiver + 11 supervisor (RTP payload/SPS
   parsing, replay/rotation restart state, UxPlay/display argument vectors
-  including `-vsync no` and display port 5001). The helper rebuild gate passes;
+  including `-vsync no` and display port 5001, media-evidence/stall checks). The helper rebuild gate passes;
   the 2026-12-16 car session observations are recorded in
   `docs/CAR-SESSION-20261216.md`.
 - Manager tests: 345 core library, 33 scourged library and 24 Python manager
   harness checks pass.
-- `test_package_qml.sh`: 16 Qt 6 offscreen checks, including the 1280x630 and
+- `test_package_qml.sh`: 19 Qt 6 offscreen checks, including the 1280x630 and
   1920x630 page render, Start/Stop request bodies with `approve:true`, Stop
   waiting for Off then `goHome`, the cold-page cached-mirror regression, and the
   real `AdapterTileDelegate`/`AdapterPageHost` contract: generation markers,
@@ -303,10 +305,10 @@ manager adoption path needs an exact inventory and is not in this draft.
   bundles, deterministically. The pinned evidence is the fixture-payload plan
   in `docs/plan-evidence.json` (fixed stand-in binaries;
   `tests/test_plan_evidence.py` recomputes it): normal `plan_id`
-  `plan-84ce699a6ef1db05`, `plan_sha256`
-  `84ce699a6ef1db0517190d971f1abe1158045e7222dde9b071dc492f62cef28d`
-  writes 13 files; owner `plan_id` `plan-563535c64580229d`, `plan_sha256`
-  `563535c64580229dccd04a4eda39fb5c359db481b846450abc0a5713663a9c2a`
+  `plan-5315c564249ef1fe`, `plan_sha256`
+  `5315c564249ef1feeef70605a6171225ab847ec34fbec23bc24c309c9d4f25d9`
+  writes 13 files; owner `plan_id` `plan-deab6870e12d86cd`, `plan_sha256`
+  `deab6870e12d86cd0f059f511a81048927e3c88989981787a87896e7b7d8a03b`
   writes 12 files. Both emit `unsigned-bundle` hard/H1 (the smoke bundle is
   unsigned), `missing-car-evidence` soft and `validation-not-car` soft
   warnings; the owner plan also emits `package-ui` hard and

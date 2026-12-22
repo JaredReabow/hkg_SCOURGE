@@ -10,6 +10,8 @@ gate. It holds the smallest contract the page depends on and nothing else:
 - `/service403` always refuses, for the control-unavailable path;
 - `/status?state=...` returns a receiver answer: `off`, `on`, `streaming`,
   `starting`, `stopping`, `unknown`, `bogus` or `missing` (an empty object);
+  `ok=0` adds an explicit `"ok": false` to the answer, a negative reply whose
+  state string the page must still reject;
 - `/__requests` returns the recorded POSTs so the test can assert the body.
 
 Standard library only, bound to 127.0.0.1, no dependency and no car claim.
@@ -43,13 +45,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parts = urlsplit(self.path)
         if parts.path == "/status":
-            state = parse_qs(parts.query).get("state", ["off"])[0]
+            query = parse_qs(parts.query)
+            state = query.get("state", ["off"])[0]
+            # ok=0 makes the stub answer an explicit negative, like a
+            # manager-mediated status route that refuses while a state string
+            # rides along; the page must fail closed on it.
+            ok = query.get("ok", ["1"])[0].lower() not in ("0", "false", "no")
             if state == "missing":
                 self.send_json(200, {})
             elif state in ("unknown", "bogus"):
                 self.send_json(200, {"state": state})
             else:
-                self.send_json(200, {
+                payload = {
                     "state": state,
                     "video_active": state == "streaming",
                     "audio_active": state == "streaming",
@@ -58,7 +65,10 @@ class Handler(BaseHTTPRequestHandler):
                     "mdns": {"state": "advertising"},
                     "park": {"park": True, "park_known": True,
                              "policy": "park_only"},
-                })
+                }
+                if not ok:
+                    payload["ok"] = False
+                self.send_json(200, payload)
             return
         if parts.path == "/__requests":
             with LOCK:

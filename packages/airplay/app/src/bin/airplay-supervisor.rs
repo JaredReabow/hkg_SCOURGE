@@ -72,6 +72,37 @@ impl ProxyState {
     }
 }
 
+/// Media-session evidence for the status endpoint.
+///
+/// A bare established TCP connection on the RTSP ports is transport, not an
+/// AirPlay session: probes, scanners and health checks must not mark the
+/// receiver's audio or video open. Video is reported open only once RTP
+/// media for the current connection has actually arrived through the
+/// supervisor's loopback ingest, which only the receiver child sends to and
+/// only during a live AirPlay session. Audio is never asserted here: the
+/// receiver decodes audio inside its own process and the supervisor has no
+/// audio tap, so reporting it open would be a guess.
+#[derive(Default)]
+struct MediaEvidence {
+    reported_open: bool,
+}
+
+impl MediaEvidence {
+    /// Returns Some(new state) when the reported video session state changes
+    /// and None when it stays the same. `packets_since_connect` counts valid
+    /// RTP packets for the current connection; `media_fresh` requires the
+    /// latest RTP packet to be recent so a stalled stream closes the claim.
+    fn update(&mut self, connected: bool, packets_since_connect: u64,
+              media_fresh: bool) -> Option<bool> {
+        let open = connected && packets_since_connect > 0 && media_fresh;
+        if open == self.reported_open {
+            return None;
+        }
+        self.reported_open = open;
+        Some(open)
+    }
+}
+
 enum ProxyCommand {
     Replay,
 }
@@ -171,12 +202,14 @@ fn run() -> Result<()> {
         ];
         let mut ready = false;
         let mut connected = false;
+        let mut media_evidence = MediaEvidence::default();
         let mut display: Option<Child> = None;
         let mut display_error: Option<String> = None;
         let mut next_display_attempt = Instant::now();
         let mut replay_at: Option<Instant> = None;
         let mut focus_started = false;
         let mut frames_at_connect: u64 = 0;
+        let mut packets_at_connect: u64 = 0;
         let mut frames_at_spawn: u64 = 0;
         let mut focus_after = Instant::now();
         let mut focus_attempts_remaining: u8 = 0;
@@ -207,19 +240,20 @@ fn run() -> Result<()> {
                     if now_connected != connected {
                         connected = now_connected;
                         if connected {
-                            status.audio_opened();
-                            status.video_opened();
+                            // Transport only: a bare TCP connection is not
+                            // status evidence (see MediaEvidence).
                             log::info!("AirPlay client connected");
                             let state = lock_proxy(&proxy_state);
                             frames_at_connect = state.frames;
+                            packets_at_connect = state.packets;
                             seen_sps_changes = state.sps_changes;
                             stall_restart_packets = state.packets;
                             drop(state);
                             display_error = None;
                             next_display_attempt = Instant::now();
                         } else {
-                            status.video_closed();
-                            status.audio_closed();
+                            // The media-evidence check below closes the
+                            // reported video session on this same tick.
                             log::info!("AirPlay client disconnected");
                             if let Some(mut child) = display.take() {
                                 stop_child(&mut child);
@@ -251,6 +285,24 @@ fn run() -> Result<()> {
                         status.video_frame();
                         video_frames_applied = video_frames_applied.saturating_add(1);
                     }
+                    // Status evidence is media-scoped, not transport-scoped:
+                    // video opens only when fresh RTP media for this connection
+                    // has arrived through the loopback ingest, and closes when
+                    // the connection or the media is gone/stalled.
+                    let media_fresh = proxy_last_packet
+                        .map(|last| now.duration_since(last) < STALL_TIMEOUT)
+                        .unwrap_or(false);
+                    if let Some(open) = media_evidence.update(
+                        connected,
+                        proxy_packets.saturating_sub(packets_at_connect),
+                        media_fresh,
+                    ) {
+                        if open {
+                            status.video_opened();
+                        } else {
+                            status.video_closed();
+                        }
+                    }
 
                     let display_exit = match display.as_mut() {
                         Some(child) => match child.try_wait() {
@@ -265,7 +317,6 @@ fn run() -> Result<()> {
                     };
                     if let Some(exit) = display_exit {
                         display = None;
-                        status.video_closed();
                         let message = format!("display pipeline exited ({exit})");
                         status.error(message.clone());
                         display_error = Some(message);
@@ -300,7 +351,6 @@ fn run() -> Result<()> {
                                 // or fails.
                                 restore_home(&settings, &env, 1);
                             }
-                            status.video_closed();
                             focus_started = false;
                             focus_attempts_remaining = 0;
                             replay_at = None;
@@ -316,7 +366,6 @@ fn run() -> Result<()> {
                                 display = Some(child);
                                 display_error = None;
                                 status.clear_error();
-                                status.video_opened();
                                 let spawned_at = Instant::now();
                                 replay_at = Some(spawned_at + REPLAY_DELAY);
                                 focus_after = spawned_at + Duration::from_millis(700);
@@ -700,24 +749,25 @@ fn sps_from_h264_payload(payload: &[u8]) -> Option<&[u8]> {
     }
 }
 
-fn record_packet(state: &mut ProxyState, packet: &[u8]) {
+fn record_packet(state: &mut ProxyState, packet: &[u8]) -> bool {
+    let Some((marker, payload)) = rtp_payload(packet) else {
+        return false;
+    };
     state.last_packet = Some(Instant::now());
     state.packets = state.packets.saturating_add(1);
     let mut starts_replay = false;
-    if let Some((marker, payload)) = rtp_payload(packet) {
-        if marker {
-            state.frames = state.frames.saturating_add(1);
-        }
-        if let Some(sps) = sps_from_h264_payload(payload) {
-            let signature = sps.to_vec();
-            if let Some(previous) = state.sps.as_ref() {
-                if previous != &signature {
-                    state.sps_changes = state.sps_changes.saturating_add(1);
-                }
+    if marker {
+        state.frames = state.frames.saturating_add(1);
+    }
+    if let Some(sps) = sps_from_h264_payload(payload) {
+        let signature = sps.to_vec();
+        if let Some(previous) = state.sps.as_ref() {
+            if previous != &signature {
+                state.sps_changes = state.sps_changes.saturating_add(1);
             }
-            state.sps = Some(signature);
-            starts_replay = true;
         }
+        state.sps = Some(signature);
+        starts_replay = true;
     }
     if starts_replay {
         state.replay.clear();
@@ -727,6 +777,7 @@ fn record_packet(state: &mut ProxyState, packet: &[u8]) {
         let excess = state.replay.len() - REPLAY_MAX_PACKETS;
         state.replay.drain(..excess);
     }
+    true
 }
 
 async fn forward_rtp(
@@ -751,7 +802,9 @@ async fn forward_rtp(
                     let mut guard = state
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    record_packet(&mut guard, packet);
+                    if !record_packet(&mut guard, packet) {
+                        continue;
+                    }
                 }
                 let _ = outbound.send_to(packet, destination).await;
             }
@@ -916,5 +969,61 @@ mod tests {
         assert!(args.iter().any(|a| a == "port=5001"), "{args:?}");
         assert!(args.iter().any(|a| a == "buffer-size=1048576"));
         assert!(args.iter().any(|a| a == "ivi-surface-id=4020"));
+    }
+
+    #[test]
+    fn non_rtp_datagram_is_not_media_evidence() {
+        let mut state = ProxyState::default();
+        assert!(!record_packet(&mut state, b"not-rtp"));
+        assert_eq!(state.packets, 0);
+        assert_eq!(state.frames, 0);
+        assert!(state.last_packet.is_none());
+        assert!(state.replay.is_empty());
+        assert!(record_packet(&mut state, &rtp_packet(&[0x65], true, 0, false)));
+        assert_eq!(state.packets, 1);
+        assert_eq!(state.frames, 1);
+    }
+
+    #[test]
+    fn bare_tcp_connection_is_not_media_evidence() {
+        let mut evidence = MediaEvidence::default();
+        // Connected transport with no media packets never opens the session.
+        assert_eq!(evidence.update(true, 0, false), None);
+        assert_eq!(evidence.update(true, 0, false), None);
+        // Disconnecting a session that never opened is silent too.
+        assert_eq!(evidence.update(false, 0, false), None);
+    }
+
+    #[test]
+    fn media_opens_and_disconnect_closes_the_reported_session() {
+        let mut evidence = MediaEvidence::default();
+        assert_eq!(evidence.update(true, 0, false), None);
+        assert_eq!(evidence.update(true, 3, true), Some(true));
+        // Steady media keeps the session open without repeated transitions.
+        assert_eq!(evidence.update(true, 9, true), None);
+        assert_eq!(evidence.update(false, 9, false), Some(false));
+        assert_eq!(evidence.update(false, 0, false), None);
+    }
+
+    #[test]
+    fn media_stall_closes_and_fresh_packet_reopens() {
+        let mut evidence = MediaEvidence::default();
+        assert_eq!(evidence.update(true, 3, true), Some(true));
+        assert_eq!(evidence.update(true, 3, false), Some(false));
+        assert_eq!(evidence.update(true, 3, false), None);
+        assert_eq!(evidence.update(true, 4, true), Some(true));
+    }
+
+    #[test]
+    fn reconnect_without_new_media_stays_closed() {
+        // A previous session streamed; cumulative counters must not reopen
+        // the reported session on a bare reconnect (probe/scanner false
+        // positive). Only fresh media for the new connection reopens it.
+        let mut evidence = MediaEvidence::default();
+        assert_eq!(evidence.update(true, 5, true), Some(true));
+        assert_eq!(evidence.update(false, 5, false), Some(false));
+        assert_eq!(evidence.update(true, 0, false), None);
+        assert_eq!(evidence.update(true, 0, false), None);
+        assert_eq!(evidence.update(true, 2, true), Some(true));
     }
 }
