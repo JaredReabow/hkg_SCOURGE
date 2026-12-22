@@ -273,9 +273,22 @@ pub fn is_running(state: &str) -> bool {
     matches!(state, "active" | "reloading")
 }
 
-/// The only "down" predicate: shared with removal's confirmation later.
+/// Strict down state for callers that must not infer down from an unknown
+/// answer.
 pub fn is_down(state: &str) -> bool {
     matches!(state, "inactive" | "failed")
+}
+
+/// Confirmation that a Stop or removal may treat a unit as down.
+///
+/// Vendor systemd 225 can report `unknown` for an inactive static unit; an
+/// empty `is-active` answer is normalized to that same raw word by
+/// `transaction::unit_word`. Accept it only at this Stop/removal decision
+/// point, never as a Start success or as a general state classification.
+/// Deadlines and every other unrecognized state remain unconfirmed, and the
+/// original word is left intact for diagnostics.
+pub fn is_down_for_stop(state: &str) -> bool {
+    is_down(state) || state == "unknown"
 }
 
 pub fn control(paths: &Paths, engine: &Engine<'_>, req: &Request) -> Result<Outcome> {
@@ -374,7 +387,7 @@ fn control_inner(
 
     let satisfied = match req.action {
         Action::Start => is_running(&before),
-        Action::Stop => is_down(&before),
+        Action::Stop => is_down_for_stop(&before),
     };
     if satisfied {
         let enabled = best_effort_enabled(engine, &unit);
@@ -668,7 +681,7 @@ fn finish_timeout(
 fn target_state(action: Action, state: &str) -> bool {
     match action {
         Action::Start => is_running(state),
-        Action::Stop => is_down(state),
+        Action::Stop => is_down_for_stop(state),
     }
 }
 
@@ -964,15 +977,22 @@ mod tests {
         .unwrap();
     }
 
-    /// A fake `systemctl`; `mode` selects how start behaves.
+    /// A fake `systemctl`; `mode` selects state and action behavior.
     fn fake_systemctl(root: &Path, mode: &str) -> PathBuf {
         let script = r#"#!/bin/sh
 echo "$*" >> "__DIR__/calls.log"
 case "$1" in
   is-active)
+    case "__MODE__" in
+      hang-probe) sleep 5;;
+    esac
     state=$(cat "__DIR__/unit-state" 2>/dev/null || echo inactive)
+    case "__MODE__" in
+      unknown) state=unknown;;
+      empty) state=;;
+    esac
     echo "$state"
-    case "$state" in inactive|failed) exit 3;; *) exit 0;; esac
+    case "$state" in inactive|failed|unknown) exit 3;; *) exit 0;; esac
     ;;
   is-enabled)
     echo disabled
@@ -982,13 +1002,19 @@ case "$1" in
     case "$2" in
       start)
         case "__MODE__" in
-          stuck) exit 0;;
+          stuck|unknown|empty|hang-probe|stop-unknown|stop-empty) exit 0;;
           slow) sleep 5; exit 0;;
           fail) exit 1;;
           *) echo active > "__DIR__/unit-state"; exit 0;;
         esac
         ;;
-      stop) echo inactive > "__DIR__/unit-state"; exit 0;;
+      stop)
+        case "__MODE__" in
+          stop-unknown) echo unknown > "__DIR__/unit-state"; exit 0;;
+          stop-empty) : > "__DIR__/unit-state"; exit 0;;
+          *) echo inactive > "__DIR__/unit-state"; exit 0;;
+        esac
+        ;;
     esac
     ;;
 esac
@@ -1850,6 +1876,100 @@ exit 0
         let outcome = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap();
         assert!(!outcome.changed);
         assert_eq!(outcome.active, Some(true));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn stop_already_down_returns_without_queueing() {
+        for (mode, state) in [("normal", "inactive"), ("unknown", "unknown"), ("empty", "")] {
+            let root = unique(&format!("stop-down-{mode}"));
+            let paths = Paths::for_test(&root);
+            paths.ensure_dirs().unwrap();
+            park(&paths);
+            receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
+                .save(&paths)
+                .unwrap();
+            fs::write(root.join("unit-state"), state).unwrap();
+            let script = fake_systemctl(&root, mode);
+            let engine = engine(&paths, &script);
+
+            let began = Instant::now();
+            let outcome = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap();
+            assert!(!outcome.changed, "{mode}");
+            assert!(began.elapsed() < Duration::from_secs(1), "{mode}");
+            let calls = fs::read_to_string(root.join("calls.log")).unwrap();
+            assert!(!calls.contains("--no-block stop"), "{mode}: {calls}");
+            fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    #[test]
+    fn stop_polling_accepts_vendor_unknown_and_empty() {
+        for mode in ["stop-unknown", "stop-empty"] {
+            let root = unique(&format!("stop-poll-{mode}"));
+            let paths = Paths::for_test(&root);
+            paths.ensure_dirs().unwrap();
+            park(&paths);
+            receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
+                .save(&paths)
+                .unwrap();
+            fs::write(root.join("unit-state"), "active").unwrap();
+            let script = fake_systemctl(&root, mode);
+            let engine = engine(&paths, &script);
+
+            let outcome = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap();
+            assert!(outcome.changed, "{mode}");
+            assert_eq!(outcome.active, Some(false), "{mode}");
+            let calls = fs::read_to_string(root.join("calls.log")).unwrap();
+            assert!(calls.contains("--no-block stop"), "{mode}: {calls}");
+            fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    #[test]
+    fn start_still_refuses_unknown_and_empty() {
+        for mode in ["unknown", "empty"] {
+            let root = unique(&format!("start-unknown-{mode}"));
+            let paths = Paths::for_test(&root);
+            paths.ensure_dirs().unwrap();
+            park(&paths);
+            receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
+                .save(&paths)
+                .unwrap();
+            let script = fake_systemctl(&root, mode);
+            let engine = engine(&paths, &script);
+
+            let began = Instant::now();
+            let error = control_with(&paths, &engine, &start("airplay"), &limits()).unwrap_err();
+            assert_eq!(
+                refusal_of(&error).map(Refusal::code),
+                Some("service_start_timeout"),
+                "{mode}"
+            );
+            assert!(began.elapsed() < Duration::from_secs(2), "{mode}");
+            fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    #[test]
+    fn a_hanging_active_probe_is_bounded() {
+        let root = unique("hang-active-probe");
+        let paths = Paths::for_test(&root);
+        paths.ensure_dirs().unwrap();
+        park(&paths);
+        receipt(&paths, "airplay", "airplay-receiver.service", true, true, true)
+            .save(&paths)
+            .unwrap();
+        let script = fake_systemctl(&root, "hang-probe");
+        let engine = engine(&paths, &script);
+
+        let began = Instant::now();
+        let error = control_with(&paths, &engine, &stop("airplay"), &limits()).unwrap_err();
+        assert_eq!(
+            refusal_of(&error).map(Refusal::code),
+            Some("service_stop_timeout")
+        );
+        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
         fs::remove_dir_all(&root).ok();
     }
 

@@ -3046,8 +3046,8 @@ fn map_removal_systemd(error: anyhow::Error) -> anyhow::Error {
     error
 }
 
-/// One removal confirmation budget per unit. `SCOURGE_REMOVE_CONFIRM_MS` is
-/// the test/VM seam.
+/// Default budget for each removal-unit confirmation and boolean systemctl
+/// probe. `SCOURGE_REMOVE_CONFIRM_MS` is the test/VM seam.
 pub const REMOVE_CONFIRM: Duration = Duration::from_secs(10);
 
 struct Bounded {
@@ -3077,7 +3077,7 @@ pub struct Engine<'a> {
     pub no_systemd: bool,
     /// `systemctl` binary; tests point this at a fake. Production uses PATH.
     pub systemctl: PathBuf,
-    /// One confirmation budget per unit a removal stops (default 10 s).
+    /// Confirmation budget for removal and bounded boolean probes (default 10 s).
     pub remove_confirm: Duration,
     /// The one mutation guard this engine works under. Present when a caller
     /// higher up already holds it (the CLI, the HTTP surface or a job); absent
@@ -3297,13 +3297,16 @@ impl<'a> Engine<'a> {
     /// Removal's pre-flight. A declared unit that is not down refuses the
     /// removal (the owner must stop it through `/service` first). A file-only
     /// unit is stopped through the same bounded `--no-block stop` path `/service`
-    /// uses, then polled until `inactive`/`failed`. A spawn failure is a
-    /// `SystemdFailure`; a stop exit is data, and the probe decides.
+    /// uses, then polled with the explicit Stop/removal down predicate
+    /// (`inactive`, `failed`, or the vendor systemd 225 `unknown` compatibility
+    /// answer). A spawn failure is a `SystemdFailure`; a stop exit is data, and
+    /// the probe decides.
     ///
     /// Returns the pre-stop enabled/active snapshot so a later transaction
     /// rollback restores the state that existed before this pre-flight stopped
-    /// anything. Every unit is probed before the first stop, and already-stopped
-    /// units are restored if a later stop is refused, so a pre-flight failure
+    /// anything. Every unit is probed before the first stop. Each unit's prior
+    /// state is recorded before its stop attempt, and all recorded units are
+    /// restored if a later stop or probe is refused, so a pre-flight failure
     /// leaves the live state as it found it.
     fn confirm_removal_units(
         &self,
@@ -3335,7 +3338,7 @@ impl<'a> Engine<'a> {
             observed.push(state);
         }
         for (unit, state) in units.iter().zip(&observed) {
-            if !crate::service::is_down(state)
+            if !crate::service::is_down_for_stop(state)
                 && declared.iter().any(|declared_unit| declared_unit == unit)
             {
                 return Err(crate::service::Refusal::UnitRunning {
@@ -3347,9 +3350,13 @@ impl<'a> Engine<'a> {
         }
         let mut stopped: Vec<ServicePriorState> = Vec::new();
         for ((unit, state), prior) in units.iter().zip(&observed).zip(&priors) {
-            if crate::service::is_down(state) {
+            if crate::service::is_down_for_stop(state) {
                 continue;
             }
+            // A stop can take effect even when its command or the next probe
+            // fails. Record this unit before the attempt so every post-stop
+            // error path restores it as well as earlier units.
+            stopped.push(prior.clone());
             let deadline = Instant::now() + self.remove_confirm;
             let stop_result = (|| -> Result<()> {
                 let queued = self.stop_unit(unit, deadline)?;
@@ -3375,7 +3382,7 @@ impl<'a> Engine<'a> {
                             .into())
                         }
                     };
-                    if crate::service::is_down(&state) {
+                    if crate::service::is_down_for_stop(&state) {
                         return Ok(());
                     }
                     let now = Instant::now();
@@ -3398,7 +3405,6 @@ impl<'a> Engine<'a> {
                 }
                 return Err(error);
             }
-            stopped.push(prior.clone());
         }
         Ok(priors)
     }
@@ -3550,20 +3556,19 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    /// `systemctl is-enabled/is-active` style probe: a non-zero exit is a
-    /// false answer, not a transaction error.
-    fn systemctl_bool(&self, args: &[&str]) -> Result<bool> {
-        let status = Command::new(&self.systemctl)
-            .args(args)
-            .status()
-            .map_err(|error| {
-                systemd_failure(format!(
-                    "cannot run {} {}: {error}",
-                    self.systemctl.display(),
-                    args.join(" ")
-                ))
-            })?;
-        Ok(status.success())
+    /// `systemctl is-enabled/is-active` style probe under an absolute
+    /// deadline. A non-zero exit is a false answer, not a transaction error;
+    /// a timeout is an error because no answer must never be captured as
+    /// `false` in a snapshot or verification.
+    fn systemctl_bool(&self, args: &[&str], deadline: Instant) -> Result<bool> {
+        let out = self.systemctl_bounded(args, deadline)?;
+        if out.timed_out {
+            return Err(systemd_failure(format!(
+                "systemctl {} did not answer before the deadline",
+                args.join(" ")
+            )));
+        }
+        Ok(out.success)
     }
 
     fn capture_services(&self, plan: &Plan) -> Result<Vec<ServicePriorState>> {
@@ -3577,15 +3582,17 @@ impl<'a> Engine<'a> {
     }
 
     /// Probe the current state of `units`, so a rollback or a recovery can put
-    /// them back exactly.
+    /// them back exactly. Both probes for one unit share its confirmation
+    /// budget; a timeout is an error, never a captured `false`.
     fn capture_units(&self, units: &[String]) -> Result<Vec<ServicePriorState>> {
         if self.no_systemd {
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
         for unit in units {
-            let enabled = self.systemctl_bool(&["is-enabled", "--quiet", unit])?;
-            let active = self.systemctl_bool(&["is-active", "--quiet", unit])?;
+            let deadline = Instant::now() + self.remove_confirm;
+            let enabled = self.systemctl_bool(&["is-enabled", "--quiet", unit], deadline)?;
+            let active = self.systemctl_bool(&["is-active", "--quiet", unit], deadline)?;
             out.push(ServicePriorState {
                 unit: unit.clone(),
                 enabled: Some(enabled),
@@ -3737,7 +3744,10 @@ impl<'a> Engine<'a> {
             self.systemctl(&["daemon-reload"])?;
             for unit in &plan.retire_services {
                 self.systemctl(&["stop", unit])?;
-                if self.systemctl_bool(&["is-active", "--quiet", unit])? {
+                if self.systemctl_bool(
+                    &["is-active", "--quiet", unit],
+                    Instant::now() + self.remove_confirm,
+                )? {
                     bail!("service {unit} is still active after stop");
                 }
                 self.systemctl(&["disable", unit])?;
@@ -3793,7 +3803,10 @@ impl<'a> Engine<'a> {
                         // active is a Soft warning and does not roll back.
                         let restarted = self.systemctl(&["restart", &service.unit]);
                         let active = if restarted.is_ok() {
-                            self.systemctl_bool(&["is-active", "--quiet", &service.unit])
+                            self.systemctl_bool(
+                                &["is-active", "--quiet", &service.unit],
+                                Instant::now() + self.remove_confirm,
+                            )
                                 .unwrap_or(false)
                         } else {
                             false
@@ -3809,7 +3822,10 @@ impl<'a> Engine<'a> {
                         // A failed restart and an inactive unit are the same
                         // transaction failure; report the actionable reason.
                         let _ = self.systemctl(&["restart", &service.unit]);
-                        if !self.systemctl_bool(&["is-active", "--quiet", &service.unit])? {
+                        if !self.systemctl_bool(
+                            &["is-active", "--quiet", &service.unit],
+                            Instant::now() + self.remove_confirm,
+                        )? {
                             bail!(
                                 "service {} did not become active (start: require); rolling back",
                                 service.unit
@@ -5631,7 +5647,10 @@ impl<'a> Engine<'a> {
         for spec in &plan.services {
             if spec.enable {
                 self.systemctl(&["disable", &spec.unit])?;
-                if self.systemctl_bool(&["is-enabled", "--quiet", &spec.unit])? {
+                if self.systemctl_bool(
+                    &["is-enabled", "--quiet", &spec.unit],
+                    Instant::now() + self.remove_confirm,
+                )? {
                     bail!("service {} is still enabled after disable", spec.unit);
                 }
             }
@@ -5654,16 +5673,28 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         if let Some(want) = enabled {
-            if self.systemctl_bool(&["is-enabled", "--quiet", unit])? != want {
+            if self.systemctl_bool(
+                &["is-enabled", "--quiet", unit],
+                Instant::now() + self.remove_confirm,
+            )? != want {
                 self.systemctl(&[if want { "enable" } else { "disable" }, unit])?;
-                if self.systemctl_bool(&["is-enabled", "--quiet", unit])? != want {
+                if self.systemctl_bool(
+                    &["is-enabled", "--quiet", unit],
+                    Instant::now() + self.remove_confirm,
+                )? != want {
                     bail!("legacy service {unit} did not return to enabled={want} after restore");
                 }
             }
         }
-        if self.systemctl_bool(&["is-active", "--quiet", unit])? != active {
+        if self.systemctl_bool(
+            &["is-active", "--quiet", unit],
+            Instant::now() + self.remove_confirm,
+        )? != active {
             self.systemctl(&[if active { "start" } else { "stop" }, unit])?;
-            if self.systemctl_bool(&["is-active", "--quiet", unit])? != active {
+            if self.systemctl_bool(
+                &["is-active", "--quiet", unit],
+                Instant::now() + self.remove_confirm,
+            )? != active {
                 bail!("legacy service {unit} did not return to active={active} after restore");
             }
         }
@@ -8507,6 +8538,63 @@ mod tests {
         script
     }
 
+    /// A removal fake with explicit vendor-state and probe-failure modes.
+    fn removal_systemctl_mode(root: &Path, mode: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = root.join(format!("removal-systemctl-{mode}"));
+        let body = r#"#!/bin/sh
+echo "$*" >> "__ROOT__/removal-systemctl.log"
+case "$1" in
+  is-enabled) exit 1 ;;
+  is-active)
+    case "__MODE__" in
+      hang-capture) sleep 5;;
+      stop-probe-hang)
+        if [ -f "__ROOT__/removal-stop-attempted" ]; then sleep 5; fi;;
+    esac
+    case "__MODE__" in
+      unknown) echo unknown; exit 3;;
+      empty) echo ""; exit 3;;
+    esac
+    if [ -f "__ROOT__/removal-active" ]; then
+      echo active
+      exit 0
+    fi
+    echo inactive
+    exit 3
+    ;;
+  daemon-reload) exit 0 ;;
+  --no-block)
+    case "$2" in
+      start) touch "__ROOT__/removal-active"; exit 0;;
+      stop)
+        case "__MODE__" in
+          stop-probe-hang) touch "__ROOT__/removal-stop-attempted";;
+        esac
+        rm -f "__ROOT__/removal-active"
+        exit 0;;
+    esac
+    ;;
+  stop) rm -f "__ROOT__/removal-active"; exit 0 ;;
+  start|restart) touch "__ROOT__/removal-active"; exit 0 ;;
+  enable|disable) exit 0 ;;
+  *) exit 0 ;;
+esac
+exit 0
+"#;
+        let body = body
+            .replace("__ROOT__", &root.to_string_lossy())
+            .replace("__MODE__", mode);
+        fs::write(&script, body).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        if matches!(mode, "unknown" | "empty") {
+            let _ = fs::remove_file(root.join("removal-active"));
+        } else {
+            fs::write(root.join("removal-active"), b"").unwrap();
+        }
+        script
+    }
+
     fn removal_engine<'a>(
         paths: &'a Paths,
         script: PathBuf,
@@ -9588,6 +9676,88 @@ mod tests {
         assert!(root.join(destination.trim_start_matches('/')).exists());
         assert!(paths.service_state_dir().join("demo.json").exists());
         assert!(pending_transaction(&paths).unwrap().is_none());
+    }
+
+    #[test]
+    fn removal_proceeds_with_vendor_unknown_or_empty() {
+        for mode in ["unknown", "empty"] {
+            let root = unique(&format!("remove-vendor-{mode}"));
+            let paths = Paths::for_test(&root);
+            parked_for_test(&paths);
+            paths.ensure_dirs().unwrap();
+            let unit = "demo.service";
+            let destination = "/etc/systemd/system/demo.service";
+            removal_fixture(&root, &paths, "demo", unit, true);
+            seed_service_state(&paths, "demo");
+            let engine = removal_engine(&paths, removal_systemctl_mode(&root, mode), 300);
+
+            let receipt = engine.remove("demo").unwrap();
+            assert_eq!(receipt.action, "remove", "{mode}");
+            assert!(Installed::load(&paths, "demo").unwrap().is_none(), "{mode}");
+            assert!(!root.join(destination.trim_start_matches('/')).exists(), "{mode}");
+            assert!(!paths.service_state_dir().join("demo.json").exists(), "{mode}");
+            fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    #[test]
+    fn removal_capture_probe_is_bounded() {
+        let root = unique("remove-hanging-capture");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let destination = "/etc/systemd/system/demo.service";
+        removal_fixture(&root, &paths, "demo", unit, false);
+        seed_service_state(&paths, "demo");
+        let engine = removal_engine(&paths, removal_systemctl_mode(&root, "hang-capture"), 150);
+
+        let began = Instant::now();
+        let error = engine.remove("demo").unwrap_err();
+        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+        let refusal = crate::service::refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 503);
+        assert_eq!(refusal.code(), "systemd_unavailable");
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+        assert!(root.join(destination.trim_start_matches('/')).exists());
+        let log = fs::read_to_string(root.join("removal-systemctl.log")).unwrap_or_default();
+        assert!(!log.contains("--no-block stop"), "{log}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn removal_restores_current_unit_when_post_stop_probe_fails() {
+        let root = unique("remove-post-stop-probe-failure");
+        let paths = Paths::for_test(&root);
+        parked_for_test(&paths);
+        paths.ensure_dirs().unwrap();
+        let unit = "demo.service";
+        let destination = "/etc/systemd/system/demo.service";
+        removal_fixture(&root, &paths, "demo", unit, false);
+        seed_service_state(&paths, "demo");
+        let engine = removal_engine(
+            &paths,
+            removal_systemctl_mode(&root, "stop-probe-hang"),
+            150,
+        );
+
+        let error = engine.remove("demo").unwrap_err();
+        let refusal = crate::service::refusal_of(&error).expect("typed refusal");
+        assert_eq!(refusal.status(), 409);
+        assert_eq!(refusal.code(), "unit_running");
+        assert!(
+            root.join("removal-active").exists(),
+            "the current unit was not restored after its post-stop probe failed"
+        );
+        assert!(Installed::load(&paths, "demo").unwrap().is_some());
+        assert!(root.join(destination.trim_start_matches('/')).exists());
+        let log = fs::read_to_string(root.join("removal-systemctl.log")).unwrap();
+        assert!(
+            log.lines().any(|line| line == "start demo.service"),
+            "rollback did not restart the current unit: {log}"
+        );
+        assert!(pending_transaction(&paths).unwrap().is_none());
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]
