@@ -62,6 +62,8 @@ external stock-init VM and the car are pending; nothing here is car-validated.
 sh scripts/make_icons.py
 SCOURGE_STOCK_QML=/path/to/QHMI_HomeScreenMain_Advanced.qml \
     sh scripts/build_overlay.sh out/qml_eco3.0
+# The stock HomeScreen/main.qml is required as a sibling (or set
+# SCOURGE_STOCK_MAIN_QML) so the root-shell OSK can exempt the dimBG shield.
 sh tests/test_patcher.sh
 sh tests/test_qt_runtime.sh
 SCOURGE_VM=1 sh tests/test_vendor_qt.sh   # usable VM only; SKIPs elsewhere

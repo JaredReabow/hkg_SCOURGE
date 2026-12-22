@@ -50,6 +50,9 @@ assert text.count("// SCOURGE_ADAPTER_V1") == 6, text.count("// SCOURGE_ADAPTER_
 assert "adapterReserves(p + 1" in text
 assert "onOpened: scourgePage.close()" in text
 assert "target: scourgePage" in text
+assert "property bool scourgeTerminalOsk: false" in text
+assert "isEnable: !AppHomeModel.sysPopupShowing || scourgeTerminalOsk" in text
+assert "onTerminalOskActiveChanged: root.scourgeTerminalOsk = terminalOskActive" in text
 from PIL import Image
 icon_dir = Path(sys.argv[2])
 for name in ("scourge_icon_n.png", "scourge_icon_p.png", "scourge_icon_d.png"):
@@ -59,6 +62,183 @@ for name in ("scourge_icon_n.png", "scourge_icon_p.png", "scourge_icon_d.png"):
     assert len(colors) >= 2, (name, colors)
 print("PASS: SCOURGE tile/page + production adapter patchers and two-color icons")
 PY
+
+# main.qml dimBG exemption patcher: synthetic minimal fixture (no OEM files).
+cat > "$TMP/main-fixture.qml" <<'EOF'
+import QtQuick 2.2
+
+Rectangle {
+    id: root
+    property var current_loader: loader_2
+    Loader {
+        id: loader_1
+    }
+    Loader {
+        id: loader_2
+    }
+
+    Rectangle {
+        id: dimBG
+        visible: AppHomeModel.sysPopupShowing
+        z: 4
+        MouseArea { anchors.fill: parent }
+    }
+}
+EOF
+python3 "$HERE/scripts/patch_main.py" "$TMP/main-fixture.qml" "$TMP/main-out.qml" >/dev/null
+python3 "$HERE/scripts/patch_main.py" "$TMP/main-out.qml" "$TMP/main-out-2.qml" >/dev/null
+cmp "$TMP/main-out.qml" "$TMP/main-out-2.qml" || {
+    echo "FAIL: main.qml patcher is not idempotent" >&2
+    exit 1
+}
+python3 - "$TMP/main-fixture.qml" "$TMP/main-out.qml" <<'PY'
+import sys
+from pathlib import Path
+src = Path(sys.argv[1]).read_text()
+out = Path(sys.argv[2]).read_text()
+assert "scourgeTerminalOsk" not in src
+assert "loader_1.item.scourgeTerminalOsk" in out
+assert "loader_2.item.scourgeTerminalOsk" in out
+assert "visible: AppHomeModel.sysPopupShowing && !(" in out
+assert out.count("Rectangle {") == src.count("Rectangle {")
+print("PASS: main.qml dimBG OSK exemption checks both loaders and is idempotent")
+PY
+sed '/id: loader_2/d' "$TMP/main-fixture.qml" > "$TMP/main-noloader2.qml"
+if python3 "$HERE/scripts/patch_main.py" "$TMP/main-noloader2.qml" \
+        "$TMP/main-noloader2-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: main.qml patcher accepted a host without loader_2" >&2
+    exit 1
+fi
+python3 - "$TMP/main-fixture.qml" "$TMP/main-commented-loader2.qml" <<'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+needle = "    Loader {\n        id: loader_2\n    }\n"
+assert needle in text
+Path(sys.argv[2]).write_text(text.replace(
+    needle,
+    "    /*\n    Loader {\n        id: loader_2\n    }\n    */\n", 1))
+PY
+if python3 "$HERE/scripts/patch_main.py" "$TMP/main-commented-loader2.qml" \
+        "$TMP/main-commented-loader2-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: main.qml patcher accepted a commented-out loader_2" >&2
+    exit 1
+fi
+python3 - "$TMP/main-fixture.qml" "$TMP/main-dup-loader1.qml" <<'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+needle = "    Loader {\n        id: loader_2\n    }\n"
+assert needle in text
+Path(sys.argv[2]).write_text(text.replace(
+    needle, needle + "    Loader {\n        id: loader_1\n    }\n", 1))
+PY
+if python3 "$HERE/scripts/patch_main.py" "$TMP/main-dup-loader1.qml" \
+        "$TMP/main-dup-loader1-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: main.qml patcher accepted a duplicate loader_1" >&2
+    exit 1
+fi
+sed 's/visible: AppHomeModel.sysPopupShowing/visible: true/' \
+    "$TMP/main-fixture.qml" > "$TMP/main-bad.qml"
+if python3 "$HERE/scripts/patch_main.py" "$TMP/main-bad.qml" \
+        "$TMP/main-bad-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: main.qml patcher accepted a variant without dimBG visibility" >&2
+    exit 1
+fi
+sed 's/visible: AppHomeModel.sysPopupShowing/visible: AppHomeModel.sysPopupShowing \&\& false/' \
+    "$TMP/main-fixture.qml" > "$TMP/main-wrong.qml"
+if python3 "$HERE/scripts/patch_main.py" "$TMP/main-wrong.qml" \
+        "$TMP/main-wrong-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: main.qml patcher accepted a wrong dimBG expression" >&2
+    exit 1
+fi
+sed 's/visible: AppHomeModel.sysPopupShowing/\/\/ scourgeTerminalOsk/' \
+    "$TMP/main-fixture.qml" > "$TMP/main-comment.qml"
+if python3 "$HERE/scripts/patch_main.py" "$TMP/main-comment.qml" \
+        "$TMP/main-comment-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: main.qml patcher accepted a comment-only OSK token" >&2
+    exit 1
+fi
+python3 - "$TMP/main-fixture.qml" "$TMP/main-commentblock.qml" <<'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+needle = "        visible: AppHomeModel.sysPopupShowing\n"
+assert needle in text
+Path(sys.argv[2]).write_text(text.replace(
+    needle,
+    "        /*\n        visible: AppHomeModel.sysPopupShowing\n        */\n",
+    1))
+PY
+if python3 "$HERE/scripts/patch_main.py" "$TMP/main-commentblock.qml" \
+        "$TMP/main-commentblock-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: main.qml patcher accepted a commented-out dimBG binding" >&2
+    exit 1
+fi
+python3 - "$TMP/main-fixture.qml" "$TMP/main-nested.qml" <<'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+visible = "        visible: AppHomeModel.sysPopupShowing\n"
+area = "        MouseArea { anchors.fill: parent }\n"
+assert visible in text and area in text
+text = text.replace(visible, "", 1).replace(area,
+    "        MouseArea {\n"
+    "            visible: AppHomeModel.sysPopupShowing\n"
+    "            anchors.fill: parent\n"
+    "        }\n", 1)
+Path(sys.argv[2]).write_text(text)
+PY
+if python3 "$HERE/scripts/patch_main.py" "$TMP/main-nested.qml" \
+        "$TMP/main-nested-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: main.qml patcher accepted a nested dimBG visible binding" >&2
+    exit 1
+fi
+python3 - "$STOCK" "$TMP/commented-enable.qml" <<'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+needle = "    isEnable: !AppHomeModel.sysPopupShowing\n"
+assert needle in text
+Path(sys.argv[2]).write_text(text.replace(
+    needle, "    /*\n    isEnable: !AppHomeModel.sysPopupShowing\n    */\n", 1))
+PY
+if python3 "$HERE/scripts/patch_advanced.py" "$TMP/commented-enable.qml" \
+        "$TMP/commented-enable-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: advanced patcher accepted a commented-out root isEnable" >&2
+    exit 1
+fi
+sed 's/isEnable: !AppHomeModel.sysPopupShowing/isEnable: true/' "$STOCK" \
+    > "$TMP/no-enable.qml"
+if python3 "$HERE/scripts/patch_advanced.py" "$TMP/no-enable.qml" \
+        "$TMP/no-enable-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: advanced patcher accepted a root without isEnable" >&2
+    exit 1
+fi
+python3 - "$STOCK" "$TMP/child-enable.qml" <<'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+needle = "    isEnable: !AppHomeModel.sysPopupShowing\n"
+assert needle in text
+replacement = ("    // root isEnable removed\n"
+               "    Item {\n"
+               "        isEnable: !AppHomeModel.sysPopupShowing\n"
+               "    }\n")
+Path(sys.argv[2]).write_text(text.replace(needle, replacement, 1))
+PY
+if python3 "$HERE/scripts/patch_advanced.py" "$TMP/child-enable.qml" \
+        "$TMP/child-enable-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: advanced patcher rewrote a child isEnable, not the root" >&2
+    exit 1
+fi
+sed 's/^QRootScreen {/QRootScreen {\n}\n\nQRootScreen {/' "$STOCK" \
+    > "$TMP/two-roots.qml"
+if python3 "$HERE/scripts/patch_advanced.py" "$TMP/two-roots.qml" \
+        "$TMP/two-roots-out.qml" >/dev/null 2>&1; then
+    echo "FAIL: advanced patcher accepted duplicate QRootScreen roots" >&2
+    exit 1
+fi
 
 python3 "$HERE/scripts/patch_adapter.py" "$TMP/advanced-adapter.qml" "$TMP/advanced-adapter-2.qml" >/dev/null
 cmp "$TMP/advanced-adapter.qml" "$TMP/advanced-adapter-2.qml" || {

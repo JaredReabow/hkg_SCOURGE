@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # TARGET: AppHomeScreen eco3.0, Gen5W_L EU 260128
 # Build the SCOURGE UI overlay. With SCOURGE_STOCK_QML set, patch that stock
-# Advanced QML; without it, stage the components/assets only.
+# Advanced QML and its sibling HomeScreen/main.qml (override the latter with
+# SCOURGE_STOCK_MAIN_QML); without it, stage the components/assets only.
 #
 # Usage: sh scripts/build_overlay.sh [OUT_DIR]
 set -eu
@@ -29,6 +30,14 @@ if [ -n "${SCOURGE_STOCK_QML:-}" ]; then
     python3 "$HERE/scripts/patch_altui.py" \
         "$OUT/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" \
         "$OUT/HomeScreen/QHMI_HomeScreenMain_Advanced.qml"
+    STOCK_MAIN="${SCOURGE_STOCK_MAIN_QML:-$(dirname "$SCOURGE_STOCK_QML")/main.qml}"
+    [ -f "$STOCK_MAIN" ] || {
+        echo "ERROR: stock HomeScreen/main.qml not found: $STOCK_MAIN" >&2
+        echo "  set SCOURGE_STOCK_MAIN_QML to the stock main.qml path" >&2
+        exit 1
+    }
+    python3 "$HERE/scripts/patch_main.py" "$STOCK_MAIN" \
+        "$OUT/HomeScreen/main.qml"
     python3 "$HERE/scripts/check_adapter_patch.py" \
         "$OUT/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" \
         "$OUT/component/scourge-adapter"

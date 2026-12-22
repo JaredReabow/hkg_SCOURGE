@@ -155,6 +155,12 @@ toctou-v0.7)
             echo "ERROR: cannot extract the stock Advanced QML from $STOCK_TAR" >&2
             exit 1
         }
+        tar -xOzf "$STOCK_TAR" \
+            ./app/share/AppHomeScreen/qml_eco3.0/HomeScreen/main.qml \
+            > "$TMP_STOCK/main.qml" || {
+            echo "ERROR: cannot extract the stock main.qml from $STOCK_TAR" >&2
+            exit 1
+        }
         SCOURGE_STOCK_QML="$TMP_STOCK/QHMI_HomeScreenMain_Advanced.qml"
     fi
     if [ -z "$UI" ] && [ -n "${SCOURGE_STOCK_QML:-}" ]; then

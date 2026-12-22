@@ -573,9 +573,13 @@ rejected.
   channel. It opens only with a parked-held acknowledgement and a server-side
   fresh Park check; `park_confirmed` from the client is not authoritative.
 - The terminal closes immediately on leaving the page, foreground loss,
-  Home/Star, system popup or 5 minutes idle. Start/end are audited; command
-  output is not logged by default. The view is fixed-pitch/whitespace-preserving
-  and does not claim full-screen TUI support.
+  Home/Star, a non-keyboard system popup or 5 minutes idle. The stock on-screen
+  keyboard raises `AppHomeModel.sysPopupShowing`, so while the command field is
+  focused (`terminalOskActive`) the stock root `isEnable` binding and the stock
+  `dimBG` input shield are exempted by the overlay patchers; any other system
+  popup still closes the shell. Start/end are audited; command output is not
+  logged by default. The console emulates CR, backspace, line/screen erase and
+  cursor moves and does not claim full-screen TUI support.
 - Package UI is trusted code running with AppHomeScreen's privilege. Only
   owner-approved bundles (repo trust plus hash pinning; signing is external to
   this workstream and owned by Package Management, `docs/26`) may contribute

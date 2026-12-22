@@ -96,12 +96,29 @@ impl TermBuffer {
             self.base += 1;
         }
     }
+    /// Returns `(next_offset, data, lost)`. `next_offset` is the exclusive end
+    /// of the data returned and the value to pass as `since` on the next poll;
+    /// returning the ring base here made the UI re-read the whole buffer every
+    /// poll. An incomplete trailing UTF-8 sequence is withheld so the next
+    /// poll can return the complete character instead of a replacement glyph.
     pub fn read_since(&self, since: u64) -> (u64, String, bool) {
         let lost = since < self.base;
         let from = since.max(self.base);
         let skip = (from - self.base) as usize;
         let bytes: Vec<u8> = self.data.iter().skip(skip).copied().collect();
-        (self.base, String::from_utf8_lossy(&bytes).to_string(), lost)
+        let end = self.base + self.data.len() as u64;
+        match std::str::from_utf8(&bytes) {
+            Ok(text) => (end, text.to_string(), lost),
+            Err(err) if err.error_len().is_none() => {
+                let valid = err.valid_up_to();
+                (
+                    from + valid as u64,
+                    String::from_utf8_lossy(&bytes[..valid]).into_owned(),
+                    lost,
+                )
+            }
+            Err(_) => (end, String::from_utf8_lossy(&bytes).to_string(), lost),
+        }
     }
     pub fn end(&self) -> u64 {
         self.base + self.data.len() as u64
@@ -505,16 +522,37 @@ mod tests {
     fn buffer_offsets() {
         let mut b = TermBuffer::new(8);
         b.push(b"0123456789");
-        let (base, data, lost) = b.read_since(0);
-        assert_eq!(base, 2);
+        // The returned offset is the next cursor, so a poller that stores it
+        // advances past the data instead of re-reading the whole buffer.
+        let (next, data, lost) = b.read_since(0);
+        assert_eq!(next, 10);
         assert!(lost);
         assert_eq!(data, "23456789");
-        let (base2, data2, lost2) = b.read_since(4);
-        assert_eq!(base2, 2);
+        let (next2, data2, lost2) = b.read_since(4);
+        assert_eq!(next2, 10);
         assert!(!lost2);
         assert_eq!(data2, "456789");
+        let (_, replay, lost3) = b.read_since(next);
+        assert_eq!(replay, "");
+        assert!(!lost3);
         b.push(b"AB");
         let (_, data3, _) = b.read_since(b.end());
         assert_eq!(data3, "");
+    }
+
+    #[test]
+    fn buffer_withholds_incomplete_utf8() {
+        let mut b = TermBuffer::new(16);
+        let encoded = "é".as_bytes();
+        b.push(&encoded[..1]);
+        let (next, data, lost) = b.read_since(0);
+        assert_eq!(next, 0);
+        assert_eq!(data, "");
+        assert!(!lost);
+        b.push(&encoded[1..]);
+        let (next2, data2, lost2) = b.read_since(0);
+        assert_eq!(next2, encoded.len() as u64);
+        assert_eq!(data2, "é");
+        assert!(!lost2);
     }
 }

@@ -28,10 +28,16 @@ Item {
     property bool homeMonitor: true
     property int homeSeq: 0
     property string homeSeqUrl: ""
+    // The stock OSK registers as a system popup. Only while the root terminal
+    // command field has focus (or the input method is visible) is that popup
+    // the OSK; any other system popup must still close the page and shell.
+    property bool terminalOskActive: terminalOpen
+                                      && (terminalScreen.inputFocused || Qt.inputMethod.visible)
 
     visible: requested && !atOtherApp
     focus: visible
-    enabled: !(typeof AppHomeModel !== "undefined" && AppHomeModel.sysPopupShowing)
+    enabled: !(typeof AppHomeModel !== "undefined" && AppHomeModel.sysPopupShowing
+               && !terminalOskActive)
 
     function open() {
         requested = true
@@ -54,7 +60,11 @@ Item {
         onCurrentScreenChanged: root.close()
         onCurrentHomeAdvancedPageIdxChanged: root.close()
         onRequestHomeByPPChanged: if (AppHomeModel.requestHomeByPP) root.close()
-        onSysPopupShowingChanged: if (AppHomeModel.sysPopupShowing) root.close()
+        // The stock on-screen keyboard raises sysPopupShowing; only while the
+        // command field has focus is that popup the OSK. Other system popups
+        // still close the page and its root shell.
+        onSysPopupShowingChanged: if (AppHomeModel.sysPopupShowing
+                                      && !root.terminalOskActive) root.close()
     }
     onHomeSeqChanged: if (homeSeq > 0) close()
     onVisibleChanged: if (!visible) closeTerminal("foreground")
@@ -963,7 +973,7 @@ Item {
                 var v = JSON.parse(text)
                 root.terminalSession = v.session_id || "local"
             } catch (e) { root.terminalSession = "local" }
-            root.terminalText = ""
+            root.termReset()
             root.terminalOffset = 0
             idleTimer.restart()
         })
@@ -978,12 +988,13 @@ Item {
         if (wasOpen && !demoMode) apiPost(termUrl + "/close", {reason: reason}, function() {})
     }
     function sendTermLine(line) {
-        if (!line) return
         if (demoMode) {
+            if (!line) return
             terminalText = terminalText + "$ " + line + "\n(preview) command accepted by the local demo\n$ "
             idleTimer.restart()
             return
         }
+        // Enter on an empty line still sends a newline, like a real terminal.
         apiPost(termUrl + "/input", {data: line + "\n"}, function() {})
         idleTimer.restart()
     }
@@ -1006,7 +1017,183 @@ Item {
         idleTimer.restart()
     }
     function shutdownTerminalIdle() { idleTimer.stop() }
-    function stripAnsi(s) { return s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "") }
+
+    // ---- minimal terminal emulator -----------------------------------
+    // The PTY stream contains CR, backspace, ESC[K and cursor moves that a
+    // plain TextEdit append cannot render: every shell prompt redraw would
+    // append a duplicate copy. Emulate a small screen buffer instead and
+    // render it as plain text for the read-only console view.
+    property var termScreen: [""]
+    property int termCursorRow: 0
+    property int termCursorCol: 0
+    property string termPending: ""
+    property int termMaxRows: 500
+    property int termMaxCols: 1000
+
+    function termReset() {
+        termScreen = [""]
+        termCursorRow = 0
+        termCursorCol = 0
+        termPending = ""
+        terminalText = ""
+    }
+
+    function termEnsureRow(r) {
+        var limit = Math.min(Math.max(0, r), termMaxRows - 1)
+        while (termScreen.length <= limit) termScreen.push("")
+    }
+
+    function termPutChar(c) {
+        termCursorRow = Math.min(Math.max(0, termCursorRow), termMaxRows - 1)
+        if (termCursorCol >= termMaxCols) return
+        termEnsureRow(termCursorRow)
+        var line = termScreen[termCursorRow]
+        while (line.length < termCursorCol) line += " "
+        if (termCursorCol < line.length)
+            line = line.substring(0, termCursorCol) + c + line.substring(termCursorCol + 1)
+        else
+            line += c
+        termScreen[termCursorRow] = line
+        termCursorCol++
+    }
+
+    function termHandleCsi(params, cmd) {
+        var parts = params.split(";")
+        var p1 = parseInt(parts[0]) || 0
+        var n = p1 || 1
+        if (cmd === "A") termCursorRow = Math.max(0, termCursorRow - n)
+        else if (cmd === "B") termCursorRow = Math.min(termMaxRows - 1, termCursorRow + n)
+        else if (cmd === "C") termCursorCol = Math.min(termMaxCols - 1, termCursorCol + n)
+        else if (cmd === "D") termCursorCol = Math.max(0, termCursorCol - n)
+        else if (cmd === "H" || cmd === "f") {
+            termCursorRow = Math.min(termMaxRows - 1, Math.max(0, (parseInt(parts[0]) || 1) - 1))
+            termCursorCol = Math.min(termMaxCols - 1, Math.max(0, (parseInt(parts[1]) || 1) - 1))
+        }
+        else if (cmd === "G") termCursorCol = Math.min(termMaxCols - 1, Math.max(0, n - 1))
+        else if (cmd === "d") termCursorRow = Math.min(termMaxRows - 1, Math.max(0, n - 1))
+        else if (cmd === "K") {
+            termEnsureRow(termCursorRow)
+            var line = termScreen[termCursorRow]
+            if (p1 === 1) {
+                // EL 1: blank from the start of the line through the cursor.
+                var keep = Math.min(line.length, termCursorCol + 1)
+                termScreen[termCursorRow] =
+                    new Array(keep + 1).join(" ") + line.substring(keep)
+            } else if (p1 === 2) {
+                // EL 2: clear the whole line; cursor does not move.
+                termScreen[termCursorRow] = ""
+            } else {
+                // EL 0: blank from the cursor to the end of the line.
+                termScreen[termCursorRow] =
+                    line.substring(0, Math.min(line.length, termCursorCol))
+            }
+        }
+        else if (cmd === "J") {
+            if (p1 === 2) {
+                // ED 2: clear the screen; cursor position is unchanged.
+                termScreen = [""]
+            } else if (p1 === 1) {
+                // ED 1: blank all rows above the cursor and through the
+                // cursor column; rows below stay, cursor does not move.
+                var rows = []
+                for (var r = 0; r < termCursorRow; r++) rows.push("")
+                termEnsureRow(termCursorRow)
+                var cur = termScreen[termCursorRow]
+                var keepN = Math.min(cur.length, termCursorCol + 1)
+                rows.push(new Array(keepN + 1).join(" ") + cur.substring(keepN))
+                for (var r2 = termCursorRow + 1; r2 < termScreen.length; r2++)
+                    rows.push(termScreen[r2])
+                termScreen = rows
+            } else {
+                // ED 0: blank from the cursor to the end of the screen.
+                termEnsureRow(termCursorRow)
+                termScreen[termCursorRow] =
+                    termScreen[termCursorRow].substring(0, Math.min(
+                        termScreen[termCursorRow].length, termCursorCol))
+                termScreen = termScreen.slice(0, termCursorRow + 1)
+            }
+        }
+        // SGR colors, mode sets/resets and all other CSI commands are ignored.
+    }
+
+    function termFeed(data) {
+        var s = termPending + data
+        termPending = ""
+        var i = 0
+        while (i < s.length) {
+            var ch = s.charAt(i)
+            if (ch === "\x1b") {
+                if (i + 1 >= s.length) { termPending = s.substring(i); break }
+                var next = s.charAt(i + 1)
+                if (next === "[") {
+                    var j = i + 2
+                    // A CSI sequence ends at the first byte in 0x40..0x7E.
+                    while (j < s.length && !/[@-~]/.test(s.charAt(j))) j++
+                    if (j >= s.length) { termPending = s.substring(i); break }
+                    termHandleCsi(s.substring(i + 2, j), s.charAt(j))
+                    i = j + 1
+                } else if (next === "]") {
+                    var k = i + 2
+                    while (k < s.length && s.charAt(k) !== "\x07"
+                           && !(s.charAt(k) === "\x1b" && s.charAt(k + 1) === "\\")) k++
+                    if (k >= s.length) { termPending = s.substring(i); break }
+                    i = k + 1
+                    if (s.charAt(k) === "\x1b") i++
+                } else if (next === "(" || next === ")") {
+                    // Character-set designation: ESC ( B / ESC ) 0.
+                    if (i + 2 >= s.length) { termPending = s.substring(i); break }
+                    i += 3
+                } else {
+                    if (next === "M") termCursorRow = Math.max(0, termCursorRow - 1)
+                    else if (next === "c") { termScreen = [""]; termCursorRow = 0; termCursorCol = 0 }
+                    i += 2
+                }
+            }
+            else if (ch === "\r") { termCursorCol = 0; i++ }
+            else if (ch === "\n") {
+                termEnsureRow(termCursorRow)
+                if (termCursorRow >= termMaxRows - 1) {
+                    termScreen = termScreen.slice(1)
+                    termScreen.push("")
+                    termCursorRow = termMaxRows - 1
+                } else {
+                    termCursorRow++
+                }
+                i++
+            }
+            else if (ch === "\b") { if (termCursorCol > 0) termCursorCol--; i++ }
+            else if (ch === "\t") {
+                termCursorCol = Math.min(termMaxCols - 1,
+                    (Math.floor(termCursorCol / 8) + 1) * 8); i++
+            }
+            else if (ch === "\x07" || ch === "\x7f") { i++ }
+            else if (ch < " ") { i++ }
+            else { termPutChar(ch); i++ }
+        }
+        if (termPending.length > 4096) termPending = ""
+        termRender()
+    }
+
+    function termRender() {
+        // Bound the screen buffer so a long-running command (yes, dmesg -w)
+        // cannot grow it without limit; keep the most recent 500 rows and
+        // shift the cursor row accordingly.
+        if (termScreen.length > 500) {
+            var drop = termScreen.length - 500
+            termScreen = termScreen.slice(drop)
+            termCursorRow = Math.max(0, termCursorRow - drop)
+        }
+        var lines = termScreen.slice()
+        while (lines.length > 1 && lines[lines.length - 1] === "") lines.pop()
+        var text = lines.join("\n")
+        if (text.length > 60000) text = text.slice(-60000)
+        terminalText = text
+    }
+
+    function toggleOsk() {
+        if (Qt.inputMethod.visible) Qt.inputMethod.hide()
+        else Qt.inputMethod.show()
+    }
 
     Timer {
         id: holdTimer
@@ -1027,8 +1214,9 @@ Item {
             if (code !== 200) return
             try {
                 var v = JSON.parse(text)
-                if (v.data) root.terminalText = (root.terminalText + root.stripAnsi(v.data)).slice(-60000)
-                root.terminalOffset = v.offset || root.terminalOffset
+                if (v.lost) root.termReset()
+                if (v.data) root.termFeed(v.data)
+                if (v.offset !== undefined) root.terminalOffset = v.offset
                 if (v.open === false) root.closeTerminal("backend")
             } catch (e) {}
         })
@@ -1958,6 +2146,7 @@ Item {
                 }
 
                 ScourgeScreenTerminal {
+                    id: terminalScreen
                     width: contentHost.width
                     height: theme.bodyHeight
                     visible: root.errorCode.length === 0 && root.screen === "root"
@@ -1975,6 +2164,7 @@ Item {
                     onSendLine: root.sendTermLine(line)
                     onSendKey: root.sendTermKey(key)
                     onCloseRequested: root.closeTerminal("user")
+                    onOskToggleRequested: root.toggleOsk()
                 }
 
                 ScourgeScreenSettings {

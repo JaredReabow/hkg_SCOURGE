@@ -121,7 +121,7 @@ TERM_PID=$!
 for _ in $(seq 1 50); do curl -fsS http://127.0.0.1:18095/health >/dev/null 2>&1 && break; sleep 0.1; done
 curl -fsS -X POST http://127.0.0.1:18095/open -d '{"park_confirmed":true}' >/dev/null
 sleep 0.2
-curl -fsS -X POST http://127.0.0.1:18095/input -d '{"data":"echo SCOURGE_TERM_OK\\n"}' >/dev/null
+curl -fsS -X POST http://127.0.0.1:18095/input -d '{"data":"echo SCOURGE_TERM_OK\n"}' >/dev/null
 OK=""
 for _ in $(seq 1 50); do
     OUT=$(curl -fsS 'http://127.0.0.1:18095/output?since=0' | python3 -c 'import json,sys; print(json.load(sys.stdin).get("data",""))' 2>/dev/null || true)
@@ -129,5 +129,22 @@ for _ in $(seq 1 50); do
     sleep 0.1
 done
 [ "$OK" = 1 ] || { cat "$TMP/term.log"; exit 1; }
+# /output must return the next cursor, so a poller that stores offset advances
+# past the data instead of re-reading the whole buffer every poll. Poll at the
+# returned offset until the shell settles (new prompt bytes may still arrive).
+OFF=0
+QUIET=0
+for _ in $(seq 1 50); do
+    RESP=$(curl -fsS "http://127.0.0.1:18095/output?since=$OFF")
+    OFF=$(printf '%s' "$RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("offset",0))')
+    LEN=$(printf '%s' "$RESP" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("data","")))')
+    if [ "$OFF" -gt 0 ] && [ "$LEN" -eq 0 ]; then QUIET=1; break; fi
+    sleep 0.05
+done
+[ "$QUIET" = 1 ] || {
+    echo "FAIL: terminal replayed data at its returned offset" >&2
+    exit 1
+}
+echo "PASS: /output offset advances past returned data"
 curl -fsS -X POST http://127.0.0.1:18095/close -d '{}' >/dev/null
 echo "PASS: local root terminal opened, executed, and closed"

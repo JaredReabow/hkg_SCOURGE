@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import QtQuick 6.0
 import QtTest 1.0
+import "stubs"
 
 Item {
     id: testRoot
@@ -10,6 +11,58 @@ Item {
 
     Component { id: pageComponent; ScourgePage {} }
     Component { id: tileComponent; ScourgeTile {} }
+
+    // Mirrors the patched stock main.qml dimBG visibility: stock
+    // switch_current_loader leaves current_loader on the hidden loader, so
+    // both content loaders are inspected for scourgeTerminalOsk.
+    Component {
+        id: dimGuardComponent
+        Item {
+            id: dimGuard
+            function setOsk(v) { loader1.item.scourgeTerminalOsk = v }
+            property var current_loader: loader2
+            property bool dimVisible: AppHomeModel.sysPopupShowing && !(
+                (loader1 !== null && loader1 !== undefined
+                 && loader1.item !== null && loader1.item !== undefined
+                 && typeof loader1.item.scourgeTerminalOsk !== "undefined"
+                 && loader1.item.scourgeTerminalOsk === true)
+                || (loader2 !== null && loader2 !== undefined
+                    && loader2.item !== null && loader2.item !== undefined
+                    && typeof loader2.item.scourgeTerminalOsk !== "undefined"
+                    && loader2.item.scourgeTerminalOsk === true))
+            QtObject {
+                id: loader1
+                property var item: QtObject { property bool scourgeTerminalOsk: true }
+            }
+            QtObject {
+                id: loader2
+                property var item: null
+            }
+        }
+    }
+
+    // Mirrors the patched stock QRootScreen: the host stays enabled only for
+    // the root terminal's focused-OSK state and exposes scourgeTerminalOsk
+    // to main.qml's dimBG exemption.
+    Component {
+        id: terminalHostComponent
+        Item {
+            id: hostRoot
+            width: 1920
+            height: 720
+            property bool scourgeTerminalOsk: false
+            enabled: !AppHomeModel.sysPopupShowing || scourgeTerminalOsk
+            property alias page: hostPage
+            ScourgePage {
+                id: hostPage
+                x: 0
+                y: 90
+                baseUrl: "http://127.0.0.1:18095"
+                forcePreviewMode: true
+                onTerminalOskActiveChanged: hostRoot.scourgeTerminalOsk = terminalOskActive
+            }
+        }
+    }
 
     TestCase {
         name: "ScourgeAppOverlay"
@@ -236,6 +289,15 @@ Item {
             verify(page.terminalOpen === true)
             verify(findChild(page, "terminalConsole") !== null)
             capture(page, "terminal-1920")
+            var termScreen = findChild(page, "terminalScreen")
+            verify(termScreen !== null)
+            termScreen.oskVisible = true
+            wait(60)
+            verify(findChild(page, "terminalKeyboard").visible === false)
+            verify(termScreen.consoleHeight > 0)
+            capture(page, "terminal-osk-1920")
+            termScreen.oskVisible = false
+            wait(60)
             page.closeTerminal("test")
             wait(80)
             verify(page.terminalOpen === false)
@@ -341,6 +403,13 @@ Item {
             page.beginTerminalHold()
             wait(720)
             capture(page, "terminal-1280")
+            var termScreen1280 = findChild(page, "terminalScreen")
+            verify(termScreen1280 !== null)
+            termScreen1280.oskVisible = true
+            wait(60)
+            capture(page, "terminal-osk-1280")
+            termScreen1280.oskVisible = false
+            wait(60)
             page.closeTerminal("test")
             page.previewJob("failed_rolled_back")
             wait(120)
@@ -760,6 +829,304 @@ Item {
             compare(tile.height, 249)
             capture(tile, "tile")
             tile.destroy()
+        }
+
+        // ---- issue #11: root shell OSK + prompt rendering -----------------
+
+        function test_terminal_survives_syspopup_when_open() {
+            var page = pageComponent.createObject(testRoot,
+                {"x": 0, "y": 90, "baseUrl": "http://127.0.0.1:18095",
+                 "forcePreviewMode": true})
+            verify(page !== null)
+            page.width = 1920
+            page.height = 630
+            page.open()
+            wait(160)
+            page.openTerminalGate()
+            wait(120)
+            page.terminalAck = true
+            page.beginTerminalHold()
+            wait(760)
+            verify(page.terminalOpen === true)
+
+            // The stock OSK raises sysPopupShowing only once the command field
+            // has focus; in that state the page must NOT close (issue #11).
+            var input = findChild(page, "terminalInput")
+            verify(input !== null)
+            input.forceActiveFocus()
+            wait(40)
+            var termScreen = findChild(page, "terminalScreen")
+            verify(termScreen !== null)
+            verify(termScreen.inputFocused === true)
+            AppHomeModel.sysPopupShowing = true
+            wait(40)
+            verify(page.terminalOpen === true)
+            verify(page.visible === true)
+            verify(page.enabled === true)
+            AppHomeModel.sysPopupShowing = false
+            wait(40)
+            verify(page.terminalOpen === true)
+            page.closeTerminal("test")
+            wait(80)
+            verify(page.terminalOpen === false)
+            page.destroy()
+        }
+
+        function test_terminal_closes_on_non_osk_popup() {
+            var page = pageComponent.createObject(testRoot,
+                {"x": 0, "y": 90, "baseUrl": "http://127.0.0.1:18095",
+                 "forcePreviewMode": true})
+            verify(page !== null)
+            page.width = 1920
+            page.height = 630
+            page.open()
+            wait(160)
+            page.openTerminalGate()
+            wait(120)
+            page.terminalAck = true
+            page.beginTerminalHold()
+            wait(760)
+            verify(page.terminalOpen === true)
+            var termScreen = findChild(page, "terminalScreen")
+            verify(termScreen !== null)
+            verify(termScreen.inputFocused === false)
+
+            // A system popup while the command field is not focused is not
+            // the OSK: it must still close the page and its root shell.
+            AppHomeModel.sysPopupShowing = true
+            wait(40)
+            verify(page.terminalOpen === false)
+            verify(page.visible === false)
+            AppHomeModel.sysPopupShowing = false
+            wait(40)
+            page.destroy()
+        }
+
+        function test_terminal_host_root_osk_exemption() {
+            var host = terminalHostComponent.createObject(testRoot)
+            verify(host !== null)
+            var page = host.page
+            verify(page !== null)
+            page.width = 1920
+            page.height = 630
+            page.open()
+            wait(160)
+            page.openTerminalGate()
+            wait(120)
+            page.terminalAck = true
+            page.beginTerminalHold()
+            wait(760)
+            verify(page.terminalOpen === true)
+            var input = findChild(page, "terminalInput")
+            verify(input !== null)
+            input.forceActiveFocus()
+            wait(40)
+            verify(page.terminalOskActive === true)
+            verify(host.scourgeTerminalOsk === true)
+            AppHomeModel.sysPopupShowing = true
+            wait(40)
+            verify(host.enabled === true)
+            verify(page.terminalOpen === true)
+            AppHomeModel.sysPopupShowing = false
+            wait(40)
+            page.closeTerminal("test")
+            wait(80)
+            verify(page.terminalOskActive === false)
+            verify(host.scourgeTerminalOsk === false)
+            host.destroy()
+        }
+
+        function test_dim_bg_guard_checks_both_loaders() {
+            AppHomeModel.sysPopupShowing = false
+            var guard = dimGuardComponent.createObject(testRoot)
+            verify(guard !== null)
+            compare(guard.dimVisible, false)
+            // Stock post-load state: current_loader points at the empty
+            // loader2 while the visible loader1 owns the terminal OSK.
+            AppHomeModel.sysPopupShowing = true
+            wait(20)
+            compare(guard.dimVisible, false)
+            guard.setOsk(false)
+            wait(20)
+            // A real non-OSK system popup still dims and shields the page.
+            compare(guard.dimVisible, true)
+            AppHomeModel.sysPopupShowing = false
+            wait(20)
+            guard.destroy()
+        }
+
+        function test_terminal_emulator_cr_backspace_eraseline() {
+            var page = pageComponent.createObject(testRoot,
+                {"x": 0, "y": 90, "baseUrl": "http://127.0.0.1:18095",
+                 "forcePreviewMode": true})
+            verify(page !== null)
+            page.width = 1920
+            page.height = 630
+
+            // Prompt + command echo, then CR + ESC[K redraw (readline style).
+            // Without emulation each redraw appends a duplicate prompt.
+            page.termReset()
+            page.termFeed("$ ls\r\n")
+            page.termFeed("file1 file2\r\n")
+            page.termFeed("$ ")
+            compare(page.terminalText, "$ ls\nfile1 file2\n$ ")
+
+            // Backspace handling: type "abc", then BS BS moves the cursor
+            // back; ESC[K erases from the cursor to end of line.
+            page.termReset()
+            page.termFeed("$ abc")
+            page.termFeed("\b\b")
+            compare(page.terminalText, "$ abc")
+            page.termFeed("\x1b[K")
+            compare(page.terminalText, "$ a")
+
+            // CR + ESC[K redraw: prompt is drawn once, not appended.
+            page.termReset()
+            page.termFeed("$ ls")
+            page.termFeed("\r\x1b[K$ ls")
+            compare(page.terminalText, "$ ls")
+
+            // EL 1 blanks from the start through the cursor; EL 2 blanks the
+            // line without moving the cursor.
+            page.termReset()
+            page.termFeed("abcdef")
+            page.termFeed("\x1b[3D")  // cursor to column 3
+            page.termFeed("\x1b[1K")
+            compare(page.terminalText, "    ef")
+            page.termReset()
+            page.termFeed("abc")
+            page.termFeed("\x1b[2K")
+            compare(page.terminalText, "")
+
+            // Cursor left + overwrite (VT semantics): "ac" -> "ab".
+            page.termReset()
+            page.termFeed("ac")
+            page.termFeed("\x1b[D")  // cursor left
+            page.termFeed("b")
+            compare(page.terminalText, "ab")
+
+            // ESC[2J clears the screen.
+            page.termReset()
+            page.termFeed("line1\r\nline2")
+            page.termFeed("\x1b[2J")
+            compare(page.terminalText, "")
+
+            // Split escape sequence across feeds (pending buffer).
+            page.termReset()
+            page.termFeed("$ ab\x1b")
+            page.termFeed("[D")
+            page.termFeed("c")
+            compare(page.terminalText, "$ ac")
+
+            // More than the 500-row cap scrolls instead of overwriting the
+            // last row; the newest output survives.
+            page.termReset()
+            for (var ln = 0; ln < 510; ln++)
+                page.termFeed("row-" + ln + "-\r\n")
+            verify(page.terminalText.indexOf("row-509-") >= 0)
+            verify(page.terminalText.indexOf("row-0-") < 0)
+
+            page.destroy()
+        }
+
+        function test_terminal_osk_toggle_and_send_button() {
+            var page = pageComponent.createObject(testRoot,
+                {"x": 0, "y": 90, "baseUrl": "http://127.0.0.1:18095",
+                 "forcePreviewMode": true})
+            verify(page !== null)
+            page.width = 1920
+            page.height = 630
+            page.open()
+            wait(160)
+            page.openTerminalGate()
+            wait(120)
+            page.terminalAck = true
+            page.beginTerminalHold()
+            wait(760)
+            verify(page.terminalOpen === true)
+
+            // OSK toggle button exists in the terminal header.
+            var oskBtn = findChild(page, "terminalOskButton")
+            verify(oskBtn !== null)
+
+            // Send button exists in the input row.
+            var sendBtn = findChild(page, "terminalSendButton")
+            verify(sendBtn !== null)
+
+            // toggleOsk function exists on the page.
+            verify(typeof page.toggleOsk === "function")
+
+            page.closeTerminal("test")
+            wait(80)
+            page.destroy()
+        }
+
+        function test_terminal_editing_keys_and_history() {
+            var page = pageComponent.createObject(testRoot,
+                {"x": 0, "y": 90, "baseUrl": "http://127.0.0.1:18095",
+                 "forcePreviewMode": true})
+            verify(page !== null)
+            page.width = 1920
+            page.height = 630
+            page.open()
+            wait(160)
+            page.openTerminalGate()
+            wait(120)
+            page.terminalAck = true
+            page.beginTerminalHold()
+            wait(760)
+            verify(page.terminalOpen === true)
+
+            var screen = findChild(page, "terminalScreen")
+            verify(screen !== null)
+            var input = findChild(page, "terminalInput")
+            verify(input !== null)
+
+            // Left/Right and Back edit the local command line.
+            screen.insertText("ls")
+            compare(input.text, "ls")
+            screen.handleKey("Left")
+            screen.insertText("-")
+            compare(input.text, "l-s")
+            screen.handleKey("Back")
+            compare(input.text, "ls")
+            screen.handleKey("Right")
+            screen.insertText(" -l")
+            compare(input.text, "ls -l")
+
+            // Enter/Send submits the line once and Up/Down walk history.
+            screen.submitInput()
+            compare(input.text, "")
+            verify(screen.history.length === 1)
+            compare(screen.history[0], "ls -l")
+            screen.handleKey("Up")
+            compare(input.text, "ls -l")
+            screen.handleKey("Down")
+            compare(input.text, "")
+
+            // Tab is inserted on the same local line Enter submits.
+            screen.insertText("ec")
+            screen.handleKey("Tab")
+            compare(input.text, "ec\t")
+            screen.handleKey("Ctrl-C")
+            compare(input.text, "")
+
+            // Ctrl-C clears the local line (the page forwards ^C to the PTY).
+            screen.insertText("sleep 99")
+            screen.handleKey("Ctrl-C")
+            compare(input.text, "")
+
+            // In-page QWERTY caps show uppercase but type lowercase for shell
+            // without stealing focus (which would raise the stock OSK).
+            screen.insertKey("Q")
+            compare(input.text, "q")
+            verify(input.activeFocus === false)
+            screen.handleKey("Ctrl-C")
+            compare(input.text, "")
+
+            page.closeTerminal("test")
+            wait(80)
+            page.destroy()
         }
 
         function capture(item, name) {

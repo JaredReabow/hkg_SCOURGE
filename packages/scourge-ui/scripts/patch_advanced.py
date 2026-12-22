@@ -76,6 +76,7 @@ def insert_overlay(text: str) -> str:
         height: DEVICE_HEIGHT - ConstantModel.MENU_BAR_Y
         z: 2000
         onGoHome: close()
+        onTerminalOskActiveChanged: root.scourgeTerminalOsk = terminalOskActive
     }
 
 """
@@ -84,6 +85,93 @@ def insert_overlay(text: str) -> str:
     if pos < 0:
         raise SystemExit("cannot find the root closing brace")
     return text[:pos] + "\n" + overlay + text[pos:]
+
+
+OSK_PROPERTY = "property bool scourgeTerminalOsk: false"
+TOKEN = re.compile(
+    r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[{}]', re.S)
+
+
+def line_depths(region: str):
+    """Yield (offset, depth, comment_line, code_line) for QML code lines.
+
+    Comments and strings are masked before depth is counted, so a property
+    inside a comment or a nested object is never treated as a root property.
+    """
+    comment = list(region)
+    code = list(region)
+    for token in TOKEN.finditer(region):
+        text = token.group(0)
+        if text in ("{", "}"):
+            continue
+        is_comment = text.startswith("//") or text.startswith("/*")
+        for index in range(token.start(), token.end()):
+            if code[index] not in "\r\n":
+                code[index] = " "
+                if is_comment:
+                    comment[index] = " "
+    comment_masked = "".join(comment)
+    code_masked = "".join(code)
+    depth = 0
+    pos = 0
+    for code_line in code_masked.splitlines(keepends=True):
+        comment_line = comment_masked[pos:pos + len(code_line)]
+        yield pos, depth, comment_line, code_line
+        depth += code_line.count("{") - code_line.count("}")
+        pos += len(code_line)
+
+
+def add_osk_exemption(text: str) -> str:
+    """Keep the QRootScreen enabled while the root shell owns the stock OSK.
+
+    The stock root binds isEnable to !sysPopupShowing, which disables every
+    descendant and clears the command field's focus when the keyboard popup
+    shows. `scourgeTerminalOsk` is false for every other popup, so those still
+    close the shell through ScourgePage. Only the root's own isEnable property
+    (brace depth 1 inside the single root QRootScreen) is accepted.
+    """
+    roots = list(re.finditer(r"(?m)^[ \t]*QRootScreen[ \t]*\{", text))
+    if len(roots) != 1:
+        raise SystemExit(
+            "the stock QML must have exactly one root QRootScreen block")
+    root = roots[0]
+    try:
+        block_end(text, root.start())
+    except ValueError as exc:
+        raise SystemExit(f"malformed QRootScreen block: {exc}")
+    newline_at = text.find("\n", root.end())
+    if newline_at < 0:
+        raise SystemExit("malformed QRootScreen opening line")
+    insert_at = newline_at + 1
+    newline = "\r\n" if text[insert_at - 2:insert_at] == "\r\n" else "\n"
+    text = (text[:insert_at] + "    " + OSK_PROPERTY + newline
+            + text[insert_at:])
+    root = list(re.finditer(r"(?m)^[ \t]*QRootScreen[ \t]*\{", text))[0]
+    end = block_end(text, root.start())
+    region = text[root.start():end]
+    found = []
+    for offset, depth, comment_line, code_line in line_depths(region):
+        if depth != 1 or not code_line.strip():
+            continue
+        if re.match(r"^[ \t]*isEnable\s*:", comment_line):
+            found.append((offset, comment_line))
+    if len(found) != 1:
+        raise SystemExit(
+            "the root QRootScreen must have exactly one isEnable property")
+    offset, comment_line = found[0]
+    line = region[offset:offset + len(comment_line)]
+    ending = line[len(line.rstrip("\r\n")):]
+    pattern = re.compile(
+        r"^([ \t]*)isEnable:[ \t]*!AppHomeModel\.sysPopupShowing[ \t]*$")
+    match = pattern.match(comment_line.rstrip("\r\n"))
+    if not match:
+        raise SystemExit(
+            "the root isEnable binding is not the expected stock form: "
+            f"{comment_line.strip()!r}")
+    replacement = (f"{match.group(1)}isEnable: !AppHomeModel.sysPopupShowing"
+                   f" || scourgeTerminalOsk{ending}")
+    start = root.start() + offset
+    return text[:start] + replacement + text[start + len(line):]
 
 
 def main() -> int:
@@ -96,9 +184,12 @@ def main() -> int:
         return 1
     text = src.read_text(encoding="utf-8")
     text = insert_overlay(insert_tiles(text))
+    text = add_osk_exemption(text)
     text = qml_layout.normalize(text)
     if not re.search(r"\bid:\s*scourgeTile1\b", text):
         raise SystemExit("SCOURGE tile was not inserted")
+    if "scourgeTerminalOsk" not in text or "onTerminalOskActiveChanged" not in text:
+        raise SystemExit("SCOURGE OSK exemption was not inserted")
     dst.write_text(text, encoding="utf-8")
     print(f"patched: {dst}")
     return 0
