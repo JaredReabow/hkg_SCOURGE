@@ -10,6 +10,24 @@ Run and test from this directory with `go run .` and `go test ./...`. The
 service binds to loopback by default and accepts an HTTPS feed source override;
 see `main.go` for configuration and routes.
 
+## Network egress policy
+
+Upstream HTTPS and DNS are bound to an explicitly approved non-cellular
+interface. `TRAFFIC_EGRESS_IFACE` defaults to `usb0` (the Pi USB gadget link).
+The approved set is `usb0`, `wlan0`, `wlan1`, and Bluetooth PAN interfaces named
+`bnep<number>` (for example `bnep0`, for a future Bluetooth PAN setup). Every
+other interface, including cellular and loopback names, is rejected at startup.
+
+On Linux the socket binding uses `SO_BINDTODEVICE`, which requires root or
+`CAP_NET_RAW`; a failed bind fails closed. Environment proxies are ignored and
+redirects must remain on the same HTTPS host. If the approved interface is
+missing, down, or has no usable address, the socket bind fails, or the interface
+binding is unavailable (non-Linux hosts), upstream fetches fail closed and never
+fall back to the system default route. Policy failures return HTTP 503 with a
+distinct error message, including during the failure retry cooldown; other
+upstream failures also return 503 without a policy-specific message. `/health`
+includes `egressInterface` and `egressReady`.
+
 Run the page contract checks with
 `python3 -m unittest discover -s ../ui -p 'test_*.py' -v`.
 
@@ -17,9 +35,13 @@ Run the page contract checks with
 
 - `GET /incidents` and `GET /incidents?location=nsw` use Transport for NSW Live Traffic.
 - `GET /incidents?location=london` uses the public TfL Road Disruption API. Coverage is London only. The response reports the latest disruption modification time when available.
-- `GET /health` reports the service version and NSW cache status.
+- `GET /health` reports the service version, NSW cache status, and approved
+  egress interface readiness.
 
-Each source has an independent two-minute cache. London requests also wait two minutes between upstream attempts after a failure. `TRAFFIC_SOURCE_URL` overrides only the NSW feed.
+Each source has an independent two-minute cache and waits two minutes between
+upstream attempts after a failure. `TRAFFIC_SOURCE_URL` overrides only the NSW
+feed. The loopback HTTP server also sets read-header, read, write, and idle
+timeouts.
 
 
 ## Vehicle GPS selection

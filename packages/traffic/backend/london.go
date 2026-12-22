@@ -40,9 +40,6 @@ func parseLondonFeed(body []byte) (incidentsResponse, error) {
 	}
 	var latest time.Time
 	for _, disruption := range disruptions {
-		if modified, err := time.Parse(time.RFC3339, disruption.LastModifiedTime); err == nil && modified.After(latest) {
-			latest = modified
-		}
 		coords := disruption.Geography.Coordinates
 		if len(response.Incidents) >= maxIncidents || disruption.Geography.Type != "Point" || len(coords) < 2 || coords[0] == nil || coords[1] == nil {
 			continue
@@ -50,6 +47,9 @@ func parseLondonFeed(body []byte) (incidentsResponse, error) {
 		longitude, latitude := *coords[0], *coords[1]
 		if latitude < 51.25 || latitude > 51.75 || longitude < -0.6 || longitude > 0.4 {
 			continue
+		}
+		if modified, err := time.Parse(time.RFC3339, disruption.LastModifiedTime); err == nil && modified.After(latest) {
+			latest = modified
 		}
 		location := cleanText(disruption.Location, 160)
 		response.Incidents = append(response.Incidents, incident{

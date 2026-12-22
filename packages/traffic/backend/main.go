@@ -13,7 +13,11 @@ import (
 )
 
 func main() {
-	service, err := newTrafficService(os.Getenv("TRAFFIC_SOURCE_URL"))
+	egress, err := newEgressPolicy(os.Getenv("TRAFFIC_EGRESS_IFACE"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	service, err := newTrafficServiceWithEgress(os.Getenv("TRAFFIC_SOURCE_URL"), egress)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -25,16 +29,23 @@ func main() {
 		}
 		port = parsed
 	}
-	london, err := newTrafficService(tflSourceURL)
+	london, err := newTrafficServiceWithEgress(tflSourceURL, egress)
 	if err != nil {
 		log.Fatal(err)
 	}
 	london.parse = parseLondonFeed
-	london.retryInterval = cacheTTL
 	mux := trafficMux(service, london)
 	addr := "127.0.0.1:" + strconv.Itoa(port)
-	log.Printf("SCOURGE live traffic %s listening on %s", version, addr)
-	log.Fatal(http.ListenAndServe(addr, mux))
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	log.Printf("SCOURGE live traffic %s listening on %s (egress interface %s)", version, addr, egress.Interface())
+	log.Fatal(server.ListenAndServe())
 }
 
 func trafficMux(nsw, london *trafficService) *http.ServeMux {

@@ -4,8 +4,8 @@ import QtQuick 2.0
 
 Item {
     id: root
-    width: 1920
-    height: 720
+    width: parent ? parent.width : 1920
+    height: 630
     visible: false
     focus: visible
 
@@ -15,7 +15,7 @@ Item {
     // loopback; this page never contacts a remote host directly.
     property string serviceHost: "127.0.0.1"
     property int servicePort: 48767
-    property string serviceBase: "http://" + (serviceHost.indexOf(":") >= 0 ? "[" + serviceHost + "]" : serviceHost) + ":" + servicePort
+    property string serviceBase: "http://" + serviceHost + ":" + servicePort
     property bool requested: false
     property bool loading: false
     property bool stale: true
@@ -31,7 +31,7 @@ Item {
     property var gpsRequest: null
     property var incidents: []
     property int refreshMinimumMs: 10000
-    readonly property string uiVersion: "0.3.0"
+    readonly property string uiVersion: "0.3.1"
 
     readonly property string locationLabel: location === "london" ? "London" : location === "nsw" ? "NSW" : ""
     readonly property string defaultSource: location === "london" ? "Transport for London" : location === "nsw" ? "Transport for NSW Live Traffic" : ""
@@ -49,7 +49,7 @@ Item {
     }
 
     function validLoopbackEndpoint() {
-        return (serviceHost === "127.0.0.1" || serviceHost === "localhost" || serviceHost === "::1")
+        return serviceHost === "127.0.0.1"
                 && servicePort >= 1 && servicePort <= 65535
     }
 
@@ -169,6 +169,10 @@ Item {
                 && value >= low && value <= high
     }
 
+    function locationText(road, suburb) {
+        return suburb ? road + " · " + suburb : road
+    }
+
     function parseIncidents(payload) {
         if (!payload || Object.prototype.toString.call(payload.incidents) !== "[object Array]")
             throw new Error("The traffic service returned an invalid incident list.")
@@ -184,7 +188,7 @@ Item {
                 category: safeText(item.category, "Traffic update", 48),
                 title: safeText(item.title, "Traffic update", 140),
                 road: safeText(item.road, "Road details unavailable", 100),
-                suburb: safeText(item.suburb, "Location unavailable", 80),
+                suburb: safeText(item.suburb, "", 80),
                 advice: safeText(item.advice, "Check official traffic information before travel.", 180),
                 latitude: validCoordinate(item.latitude, london ? 51.25 : -45, london ? 51.75 : -9) ? item.latitude : null,
                 longitude: validCoordinate(item.longitude, london ? -0.6 : 110, london ? 0.4 : 160) ? item.longitude : null
@@ -222,7 +226,12 @@ Item {
 
             if (xhr.status !== 200) {
                 stale = true
-                message = "Traffic feed unavailable. Showing any previous results as stale."
+                var unavailable = "Traffic feed unavailable. Showing any previous results as stale."
+                try {
+                    var failure = JSON.parse(xhr.responseText)
+                    unavailable = safeText(failure.error, unavailable, 160)
+                } catch (e) {}
+                message = unavailable
                 return
             }
 
@@ -296,6 +305,7 @@ Item {
         onPressed: mouse.accepted = true
         onReleased: mouse.accepted = true
         onClicked: mouse.accepted = true
+        onWheel: wheel.accepted = true
     }
 
     Item {
@@ -321,6 +331,7 @@ Item {
                 text: root.message
                 color: root.loading ? "#51B8E8" : root.stale ? "#E7B84C" : "#C7CBD2"
                 font.pixelSize: 20; elide: Text.ElideRight
+                textFormat: Text.PlainText
             }
 
             Row {
@@ -342,6 +353,8 @@ Item {
                         MouseArea {
                             id: locationMouse
                             anchors.fill: parent
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData === "london" ? "London traffic" : "NSW traffic"
                             onClicked: root.setManualRegion(modelData)
                         }
                     }
@@ -356,7 +369,13 @@ Item {
                 color: gpsMouse.pressed ? "#294A60" : root.autoLocation ? "#22394A" : "#292B31"
                 border.color: root.autoLocation ? "#E7B84C" : "#686B74"
                 Text { anchors.centerIn: parent; text: root.autoLocation ? "GPS Auto" : "Use GPS"; color: "white"; font.pixelSize: 19 }
-                MouseArea { id: gpsMouse; anchors.fill: parent; onClicked: root.useVehicleGPS() }
+                MouseArea {
+                    id: gpsMouse
+                    anchors.fill: parent
+                    Accessible.role: Accessible.Button
+                    Accessible.name: root.autoLocation ? "GPS automatic" : "Use vehicle GPS"
+                    onClicked: root.useVehicleGPS()
+                }
             }
 
             Rectangle {
@@ -367,7 +386,14 @@ Item {
                 color: refreshMouse.pressed ? "#294A60" : "#22394A"
                 border.color: "#429AC7"
                 Text { anchors.centerIn: parent; text: root.locating ? "Locating…" : root.loading ? "Refreshing…" : "Refresh"; color: "white"; font.pixelSize: 21; font.bold: true }
-                MouseArea { id: refreshMouse; anchors.fill: parent; enabled: !root.loading && !root.locating; onClicked: root.refreshCurrentLocation(false) }
+                MouseArea {
+                    id: refreshMouse
+                    anchors.fill: parent
+                    enabled: !root.loading && !root.locating
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Refresh traffic"
+                    onClicked: root.refreshCurrentLocation(false)
+                }
             }
             Rectangle {
                 id: closeButton
@@ -377,7 +403,13 @@ Item {
                 color: closeMouse.pressed ? "#383940" : "#292B31"
                 border.color: "#686B74"
                 Text { anchors.centerIn: parent; text: "Close"; color: "white"; font.pixelSize: 21; font.bold: true }
-                MouseArea { id: closeMouse; anchors.fill: parent; onClicked: root.close() }
+                MouseArea {
+                    id: closeMouse
+                    anchors.fill: parent
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Close traffic"
+                    onClicked: root.close()
+                }
             }
         }
 
@@ -398,6 +430,7 @@ Item {
                 width: parent.width - 300
                 text: root.hasResponse ? ((root.autoLocation ? "Vehicle GPS · " : "") + (root.location === "london" ? "Latest update: " : "Published: ") + root.publishedAt) : "No successful traffic response yet"
                 color: "#D0D2D8"; font.pixelSize: 17; elide: Text.ElideRight
+                textFormat: Text.PlainText
             }
         }
 
@@ -445,7 +478,7 @@ Item {
                 }
                 Text {
                     x: 18; y: 76; width: parent.width - 36; height: 24
-                    text: modelData.road + " · " + modelData.suburb
+                    text: root.locationText(modelData.road, modelData.suburb)
                     color: "#B8BDC7"; font.pixelSize: 17
                     elide: Text.ElideRight; textFormat: Text.PlainText
                 }

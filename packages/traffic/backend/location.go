@@ -73,7 +73,7 @@ func freshGPSFix(output string, now time.Time) bool {
 		return false
 	}
 	value := strings.TrimSpace(output)
-	if !strings.HasPrefix(value, `s "`) || !strings.HasSuffix(value, `"`) {
+	if len(value) < 4 || !strings.HasPrefix(value, `s "`) || !strings.HasSuffix(value, `"`) {
 		return false
 	}
 	fields := make(map[string]string)
@@ -103,7 +103,7 @@ func freshGPSFix(output string, now time.Time) bool {
 // to the wrong feed. Manual selection covers areas near the boundaries.
 func vehicleTrafficRegion(lat, lon float64) string {
 	switch {
-	case lat >= -35 && lat <= -29.5 && lon >= 142 && lon <= 151,
+	case lat >= -35 && lat <= -29.5 && lon >= 144 && lon <= 151,
 		lat >= -34.7 && lat <= -32.2 && lon >= 151 && lon <= 151.8:
 		return "nsw"
 	case lat >= 51.35 && lat <= 51.63 && lon >= -0.26 && lon <= 0.09:

@@ -17,12 +17,13 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
 
 const (
-	version          = "0.3.0"
+	version          = "0.3.1"
 	defaultSourceURL = "https://data.livetraffic.com/traffic/hazards/incident-open.json"
 	tflSourceURL     = "https://api.tfl.gov.uk/Road/all/Disruption?stripContent=true"
 	maxBodyBytes     = 2 << 20
@@ -48,13 +49,16 @@ type incidentsResponse struct {
 	Source        string     `json:"source"`
 	LastPublished string     `json:"lastPublished"`
 	Stale         bool       `json:"stale"`
+	Error         string     `json:"error,omitempty"`
 	Incidents     []incident `json:"incidents"`
 }
 
 type healthResponse struct {
-	Version       string `json:"version"`
-	FeedFresh     bool   `json:"feedFresh"`
-	LastPublished string `json:"lastPublished,omitempty"`
+	Version         string `json:"version"`
+	FeedFresh       bool   `json:"feedFresh"`
+	LastPublished   string `json:"lastPublished,omitempty"`
+	EgressInterface string `json:"egressInterface,omitempty"`
+	EgressReady     bool   `json:"egressReady"`
 }
 
 type trafficFeed struct {
@@ -65,7 +69,8 @@ type trafficFeed struct {
 type feedFeature struct {
 	ID       json.RawMessage `json:"id"`
 	Geometry struct {
-		Coordinates []float64 `json:"coordinates"`
+		Type        string          `json:"type"`
+		Coordinates json.RawMessage `json:"coordinates"`
 	} `json:"geometry"`
 	Properties struct {
 		MainCategory string `json:"mainCategory"`
@@ -89,29 +94,45 @@ type cachedFeed struct {
 type trafficService struct {
 	sourceURL     string
 	client        *http.Client
+	egress        *egressPolicy
 	now           func() time.Time
 	parse         func([]byte) (incidentsResponse, error)
 	retryInterval time.Duration
-	nextAttempt   time.Time // guarded by refreshMu
+	nextAttempt   time.Time // guarded by refresh
 
-	mu        sync.RWMutex
-	refreshMu sync.Mutex
-	cache     cachedFeed
+	mu               sync.RWMutex
+	refresh          chan struct{}
+	lastEgressFailed atomic.Bool
+	cache            cachedFeed
 }
 
 func newTrafficService(source string) (*trafficService, error) {
+	egress, err := newEgressPolicy("")
+	if err != nil {
+		return nil, err
+	}
+	return newTrafficServiceWithEgress(source, egress)
+}
+
+func newTrafficServiceWithEgress(source string, egress *egressPolicy) (*trafficService, error) {
 	if strings.TrimSpace(source) == "" {
 		source = defaultSourceURL
 	}
 	u, err := url.Parse(source)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return nil, errors.New("traffic source must be an absolute HTTPS URL")
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return nil, errors.New("traffic source must be an absolute HTTPS URL without userinfo")
+	}
+	if egress == nil {
+		return nil, errors.New("traffic egress policy is required")
 	}
 	return &trafficService{
-		sourceURL: u.String(),
-		client:    &http.Client{Timeout: fetchTimeout},
-		now:       time.Now,
-		parse:     parseFeed,
+		sourceURL:     u.String(),
+		client:        egress.client(),
+		egress:        egress,
+		now:           time.Now,
+		parse:         parseFeed,
+		retryInterval: cacheTTL,
+		refresh:       make(chan struct{}, 1),
 	}, nil
 }
 
@@ -143,30 +164,45 @@ func (s *trafficService) fetch(ctx context.Context) (incidentsResponse, error) {
 }
 
 func (s *trafficService) incidents(ctx context.Context) (incidentsResponse, bool, error) {
-	now := s.now()
-	if c, ok := s.freshCache(now); ok {
+	if c, ok := s.freshCache(s.now()); ok {
 		return c.Response, true, nil
 	}
-	s.refreshMu.Lock()
-	defer s.refreshMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return s.staleResponse(), false, err
+	}
+	select {
+	case s.refresh <- struct{}{}:
+		defer func() { <-s.refresh }()
+	case <-ctx.Done():
+		return s.staleResponse(), false, ctx.Err()
+	}
 	if c, ok := s.freshCache(s.now()); ok {
 		return c.Response, true, nil
 	}
 	if s.now().Before(s.nextAttempt) {
-		return s.staleResponse(), false, nil
-	}
-	// Keep the shared London refresh running when the page switches locations.
-	// fetch applies its own timeout.
-	if s.retryInterval > 0 {
-		ctx = context.WithoutCancel(ctx)
+		stale := s.staleResponse()
+		if s.lastEgressFailed.Load() {
+			stale.Error = egressUnavailableMessage
+		}
+		return stale, false, nil
 	}
 	response, err := s.fetch(ctx)
-	if s.retryInterval > 0 {
-		s.nextAttempt = s.now().Add(s.retryInterval)
+	if err == nil || ctx.Err() == nil {
+		if s.retryInterval > 0 {
+			s.nextAttempt = s.now().Add(s.retryInterval)
+		}
 	}
 	if err != nil {
-		return s.staleResponse(), false, err
+		stale := s.staleResponse()
+		if errors.Is(err, errEgressUnavailable) {
+			s.lastEgressFailed.Store(true)
+			stale.Error = egressUnavailableMessage
+		} else {
+			s.lastEgressFailed.Store(false)
+		}
+		return stale, false, err
 	}
+	s.lastEgressFailed.Store(false)
 	s.mu.Lock()
 	s.cache = cachedFeed{Response: response, FetchedAt: s.now()}
 	s.mu.Unlock()
@@ -197,10 +233,25 @@ func (s *trafficService) staleResponse() incidentsResponse {
 }
 
 func (s *trafficService) health() healthResponse {
-	if c, ok := s.freshCache(s.now()); ok {
-		return healthResponse{Version: version, FeedFresh: true, LastPublished: c.Response.LastPublished}
+	egressReady := false
+	if s.egress != nil && s.egress.ready() == nil {
+		egressReady = true
 	}
-	return healthResponse{Version: version, FeedFresh: false}
+	if c, ok := s.freshCache(s.now()); ok {
+		return healthResponse{
+			Version:         version,
+			FeedFresh:       true,
+			LastPublished:   c.Response.LastPublished,
+			EgressInterface: s.egress.Interface(),
+			EgressReady:     egressReady,
+		}
+	}
+	return healthResponse{
+		Version:         version,
+		FeedFresh:       false,
+		EgressInterface: s.egress.Interface(),
+		EgressReady:     egressReady,
+	}
 }
 
 func parseFeed(body []byte) (incidentsResponse, error) {
@@ -208,6 +259,9 @@ func parseFeed(body []byte) (incidentsResponse, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(&feed); err != nil {
 		return incidentsResponse{}, fmt.Errorf("decode traffic feed: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return incidentsResponse{}, errors.New("traffic feed contains trailing JSON")
 	}
 	if feed.LastPublished <= 0 {
 		return incidentsResponse{}, errors.New("traffic feed has no valid lastPublished timestamp")
@@ -218,10 +272,14 @@ func parseFeed(body []byte) (incidentsResponse, error) {
 		if len(items) == maxIncidents {
 			break
 		}
-		if len(feature.Geometry.Coordinates) < 2 {
+		if feature.Geometry.Type != "" && feature.Geometry.Type != "Point" {
 			continue
 		}
-		longitude, latitude := feature.Geometry.Coordinates[0], feature.Geometry.Coordinates[1]
+		var coordinates []float64
+		if err := json.Unmarshal(feature.Geometry.Coordinates, &coordinates); err != nil || len(coordinates) < 2 {
+			continue
+		}
+		longitude, latitude := coordinates[0], coordinates[1]
 		if latitude < -45 || latitude > -9 || longitude < 110 || longitude > 160 {
 			continue
 		}

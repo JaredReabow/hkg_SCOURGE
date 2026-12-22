@@ -1,5 +1,12 @@
 # Traffic backend changelog
 
+## 0.3.1 — 2026-12-22
+
+- Bind upstream HTTPS and DNS to an explicitly approved non-cellular interface (`usb0`, `wlan0`, `wlan1`, or `bnep<number>` Bluetooth PAN), disable environment proxies, restrict redirects, and fail closed with a clear 503 when the approved path is unavailable.
+- Apply the two-minute failure retry gate to both feeds, honour request cancellation while waiting for a refresh, and set HTTP server timeouts.
+- Skip non-Point NSW geometries, reject trailing JSON, compute the London update time from accepted disruptions, harden GPS diagnostic parsing, and narrow the automatic NSW boundary.
+- Make the Traffic page fit the 630 px usable viewport, surface backend egress errors, reject the unsupported IPv6 loopback alias, improve plain-text handling and button accessibility, and fix London road location lines.
+
 ## 0.3.0 — 2026-12-18
 
 - Add automatic feed selection from a current vehicle GPS fix and keep manual NSW and London controls.

@@ -7,4 +7,7 @@
 - [ ] Add a managed package and Home adapter that hosts this page and backend.
 - [ ] Validate the upstream package on the owner's parked head unit.
 - [x] Add default GPS mode, current fix validation, and explicit manual selection outside automatic coverage.
-- [ ] Validate GPS permissions, diagnostics, and page behavior on the head unit.
+- [x] Enforce fail-closed non-cellular egress binding for upstream HTTP and DNS, with host tests.
+- [ ] Validate egress on the head unit: proves upstream traffic uses the approved interface while `rmnet_usb0` counters stay unchanged when the Pi path is unavailable.
+- [ ] Resolve NSW/TfL licence/attribution terms and record the compliance decision.
+- [ ] Validate GPS permissions, diagnostics, page rendering/layout, and egress on the head unit.

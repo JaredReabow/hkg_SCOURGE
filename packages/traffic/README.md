@@ -21,7 +21,9 @@ cd ../..
 python3 -m unittest discover -s traffic/ui -p 'test_*.py' -v
 ```
 
-The Go service binds to loopback by default. The UI starts hidden and exposes
-`open()`, `close()`, and `closed()` for a future host adapter. See
-`backend/README.md` for endpoint details. The page labels stale and
-unavailable data without presenting it as current traffic.
+The Go service binds its inbound listener to loopback and pins outbound HTTPS
+and DNS to an approved non-cellular interface (default `usb0`); it fails closed
+if that path is unavailable instead of falling back to the modem. The UI starts
+hidden and exposes `open()`, `close()`, and `closed()` for a future host adapter.
+See `backend/README.md` for egress and endpoint details. Source licence/terms,
+adapter/layout integration, and head-unit validation remain pending.
