@@ -74,6 +74,14 @@ stub offsets were derived with docs/10, record the derivation notes
 (anchor strings found, call-convergence evidence) in the section comment so
 the next person can re-verify.
 
+For package-local HUD Nav / Projection+ hook maps, use the AU 260319 section in
+`config/firmware_locks.env` as the stock-identity reference and
+`packages/hudnav/profiles/NE_E.AUS.S5W_L.001.001.260319.json` as the row
+catalog. Re-derive every signature/offset with REA + Ghidra (`docs/10`) and
+`packages/hudnav/tools/port_check.py`; `packages/hudnav/PORTING.md` and
+`packages/hudnav/tools/PROFILE_FORMAT.md` define the acceptance rules. Never copy the 260319
+signature bytes to another Gen5W build.
+
 ## What we deliberately do not ship
 
 - The USB automount command-injection finding (a separate vulnerability,
