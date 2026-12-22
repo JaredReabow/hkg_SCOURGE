@@ -158,44 +158,87 @@ dbl_restore_xattrs() {
     key=$1
     path=$2
     xf="$DBL_SNAP/$key.xattr"
-    want_names="$DBL_SNAP/$key.wantnames"
-    : > "$want_names" 2>/dev/null || true
-    if [ -s "$xf" ]; then
-        lines=$(wc -l < "$xf" 2>/dev/null | tr -d ' \n')
-        case "$lines" in
-            ''|0|1) ;;
-            *)
-                tail -n +2 "$xf" | cut -d= -f1 > "$want_names" 2>/dev/null || true
-                tmp="$DBL_SNAP/$key.xattr.restore.$$"
-                {
-                    printf '# file: %s\n' "$path"
-                    tail -n +2 "$xf"
-                } > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
-                if ! setfattr --restore="$tmp" >/dev/null 2>&1; then
-                    rm -f "$tmp" 2>/dev/null || true
-                    dbl_log "ERROR: xattr restore failed for $path"
-                    return 1
-                fi
-                rm -f "$tmp" 2>/dev/null || true
-                ;;
-        esac
+    want_names="$DBL_SNAP/$key.wantnames.$$"
+    want_attrs="$DBL_SNAP/$key.wantattrs.$$"
+    cur_names="$DBL_SNAP/$key.curnames.$$"
+    cur_attrs="$DBL_SNAP/$key.curattrs.$$"
+    cur_dump="$DBL_SNAP/$key.curdump.$$"
+    final_dump="$DBL_SNAP/$key.finaldump.$$"
+    final_attrs="$DBL_SNAP/$key.finalattrs.$$"
+    tmp="$DBL_SNAP/$key.xattr.restore.$$"
+    # A file snapshot always creates the getfattr dump (empty means the
+    # original carried no attributes). A missing dump is corrupt: refuse
+    # rather than silently treating the original as attribute-free and
+    # stripping labels.
+    if [ ! -f "$xf" ]; then
+        dbl_log "ERROR: missing xattr snapshot for $key"
+        return 1
+    fi
+    rm -f "$want_names" "$want_attrs" "$cur_names" "$cur_attrs" \
+          "$cur_dump" "$final_dump" "$final_attrs" "$tmp" 2>/dev/null || true
+    if ! tail -n +2 "$xf" > "$want_attrs" 2>/dev/null ||
+       ! cut -d= -f1 "$want_attrs" > "$want_names" 2>/dev/null; then
+        rm -f "$want_names" "$want_attrs" 2>/dev/null || true
+        dbl_log "ERROR: cannot parse xattr snapshot for $key"
+        return 1
+    fi
+    if [ -s "$want_attrs" ]; then
+        if ! printf '# file: %s\n' "$path" > "$tmp" 2>/dev/null ||
+           ! cat "$want_attrs" >> "$tmp" 2>/dev/null; then
+            rm -f "$tmp" "$want_names" "$want_attrs" 2>/dev/null || true
+            dbl_log "ERROR: cannot stage xattr restore for $path"
+            return 1
+        fi
+        if ! setfattr --restore="$tmp" >/dev/null 2>&1; then
+            rm -f "$tmp" "$want_names" "$want_attrs" 2>/dev/null || true
+            dbl_log "ERROR: xattr restore failed for $path"
+            return 1
+        fi
+        rm -f "$tmp" 2>/dev/null || true
     fi
     # Exactness: drop any attribute a new inode inherited (for example the
     # kernel-assigned SMACK64 label) that the original file did not carry.
-    cur_names="$DBL_SNAP/$key.curnames.$$"
-    getfattr --absolute-names --dump -m- "$path" 2>/dev/null |
-        tail -n +2 | cut -d= -f1 > "$cur_names" 2>/dev/null || true
+    # Enumeration failures are fatal: certifying without knowing the current
+    # attribute set could leave foreign labels in place.
+    if ! getfattr --absolute-names --dump -m- "$path" > "$cur_dump" 2>/dev/null; then
+        rm -f "$cur_dump" "$cur_names" "$cur_attrs" \
+              "$want_names" "$want_attrs" 2>/dev/null || true
+        dbl_log "ERROR: cannot enumerate xattrs on $path"
+        return 1
+    fi
+    if ! tail -n +2 "$cur_dump" > "$cur_attrs" 2>/dev/null ||
+       ! cut -d= -f1 "$cur_attrs" > "$cur_names" 2>/dev/null; then
+        rm -f "$cur_dump" "$cur_names" "$cur_attrs" \
+              "$want_names" "$want_attrs" 2>/dev/null || true
+        dbl_log "ERROR: cannot parse xattr list for $path"
+        return 1
+    fi
     while IFS= read -r name; do
         [ -n "$name" ] || continue
         if ! grep -Fqx -- "$name" "$want_names" 2>/dev/null; then
             if ! setfattr -x "$name" "$path" >/dev/null 2>&1; then
-                rm -f "$cur_names" "$want_names" 2>/dev/null || true
+                rm -f "$cur_dump" "$cur_names" "$cur_attrs" \
+                      "$want_names" "$want_attrs" 2>/dev/null || true
                 dbl_log "ERROR: could not remove extra xattr $name on $path"
                 return 1
             fi
         fi
     done < "$cur_names"
-    rm -f "$cur_names" "$want_names" 2>/dev/null || true
+    rm -f "$cur_dump" "$cur_names" "$cur_attrs" 2>/dev/null || true
+    # Verify the final attribute names and values match the snapshot exactly.
+    if ! getfattr --absolute-names --dump -m- "$path" > "$final_dump" 2>/dev/null; then
+        rm -f "$final_dump" "$want_names" "$want_attrs" 2>/dev/null || true
+        dbl_log "ERROR: cannot verify xattrs on $path"
+        return 1
+    fi
+    if ! tail -n +2 "$xf" 2>/dev/null | LC_ALL=C sort > "$want_attrs" 2>/dev/null ||
+       ! tail -n +2 "$final_dump" 2>/dev/null | LC_ALL=C sort > "$final_attrs" 2>/dev/null ||
+       ! cmp -s "$want_attrs" "$final_attrs" 2>/dev/null; then
+        rm -f "$final_dump" "$final_attrs" "$want_names" "$want_attrs" 2>/dev/null || true
+        dbl_log "ERROR: xattr verification failed for $path"
+        return 1
+    fi
+    rm -f "$final_dump" "$final_attrs" "$want_names" "$want_attrs" 2>/dev/null || true
     return 0
 }
 
@@ -230,8 +273,13 @@ dbl_snap_ensure() {
         [ "$bsha" = "$sha" ] || {
             dbl_log "ERROR: backup verification failed for $path"; return 1;
         }
-        getfattr --absolute-names --dump -m- "$path" \
-            > "$DBL_SNAP/$key.xattr" 2>/dev/null || true
+        if ! getfattr --absolute-names --dump -m- "$path" \
+            > "$DBL_SNAP/$key.xattr" 2>/dev/null ||
+           [ ! -f "$DBL_SNAP/$key.xattr" ]; then
+            rm -f "$DBL_SNAP/$key.xattr" 2>/dev/null || true
+            dbl_log "ERROR: cannot enumerate xattrs for $path"
+            return 1
+        fi
         {
             printf 'mode=%s\nuid=%s\ngid=%s\nsha=%s\n' \
                 "$mode" "$uid" "$gid" "$sha"
@@ -253,8 +301,12 @@ dbl_snap_clear_key() {
     rm -f "$DBL_SNAP/$key.kind" "$DBL_SNAP/$key.orig" \
           "$DBL_SNAP/$key.meta" "$DBL_SNAP/$key.xattr" \
           "$DBL_SNAP/$key.xattr.restore."* \
-          "$DBL_SNAP/$key.applied" "$DBL_SNAP/$key.meta."* \
-          "$DBL_SNAP/$key.kind."* 2>/dev/null || true
+          "$DBL_SNAP/$key.wantnames."* "$DBL_SNAP/$key.wantattrs."* \
+          "$DBL_SNAP/$key.curnames."* "$DBL_SNAP/$key.curattrs."* \
+          "$DBL_SNAP/$key.curdump."* "$DBL_SNAP/$key.finaldump."* \
+          "$DBL_SNAP/$key.finalattrs."* \
+          "$DBL_SNAP/$key.applied" "$DBL_SNAP/$key.applied."* \
+          "$DBL_SNAP/$key.meta."* "$DBL_SNAP/$key.kind."* 2>/dev/null || true
 }
 
 dbl_ensure_dir() {
@@ -308,6 +360,93 @@ dbl_restore_dirs() {
     return 0
 }
 
+dbl_verify_applied() {
+    # dbl_verify_applied KEY PATH KIND MODE_IF_ABSENT UID_IF_ABSENT GID_IF_ABSENT
+    # Repair and verify mode/uid/gid (and, for snapshotted files, the exact
+    # xattr set) on a target whose bytes already match the source, so a retry
+    # certifies only a fully applied file. Failures are reported, never
+    # swallowed.
+    key=$1
+    path=$2
+    kind=$3
+    mode_abs=$4
+    uid_abs=$5
+    gid_abs=$6
+    if [ "$kind" = file ]; then
+        mode=$(dbl_meta_get "$key" mode)
+        uid=$(dbl_meta_get "$key" uid)
+        gid=$(dbl_meta_get "$key" gid)
+        [ -n "$mode" ] && [ -n "$uid" ] && [ -n "$gid" ] || {
+            dbl_log "ERROR: corrupt snapshot meta for $key"
+            return 1
+        }
+    else
+        mode=$mode_abs; uid=$uid_abs; gid=$gid_abs
+    fi
+    stat_out=$(stat -c '%a %u %g' "$path" 2>/dev/null) || {
+        dbl_log "ERROR: stat failed for $path"
+        return 1
+    }
+    set -- $stat_out
+    [ "$#" -eq 3 ] || { dbl_log "ERROR: stat parse failed for $path"; return 1; }
+    if [ "$1" != "$mode" ] || [ "$2" != "$uid" ] || [ "$3" != "$gid" ]; then
+        dbl_begin_rw || return 1
+        if [ "$1" != "$mode" ]; then
+            chmod "$mode" "$path" 2>/dev/null || {
+                dbl_log "ERROR: chmod repair failed for $path"
+                return 1
+            }
+        fi
+        if [ "$2" != "$uid" ] || [ "$3" != "$gid" ]; then
+            chown "$uid:$gid" "$path" 2>/dev/null || {
+                dbl_log "ERROR: chown $uid:$gid failed for $path"
+                return 1
+            }
+        fi
+        stat_out=$(stat -c '%a %u %g' "$path" 2>/dev/null) || {
+            dbl_log "ERROR: stat failed for $path"
+            return 1
+        }
+        set -- $stat_out
+        [ "$#" -eq 3 ] || { dbl_log "ERROR: stat parse failed for $path"; return 1; }
+        [ "$1" = "$mode" ] || {
+            dbl_log "ERROR: mode repair unverified for $path"
+            return 1
+        }
+        [ "$2" = "$uid" ] && [ "$3" = "$gid" ] || {
+            dbl_log "ERROR: ownership repair unverified for $path"
+            return 1
+        }
+    fi
+    if [ "$kind" = file ]; then
+        dbl_restore_xattrs "$key" "$path" || return 1
+    fi
+    return 0
+}
+
+dbl_write_applied_marker() {
+    # dbl_write_applied_marker KEY VALUE
+    # Per-file marker writes are staged and renamed so an interrupted write
+    # cannot truncate the previous applied identity.
+    key=$1
+    value=$2
+    tmp="$DBL_SNAP/$key.applied.$$"
+    rm -f "$tmp" 2>/dev/null || true
+    if ! printf '%s\n' "$value" > "$tmp" 2>/dev/null; then
+        rm -f "$tmp" 2>/dev/null || true
+        dbl_log "ERROR: cannot stage applied marker for $key"
+        return 1
+    fi
+    sync 2>/dev/null || true
+    if ! mv -f "$tmp" "$DBL_SNAP/$key.applied" 2>/dev/null; then
+        rm -f "$tmp" 2>/dev/null || true
+        dbl_log "ERROR: cannot commit applied marker for $key"
+        return 1
+    fi
+    sync 2>/dev/null || true
+    return 0
+}
+
 dbl_apply_file() {
     # dbl_apply_file KEY PATH SOURCE_FILE MODE_IF_ABSENT UID_IF_ABSENT GID_IF_ABSENT
     key=$1
@@ -354,11 +493,22 @@ dbl_apply_file() {
     [ -f "$DBL_SNAP/$key.applied" ] &&
         applied=$(cat "$DBL_SNAP/$key.applied" 2>/dev/null)
     if [ "$kind" = file ] && [ "$cur" = "$origsha" ]; then
-        :
+        :    # stock bytes in place; apply below
     elif [ -n "$applied" ] && [ "$cur" = "$applied" ]; then
-        return 0
+        if [ "$applied" = "$srchash" ]; then
+            # This exact source is already applied; re-verify mode/uid/gid and
+            # xattrs so a retry cannot certify a partially restored target.
+            dbl_verify_applied "$key" "$path" "$kind" \
+                "$mode_abs" "$uid_abs" "$gid_abs" || return 1
+            return 0
+        fi
+        :    # older payload still in place (package upgrade); re-apply below
     elif [ "$cur" = "$srchash" ]; then
-        printf '%s\n' "$cur" > "$DBL_SNAP/$key.applied" 2>/dev/null || true
+        # Bytes already match the source (interrupted-apply retry): repair and
+        # verify mode/uid/gid and xattrs before writing the applied marker.
+        dbl_verify_applied "$key" "$path" "$kind" \
+            "$mode_abs" "$uid_abs" "$gid_abs" || return 1
+        dbl_write_applied_marker "$key" "$srchash" || return 1
         return 0
     elif [ "$kind" = absent ] && [ "$cur" = absent ]; then
         :
@@ -383,19 +533,14 @@ dbl_apply_file() {
     chmod "$mode" "$tmp" 2>/dev/null || {
         rm -f "$tmp" 2>/dev/null; dbl_log "ERROR: chmod failed for $path"; return 1;
     }
-    if ! chown "$uid:$gid" "$tmp" 2>/dev/null; then
-        if [ "$(id -u)" = 0 ]; then
-            rm -f "$tmp" 2>/dev/null
-            dbl_log "ERROR: chown $uid:$gid failed for $path"
-            return 1
-        fi
-    fi
+    chown "$uid:$gid" "$tmp" 2>/dev/null || {
+        rm -f "$tmp" 2>/dev/null
+        dbl_log "ERROR: chown $uid:$gid failed for $path"
+        return 1
+    }
     mv -f "$tmp" "$path" 2>/dev/null || {
         rm -f "$tmp" 2>/dev/null; dbl_log "ERROR: rename failed for $path"; return 1;
     }
-    if [ "$kind" = file ]; then
-        dbl_restore_xattrs "$key" "$path" || return 1
-    fi
     got=$(dbl_sha_file "$path") || {
         dbl_log "ERROR: cannot hash applied $path"; return 1;
     }
@@ -403,7 +548,9 @@ dbl_apply_file() {
         dbl_log "ERROR: applied hash mismatch for $path (want $srchash got $got)"
         return 1
     }
-    printf '%s\n' "$got" > "$DBL_SNAP/$key.applied" 2>/dev/null || return 1
+    dbl_verify_applied "$key" "$path" "$kind" \
+        "$mode_abs" "$uid_abs" "$gid_abs" || return 1
+    dbl_write_applied_marker "$key" "$got" || return 1
     dbl_log "applied $path sha=$got"
     return 0
 }
@@ -467,15 +614,26 @@ dbl_restore_one() {
             rm -f "$tmp" 2>/dev/null; dbl_log "ERROR: cannot stage restore $path"; return 1;
         }
         chmod "$mode" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
-        if ! chown "$uid:$gid" "$tmp" 2>/dev/null; then
-            if [ "$(id -u)" = 0 ]; then
-                rm -f "$tmp" 2>/dev/null
-                dbl_log "ERROR: chown restore failed for $path"
-                return 1
-            fi
-        fi
+        chown "$uid:$gid" "$tmp" 2>/dev/null || {
+            rm -f "$tmp" 2>/dev/null
+            dbl_log "ERROR: chown restore failed for $path"
+            return 1
+        }
         mv -f "$tmp" "$path" 2>/dev/null || { rm -f "$tmp"; return 1; }
         dbl_restore_xattrs "$key" "$path" || return 1
+        stat_out=$(stat -c '%a %u %g' "$path" 2>/dev/null) || {
+            dbl_log "ERROR: stat failed after restore for $path"
+            return 1
+        }
+        set -- $stat_out
+        [ "$#" -eq 3 ] || {
+            dbl_log "ERROR: stat parse failed after restore for $path"
+            return 1
+        }
+        [ "$1" = "$mode" ] && [ "$2" = "$uid" ] && [ "$3" = "$gid" ] || {
+            dbl_log "ERROR: restored metadata mismatch for $path"
+            return 1
+        }
         got=$(dbl_sha_file "$path") || return 1
         [ "$got" = "$origsha" ] || {
             dbl_log "ERROR: restored hash mismatch $path want=$origsha got=$got"
@@ -500,10 +658,104 @@ dbl_restore_one() {
     return 0
 }
 
-dbl_mark_applied() {
+dbl_payload_id() {
+    # dbl_payload_id PKG_DIR — print one hash identifying every regular file
+    # in the installed package tree (the helper script included). An upgrade
+    # that changes any payload byte must re-apply instead of certifying the
+    # previous payload. Enumeration or hashing failures abort, never pass.
+    pkg_dir=$1
+    [ -d "$pkg_dir" ] || return 1
     mkdir -p "$DBL_STATE" 2>/dev/null || return 1
+    list="$DBL_STATE/.payload-files.$$"
+    sums="$DBL_STATE/.payload-sums.$$"
+    rm -f "$list" "$sums" 2>/dev/null || true
+    if ! find "$pkg_dir" -type f -print > "$list" 2>/dev/null; then
+        rm -f "$list" "$sums" 2>/dev/null || true
+        return 1
+    fi
+    if ! LC_ALL=C sort "$list" -o "$list" 2>/dev/null; then
+        rm -f "$list" "$sums" 2>/dev/null || true
+        return 1
+    fi
+    if ! : > "$sums" 2>/dev/null; then
+        rm -f "$list" "$sums" 2>/dev/null || true
+        return 1
+    fi
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if ! sha256sum "$f" >> "$sums" 2>/dev/null; then
+            rm -f "$list" "$sums" 2>/dev/null || true
+            return 1
+        fi
+    done < "$list"
+    rm -f "$list" 2>/dev/null || true
+    if [ ! -s "$sums" ]; then
+        rm -f "$sums" 2>/dev/null || true
+        return 1
+    fi
+    out=$(sha256sum "$sums" 2>/dev/null | cut -d' ' -f1)
+    rm -f "$sums" 2>/dev/null || true
+    case "$out" in
+        ????????????????????????????????????????????????????????????????) ;;
+        *) return 1 ;;
+    esac
+    case "$out" in
+        *[!0-9a-f]*) return 1 ;;
+    esac
+    printf '%s\n' "$out"
+}
+
+dbl_payload_matches() {
+    # dbl_payload_matches PKG_DIR — true only when the recorded payload
+    # identity matches the currently installed package tree. Missing or
+    # unreadable stamps and hashing failures all report "changed" so the
+    # caller re-applies instead of certifying stale state.
+    pkg_dir=$1
+    [ -f "$DBL_STATE/applied" ] || return 1
+    [ -f "$DBL_STATE/payload" ] || return 1
+    stored=$(cat "$DBL_STATE/payload" 2>/dev/null)
+    [ -n "$stored" ] || return 1
+    cur=$(dbl_payload_id "$pkg_dir") || return 1
+    [ "$stored" = "$cur" ]
+}
+
+dbl_mark_applied() {
+    # dbl_mark_applied [PKG_DIR]
+    # The applied marker is the commit point and is written last, after every
+    # target verified. With PKG_DIR it also records the payload identity so an
+    # upgraded package re-applies instead of returning early on the marker.
+    # Drop any previous marker first: if stamping the new payload fails, the
+    # old marker must not keep certifying the new targets.
+    pkg_dir=${1:-}
+    mkdir -p "$DBL_STATE" 2>/dev/null || return 1
+    rm -f "$DBL_STATE/applied" 2>/dev/null || true
+    if [ -n "$pkg_dir" ]; then
+        id=$(dbl_payload_id "$pkg_dir") || {
+            dbl_log "ERROR: cannot hash package payload for identity stamp"
+            return 1
+        }
+        tmp="$DBL_STATE/payload.$$"
+        rm -f "$tmp" 2>/dev/null || true
+        if ! printf '%s\n' "$id" > "$tmp" 2>/dev/null ||
+           ! mv -f "$tmp" "$DBL_STATE/payload" 2>/dev/null; then
+            rm -f "$tmp" 2>/dev/null || true
+            dbl_log "ERROR: cannot write payload identity stamp"
+            return 1
+        fi
+    fi
+    tmp="$DBL_STATE/applied.$$"
+    rm -f "$tmp" 2>/dev/null || true
+    if ! : > "$tmp" 2>/dev/null; then
+        rm -f "$tmp" 2>/dev/null || true
+        dbl_log "ERROR: cannot stage applied marker"
+        return 1
+    fi
     sync 2>/dev/null || true
-    : > "$DBL_STATE/applied" 2>/dev/null || return 1
+    if ! mv -f "$tmp" "$DBL_STATE/applied" 2>/dev/null; then
+        rm -f "$tmp" 2>/dev/null || true
+        dbl_log "ERROR: cannot commit applied marker"
+        return 1
+    fi
     sync 2>/dev/null || true
     dbl_log "plugin applied"
     return 0
@@ -512,6 +764,7 @@ dbl_mark_applied() {
 dbl_clear_applied() {
     sync 2>/dev/null || true
     rm -f "$DBL_STATE/applied" 2>/dev/null || true
+    rm -f "$DBL_STATE/payload" 2>/dev/null || true
     rm -rf "$DBL_STATE/work" 2>/dev/null || true
 }
 

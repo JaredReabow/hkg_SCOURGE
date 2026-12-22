@@ -21,8 +21,8 @@
   "payload": [
     {
       "path": "bin/debloat-apply.sh",
-      "sha256": "8fa3c60ebaf570aeecce65ea66a8edb06833416068364f6e5940e3ef0f6b8295",
-      "size": 8339
+      "sha256": "bd1e4e159a8172163432345d3509a4b1106c6f4d30ee57964e8d7e41c7d1d346",
+      "size": 9829
     },
     {
       "path": "ui/contributions.json",
@@ -34,8 +34,8 @@
     {
       "payload": "bin/debloat-apply.sh",
       "destination": "/app/share/scourge/packages/tweaks-debloat-home-qml/bin/debloat-apply.sh",
-      "sha256": "8fa3c60ebaf570aeecce65ea66a8edb06833416068364f6e5940e3ef0f6b8295",
-      "size": 8339,
+      "sha256": "bd1e4e159a8172163432345d3509a4b1106c6f4d30ee57964e8d7e41c7d1d346",
+      "size": 9829,
       "mode": 493,
       "uid": 0,
       "gid": 0,

@@ -326,4 +326,221 @@ url = "http://127.0.0.1:%s/control/night-mode.cluster" % sys.argv[1]
 doc = json.load(urllib.request.urlopen(url, timeout=5))
 assert doc["ok"] is True, doc
 PY
+# ---- issue #28: >96 contexts with max descriptions always yield valid JSON
+# The list below exceeds DLT_MAX_CONTEXTS (96) while staying under the 16 KiB
+# loginfo capture window, so the parser clamps at 96 contexts. Descriptions
+# are max length and quote-heavy (worst-case JSON escaping), and each carries
+# a multi-byte UTF-8 character straddling the 96-byte label cut: the options
+# array must still be well-formed JSON (whole objects only, clean array
+# close, no split UTF-8 sequence).
+stop_daemon
+python3 - "$TMP/dlt-list.txt" <<'PY'
+import sys
+lines = ["Get log info:"]
+for i in range(102):
+    apid = "%04d" % i
+    ctid = '"%02d"' % (i % 100)
+    desc = '"' * 95 + "\u00e9" + "B" * 40
+    lines.append("APID:%s" % apid)
+    lines.append("%s  3  0 %s" % (ctid, desc))
+data = "\n".join(lines) + "\n"
+assert len(data) <= 16383, len(data)
+open(sys.argv[1], "w").write(data)
+PY
+start_daemon
+python3 - "$PORT" <<'PY'
+import json
+import sys
+import urllib.request
+
+base = "http://127.0.0.1:%s" % sys.argv[1]
+raw = urllib.request.urlopen(base + "/control/dlt.context", timeout=5).read()
+doc = json.loads(raw)  # bytes: the strict UTF-8 decode must not raise
+opts = doc["options"]
+assert isinstance(opts, list) and len(opts) == 96, len(opts)
+for o in opts:
+    assert set(o) == {"id", "label"} and o["id"] and o["label"], o
+ids = [o["id"] for o in opts]
+assert len(set(ids)) == len(ids), "duplicate context ids"
+assert all(o["label"].startswith(o["id"]) for o in opts)
+assert not any(o["id"] == "__truncated__" for o in opts), "unexpected truncation"
+print("stress options ok: %d contexts, %d response bytes" % (len(opts), len(raw)))
+PY
+
+# Exactly 96 contexts with maximum-length, backslash-heavy descriptions and
+# valid multi-byte UTF-8 inside the label cut must stay intact (not stripped).
+stop_daemon
+python3 - "$TMP/dlt-list.txt" <<'PY'
+import sys
+lines = ["Get log info:"]
+for i in range(96):
+    apid = "%04d" % i
+    ctid = '"%02d"' % (i % 100)
+    desc = "\\" * 90 + "\u00e9" + "x" * 35
+    lines.append("APID:%s" % apid)
+    lines.append("%s  3  0 %s" % (ctid, desc))
+data = "\n".join(lines) + "\n"
+assert len(data) <= 16383, len(data)
+open(sys.argv[1], "w").write(data)
+PY
+start_daemon
+python3 - "$PORT" <<'PY'
+import json
+import sys
+import urllib.request
+
+base = "http://127.0.0.1:%s" % sys.argv[1]
+raw = urllib.request.urlopen(base + "/control/dlt.context", timeout=5).read()
+doc = json.loads(raw)
+opts = doc["options"]
+assert isinstance(opts, list) and len(opts) == 96, len(opts)
+assert not any(o["id"] == "__truncated__" for o in opts), opts[-1]
+for o in opts:
+    assert set(o) == {"id", "label"} and o["id"] and o["label"], o
+    assert "\u00e9" in o["label"], o
+print("boundary options ok: %d contexts, %d response bytes" % (len(opts), len(raw)))
+PY
+
+# Direct boundary tests for dlt_build_options_json at small/truncating buffer
+# sizes: every non-empty result must be valid JSON (whole objects only, clean
+# array close, no split UTF-8) and never write past the requested size.
+cat > "$TMP/options_boundary.c" <<'EOF'
+#define main tweaks_core_program_main
+#include "tweaks_core.c"
+#undef main
+
+int main(int argc, char **argv)
+{
+    if (argc < 2)
+        return 2;
+    const char *outdir = argv[1];
+    dlt.valid = 1;
+    dlt.loaded_ms = mono_ms();
+    dlt.count = 96;
+    memset(dlt.items, 0, sizeof(dlt.items));
+    for (int i = 0; i < 96; i++) {
+        char id[16], desc[DLT_DESC_LEN];
+        memset(desc, 0, sizeof(desc));
+        snprintf(id, sizeof(id), "%04d:%02d", i, i % 100);
+        if (i == 0) {
+            memset(desc, '"', 95);
+            desc[95] = (char)0xC3; desc[96] = (char)0xA9;
+            memset(desc + 97, 'B', 30);
+        } else if (i == 1) {
+            memset(desc, '\\', 127);
+        } else if (i == 2) {
+            memset(desc, 'A', 95);
+            desc[95] = (char)0xF0; desc[96] = (char)0x9F;
+            desc[97] = (char)0x98; desc[98] = (char)0x80;
+        } else if (i == 3) {
+            desc[0] = 'o'; desc[1] = 'k'; desc[2] = (char)0xFF;
+        } else if (i == 4) {
+            desc[0] = 'b'; desc[1] = 'a'; desc[2] = 'd';
+            desc[3] = (char)0xE0; desc[4] = (char)0x80; desc[5] = (char)0x80;
+        } else {
+            for (int j = 0; j < 127; j++)
+                desc[j] = (j % 3 == 0) ? '"' : ((j % 3 == 1) ? '\\' : 'x');
+        }
+        snprintf(dlt.items[i].id, sizeof(dlt.items[i].id), "%s", id);
+        snprintf(dlt.items[i].desc, sizeof(dlt.items[i].desc), "%s", desc);
+        dlt.items[i].level = 4;
+    }
+    char big[65536];
+    dlt_build_options_json(big, sizeof(big));
+    size_t full_len = strlen(big);
+    dlt.count = 1;
+    dlt_build_options_json(big, sizeof(big));
+    size_t single_len = strlen(big);
+    dlt.count = 96;
+    size_t sizes[] = {
+        0, 1, 2, 3, 4, 5, 8, 16, 32, 64, 128, 256, 512, 1024, 2048,
+        4096, 8192, single_len - 1, single_len, single_len + 1,
+        full_len - 1, full_len, full_len + 1, 65536
+    };
+    char path[512];
+    for (size_t k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++) {
+        size_t sz = sizes[k];
+        char buf[65536 + 64];
+        memset(buf, 0xAA, sizeof(buf));
+        dlt_build_options_json(buf, sz);
+        for (size_t q = sz; q < sizeof(buf); q++)
+            if ((unsigned char)buf[q] != 0xAA)
+                return 10;
+        snprintf(path, sizeof(path), "%s/size-%zu.bin", outdir, sz);
+        FILE *f = fopen(path, "wb");
+        if (!f)
+            return 11;
+        if (sz)
+            fwrite(buf, 1, strnlen(buf, sz), f);
+        fclose(f);
+    }
+    dlt.count = 0;
+    size_t zero_sizes[] = {0, 1, 2, 3, 16, 40, 41, 42, 64};
+    for (size_t k = 0; k < sizeof(zero_sizes) / sizeof(zero_sizes[0]); k++) {
+        size_t sz = zero_sizes[k];
+        char buf[128];
+        memset(buf, 0xAA, sizeof(buf));
+        dlt_build_options_json(buf, sz);
+        for (size_t q = sz; q < sizeof(buf); q++)
+            if ((unsigned char)buf[q] != 0xAA)
+                return 12;
+        snprintf(path, sizeof(path), "%s/zero-%zu.bin", outdir, sz);
+        FILE *f = fopen(path, "wb");
+        if (!f)
+            return 13;
+        if (sz)
+            fwrite(buf, 1, strnlen(buf, sz), f);
+        fclose(f);
+    }
+    printf("boundary lengths full=%zu single=%zu\n", full_len, single_len);
+    return 0;
+}
+EOF
+BOUND="$TMP/options_boundary"
+"${CC:-cc}" -O0 -I"$ROOT/src" -DTWEAKS_BUILD_ID='"test"' \
+    -o "$BOUND" "$TMP/options_boundary.c"
+mkdir -p "$TMP/boundary-out"
+"$BOUND" "$TMP/boundary-out"
+python3 - "$TMP/boundary-out" <<'PY'
+import glob
+import json
+import os
+import sys
+
+outdir = sys.argv[1]
+seen = {}
+for path in sorted(glob.glob(os.path.join(outdir, "*.bin"))):
+    name = os.path.basename(path)
+    raw = open(path, "rb").read()
+    prefix, size = name[:-4].split("-")
+    size = int(size)
+    if size < 3:
+        assert raw == b"", (name, raw)
+        continue
+    doc = json.loads(raw)
+    assert isinstance(doc, list), (name, doc)
+    ids = []
+    for item in doc:
+        assert set(item) == {"id", "label"}, (name, item)
+        assert isinstance(item["id"], str) and item["id"], (name, item)
+        assert isinstance(item["label"], str) and item["label"], (name, item)
+        ids.append(item["id"])
+    assert len(ids) == len(set(ids)), (name, ids)
+    if prefix == "zero":
+        assert doc == [] or doc == [{"id": "none", "label": "No DLT contexts"}], (name, doc)
+    else:
+        markers = [item for item in doc if item["id"] == "__truncated__"]
+        assert len(markers) <= 1, (name, doc)
+        if markers:
+            assert doc[-1] is markers[0], (name, doc)
+            assert markers[0]["label"].endswith("more contexts not shown"), markers
+    seen[name] = len(doc)
+assert seen.get("size-65536.bin") == 96, seen
+assert seen.get("zero-64.bin") == 1, seen
+assert seen.get("zero-3.bin") == 0, seen
+assert seen.get("zero-41.bin") == 0, seen
+assert seen.get("zero-42.bin") == 1, seen
+print("direct boundary JSON ok: %d buffers" % len(seen))
+PY
+
 echo "PASS: DLT context selection, level set, metadata footprint and runtime-only behavior"

@@ -21,8 +21,8 @@
   "payload": [
     {
       "path": "bin/debloat-apply.sh",
-      "sha256": "ced779c37f1242ded43671ec6c460e230634a825aed11274cde04edd24a99ee0",
-      "size": 5683
+      "sha256": "b68d91bf1d2f52567297fa746c2a23c1fb900370ffe70d0e109d36129fa7b56f",
+      "size": 6180
     },
     {
       "path": "config/system-generators-noop.sh",
@@ -74,8 +74,8 @@
     {
       "payload": "bin/debloat-apply.sh",
       "destination": "/app/share/scourge/packages/tweaks-debloat-systemd-tune/bin/debloat-apply.sh",
-      "sha256": "ced779c37f1242ded43671ec6c460e230634a825aed11274cde04edd24a99ee0",
-      "size": 5683,
+      "sha256": "b68d91bf1d2f52567297fa746c2a23c1fb900370ffe70d0e109d36129fa7b56f",
+      "size": 6180,
       "mode": 493,
       "uid": 0,
       "gid": 0,

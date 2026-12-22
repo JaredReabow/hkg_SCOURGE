@@ -21,8 +21,8 @@
   "payload": [
     {
       "path": "bin/debloat-apply.sh",
-      "sha256": "077b425af1845d3fcf8675b774b611f48781f95919e384fcf2ad2f296ebefdef",
-      "size": 2856
+      "sha256": "ad8dc6c9fbbbf1cd76009fdbce03f41716d47b2726d0bdb7f1bc79b12eee9c86",
+      "size": 3353
     },
     {
       "path": "bin/ui-ready-gate.sh",
@@ -59,8 +59,8 @@
     {
       "payload": "bin/debloat-apply.sh",
       "destination": "/app/share/scourge/packages/tweaks-debloat-ui-gate/bin/debloat-apply.sh",
-      "sha256": "077b425af1845d3fcf8675b774b611f48781f95919e384fcf2ad2f296ebefdef",
-      "size": 2856,
+      "sha256": "ad8dc6c9fbbbf1cd76009fdbce03f41716d47b2726d0bdb7f1bc79b12eee9c86",
+      "size": 3353,
       "mode": 493,
       "uid": 0,
       "gid": 0,

@@ -45,8 +45,18 @@ wrapper_gate_ok() {
 do_enable() {
     dbl_begin_rw || exit 1
     if [ -f "$DBL_STATE/applied" ]; then
-        dbl_log "already applied"
-        return 0
+        if dbl_payload_matches "$PKG_DIR"; then
+            dbl_log "already applied"
+            return 0
+        fi
+        # The installed package payload changed since the marker was written
+        # (upgrade): restore the exact originals first, then re-apply the new
+        # payload so changed bytes never stay certified as current.
+        dbl_log "payload changed; restoring originals before re-apply"
+        do_disable || {
+            dbl_log "ERROR: cannot restore originals before re-apply"
+            return 1
+        }
     fi
     source_present || return 1
     dbl_copy_runtime_helper "$SELF" || {
@@ -68,7 +78,7 @@ do_enable() {
         dbl_restore_one applaunch-config "$TARGET_CONFIG" >/dev/null 2>&1 || true
         return 1
     fi
-    dbl_mark_applied || return 1
+    dbl_mark_applied "$PKG_DIR" || return 1
     return 0
 }
 

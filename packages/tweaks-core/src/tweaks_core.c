@@ -3328,6 +3328,45 @@ static const char *dlt_level_label(int level)
     }
 }
 
+/* Length of the longest prefix of s that is well-formed UTF-8. Field caps and
+ * precision cuts must never split a multi-byte sequence: a lone lead or
+ * continuation byte would make the emitted JSON invalid UTF-8 and therefore
+ * unparseable. */
+static size_t dlt_utf8_prefix(const char *s)
+{
+    size_t i = 0;
+    while (s[i]) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        if (c >= 0xC2 && c <= 0xDF) {
+            if (((unsigned char)s[i + 1] & 0xC0) != 0x80)
+                return i;
+            i += 2;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            unsigned char c1 = (unsigned char)s[i + 1];
+            if ((c == 0xE0 && c1 < 0xA0) || (c == 0xED && c1 > 0x9F) ||
+                (c1 & 0xC0) != 0x80 ||
+                ((unsigned char)s[i + 2] & 0xC0) != 0x80)
+                return i;
+            i += 3;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            unsigned char c1 = (unsigned char)s[i + 1];
+            if ((c == 0xF0 && c1 < 0x90) || (c == 0xF4 && c1 > 0x8F) ||
+                (c1 & 0xC0) != 0x80 ||
+                ((unsigned char)s[i + 2] & 0xC0) != 0x80 ||
+                ((unsigned char)s[i + 3] & 0xC0) != 0x80)
+                return i;
+            i += 4;
+        } else {
+            return i;
+        }
+    }
+    return i;
+}
+
 static void dlt_trim_field(const char *src, size_t len, char *out, size_t size)
 {
     size_t start = 0, end = len;
@@ -3343,6 +3382,7 @@ static void dlt_trim_field(const char *src, size_t len, char *out, size_t size)
         end = start + size - 1;
     memcpy(out, src + start, end - start);
     out[end - start] = 0;
+    out[dlt_utf8_prefix(out)] = 0;
 }
 
 static int dlt_small_int(const char *s, size_t len, int *out)
@@ -3620,17 +3660,33 @@ static void dlt_footprint_line(const dlt_ctx_t *c, char *out, size_t size)
 
 static void dlt_build_options_json(char *out, size_t size)
 {
+    static const char fallback[] =
+        "[{\"id\":\"none\",\"label\":\"No DLT contexts\"}]";
     dlt_load_contexts(0);
-    if (dlt.count <= 0) {
-        snprintf(out, size, "[{\"id\":\"none\",\"label\":\"No DLT contexts\"}]");
+    if (!out || !size)
+        return;
+    if (size < 3) {
+        /* Not even "[]" plus the terminator fits. */
+        out[0] = 0;
         return;
     }
-    size_t used = 0;
-    if (size)
-        used = (size_t)snprintf(out, size, "[");
-    for (int i = 0; i < dlt.count && used + 1 < size; i++) {
+    if (dlt.count <= 0) {
+        if (size >= sizeof(fallback))
+            snprintf(out, size, "%s", fallback);
+        else {
+            out[0] = '[';
+            out[1] = ']';
+            out[2] = 0;
+        }
+        return;
+    }
+    size_t used = 1;
+    int emitted = 0, truncated = 0;
+    out[0] = '[';
+    for (int i = 0; i < dlt.count; i++) {
         const dlt_ctx_t *c = &dlt.items[i];
         char id_json[64], label[DLT_DESC_LEN + 32], label_json[DLT_DESC_LEN * 3];
+        char obj[DLT_DESC_LEN * 3 + 96];
         json_escape(c->id, id_json, sizeof(id_json));
         const char *desc = c->desc[0] ? c->desc
                            : (c->app_desc[0] ? c->app_desc : "");
@@ -3638,16 +3694,39 @@ static void dlt_build_options_json(char *out, size_t size)
             snprintf(label, sizeof(label), "%s — %.96s", c->id, desc);
         else
             snprintf(label, sizeof(label), "%s", c->id);
+        /* The precision cut may land mid-character; never emit a split
+         * UTF-8 sequence. */
+        label[dlt_utf8_prefix(label)] = 0;
         json_escape(label, label_json, sizeof(label_json));
-        used += (size_t)snprintf(out + used, size - used,
-                                 "%s{\"id\":\"%s\",\"label\":\"%s\"}",
-                                 i ? "," : "", id_json, label_json);
-        if (used >= size) {
-            used = size - 1;
+        int n = snprintf(obj, sizeof(obj), "%s{\"id\":\"%s\",\"label\":\"%s\"}",
+                         emitted ? "," : "", id_json, label_json);
+        /* Append only whole objects and always reserve room for ']' and the
+         * terminator, so the array closes cleanly at any buffer size instead
+         * of truncating mid-object. */
+        if (n < 0 || (size_t)n >= sizeof(obj) ||
+            used + (size_t)n + 2 > size) {
+            truncated = 1;
             break;
         }
+        memcpy(out + used, obj, (size_t)n);
+        used += (size_t)n;
+        emitted++;
     }
-    snprintf(out + used, size - used, "]");
+    if (truncated) {
+        /* Optional marker so a clamped list is visible; appended only when
+         * it fits whole. */
+        char marker[128];
+        int m = snprintf(marker, sizeof(marker),
+                         "%s{\"id\":\"__truncated__\",\"label\":\"%d more contexts not shown\"}",
+                         emitted ? "," : "", dlt.count - emitted);
+        if (m > 0 && (size_t)m < sizeof(marker) &&
+            used + (size_t)m + 2 <= size) {
+            memcpy(out + used, marker, (size_t)m);
+            used += (size_t)m;
+        }
+    }
+    out[used++] = ']';
+    out[used] = 0;
 }
 
 static void dlt_build_metadata(char *out, size_t size)
@@ -5083,7 +5162,17 @@ int main(int argc, char **argv)
         snprintf(envbuf, sizeof(envbuf), "%s/debloat", cfg.rw_dir);
         setenv("DEBLOAT_STATE_DIR", envbuf, 1);
     }
-    debloat_reconcile(1);
+    /* Debloat reconciliation is daemon-owned: the startup pass and the
+     * one-second loop cadence converge plugin state, and explicit control
+     * POSTs run the helpers directly. One-shot CLI modes must not invoke
+     * debloat helpers or write debloat state as a side effect:
+     *   --status is read-only and reports existing state only;
+     *   --set changes one config key (never a debloat control) and ticks;
+     *   --once is a single diagnostic/test tick and does not own debloat
+     *          convergence.
+     * Only the long-running daemon reconciles debloat plugins. */
+    if (!g_once_mode)
+        debloat_reconcile(1);
 
     if (set_key[0]) {
         if (!apply_config_key(set_key, set_value)) {

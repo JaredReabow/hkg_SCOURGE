@@ -21,8 +21,8 @@
   "payload": [
     {
       "path": "bin/debloat-apply.sh",
-      "sha256": "06fb012a857fd769bf41f0b9df31f00b291d5b207a9966831f12f12dc09f5e63",
-      "size": 3599
+      "sha256": "be2a742e035589ac7b9d3d0c11f4f1438824df96dc537f80104b19d8efea917a",
+      "size": 4096
     },
     {
       "path": "bin/applauncher-wrapper.sh",
@@ -44,8 +44,8 @@
     {
       "payload": "bin/debloat-apply.sh",
       "destination": "/app/share/scourge/packages/tweaks-debloat-preload/bin/debloat-apply.sh",
-      "sha256": "06fb012a857fd769bf41f0b9df31f00b291d5b207a9966831f12f12dc09f5e63",
-      "size": 3599,
+      "sha256": "be2a742e035589ac7b9d3d0c11f4f1438824df96dc537f80104b19d8efea917a",
+      "size": 4096,
       "mode": 493,
       "uid": 0,
       "gid": 0,

@@ -19,19 +19,34 @@ esac
 LIB=${DEBLOAT_LIB:-${ROOT_PREFIX}/app/share/scourge/packages/tweaks-core/lib/debloat-lib.sh}
 [ -r "$LIB" ] || { echo "debloat-dlt-throttle: shared lib missing: $LIB" >&2; exit 1; }
 . "$LIB"
+
+HERE=${SELF%/*}
+[ -n "$HERE" ] || HERE=.
+PKG_DIR=$(CDPATH= cd -- "$HERE/.." 2>/dev/null && pwd) || PKG_DIR=$HERE
+
 TARGET=$(dbl_rpath /rw_data/dlt/dlt.conf)
 KEY=dlt-conf
 
 do_enable() {
     dbl_begin_rw || exit 1
     if [ -f "$DBL_STATE/applied" ]; then
-        dbl_log "already applied"
-        return 0
+        if dbl_payload_matches "$PKG_DIR"; then
+            dbl_log "already applied"
+            return 0
+        fi
+        # The installed package payload changed since the marker was written
+        # (upgrade): restore the exact originals first, then re-apply the new
+        # payload so changed bytes never stay certified as current.
+        dbl_log "payload changed; restoring originals before re-apply"
+        do_disable || {
+            dbl_log "ERROR: cannot restore originals before re-apply"
+            return 1
+        }
     fi
     if [ ! -e "$TARGET" ]; then
         dbl_log "no dlt.conf present; nothing to throttle"
         dbl_copy_runtime_helper "$SELF" || return 1
-        dbl_mark_applied || return 1
+        dbl_mark_applied "$PKG_DIR" || return 1
         return 0
     fi
     dbl_copy_runtime_helper "$SELF" || {
@@ -64,13 +79,12 @@ do_enable() {
         dbl_log "ERROR: dlt.conf transform verification failed"
         return 1
     fi
-    pkg_dir=$(CDPATH= cd -- "$(dirname -- "$SELF")/.." 2>/dev/null && pwd) || pkg_dir=.
     if ! dbl_apply_file "$KEY" "$TARGET" "$tmp" 644 0 0; then
         dbl_log "ERROR: failed to write throttled dlt.conf"
         return 1
     fi
     rm -f "$tmp" 2>/dev/null || true
-    dbl_mark_applied || return 1
+    dbl_mark_applied "$PKG_DIR" || return 1
     return 0
 }
 

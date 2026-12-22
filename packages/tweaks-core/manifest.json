@@ -19,8 +19,8 @@
   "payload": [
     {
       "path": "bin/tweaks-core",
-      "sha256": "d359cf7a9980907d052e08dde6add261a5062c4ef67f8d99f7bd3c746fe70608",
-      "size": 1171128
+      "sha256": "62df0d67cdf2b5ae8473edc50daa903c27beee8822e98cd4894aafc4349c955d",
+      "size": 1171200
     },
     {
       "path": "bin/wrandr",
@@ -34,16 +34,16 @@
     },
     {
       "path": "lib/debloat-lib.sh",
-      "sha256": "fc7c3b2e7fccc909f82827edaa634a1621f3523ef04b046e5bfad27ffb318654",
-      "size": 19152
+      "sha256": "a977699920f9867be4d3670de9a339c0cd77d8cde680c7247a4c4e275917150d",
+      "size": 29535
     }
   ],
   "files": [
     {
       "payload": "bin/tweaks-core",
       "destination": "/app/share/scourge/packages/tweaks-core/bin/tweaks-core",
-      "sha256": "d359cf7a9980907d052e08dde6add261a5062c4ef67f8d99f7bd3c746fe70608",
-      "size": 1171128,
+      "sha256": "62df0d67cdf2b5ae8473edc50daa903c27beee8822e98cd4894aafc4349c955d",
+      "size": 1171200,
       "mode": 493,
       "uid": 0,
       "gid": 0,
@@ -78,8 +78,8 @@
     {
       "payload": "lib/debloat-lib.sh",
       "destination": "/app/share/scourge/packages/tweaks-core/lib/debloat-lib.sh",
-      "sha256": "fc7c3b2e7fccc909f82827edaa634a1621f3523ef04b046e5bfad27ffb318654",
-      "size": 19152,
+      "sha256": "a977699920f9867be4d3670de9a339c0cd77d8cde680c7247a4c4e275917150d",
+      "size": 29535,
       "mode": 420,
       "uid": 0,
       "gid": 0,

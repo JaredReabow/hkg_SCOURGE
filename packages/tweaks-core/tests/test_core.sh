@@ -882,6 +882,57 @@ ln -sf "$TMP/rw/real-log" "$TMP/rw/daemon.log"
 "$BIN" --rw-dir "$TMP/rw" --once --no-dbus >/dev/null
 test "$(wc -c < "$TMP/rw/real-log")" -gt 1048576
 
+# ---- issue #28: one-shot modes must not run debloat helpers ------------
+# A staged default-active debloat plugin under TWEAKS_TARGET_ROOT: read-only
+# one-shot --status must cause zero helper invocations and zero debloat state
+# writes, while daemon mode still reconciles (startup pass + loop cadence).
+DEB="$TMP/debroot"
+mkdir -p "$DEB/app/share/scourge/packages/tweaks-debloat-preload/bin"
+cat > "$DEB/app/share/scourge/packages/tweaks-debloat-preload/bin/debloat-apply.sh" <<EOF
+#!/bin/sh
+echo "\$1" >> "$TMP/debloat-helper.log"
+mkdir -p "\$DEBLOAT_STATE_DIR/preload"
+: > "\$DEBLOAT_STATE_DIR/preload/applied"
+exit 0
+EOF
+chmod +x "$DEB/app/share/scourge/packages/tweaks-debloat-preload/bin/debloat-apply.sh"
+mkdir -p "$TMP/rw-deb"
+
+out=$(TWEAKS_TARGET_ROOT="$DEB" "$BIN" --rw-dir "$TMP/rw-deb" --status --no-dbus)
+echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True'
+test ! -e "$TMP/debloat-helper.log" || { echo "--status invoked a debloat helper" >&2; exit 1; }
+test ! -e "$TMP/rw-deb/debloat" || { echo "--status wrote debloat state" >&2; exit 1; }
+test ! -e "$DEB/log_data/debloat-core.log" || { echo "--status wrote the debloat core log" >&2; exit 1; }
+
+# --set and --once are one-shot modes too: neither owns debloat convergence,
+# so they must not invoke helpers or write debloat state either.
+mkdir -p "$TMP/rw-deb-set"
+out=$(TWEAKS_TARGET_ROOT="$DEB" "$BIN" --rw-dir "$TMP/rw-deb-set" --set cluster_fix=0 --no-dbus)
+echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True and d["cluster_fix"] == 0'
+test ! -e "$TMP/debloat-helper.log" || { echo "--set invoked a debloat helper" >&2; exit 1; }
+test ! -e "$TMP/rw-deb-set/debloat" || { echo "--set wrote debloat state" >&2; exit 1; }
+test ! -e "$DEB/log_data/debloat-core.log" || { echo "--set wrote the debloat core log" >&2; exit 1; }
+mkdir -p "$TMP/rw-deb-once"
+out=$(TWEAKS_TARGET_ROOT="$DEB" "$BIN" --rw-dir "$TMP/rw-deb-once" --once --no-dbus)
+echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True'
+test ! -e "$TMP/debloat-helper.log" || { echo "--once invoked a debloat helper" >&2; exit 1; }
+test ! -e "$TMP/rw-deb-once/debloat" || { echo "--once wrote debloat state" >&2; exit 1; }
+test ! -e "$DEB/log_data/debloat-core.log" || { echo "--once wrote the debloat core log" >&2; exit 1; }
+
+# Daemon mode keeps reconciling: the default-active helper runs and the core
+# records the enabled state.
+TWEAKS_TARGET_ROOT="$DEB" "$BIN" --rw-dir "$TMP/rw-deb" --port 18095 --no-dbus >/dev/null 2>&1 &
+pidd=$!
+i=0
+while [ $i -lt 40 ]; do
+    [ -f "$TMP/rw-deb/debloat/preload/state" ] && break
+    i=$((i+1)); sleep 0.2
+done
+kill "$pidd" 2>/dev/null || true
+wait "$pidd" 2>/dev/null || true
+grep -q '^enable$' "$TMP/debloat-helper.log" || { echo "daemon mode did not reconcile debloat" >&2; exit 1; }
+test "$(cat "$TMP/rw-deb/debloat/preload/state")" = "on" || { echo "daemon mode did not record debloat state" >&2; exit 1; }
+
 # WS1b: the QML-facing loopback bridge to the manager control route.
 sh "$HERE/test_bridge.sh"
 

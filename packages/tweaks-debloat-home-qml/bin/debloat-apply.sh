@@ -21,6 +21,10 @@ LIB=${DEBLOAT_LIB:-${ROOT_PREFIX}/app/share/scourge/packages/tweaks-core/lib/deb
 [ -r "$LIB" ] || { echo "debloat-home-qml: shared lib missing: $LIB" >&2; exit 1; }
 . "$LIB"
 
+HERE=${SELF%/*}
+[ -n "$HERE" ] || HERE=.
+PKG_DIR=$(CDPATH= cd -- "$HERE/.." 2>/dev/null && pwd) || PKG_DIR=$HERE
+
 MAIN=$(dbl_rpath /app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml)
 WIDGET=$(dbl_rpath /app/share/AppHomeScreen/qml_eco3.0/HomeScreen/Screen_HomeScreen_Widget_Advanced.qml)
 APP_MAIN=$(dbl_rpath /rw_data/ioniqapp/qml/QHMI_HomeScreenMain_Advanced.qml)
@@ -92,16 +96,34 @@ gate_marker_absent() {
     ! grep -Fq "$2" "$1" 2>/dev/null
 }
 
+qml_source_for() {
+    # Build transformed output from the snapshot original when retrying a
+    # partial enable, so an already-marked target is repaired rather than
+    # refused (and never re-transformed from our own output).
+    key=$1
+    target=$2
+    src=$target
+    if [ -f "$DBL_SNAP/$key.kind" ]; then
+        kind=$(cat "$DBL_SNAP/$key.kind" 2>/dev/null)
+        if [ "$kind" = file ] && [ -f "$DBL_SNAP/$key.orig" ]; then
+            src="$DBL_SNAP/$key.orig"
+        fi
+    fi
+    printf '%s\n' "$src"
+}
+
 apply_main_like() {
     key=$1
     target=$2
     label=$3
     out=$(make_work "$key.qml") || return 1
-    grep -Fq "$MARK_MAIN" "$target" 2>/dev/null && {
+    if grep -Fq "$MARK_MAIN" "$target" 2>/dev/null &&
+       [ ! -f "$DBL_SNAP/$key.kind" ]; then
         dbl_log "ERROR: $label already carries $MARK_MAIN without a snapshot"
         return 1
-    }
-    transform_main_qml "$target" "$out" || {
+    fi
+    src=$(qml_source_for "$key" "$target") || { rm -f "$out"; return 1; }
+    transform_main_qml "$src" "$out" || {
         dbl_log "ERROR: $label did not match expected stock QML patterns"
         rm -f "$out"; return 1;
     }
@@ -113,11 +135,13 @@ apply_main_like() {
 apply_widget() {
     target=$1
     out=$(make_work widget.qml) || return 1
-    grep -Fq "$MARK_MAIN" "$target" 2>/dev/null && {
+    if grep -Fq "$MARK_MAIN" "$target" 2>/dev/null &&
+       [ ! -f "$DBL_SNAP/qml-widget.kind" ]; then
         dbl_log "ERROR: widget QML already carries marker without a snapshot"
         return 1
-    }
-    transform_widget_qml "$target" "$out" || {
+    fi
+    src=$(qml_source_for qml-widget "$target") || { rm -f "$out"; return 1; }
+    transform_widget_qml "$src" "$out" || {
         dbl_log "ERROR: widget QML did not match the expected four Loader ids"
         rm -f "$out"; return 1;
     }
@@ -130,11 +154,13 @@ apply_confirm() {
     key=$1
     target=$2
     out=$(make_work "$key.qml") || return 1
-    grep -Fq "$MARK_CONFIRM" "$target" 2>/dev/null && {
+    if grep -Fq "$MARK_CONFIRM" "$target" 2>/dev/null &&
+       [ ! -f "$DBL_SNAP/$key.kind" ]; then
         dbl_log "ERROR: confirm QML already carries marker without a snapshot"
         return 1
-    }
-    transform_confirm_qml "$target" "$out" || {
+    fi
+    src=$(qml_source_for "$key" "$target") || { rm -f "$out"; return 1; }
+    transform_confirm_qml "$src" "$out" || {
         dbl_log "ERROR: confirm QML did not match expected retry cadence patterns: $target"
         rm -f "$out"; return 1;
     }
@@ -157,8 +183,18 @@ restore_all() {
 do_enable() {
     dbl_begin_rw || exit 1
     if [ -f "$DBL_STATE/applied" ]; then
-        dbl_log "already applied"
-        return 0
+        if dbl_payload_matches "$PKG_DIR"; then
+            dbl_log "already applied"
+            return 0
+        fi
+        # The installed package payload changed since the marker was written
+        # (upgrade): restore the exact originals first, then re-apply the new
+        # payload so changed bytes never stay certified as current.
+        dbl_log "payload changed; restoring originals before re-apply"
+        do_disable || {
+            dbl_log "ERROR: cannot restore originals before re-apply"
+            return 1
+        }
     fi
     dbl_copy_runtime_helper "$SELF" || {
         dbl_log "ERROR: cannot store runtime restore copy"
@@ -196,7 +232,7 @@ do_enable() {
     else
         dbl_log "optional Confirm QML absent; skipped"
     fi
-    dbl_mark_applied || return 1
+    dbl_mark_applied "$PKG_DIR" || return 1
     return 0
 }
 

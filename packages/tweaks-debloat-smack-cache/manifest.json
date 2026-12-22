@@ -21,8 +21,8 @@
   "payload": [
     {
       "path": "bin/debloat-apply.sh",
-      "sha256": "1a7fcda585ec6e01750b7de17b36268de122867625c4e7dfd0497d0f906b129e",
-      "size": 2492
+      "sha256": "34fae67c983aed96e9397d81b65dd4f7249c8ebd90b5b18656f21b36345cbde3",
+      "size": 2989
     },
     {
       "path": "bin/smack-cache.sh",
@@ -44,8 +44,8 @@
     {
       "payload": "bin/debloat-apply.sh",
       "destination": "/app/share/scourge/packages/tweaks-debloat-smack-cache/bin/debloat-apply.sh",
-      "sha256": "1a7fcda585ec6e01750b7de17b36268de122867625c4e7dfd0497d0f906b129e",
-      "size": 2492,
+      "sha256": "34fae67c983aed96e9397d81b65dd4f7249c8ebd90b5b18656f21b36345cbde3",
+      "size": 2989,
       "mode": 493,
       "uid": 0,
       "gid": 0,

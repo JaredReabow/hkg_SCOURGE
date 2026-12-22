@@ -38,8 +38,18 @@ restore_all() {
 do_enable() {
     dbl_begin_rw || exit 1
     if [ -f "$DBL_STATE/applied" ]; then
-        dbl_log "already applied"
-        return 0
+        if dbl_payload_matches "$PKG_DIR"; then
+            dbl_log "already applied"
+            return 0
+        fi
+        # The installed package payload changed since the marker was written
+        # (upgrade): restore the exact originals first, then re-apply the new
+        # payload so changed bytes never stay certified as current.
+        dbl_log "payload changed; restoring originals before re-apply"
+        do_disable || {
+            dbl_log "ERROR: cannot restore originals before re-apply"
+            return 1
+        }
     fi
     dbl_copy_runtime_helper "$SELF" || {
         dbl_log "ERROR: cannot store runtime restore copy"
@@ -61,7 +71,7 @@ do_enable() {
         fi
     done
     dbl_daemon_reload
-    dbl_mark_applied || return 1
+    dbl_mark_applied "$PKG_DIR" || return 1
     return 0
 }
 

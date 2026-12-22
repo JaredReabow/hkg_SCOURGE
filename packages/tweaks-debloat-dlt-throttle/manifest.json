@@ -21,8 +21,8 @@
   "payload": [
     {
       "path": "bin/debloat-apply.sh",
-      "sha256": "d228d89a0d0ba7c22dda639c9b9d73b2b52ed5de66e0bb5f5ce601b4ac4ef94f",
-      "size": 3471
+      "sha256": "9acb556b53f48db99ce1d845c0c844a332c629d726d7cad4e8ee0f97d706d8ff",
+      "size": 4006
     },
     {
       "path": "ui/contributions.json",
@@ -34,8 +34,8 @@
     {
       "payload": "bin/debloat-apply.sh",
       "destination": "/app/share/scourge/packages/tweaks-debloat-dlt-throttle/bin/debloat-apply.sh",
-      "sha256": "d228d89a0d0ba7c22dda639c9b9d73b2b52ed5de66e0bb5f5ce601b4ac4ef94f",
-      "size": 3471,
+      "sha256": "9acb556b53f48db99ce1d845c0c844a332c629d726d7cad4e8ee0f97d706d8ff",
+      "size": 4006,
       "mode": 493,
       "uid": 0,
       "gid": 0,

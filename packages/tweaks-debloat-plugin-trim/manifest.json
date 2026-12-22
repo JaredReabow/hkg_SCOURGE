@@ -21,8 +21,8 @@
   "payload": [
     {
       "path": "bin/debloat-apply.sh",
-      "sha256": "094884f637e328290091cf2eaa5837a6e703d472b146939ea898ab86ff65e833",
-      "size": 3447
+      "sha256": "8e1a893293a6195433c6ce261e62957951d6e64cbb5bc147b2a727233f0b40b5",
+      "size": 3945
     },
     {
       "path": "ui/contributions.json",
@@ -34,8 +34,8 @@
     {
       "payload": "bin/debloat-apply.sh",
       "destination": "/app/share/scourge/packages/tweaks-debloat-plugin-trim/bin/debloat-apply.sh",
-      "sha256": "094884f637e328290091cf2eaa5837a6e703d472b146939ea898ab86ff65e833",
-      "size": 3447,
+      "sha256": "8e1a893293a6195433c6ce261e62957951d6e64cbb5bc147b2a727233f0b40b5",
+      "size": 3945,
       "mode": 493,
       "uid": 0,
       "gid": 0,

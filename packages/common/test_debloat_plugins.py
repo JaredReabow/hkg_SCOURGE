@@ -15,6 +15,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -213,6 +214,8 @@ class Fixture:
         self.check(path.read_bytes() == raw, f"bytes differ: {rel}")
         self.check(stat.S_IMODE(path.stat().st_mode) == mode,
                    f"mode differs: {rel}")
+        self.check(path.stat().st_uid == 0 and path.stat().st_gid == 0,
+                   f"ownership differs: {rel}")
         if xattr is not None:
             self.check(os.getxattr(path, b"user.debloat_test") == xattr,
                        f"xattr differs: {rel}")
@@ -550,6 +553,178 @@ class HelperExactnessTests(unittest.TestCase):
         self.assertEqual(fx.helper("tweaks-debloat-home-qml", "disable").returncode, 0)
         fx.assert_original("/rw_data/ioniqapp/qml/QHMI_HomeScreenMain_Advanced.qml")
         fx.assert_original("/rw_data/ioniqapp/qml/Screen_AppStandbyClock_Confirm.qml")
+
+
+    def test_upgrade_changed_payload_reapplies(self) -> None:
+        fx = self.fx
+        package = "tweaks-debloat-preload"
+        self.assertEqual(fx.helper(package, "enable").returncode, 0)
+        config_target = fx.path("/rw_data/applaunch-config.json")
+        first = config_target.read_bytes()
+        # Simulate a package upgrade: the installed payload changes on disk.
+        staged = (fx.root / "app/share/scourge/packages" / package /
+                  "config/applaunch-config.json")
+        staged.write_bytes(staged.read_bytes() + b"\n")
+        self.assertEqual(fx.helper(package, "enable").returncode, 0)
+        # The changed payload must be re-applied, not certified as current.
+        self.assertEqual(config_target.read_bytes(), staged.read_bytes())
+        self.assertNotEqual(config_target.read_bytes(), first)
+        self.assertIn("SCOURGE_DEBLOAT_APPLAUNCHER_WRAPPER",
+                      fx.path("/app/bin/AppLauncher.sh").read_text())
+        state = fx.path("/rw_data/tweaks/debloat/preload")
+        self.assertTrue((state / "applied").is_file())
+        self.assertTrue((state / "payload").is_file())
+        # An unchanged payload is a fast no-op.
+        self.assertEqual(fx.helper(package, "enable").returncode, 0)
+        log = fx.path("/log_data/debloat-preload.log").read_text()
+        self.assertIn("already applied", log)
+        # Disable still restores the exact pre-first-enable originals.
+        self.assertEqual(fx.helper(package, "disable").returncode, 0)
+        self.assertFalse(config_target.exists())
+        fx.assert_original("/app/bin/AppLauncher.sh")
+        self.assertFalse((state / "applied").exists())
+        self.assertFalse((state / "payload").exists())
+
+    def test_partial_apply_retry_repairs_before_certifying(self) -> None:
+        fx = self.fx
+        package = "tweaks-debloat-preload"
+        self.assertEqual(fx.helper(package, "enable").returncode, 0)
+        wrapper = fx.path("/app/bin/AppLauncher.sh")
+        config = fx.path("/rw_data/applaunch-config.json")
+        # Simulate an interrupted mark: bytes applied, the plugin-level and
+        # per-file markers never written, and target metadata drifted after.
+        state = fx.path("/rw_data/tweaks/debloat/preload")
+        (state / "applied").unlink()
+        (state / "payload").unlink(missing_ok=True)
+        for key in ("applaunch-config", "applauncher-wrapper"):
+            (state / "snap" / f"{key}.applied").unlink(missing_ok=True)
+        wrapper.chmod(0o700)
+        os.removexattr(wrapper, "user.debloat_test")
+        config.chmod(0o600)
+        # The retry must repair mode/uid/gid and xattrs before certifying.
+        self.assertEqual(fx.helper(package, "enable").returncode, 0)
+        self.assertEqual(stat.S_IMODE(wrapper.stat().st_mode), 0o755)
+        self.assertEqual(wrapper.stat().st_uid, 0)
+        self.assertEqual(wrapper.stat().st_gid, 0)
+        self.assertEqual(os.getxattr(wrapper, "user.debloat_test"),
+                         b"launcher-label")
+        self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o644)
+        self.assertEqual(config.stat().st_uid, 0)
+        self.assertEqual(config.stat().st_gid, 0)
+        for key in ("applaunch-config", "applauncher-wrapper"):
+            self.assertTrue((state / "snap" / f"{key}.applied").is_file(), key)
+        self.assertTrue((state / "applied").is_file())
+        self.assertTrue((state / "payload").is_file())
+        self.assertEqual(fx.helper(package, "disable").returncode, 0)
+        fx.assert_original("/app/bin/AppLauncher.sh")
+        self.assertFalse(config.exists())
+
+    def test_restore_rejects_unverified_ownership(self) -> None:
+        fx = self.fx
+        package = "tweaks-debloat-preload"
+        self.assertEqual(fx.helper(package, "enable").returncode, 0)
+        state = fx.path("/rw_data/tweaks/debloat/preload")
+        meta = state / "snap" / "applauncher-wrapper.meta"
+        meta.write_text(meta.read_text().replace(
+            "uid=0\ngid=0", "uid=12345\ngid=12345"))
+        fakebin = fx.tmp / "fakebin-chown"
+        fakebin.mkdir()
+        fake = fakebin / "chown"
+        fake.write_text("#!/bin/sh\nexit 0\n")
+        fake.chmod(0o755)
+        env = fx.env()
+        env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
+        helper = (fx.root / "app/share/scourge/packages" / package /
+                  "bin/debloat-apply.sh")
+        result = subprocess.run(["sh", str(helper), "disable"], env=env,
+                                text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertTrue(meta.is_file(),
+                        "snapshot was cleared after failed metadata verify")
+
+    def test_home_qml_partial_retry_repairs_marked_target(self) -> None:
+        fx = self.fx
+        package = "tweaks-debloat-home-qml"
+        self.assertEqual(fx.helper(package, "enable").returncode, 0)
+        target = fx.path("/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/"
+                         "QHMI_HomeScreenMain_Advanced.qml")
+        self.assertIn("SCOURGE_DEBLOAT_HOME_QML_MARKER", target.read_text())
+        state = fx.path("/rw_data/tweaks/debloat/home-qml")
+        (state / "applied").unlink()
+        (state / "payload").unlink(missing_ok=True)
+        (state / "snap" / "qml-main.applied").unlink(missing_ok=True)
+        target.chmod(0o600)
+        os.removexattr(target, "user.debloat_test")
+        result = fx.helper(package, "enable")
+        self.assertEqual(result.returncode, 0,
+                         f"{result.stdout} {result.stderr}")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+        self.assertEqual(target.stat().st_uid, 0)
+        self.assertEqual(target.stat().st_gid, 0)
+        self.assertEqual(os.getxattr(target, "user.debloat_test"), b"qml-label")
+        self.assertIn("SCOURGE_DEBLOAT_HOME_QML_MARKER", target.read_text())
+        self.assertTrue((state / "applied").is_file())
+        self.assertEqual(fx.helper(package, "disable").returncode, 0)
+        fx.assert_original("/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/"
+                           "QHMI_HomeScreenMain_Advanced.qml")
+
+    def test_xattr_enumeration_failure_aborts_enable(self) -> None:
+        fx = self.fx
+        package = "tweaks-debloat-preload"
+        fakebin = fx.tmp / "fakebin"
+        fakebin.mkdir()
+        fake = fakebin / "getfattr"
+        fake.write_text("#!/bin/sh\nexit 1\n")
+        fake.chmod(0o755)
+        env = fx.env()
+        env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
+        helper = (fx.root / "app/share/scourge/packages" / package /
+                  "bin/debloat-apply.sh")
+        result = subprocess.run(["sh", str(helper), "enable"], env=env,
+                                text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        # Nothing was certified and no target was modified.
+        state = fx.path("/rw_data/tweaks/debloat/preload")
+        self.assertFalse((state / "applied").exists())
+        self.assertFalse((state / "payload").exists())
+        fx.assert_original("/app/bin/AppLauncher.sh")
+        self.assertFalse(fx.path("/rw_data/applaunch-config.json").exists())
+        # A retry with working tools succeeds and certifies cleanly.
+        self.assertEqual(fx.helper(package, "enable").returncode, 0)
+        self.assertIn("SCOURGE_DEBLOAT_APPLAUNCHER_WRAPPER",
+                      fx.path("/app/bin/AppLauncher.sh").read_text())
+        self.assertEqual(fx.helper(package, "disable").returncode, 0)
+        fx.assert_all_originals()
+
+    def test_xattr_restore_failure_does_not_certify(self) -> None:
+        fx = self.fx
+        package = "tweaks-debloat-preload"
+        fakebin = fx.tmp / "fakebin-restore"
+        fakebin.mkdir()
+        fake = fakebin / "setfattr"
+        fake.write_text("#!/bin/sh\nexit 1\n")
+        fake.chmod(0o755)
+        env = fx.env()
+        env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
+        helper = (fx.root / "app/share/scourge/packages" / package /
+                  "bin/debloat-apply.sh")
+        result = subprocess.run(["sh", str(helper), "enable"], env=env,
+                                text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        state = fx.path("/rw_data/tweaks/debloat/preload")
+        self.assertFalse((state / "applied").exists())
+        self.assertFalse((state / "payload").exists())
+        self.assertFalse(fx.path("/rw_data/applaunch-config.json").exists())
+        # Retry with working xattr tools repairs and certifies, then restores.
+        self.assertEqual(fx.helper(package, "enable").returncode, 0)
+        self.assertEqual(os.getxattr(fx.path("/app/bin/AppLauncher.sh"),
+                                     b"user.debloat_test"), b"launcher-label")
+        self.assertTrue((state / "applied").is_file())
+        self.assertEqual(fx.helper(package, "disable").returncode, 0)
+        fx.assert_all_originals()
 
 
 class PreloadWrapperTests(unittest.TestCase):
@@ -946,4 +1121,13 @@ class CoreRetryTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    # Ownership assertions require root semantics; re-exec in a private user
+    # namespace when the developer is unprivileged so chown 0:0 is testable.
+    if os.geteuid() != 0 and os.environ.get("SCOURGE_DEBLOAT_TEST_USERNS") != "1":
+        if not shutil.which("unshare"):
+            raise SystemExit(
+                "debloat tests require root or unprivileged user namespaces "
+                "(unshare -Ur) to verify ownership")
+        os.environ["SCOURGE_DEBLOAT_TEST_USERNS"] = "1"
+        os.execvp("unshare", ["unshare", "-Ur", sys.executable, *sys.argv])
     unittest.main(verbosity=2)
