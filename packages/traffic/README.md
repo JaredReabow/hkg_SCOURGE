@@ -25,5 +25,7 @@ The Go service binds its inbound listener to loopback and pins outbound HTTPS
 and DNS to an approved non-cellular interface (default `usb0`); it fails closed
 if that path is unavailable instead of falling back to the modem. The UI starts
 hidden and exposes `open()`, `close()`, and `closed()` for a future host adapter.
-See `backend/README.md` for egress and endpoint details. Source licence/terms,
-adapter/layout integration, and head-unit validation remain pending.
+Production feed hosts are allowlisted to `data.livetraffic.com` for NSW and
+`api.tfl.gov.uk` for London. See `backend/README.md` for egress and endpoint
+details. Source licence/terms, adapter/layout integration, and head-unit
+validation remain pending.

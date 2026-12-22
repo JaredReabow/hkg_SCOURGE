@@ -1,5 +1,9 @@
 # Traffic backend changelog
 
+## 0.3.2 — 2026-12-22
+
+- Allowlist production feed hosts to `data.livetraffic.com` for NSW and `api.tfl.gov.uk` for London. Reject other hosts, explicit ports, non-HTTPS schemes, and userinfo before starting the service. Keep loopback fixture sources behind an internal test-only constructor.
+
 ## 0.3.1 — 2026-12-22
 
 - Bind upstream HTTPS and DNS to an explicitly approved non-cellular interface (`usb0`, `wlan0`, `wlan1`, or `bnep<number>` Bluetooth PAN), disable environment proxies, restrict redirects, and fail closed with a clear 503 when the approved path is unavailable.

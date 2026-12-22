@@ -23,9 +23,11 @@ import (
 )
 
 const (
-	version          = "0.3.1"
+	version          = "0.3.2"
 	defaultSourceURL = "https://data.livetraffic.com/traffic/hazards/incident-open.json"
 	tflSourceURL     = "https://api.tfl.gov.uk/Road/all/Disruption?stripContent=true"
+	nswSourceHost    = "data.livetraffic.com"
+	tflSourceHost    = "api.tfl.gov.uk"
 	maxBodyBytes     = 2 << 20
 	maxIncidents     = 100
 	cacheTTL         = 120 * time.Second
@@ -106,6 +108,8 @@ type trafficService struct {
 	cache            cachedFeed
 }
 
+type trafficSourceCheck func(*url.URL) error
+
 func newTrafficService(source string) (*trafficService, error) {
 	egress, err := newEgressPolicy("")
 	if err != nil {
@@ -115,12 +119,30 @@ func newTrafficService(source string) (*trafficService, error) {
 }
 
 func newTrafficServiceWithEgress(source string, egress *egressPolicy) (*trafficService, error) {
+	return newTrafficServiceWithSourceCheck(source, defaultSourceURL, egress, requireTrafficSourceHost(nswSourceHost))
+}
+
+func newLondonTrafficServiceWithEgress(source string, egress *egressPolicy) (*trafficService, error) {
+	return newTrafficServiceWithSourceCheck(source, tflSourceURL, egress, requireTrafficSourceHost(tflSourceHost))
+}
+
+// newTrafficServiceWithSourceCheck applies the shared URL checks before the
+// caller-supplied host policy. Fixture tests pass a permissive check from
+// _test.go so loopback servers cannot become an installed configuration path.
+func newTrafficServiceWithSourceCheck(source, fallback string, egress *egressPolicy,
+	check trafficSourceCheck) (*trafficService, error) {
 	if strings.TrimSpace(source) == "" {
-		source = defaultSourceURL
+		source = fallback
 	}
 	u, err := url.Parse(source)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
 		return nil, errors.New("traffic source must be an absolute HTTPS URL without userinfo")
+	}
+	if check == nil {
+		return nil, errors.New("traffic source host check is required")
+	}
+	if err := check(u); err != nil {
+		return nil, err
 	}
 	if egress == nil {
 		return nil, errors.New("traffic egress policy is required")
@@ -134,6 +156,15 @@ func newTrafficServiceWithEgress(source string, egress *egressPolicy) (*trafficS
 		retryInterval: cacheTTL,
 		refresh:       make(chan struct{}, 1),
 	}, nil
+}
+
+func requireTrafficSourceHost(expected string) trafficSourceCheck {
+	return func(u *url.URL) error {
+		if !strings.EqualFold(u.Host, expected) {
+			return fmt.Errorf("traffic source host %q is not allowlisted; expected %s on the default HTTPS port", u.Host, expected)
+		}
+		return nil
+	}
 }
 
 func (s *trafficService) fetch(ctx context.Context) (incidentsResponse, error) {

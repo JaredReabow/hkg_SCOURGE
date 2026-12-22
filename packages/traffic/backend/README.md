@@ -7,8 +7,8 @@ page is in `../ui/TrafficPage.qml`; managed package and Home adapter
 integration remain pending.
 
 Run and test from this directory with `go run .` and `go test ./...`. The
-service binds to loopback by default and accepts an HTTPS feed source override;
-see `main.go` for configuration and routes.
+service binds to loopback by default. NSW accepts an allowlisted HTTPS feed
+source override; see the source host policy below.
 
 ## Network egress policy
 
@@ -28,6 +28,19 @@ distinct error message, including during the failure retry cooldown; other
 upstream failures also return 503 without a policy-specific message. `/health`
 includes `egressInterface` and `egressReady`.
 
+## Source host policy
+
+Production feed hosts are allowlisted per source:
+
+- NSW, including `TRAFFIC_SOURCE_URL`: `data.livetraffic.com`
+- London: `api.tfl.gov.uk`
+
+`TRAFFIC_SOURCE_URL` can override only the NSW path and query on the allowlisted
+NSW host over HTTPS with no userinfo or explicit port. Any other host, port,
+scheme, or userinfo value fails startup. The London host is fixed in the
+service. The Go tests use loopback `httptest` TLS servers through an internal
+test-only constructor; the installed service cannot opt into that path.
+
 Run the page contract checks with
 `python3 -m unittest discover -s ../ui -p 'test_*.py' -v`.
 
@@ -40,8 +53,8 @@ Run the page contract checks with
 
 Each source has an independent two-minute cache and waits two minutes between
 upstream attempts after a failure. `TRAFFIC_SOURCE_URL` overrides only the NSW
-feed. The loopback HTTP server also sets read-header, read, write, and idle
-timeouts.
+feed path and query on `data.livetraffic.com`. The loopback HTTP server also
+sets read-header, read, write, and idle timeouts.
 
 
 ## Vehicle GPS selection

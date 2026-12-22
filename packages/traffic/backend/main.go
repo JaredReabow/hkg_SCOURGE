@@ -29,7 +29,7 @@ func main() {
 		}
 		port = parsed
 	}
-	london, err := newTrafficServiceWithEgress(tflSourceURL, egress)
+	london, err := newLondonTrafficServiceWithEgress(tflSourceURL, egress)
 	if err != nil {
 		log.Fatal(err)
 	}

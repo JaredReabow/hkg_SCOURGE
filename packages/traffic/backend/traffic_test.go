@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -115,6 +116,65 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 	return f(request)
 }
 
+// newFixtureTrafficService is the test-only source path for loopback TLS
+// servers. Production entry points still require a per-feed host check.
+func newFixtureTrafficService(t *testing.T, source string) *trafficService {
+	t.Helper()
+	policy, err := newEgressPolicy(defaultEgressInterface)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := newTrafficServiceWithSourceCheck(source, "", policy, func(*url.URL) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+func TestTrafficSourceHostAllowlist(t *testing.T) {
+	policy := &egressPolicy{iface: defaultEgressInterface}
+	for _, source := range []string{
+		defaultSourceURL,
+		"https://DATA.LIVETRAFFIC.COM/traffic/alternate?fixture=1",
+	} {
+		if _, err := newTrafficServiceWithEgress(source, policy); err != nil {
+			t.Errorf("NSW source %q rejected: %v", source, err)
+		}
+	}
+	for _, source := range []string{
+		tflSourceURL,
+		"https://API.TFL.GOV.UK/Road/alternate?fixture=1",
+	} {
+		if _, err := newLondonTrafficServiceWithEgress(source, policy); err != nil {
+			t.Errorf("London source %q rejected: %v", source, err)
+		}
+	}
+	for _, source := range []string{
+		"https://example.com/feed",
+		"https://data.livetraffic.com.example/feed",
+		"https://api.tfl.gov.uk.example/feed",
+		"https://data.livetraffic.com./feed",
+		"https://data.livetraffic.com:8443/feed",
+		"https://127.0.0.1/feed",
+		"https://[::1]/feed",
+		"http://data.livetraffic.com/feed",
+		"https://user@data.livetraffic.com/feed",
+	} {
+		if _, err := newTrafficServiceWithEgress(source, policy); err == nil {
+			t.Errorf("NSW feed accepted non-allowlisted source %q", source)
+		}
+		if _, err := newLondonTrafficServiceWithEgress(source, policy); err == nil {
+			t.Errorf("London feed accepted non-allowlisted source %q", source)
+		}
+	}
+	if _, err := newTrafficServiceWithEgress(tflSourceURL, policy); err == nil {
+		t.Fatal("NSW feed accepted the TfL host")
+	}
+	if _, err := newLondonTrafficServiceWithEgress(defaultSourceURL, policy); err == nil {
+		t.Fatal("London feed accepted the NSW host")
+	}
+}
+
 func TestServiceInFlightCancellationDoesNotArmRetryGate(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{})
@@ -195,10 +255,7 @@ func TestServiceFreshCacheAndStaleFailure(t *testing.T) {
 	}))
 	defer server.Close()
 
-	svc, err := newTrafficService(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	svc := newFixtureTrafficService(t, server.URL)
 	svc.client = server.Client()
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
 	svc.now = func() time.Time { return now }
@@ -314,10 +371,7 @@ func TestLocationRoutesIsolateCachesAndBoundLondonFailures(t *testing.T) {
 	now := time.Now()
 	newService := func(path string) *trafficService {
 		t.Helper()
-		service, err := newTrafficService(upstream.URL + path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		service := newFixtureTrafficService(t, upstream.URL+path)
 		service.client = upstream.Client()
 		service.now = func() time.Time { return now }
 		return service
@@ -374,7 +428,7 @@ func TestEgressPolicyMissingInterfaceFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	london, err := newTrafficServiceWithEgress(tflSourceURL, policy)
+	london, err := newLondonTrafficServiceWithEgress(tflSourceURL, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
