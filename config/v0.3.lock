@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# v0.3.lock — known-good artifacts for the Unsigned V0.3 normal-USB image.
+#
+# STATUS: built and preflight-verified on the documented 260128 EU package.
+# It layers scourge-micomd/scourge-logd onto the V0.7 base; it is NOT
+# car-validated and the default runbook remains build 5.
+
+V0_3_FIRMWARE_ID="NE_E.EUR.S5W_L.001.001.260128"
+V0_3_BUILD_DATE="2026-11-23"
+V0_3_BASE_STAGE1_TE2_SHA256="573046de6f120cb54b6f9d69505210985b80d775a757f7dbd6529d5f4eec2edf"
+V0_3_STAGE1_TE2_SHA256="455e2a3ef8435a6086cf526d977d1db6fec03b460f1544f20b5f7c9a0d62f6df"
+V0_3_STAGE1_TE2_SIZE=879126179
+V0_3_PADDED_TAR_SHA256="921cbac43343aea903ba724086b021a44f726e3dd320e2ae936df45efc1f6a05"
+V0_3_PADDED_TAR_SIZE=879109759
+V0_3_PACKAGE_SECOND_VER_SHA256="d481f76bbd8a022a6488d7f1b1bcf4caa922bdf0258f9a97953820bc0d86d7aa"
+V0_3_PACKAGE_WRAPPER_VER_SHA256="45cadd93b28fa69d99ae8db55360410aa44d8b21b74e7270c50ee68b9b0579ca"
+V0_3_PACKAGE_SECOND_MANIFEST_SHA256="15df563defccc0664e5fc0658c346f9116433d14dd9b58c79ffee13497b6ddf3"
+V0_3_PACKAGE_WRAPPER_MANIFEST_SHA256="d0937d6893a54431446c94c07efbd73f4f2299fc4751ba5a0ca0e8bb21502261"
+V0_3_INCLUDES="scourge-micomd scourge-logd (plus the V0.7 base: manager, terminal, SCOURGE UI, sigfree)"
+
+# Not produced on this builder (no passwordless sudo/loop):
+#   usb.img / regions.json

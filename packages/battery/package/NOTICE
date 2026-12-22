@@ -1,0 +1,17 @@
+SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+SPDX-License-Identifier: AGPL-3.0-only
+
+SCOURGE Battery package
+Copyright (C) 2026 The SCOURGE Project contributors
+<https://github.com/nickles-lee/hkg_SCOURGE>
+
+This package is part of SCOURGE and is licensed under the GNU Affero General
+Public License, version 3 or later, with the Section 7 additional terms in the
+repository LICENSE.
+
+The package ships first-party daemon, QML, unit and test material only. It
+contains no OEM or vendor binary. The vendor CANService copy is declared as a
+hash-pinned system change and is applied from the unit's own file; vendor
+bytes are not committed, vendored or bundled.
+
+Status: WIP / offline-only. No package-manager path is car-validated.

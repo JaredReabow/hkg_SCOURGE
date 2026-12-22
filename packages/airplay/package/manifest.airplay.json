@@ -1,0 +1,108 @@
+{
+  "schema": 2,
+  "id": "airplay",
+  "version": "0.1.0",
+  "lineage": "scourge.airplay",
+  "display_name": "AirPlay",
+  "description": "Experimental AirPlay mirroring receiver. Park-only by default. The separate airplay-owner-override package is the explicit unsafe video-while-driving variant.",
+  "class": "app",
+  "scope": "package",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "ui": {
+    "tiles": [
+      {
+        "tile_id": "airplay",
+        "order": 60,
+        "display_name": "AirPlay",
+        "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay/Tile.qml",
+        "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/airplay/Page.qml",
+        "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay/assets/airplay_icon_n.png"
+      }
+    ]
+  },
+  "relations": {
+    "provides": [
+      {
+        "name": "airplay.park-only",
+        "version": 1
+      }
+    ],
+    "requires": [],
+    "conflicts": [
+      {
+        "name": "airplay.owner-override",
+        "version": 1,
+        "severity": "hard"
+      }
+    ],
+    "replaces": []
+  },
+  "system_changes": [],
+  "payload": [],
+  "files": [],
+  "permissions": {
+    "micom": []
+  },
+  "services": [
+    {
+      "unit": "airplay-receiver.service",
+      "enable": false,
+      "runtime_control": false,
+      "listen": [
+        {
+          "protocol": "tcp",
+          "address": "127.0.0.1",
+          "port": 8096,
+          "scope": "loopback"
+        },
+        {
+          "protocol": "tcp",
+          "address": "0.0.0.0",
+          "port": 7100,
+          "scope": "lan",
+          "interface": "wlan0"
+        }
+      ]
+    }
+  ],
+  "data": [
+    {
+      "path": "/rw_data/airplay",
+      "purge_on_remove": false
+    }
+  ],
+  "validation": {
+    "level": "offline-validated",
+    "facets": [
+      {
+        "name": "bundle-structure",
+        "level": "offline-validated",
+        "note": "schema/paths/hashes checked by test_scpkg.py"
+      },
+      {
+        "name": "qml-offscreen",
+        "level": "offline-validated",
+        "note": "Qt 6 1280/1920 page smoke only; vendor Qt 5 pending"
+      },
+      {
+        "name": "manager-plan-apply",
+        "level": "offline-validated",
+        "note": "scourge-pkg plan PASS on Phase 1B (manager 0.7.0); apply/rollback not run"
+      },
+      {
+        "name": "car",
+        "level": "unvalidated",
+        "note": "not installed or run on the vehicle"
+      }
+    ]
+  }
+}

@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# v0.7.lock — known-good artifacts for the TOCTOU V0.7 platform image.
+#
+# STATUS: built and preflight-verified on the documented 260128 EU package,
+# but NOT VM- or car-validated. Do not reuse build-5 car-validation claims.
+# This file is separate from config/firmware_locks.env on purpose: mixing the
+# two would let a v0.7 hash silently replace a car-validated build-5 pin.
+
+V0_7_FIRMWARE_ID="NE_E.EUR.S5W_L.001.001.260128"
+V0_7_BUILD_DATE="2026-11-23"
+V0_7_BASE_PACKAGE="input/package_stock (nudl 1.3.0, official 260128 EU)"
+V0_7_STOCK_PLAINTEXT_SHA256="362d9e329d970f403df4e69fece976ed6b4aaa27537e27a99e96e7796b9ad491"
+V0_7_STOCK_PLAINTEXT_SIZE=879109759
+
+V0_7_STAGE1_TE2_SHA256="573046de6f120cb54b6f9d69505210985b80d775a757f7dbd6529d5f4eec2edf"
+V0_7_STAGE1_TE2_SIZE=879126179
+V0_7_PADDED_TAR_SHA256="06cbb7d8f56add06c49f3a2e10426c0c1069854af5eb50a3c7ba3aef836501a8"
+V0_7_PADDED_TAR_SIZE=879109759
+
+V0_7_WRAPPER_SHA256="9a0df0809a3f15c2d5f1d3e83c19ec0a27f336727e57e01bb2c5ae2e82783876"
+V0_7_WRAPPER_SIZE=10803676
+V0_7_PACKAGE_SECOND_VER_SHA256="bb05b12844a5e81d91c64cc1b53b92be132a4fe6e9672b83600a01b3cbec94b0"
+V0_7_PACKAGE_WRAPPER_VER_SHA256="94fd9f57d380498d9b1d0a83e290bb3cdb41da3e04124b5d5970f1f8e81eb6ce"
+V0_7_PACKAGE_SECOND_MANIFEST_SHA256="3a5bdb6dd9bcc83f2ba4ac26b8079fe76d6bb885ebed7dc0d4e04b69e1012334"
+V0_7_PACKAGE_WRAPPER_MANIFEST_SHA256="69655d6e16211a0c5559009bee4a480dc8dfc0caa83ffb43f1764f0a197e53d1"
+V0_7_MESSAGES_SHA256="f9929bf437ba0bdd763e744b3a1ec47cbfd910973431b88272a346ceb4a266f6"
+
+V0_7_MANAGER_MANIFEST_SHA256="e0c8c16dbb7a77bf4bdc153073db7699eae53dbd5745e0f0fbf386f89d3a6cf0"
+V0_7_GATES_SHA256="f5eefbbc29dc82b5aa9d8d5888518bdb900eda267352e83d8c34de7a174354d5"
+V0_7_UI_ADVANCED_SHA256="8091010022e0f5cfa330fd0acdb47aca72d796eda9ea9cd7e6b2c08f8fbe4b88"
+V0_7_UI_PAGE_SHA256="7e87845c64e51370218c27556e65fb5134a6f9c110af7a0120f072c9a1d7c650"
+V0_7_UI_TILE_SHA256="7ba108f141127b3d97dfef0fb7af5112ce0e961b3369fc3a0705d1527b969766"
+
+# Not produced on this builder (no passwordless sudo/loop):
+#   out/usb.img, out/regions.json
+# The rootfs TE2, wrapper and both normal-USB package trees were produced and
+# passed scripts/09_preflight.sh.

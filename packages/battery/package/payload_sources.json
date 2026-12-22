@@ -1,0 +1,13 @@
+{
+  "notes": "Build-time mapping from battery-root-relative sources to bundle payload members. package_root is a subdirectory of battery_root for the real tree; tests may override --battery-root. No OEM or vendor file is listed here: CANService is installed by the hash-pinned vendor-copy system change, not shipped.",
+  "payload": {
+    "bin/battery_daemon": "src/battery_daemon",
+    "bin/micom-send": "package/bin/micom-send",
+    "qml/component/scourge-packages/battery/Tile.qml": "package/component/scourge-packages/battery/Tile.qml",
+    "qml/component/scourge-packages/battery/BatterySwitch.qml": "package/component/scourge-packages/battery/BatterySwitch.qml",
+    "qml/component/scourge-packages/battery/assets/battery_icon_n.png": "artifacts/assets/battery/battery_icon_n.png",
+    "qml/component/scourge-packages/battery/assets/battery_icon_d.png": "artifacts/assets/battery/battery_icon_d.png",
+    "qml/HomeScreen/scourge-packages/battery/Page.qml": "package/HomeScreen/scourge-packages/battery/Page.qml",
+    "systemd/battery-daemon.service": "package/systemd/battery-daemon.service"
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "contract": "ui.contributions@1",
+  "schema": 1,
+  "host": "tweaks",
+  "host_abi": "ui.host.tweaks@1",
+  "package": "tweaks-night-mode",
+  "type": "control",
+  "controls": [
+    {
+      "id": "night-mode.cluster",
+      "kind": "toggle",
+      "title": "Cluster night mode",
+      "description": "Keeps the cluster amber while projection is active.",
+      "group": "Night mode",
+      "order": 10,
+      "default": true,
+      "allow_driving": true,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    },
+    {
+      "id": "night-mode.projection",
+      "kind": "toggle",
+      "title": "Projection night mode",
+      "description": "Applies Hyundai's warm tint to the front display.",
+      "group": "Night mode",
+      "order": 20,
+      "default": true,
+      "allow_driving": true,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    },
+    {
+      "id": "night-mode.identify-front",
+      "kind": "action",
+      "title": "Identify front display",
+      "description": "Flashes the front display tint for 3 seconds.",
+      "group": "Diagnostics",
+      "order": 30,
+      "confirm": "Tint the front display for 3 seconds?",
+      "allow_driving": true,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    },
+    {
+      "id": "night-mode.release",
+      "kind": "action",
+      "title": "Release night-mode overrides",
+      "description": "Turns both night-mode fixes off and releases them.",
+      "group": "Diagnostics",
+      "order": 40,
+      "confirm": "Release front and cluster overrides?",
+      "danger": true,
+      "allow_driving": true,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    }
+  ]
+}

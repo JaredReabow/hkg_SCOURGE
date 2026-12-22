@@ -240,11 +240,17 @@ Car-only (never VM claims):
 
 Nothing OEM ships in this repo (AGENTS.md). The lab consumes artifacts you
 already staged for the stage-1 build. After `scripts/01_stage_inputs.sh` and
-`scripts/02_decrypt_rootfs.sh`, the new WIP build lane can produce a fidelity
+`scripts/02_decrypt_rootfs.sh`, the first-party build lane can produce a fidelity
 GPT projection or a usable compat workspace:
-[`docs/22-vm-build.md`](22-vm-build.md) and `scripts/22_build_vm.sh`. Runtime
-UI/theme/database assets that are not in the package can be captured from the
-owner's car through [`docs/23-car-assets.md`](23-car-assets.md).
+[`docs/22-vm-build.md`](22-vm-build.md) and `scripts/22_build_vm.sh`. The
+fidelity GPT build was locally validated to systemd Multi-User on 2026-11-26;
+its serial/result evidence is local-only. Runtime UI/theme/database assets that
+are not in the package can be captured from the owner's car through
+[`docs/23-car-assets.md`](23-car-assets.md); a read-only car SSH/UI pull was
+exercised on 2026-12-08. For authentic Home/Settings/Radio evidence beyond the
+vendor-kernel slices, the external stock-init VM is described in
+[`docs/24-reference-vm.md`](24-reference-vm.md); it is local-only and not
+vendored.
 
 ```sh
 # Mode V
@@ -299,9 +305,11 @@ research controller helper, but this is not yet stock-equivalent. Current gaps:
   under `/tmp/new_gui/new2.0/hmc/{night,day}` for the app's image provider, not
   only under `/app/share/images/hmc`. A layout-only capture can use generated
   placeholders (never committed), but it is not visual-fidelity evidence.
-  TODO: obtain the car-side PNG set under `/app/share/images/hmc/{home,general}`
-  (or the runtime step that materialises `/tmp/new_gui`) and file a GitHub issue
-  when this branch is pushed.
+  TODO: the 2026-12-08 car pull now has the current
+  `/app/share/images/hmc` set (65 MB) and the 2.9 GB `new_gui` tree locally.
+  The remaining gap is the runtime step that materialises `/tmp/new_gui` and a
+  recorded stock AppHomeScreen boot using those car-side assets; the external
+  authentic-UI evidence is local-only.
 - **Launcher boot info.** AppLauncher passes boot-info flags in the child argv
   (`-gui:1`, `-vc:65`, `-dn:2`, ...). Direct launch with those flags sets
   `LCD TYPE`, `ECO TYPE`, `GUI_VARIANT` and day/night successfully, but

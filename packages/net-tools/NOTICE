@@ -1,0 +1,28 @@
+SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+SPDX-License-Identifier: AGPL-3.0-only
+
+SCOURGE Network tools package
+Copyright (C) 2026 The SCOURGE Project contributors
+
+The first-party wrappers, installer, build recipe and tests in this package
+are licensed under the GNU Affero General Public License, version 3 or later,
+with the Section 7 additional terms in the repository LICENSE.
+
+A built payload contains unmodified third-party binaries fetched and compiled
+at build time:
+
+| Installed binary | Upstream | Upstream license |
+|---|---|---|
+| `sftp`, `sftp-server`, `ssh` | OpenSSH 9.7p1 portable | OpenSSH BSD-style |
+| `wget` | GNU Wget 1.24.5 | GPL-3.0-or-later |
+| (statically linked) | OpenSSL 3.3.x | Apache-2.0 |
+| (statically linked) | musl libc | MIT |
+| (statically linked) | zlib | zlib license |
+
+No third-party source or binary is committed to this repository. The source
+tarballs and their sha256 pins are recorded in `config/third_party.lock` and
+fetched by `scripts/build_tools.sh`. Anyone conveying a built bundle is
+responsible for carrying the upstream license texts and, for GNU Wget, the
+corresponding source code from the pinned upstream URL.
+
+Status: WIP / offline-validated only. Not car-validated.

@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=SCOURGE MICOM operation broker (Unsigned V0.3)
+After=local-fs.target
+ConditionPathExists=/app/share/scourge/bin/scourge-micomd
+
+[Service]
+Type=simple
+ExecStart=/app/share/scourge/bin/scourge-micomd --config /rw_data/scourge/micom.json --socket /run/scourge/micom.sock --state-root /rw_data/scourge
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=scourge
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

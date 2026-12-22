@@ -1,0 +1,19 @@
+{
+  "release": "Unsigned V0.3",
+  "kind": "unsigned-normal-usb-firmware-package",
+  "status": "built + preflight + VM booted; experimental, not car-validated",
+  "target_firmware": "NE_E.EUR.S5W_L.001.001.260128",
+  "base": "TOCTOU V0.7 rootfs plus the MICOM/log helper daemons",
+  "includes": [
+    "V0.7 base (scourged, scourge-pkg, scourge-term, SCOURGE UI, image-baked sigfree)",
+    "scourge-micomd",
+    "scourge-logd"
+  ],
+  "excludes": [],
+  "notes": [
+    "Delivered through the normal-USB updater or TOCTOU, only on an owner-authorized unit.",
+    "The MICOM broker starts with no grants; the owner provisions named operations.",
+    "The logger is bounded and local; it is not a tamper-proof audit log.",
+    "This release name describes the delivery channel, not a weaker package signature rule."
+  ]
+}

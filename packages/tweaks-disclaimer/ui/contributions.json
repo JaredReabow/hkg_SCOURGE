@@ -1,0 +1,43 @@
+{
+  "contract": "ui.contributions@1",
+  "schema": 1,
+  "host": "tweaks",
+  "host_abi": "ui.host.tweaks@1",
+  "package": "tweaks-disclaimer",
+  "type": "control",
+  "controls": [
+    {
+      "id": "disclaimer.enabled",
+      "kind": "toggle",
+      "title": "Auto-accept safety disclaimer",
+      "description": "Accepts the disclaimer for the last driver.",
+      "group": "Safety",
+      "order": 10,
+      "default": true,
+      "allow_driving": true,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    },
+    {
+      "id": "disclaimer.timeout",
+      "kind": "slider",
+      "title": "Auto-accept delay",
+      "description": "How long the disclaimer waits before accepting.",
+      "group": "Safety",
+      "order": 20,
+      "min": 1000,
+      "max": 10000,
+      "step": 250,
+      "base": 1000,
+      "unit": "ms",
+      "default": 2000,
+      "allow_driving": true,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    }
+  ]
+}

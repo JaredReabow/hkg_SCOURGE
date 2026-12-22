@@ -6,7 +6,8 @@
 # Proven pattern (combo v3): each package ships its own installer as
 # combo/<pkg>/stage.sh (+ restore.sh); the master run_stuff.sh runs the
 # selected installers in a fixed dependency order — battery -> wifi -> tweaks
-# -> wifi1b -> migrate — because each installer detects the current QML base
+# -> wifi1b -> migrate -> airplay — because each installer detects the current
+# QML base. AirPlay is last so it patches the canonical QML after Wifi1b/migrate.
 # and picks a matching variant.  A Wifi1b selection without wifi/migrate is
 # the standalone layout and is marked combo/standalone.
 # Restore runs in reverse. The failsafe's md5 gate re-runs the master script
@@ -28,15 +29,17 @@ trap '[ -z "${BATTERY_BUILD:-}" ] || rm -rf "$BATTERY_BUILD"' EXIT
 [ "$TARGET" != "/" ] || { echo "refusing to deploy to /" >&2; exit 1; }
 
 # --- package selection -----------------------------------------------------------
-AVAILABLE="battery wifi tweaks wifi1b migrate java button-gate applauncher dmclient-gate"
+AVAILABLE="sigfree battery wifi tweaks wifi1b migrate airplay java button-gate applauncher dmclient-gate"
 DEFAULT_ORDER="battery wifi tweaks"
 WIP_STAGES="button-gate applauncher dmclient-gate"
 
 if [ -z "$SELECTION" ]; then
     echo "Which packages should go on the stick?"
+    echo "  sigfree — Signatureless Updates + DeSMACK (protected platform package; experimental)"
     echo "  battery — Battery tile + preconditioning/charge-door daemon"
     echo "  wifi    — WiFi client / CarPlay AP / SSH (dropbear)"
     echo "  tweaks  — night-mode fixes, auto-DST, OTA block, disclaimer, Reboot app"
+    echo "  airplay — AirPlay mirroring receiver (WIP, local branch, car-pending)"
     echo "  wifi1b  — separate CarPlay AP/client app beside WiFi (or standalone)"
     echo "  migrate — one-way: remove WiFi, keep Battery/Tweaks and rebase Wifi1b"
     echo "  java    — headless Temurin 25 runtime for JAR apps/daemons (WIP, VM-validated, car-pending)"
@@ -62,6 +65,21 @@ SELECTED=""
 for pkg in $AVAILABLE; do
     case " $REQUESTED " in *" $pkg "*) SELECTED="${SELECTED:+$SELECTED }$pkg" ;; esac
 done
+
+# sigfree is a pre-stage, not a combo stage: it carries the manager and the
+# protected platform operations, so it has no skip.map/skip.services contract.
+SIGFREE=0
+_STAGES=""
+for pkg in $SELECTED; do
+    if [ "$pkg" = sigfree ]; then
+        SIGFREE=1
+    else
+        _STAGES="${_STAGES:+$_STAGES }$pkg"
+    fi
+done
+SELECTED="$_STAGES"
+BUILD_LIST="$SELECTED"
+[ "$SIGFREE" = 0 ] || BUILD_LIST="sigfree${BUILD_LIST:+ $BUILD_LIST}"
 
 # A Wifi1b-only selection beside Battery/Tweaks is the standalone layout: it
 # never reinstalls WiFi and has no one-way migration stage.  build_flat.sh
@@ -90,9 +108,15 @@ fi
 
 # --- build each selected package -------------------------------------------------
 if [ "${SCOURGE_SKIP_BUILD:-0}" != "1" ]; then
-    for pkg in $SELECTED; do
+    for pkg in $BUILD_LIST; do
         case "$pkg" in
-        battery|wifi|tweaks|wifi1b|migrate|java)
+        sigfree)
+            echo "== building platform manager + sigfree descriptor"
+            sh "$HERE/manager/scripts/build.sh" >/dev/null 2>&1 || {
+                echo "manager build failed" >&2; exit 1; }
+            sh "$HERE/sigfree/scripts/build_payload.sh" >/dev/null 2>&1 || {
+                echo "sigfree bundle build failed" >&2; exit 1; } ;;
+        battery|wifi|tweaks|airplay|wifi1b|migrate|java)
             echo "== building package: $pkg"
             if [ "$pkg" = battery ]; then
                 mkdir -p "$HERE/battery/out"
@@ -189,9 +213,38 @@ stage_wip() {
     fi
 }
 
+if [ "$SIGFREE" = 1 ]; then
+    [ -x "$HERE/manager/out/bin/scourge-pkg" ] || {
+        echo "sigfree selected but the manager is not built:" >&2
+        echo "  sh packages/manager/scripts/build.sh" >&2
+        exit 1
+    }
+    dst="$STAGE/combo/sigfree"
+    mkdir -p "$dst/payload/bin" "$dst/payload/systemd" "$dst/package"
+    cp -f "$HERE/manager/out/bin/scourge-pkg" "$dst/payload/bin/"
+    cp -f "$HERE/manager/out/bin/scourged" "$dst/payload/bin/"
+    cp -f "$HERE/manager/out/bin/scourge-term" "$dst/payload/bin/"
+    # WS1a: every fixed unit execs scourge-launch <role>; the stick must
+    # carry it or the installed units cannot start.
+    cp -f "$HERE/manager/out/bin/scourge-launch" "$dst/payload/bin/"
+    cp -f "$HERE/manager/out/share/update_gates.json" "$dst/payload/"
+    cp -f "$HERE/manager/out/systemd/scourged.service" "$dst/payload/systemd/"
+    cp -f "$HERE/manager/out/systemd/scourge-term.service" "$dst/payload/systemd/"
+    cp -f "$HERE/sigfree/scripts/stage.sh" "$dst/prestage.sh"
+    cp -f "$HERE/sigfree/scripts/restore.sh" "$dst/restore.sh"
+    cp -f "$HERE/sigfree/out/sigfree.scpkg/manifest.json" "$dst/package/manifest.json"
+    (
+        cd "$dst"
+        find payload package -type f -print | LC_ALL=C sort | while IFS= read -r f; do
+            md5sum "$f"
+        done > manifest.md5
+        md5sum -c manifest.md5 >/dev/null
+    ) || exit 1
+fi
+
 for pkg in $SELECTED; do
     case "$pkg" in
-    battery|wifi|tweaks|wifi1b|migrate|java) stage_pkg "$pkg" ;;
+    battery|wifi|tweaks|airplay|wifi1b|migrate|java) stage_pkg "$pkg" ;;
     *) stage_wip "$pkg" ;;
     esac
 done
@@ -204,8 +257,22 @@ ORDER_SPACES="$SELECTED"
 # master script when its bytes change, so a same-selection rebuild with
 # different package payloads still triggers an install on the next plug-in.
 PAYLOAD_ID=$(cd "$STAGE" && find combo -type f \( -name manifest.md5 -o -name stage.sh -o -name restore.sh \
-    -o -name runtime_cleanup.sh -o -name standalone \) -print0 \
+    -o -name runtime_cleanup.sh -o -name standalone -o -name scourge-pkg -o -name scourged \
+    -o -name scourge-term -o -name scourge-launch -o -name update_gates.json \
+    -o -name prestage.sh \) -print0 \
     | LC_ALL=C sort -z | xargs -0 md5sum | md5sum | cut -c1-16)
+# Digest of the staged sigfree tree for the runtime integrity gate. Both
+# sides hash paths relative to combo/ (`sigfree/...`), so the build-time and
+# on-stick digests are identical. Keep the `cd "$STAGE/combo"` root in sync
+# with run_stuff.sh's `cd "$COMBO"`.
+if [ "$SIGFREE" = 1 ]; then
+    SIGFREE_MD5=$(cd "$STAGE/combo" && find sigfree -type f \
+        ! -name run_stuff_result.txt ! -name install.log \
+        ! -name sigfree_result.json ! -name sigfree_verify.txt -print0 \
+        | LC_ALL=C sort -z | xargs -0 md5sum | md5sum | cut -d' ' -f1)
+else
+    SIGFREE_MD5=""
+fi
 
 cat > "$STAGE/run_stuff.sh" <<EOF
 #!/bin/sh
@@ -225,7 +292,11 @@ BUNDLE_LAYOUT="$BUNDLE_LAYOUT"
 STOPS_WIFI="$STOPS_WIFI"
 RUNTIME_CLEANUP_MD5="$RUNTIME_CLEANUP_MD5"
 STANDALONE_MARKER_MD5="$STANDALONE_MD5"
+SIGFREE="$SIGFREE"
 STAGE_ORDER="$ORDER_SPACES"
+#
+# Protected platform pre-stage. It is not part of the combo skip contract.
+SIGFREE_MD5="$SIGFREE_MD5"
 #
 # MODE (edit the line below; the md5 change makes the loader re-run it):
 #   all       every selected package, in dependency-safe order (default)
@@ -506,6 +577,33 @@ run_stage(){
     return 1
 }
 
+run_sigfree(){
+    [ "\$SIGFREE" = 1 ] || return 0
+    _d="\$COMBO/sigfree"
+    [ -f "\$_d/prestage.sh" ] || { echo "stage_sigfree=status=missing" >> "\$STAGES_LOG"; return 1; }
+    _now=\$(cd "\$COMBO" && find sigfree -type f \\
+        ! -name run_stuff_result.txt ! -name install.log \\
+        ! -name sigfree_result.json ! -name sigfree_verify.txt -print0 | LC_ALL=C sort -z | \\
+        xargs -0 md5sum | md5sum | cut -d' ' -f1)
+    [ "\$_now" = "\$SIGFREE_MD5" ] || {
+        echo "stage_sigfree=status=FAIL error=integrity" >> "\$STAGES_LOG"; return 1; }
+    if [ "\$MODE" = restore ]; then
+        echo "stage_sigfree=status=SKIPPED reason=protected" >> "\$STAGES_LOG"
+        return 0
+    fi
+    USB_DIR="\$_d" SCOURGE_STICK_DIR="\$STICK_DIR" SCOURGE_RW_BASE="\$RUNTIME_ROOT" \
+        /bin/sh "\$_d/prestage.sh" >> "\$LOG" 2>&1
+    _rc=\$?
+    _status=\$(sed -n 's/^status=\([^ ]*\).*/\1/p' "\$_d/run_stuff_result.txt" 2>/dev/null | tail -n 1)
+    [ ! -f "\$_d/run_stuff_result.txt" ] || cp -f "\$_d/run_stuff_result.txt" "\$USB_DIR/sigfree_result.txt"
+    if [ "\$_rc" = 0 ] && [ "\$_status" = OK ]; then
+        echo "stage_sigfree=status=OK rc=0" >> "\$STAGES_LOG"
+        return 0
+    fi
+    echo "stage_sigfree=status=\${_status:-missing} rc=\$_rc" >> "\$STAGES_LOG"
+    return 1
+}
+
 # One beep: installer started.
 beep_n 1
 
@@ -584,8 +682,12 @@ if [ "\$MODE" != restore ]; then
     [ -z "\$RUNTIME_CLEANUP_NOTES" ] || log "cleanup: \$RUNTIME_CLEANUP_NOTES"
 fi
 
+if [ "\$MODE" = all ] || [ "\$MODE" = sigfree ]; then
+    run_sigfree || FAILED="\$FAILED sigfree"
+fi
+
 case "\$MODE" in
-  all)     for s in $ORDER_SPACES; do run_stage "\$s" "\$COMBO/\$s/stage.sh" || break; done ;;
+  all)     if [ -z "\$FAILED" ]; then for s in $ORDER_SPACES; do run_stage "\$s" "\$COMBO/\$s/stage.sh" || break; done; fi ;;
 EOF
 
 # restore runs in reverse
@@ -594,6 +696,9 @@ cat >> "$STAGE/run_stuff.sh" <<EOF
   restore) for s in $RESTORE_ORDER; do run_stage "restore_\$s" "\$COMBO/\$s/restore.sh" || true; done ;;
 EOF
 
+cat >> "$STAGE/run_stuff.sh" <<'EOF'
+  sigfree) : ;;
+EOF
 for pkg in $SELECTED; do
     cat >> "$STAGE/run_stuff.sh" <<EOF
   $pkg)    run_stage "$pkg" "\$COMBO/$pkg/stage.sh" || true ;;

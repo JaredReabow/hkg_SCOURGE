@@ -1,0 +1,158 @@
+{
+  "files": [
+    {
+      "payload": "bin/wifi_daemon",
+      "destination": "/rw_data/wifi/wifi_daemon",
+      "mode": 493,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "bin/dropbearmulti",
+      "destination": "/rw_data/wifi/bin/dropbearmulti",
+      "mode": 493,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "config/ports.json",
+      "destination": "/rw_data/wifi/ports.json",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "wifi.txt.sample",
+      "destination": "/rw_data/wifi/wifi.txt.sample",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/wifi-daemon.service",
+      "destination": "/etc/systemd/system/wifi-daemon.service",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/60-wifi-foreground.conf",
+      "destination": "/app/share/scourge/packages/wifi/systemd/60-wifi-foreground.conf",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "systemd/60-connman-nodevice.conf",
+      "destination": "/app/share/scourge/packages/wifi/systemd/60-connman-nodevice.conf",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/Tile.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/Tile.qml",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/Page.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/wifi/Page.qml",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/WifiSwitch.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/WifiSwitch.qml",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/WifiButton.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/WifiButton.qml",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/assets/wifi_icon_n.png",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/assets/wifi_icon_n.png",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "qml/assets/wifi_icon_d.png",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/wifi/assets/wifi_icon_d.png",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "migrate/wifi_migrate.sh",
+      "destination": "/app/share/scourge/packages/wifi/migrate/wifi_migrate.sh",
+      "mode": 493,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "inventory/wifi1b.inventory.tsv",
+      "destination": "/app/share/scourge/packages/wifi/inventory/wifi1b.inventory.tsv",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "meta/package.env",
+      "destination": "/app/share/scourge/packages/wifi/package.env",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "README.txt",
+      "destination": "/app/share/scourge/packages/wifi/README.txt",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "licenses/dropbear-LICENSE",
+      "destination": "/app/share/scourge/packages/wifi/licenses/dropbear-LICENSE",
+      "mode": 420,
+      "optional": true,
+      "prior": {
+        "kind": "absent"
+      }
+    },
+    {
+      "payload": "catalog/legacy_catalog.json",
+      "destination": "/app/share/scourge/packages/wifi/catalog/legacy_catalog.json",
+      "mode": 420,
+      "prior": {
+        "kind": "absent"
+      },
+      "optional": true
+    }
+  ]
+}

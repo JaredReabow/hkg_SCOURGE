@@ -1,3 +1,8 @@
+> **Status:** the supported package runbook is the existing build-5 flow.
+> The `sigfree` platform pre-stage and TOCTOU V0.7 are experimental;
+> V0.7 booted in the VM lab but is not car-validated. They are opt-in, not
+> the default stick.
+
 # 06 — The run_stuff failsafe and package authoring
 
 The failsafe is the "standing door" the TOCTOU opens: a tiny systemd
@@ -97,3 +102,11 @@ master `run_stuff.sh` (MODE= line) that runs the per-package installers in
 dependency-safe order — battery → wifi → tweaks, since each installer
 detects the current QML base — and a reverse-order restore mode. See
 docs/07.
+
+The protected `sigfree` platform pre-stage (Signatureless Updates + DeSMACK)
+is **opt-in** on older builds and image-baked in TOCTOU V0.7. When selected,
+it installs the manager to `/app/share/scourge/bin`, units to
+`/etc/systemd/system`, then runs `scourge-pkg apply-builtin sigfree`. It has no
+combo `skip.map`; it is not a normal stage. `run_stuff.sh` remains a root
+escape hatch and can still run arbitrary owner scripts. The V0.7 platform and
+Unsigned V0.3 packaging rules are in docs/25.

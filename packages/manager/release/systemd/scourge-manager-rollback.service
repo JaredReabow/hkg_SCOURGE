@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=SCOURGE manager rollback (factory binary; factory tree plus the reason)
+# WS1a §1: the rollback execs the image-baked factory binary directly and never
+# resolves `state/versions/current`, so a broken generation cannot stop or
+# redirect its own repair. It records why in state/manager/degraded.json and
+# clears only the reverted generation's boot counters.
+#
+# Started on demand by scourge-manager-healthcheck.service after a failed probe,
+# or by the owner. It is not a boot unit: a fence that survived a boot is a
+# different decision (a boot repair policy), so it is not taken here.
+ConditionPathExists=/app/share/scourge/factory/bin/scourge-pkg
+
+[Service]
+Type=oneshot
+ExecStart=/app/share/scourge/factory/bin/scourge-pkg self revert --approve
+TimeoutStartSec=120s
+# `self revert` is idempotent and reports `revert=already-factory` when the
+# factory tree already runs, so a second start costs nothing. No RemainAfterExit:
+# the unit must be able to run again for a later failed handoff in another boot.
+Restart=no
+
+# Inventory only: no [Install] section. A WantedBy= would run the rollback on
+# every boot, including boots with no handoff in flight, and would hide a
+# healthy manager behind a reverted-tree report.

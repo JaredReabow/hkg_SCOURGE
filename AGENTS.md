@@ -93,16 +93,23 @@ repo.
 | To root the car (first time) | docs/03 → docs/04 → docs/05 |
 | Setup warns about a hash/CRC on a correct official package | `scripts/01b_audit_inputs.py` (docs/11); fix the stale pin, never the download |
 | To install the apps | docs/06 → docs/07 → `packages/compose.sh` |
+| To build or review a managed package / HomeScreen adapter / UI contributions | docs/25 → docs/26 |
+| To run the managed-package car-day validation (host-only preparation) | docs/33 → `tools/car-day/preflight.sh` → `tools/car-day/evidence-template.md` |
 | To build a Rust app/daemon | docs/19 → `tools/rust/scripts/package_app.sh` |
 | To run a Java app/daemon | docs/21 → `packages/java` |
+| AirPlay receiver work (experimental) | docs/27 → `packages/airplay`; local-only branch, car-pending |
 | A custom firmware update on a rooted car | docs/08 (confirmed; docs/17 is the one-pager) |
 | To port to another firmware/region/car | docs/09 gates first; docs/10 only if hashes differ |
 | To build/fix a package's UI | `docs/ui/styleguide.md` → `deployment-modes.md` → `ux-patterns.md` → the overlay checklist, before writing any QML |
 | To debug a failure | docs/11; rig issues also docs/04 + the upstream field journal (docs/13) |
+| A mutation is refused (exit 17/18) or a manager handoff is fenced | docs/30 → `scourge-pkg recover`, then `self status` / `self healthcheck` |
+| To run day-2 operations (audit trail, support bundle, logs, health) | docs/31 |
 | To investigate writable-data usage | docs/18 for the tentative reference and read-only report |
-| To bench-test something in the VM lab before the car | docs/14 (WIP — the lab is not yet packaged in-repo) |
+| To bench-test something in the VM lab before the car | docs/14 overview → docs/22 build (fidelity/usable) and docs/24 for authentic-UI reference |
 | To build a fidelity or usable VM from your own firmware | docs/22 → `scripts/22_build_vm.sh` → `tools/vm/build_vm.py` |
 | To capture runtime assets from your own car | docs/23 → `tools/car-assets/` (read-only inventory or USB dump) |
+| To screenshot or debug the live car UI (devloop) | docs/32 → `packages/scourge-shot/` |
+| To see authentic userland/Home UI evidence in the external stock-init VM | docs/24 (local-only checkout; no code is vendored) |
 | To understand the exploit | docs/01 (no mitigation content in ours; upstream's is linked via docs/13) |
 | Legal/safety framing | docs/12 |
 
@@ -160,7 +167,7 @@ repo.
     material never gets our header.
 - Package installers follow the docs/06 house rules (manifest, stock-hash
   guards, backups, idempotency, explicit status lines).
-- Docs are numbered `docs/01–23`; UI research lives in `docs/ui/`.
+- Docs are numbered `docs/01–33`; UI research lives in `docs/ui/`.
 - `tools/car-assets/` is a first-party capture/extraction lane. Its outputs
   (`captures/`, `car-assets/`) are local-only and gitignored; tests live under
   `tools/vm/tests/` so the VM gate covers them.

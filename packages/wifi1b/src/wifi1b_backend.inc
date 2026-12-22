@@ -2995,12 +2995,12 @@ static bool ssh_start(void)
     if (usb0_present() && !usb0_fw_open(chosen))
         log_msg("SSH: usb0 firewall rule failed (nonfatal); dropbear will still bind");
 
-    const char *bin = file_exists(DROPBEAR_BIN) ? DROPBEAR_BIN : DROPBEAR_MULTI;
-    const char *keygen = file_exists(DROPBEAR_KEY) ? DROPBEAR_KEY : NULL;
-    char edkey[512], rsakey[512];
+    char bin[600], keygen[600], edkey[512], rsakey[512];
+    dropbear_cmd(bin, sizeof(bin), false);
+    dropbear_cmd(keygen, sizeof(keygen), true);
     snprintf(edkey, sizeof(edkey), SSH_DIR "/dropbear_ed25519_host_key");
     snprintf(rsakey, sizeof(rsakey), SSH_DIR "/dropbear_rsa_host_key");
-    if (keygen) {
+    if (keygen[0]) {
         if (!file_exists(edkey)) sh("%s -t ed25519 -f %s >> " APP_DIR "/ssh.log 2>&1", keygen, edkey);
         if (!file_exists(rsakey)) sh("%s -t rsa -s 2048 -f %s >> " APP_DIR "/ssh.log 2>&1", keygen, rsakey);
     }

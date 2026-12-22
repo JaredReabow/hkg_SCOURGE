@@ -26,12 +26,11 @@ args = parser.parse_args()
 def emit(dest):
     dest.mkdir(parents=True, exist_ok=True)
     text = args.qml.read_text()
-    tile_types = ['Battery']
-    if re.search(r'\bWifiTile\s*\{', text):
-        tile_types.append('Wifi')
-    tile_types.extend(['Tweaks', 'Reboot'])
-    if 'id: wifi1bTile1' in text:
-        tile_types.append('Wifi1b')
+    tile_types = [
+        tile for tile in ('Battery', 'Wifi', 'Tweaks', 'Reboot', 'Wifi1b', 'Scourge')
+        if f'id: {tile.lower()}Tile1' in text
+    ]
+    assert tile_types, 'no first-party tile found'
     start = text.index('    // SCOURGE_LAYOUT_V2')
     helpers = text[start:text.index('    function getPageDisplayListModel(index)', start)]
     tiles = []
@@ -50,7 +49,12 @@ def emit(dest):
         tiles.append(f'Item {{ x: {page - 1} * 1920; width: 1920; height: 720\n'
                      f'Item {{ id: {menu}; x: 42; y: 135 }}\n' + '\n'.join(blocks) + '\n}')
     for tile in tile_types:
-        app = tile.lower() if tile in ('Battery', 'Wifi', 'Wifi1b') else 'tweaks'
+        if tile == 'Scourge':
+            app = 'scourge-ui'
+        elif tile in ('Battery', 'Wifi', 'Wifi1b'):
+            app = tile.lower()
+        else:
+            app = 'tweaks'
         source = packages / app / f'artifacts/qml/AppHomeScreen/qml_eco3.0/component/{tile}Tile.qml'
         component = source.read_text()
         component = re.sub(r'^import (?:HMIEVENTS|AppHome_Enum).*\n', '', component, flags=re.M)

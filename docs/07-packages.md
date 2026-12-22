@@ -1,3 +1,7 @@
+> **Status:** Battery/WiFi/Tweaks are still on the existing installers; the
+> package-manager migration is not complete. TOCTOU V0.7 and `sigfree` are
+> experimental; V0.7 booted in the VM lab but is not car-validated.
+
 # 07 — The packages (Battery, WiFi, Tweaks, Java, Rust)
 
 TARGET: Ioniq 5 Gen5W_L (Linux), firmware 260128 (EU), theme
@@ -5,7 +9,7 @@ TARGET: Ioniq 5 Gen5W_L (Linux), firmware 260128 (EU), theme
 them flashes firmware, touches the updater, the bootloader, or partitions. **Status is marked per feature — these are research-quality
 packages under active development, not finished products.**
 
-## Status matrix (2026-11, refreshed)
+## Status matrix (2026-12, refreshed)
 
 | Package | Feature | Status |
 |---|---|---|
@@ -13,24 +17,28 @@ packages under active development, not finished products.**
 | Tweaks | Cluster + infotainment amber/night-mode fixes (follow the vehicle's blue-light setting, Hyundai's own gamma table) | WIP — almost working |
 | Tweaks | Automatic DST (IANA zone → `APP_SETTING_CLOCK_DAYLIGHTSAVETIME`) | WIP — almost working |
 | Tweaks | Hyundai OTA block (vendor `setOFFlineMode`, keeps USB updates) | WIP — off by default |
-| Tweaks | **Reboot app** — fourth tile + stock Yes/No modal; clean `systemctl reboot` with a micom `SetETCCPUWDTReset` fallback after 20 s; update guard; driving allowed with a nav/media/camera warning; SMACK `_` hard gate | WIP — host-tested; VM/car pending |
-| Battery | Tile + full-screen overlay (temp, SoC, heater state and battery-care instant power) | WIP — almost working; installer retries a failed copy after unlinking the destination and verifies the running daemon matches the payload (`daemon_fresh`; force-restarts a stale one) |
-| Battery | Preheat engage — full WiCAN sequence mimicry: `0x0C7` burst at 40 ms pacing + `0x4E8`/`0x4CC` cluster countdown; blocked at ≥ 21 °C min-cell temp; a no-status start is reported `requested_unconfirmed` after the 70 s timeout (never assumed active; `precond_confirmed` in `/status`); exhausted retries end with a cleanup stop burst | WIP — safety-interlocked |
-| Battery | Cluster preheat countdown (WiCAN `0x4E8`+`0x4CC` layout) + standalone "Cluster display test" toggle | WIP — replaces the earlier synthetic `0x4ED` |
+| Reboot | **Managed Reboot package** — own `RebootTile`/`RebootPage` and an independent daemon on `127.0.0.1:8092`; clean `systemctl reboot` with a micom `SetETCCPUWDTReset` fallback after 20 s; update interlock; own `/rw_data/reboot`; driving allowed with a warning; no settings-package dependency | WIP — offline plan/apply and host daemon tests only; VM/car pending. The legacy build-5 Tweaks installer still bundles the old Reboot endpoint at 8091; that bundle is historical, not the package-platform shape |
+| Battery | Tile + full-screen Sol-High overlay: 384/960/504 wide and 720/500 narrow, battery/SoC/outside cards, Canvas DC charge curve with red X (now) and red ring (21 °C), preheat ETA + Start/Stop, charge door, warnings; no main-page console | WIP — rewritten page passes host Qt Quick tests and vendor Qt 5.4 qmllint; on-car layout pending |
+| Battery | Local stats/models: sparse 1 °C x 5 % SoC DC charge histograms (two-session support, nearest-cell fallback, durable sequence dedupe, torn-tail recovery), 1 °C preheat buckets up to 21 °C split by ambient band, battery-care watt proxy trusted only while preheating at <=21 °C, compact journal + aggregate, periodic on-device model, `/model`/`/stats`, background USB stats export | WIP — host model tests pass; `0x30E` can1 decode and on-device model not yet car-validated |
+| Battery | Preconditioning start/stop — full WiCAN sequence mimicry: conditioning-mode enable/settle, `0x4ED` nav override at 5 Hz, `0x0C7` burst at 40 ms pacing + optional `0x4E8`/`0x4CC` cluster countdown; blocked at ≥ 21 °C min-cell temp; a no-status start is reported `requested_unconfirmed` after the 70 s timeout (never assumed active; `precond_confirmed` in `/status`); exhausted retries end with a cleanup stop burst | WIP — preheat car-validated 2026-12-08 in READY/gear 5 (0x2AD 0x10, 18 → 21 °C); Park and opt-in cluster countdown not car-validated |
+| Battery | Cluster preheat countdown (WiCAN `0x4E8`+`0x4CC` layout) + “Show preheat countdown” toggle; off by default to avoid destination flicker | WIP — opt-in host-validated; car countdown test pending |
 | Battery | Charge door open/close with the factory `0x4A2` arm frames (all-FF then `DF` open, `EF` close; `0x4C5` is not a door command; per-child status tracking; gear/Park gate disabled while `0x036` is unreliable; observed-cable veto, unknown cable advisory) | WIP — frames dbus-1.8-validated in the VM |
 | Battery | Micom sender whitelist workaround: the vendor service only accepts CAN sends from `AppHomeScreen`/`TmsRemoteApp`/`micommanager_userspace`/`CANService`; the installer copies the vendor `dbus-send` to `CANService` and a wrapper keeps it alive for the `/proc/<pid>/exe` check. Documented in `packages/battery/docs/MICOM_WHITELIST.md` | WIP — decompiled check and VM message validated; on-car `--micom-check`/`--micom-test` pending |
 | Battery | `0x2FC` min-cell temp: byte2 (Gen3High) default, byte4 (Gen2) via `--temp-byte 4`, transient-zero hold; `0x152` fallback removed; `batt_b2`/`batt_b4`/`batt_age_ms` in `/status` and footer | WIP — host-tested; on-car byte selection pending |
 | Battery | `0x25D` battery-conditioning status (`EV_BatteryConditioning`) and raw `0x036` gear frame with both factory byte decodes, shown in the footer | WIP — settles the gear byte offset on-car |
 | Battery | Steering-wheel Home/Star closes the overlay (session-bus monitor → `home_seq`); micom send health + daemon version in the footer | dbus 1.8.20-validated in the VM; pending on-car |
 | Battery | Privileged daemon/helpers run in the installer's own SMACK context (`_` in the normal USB flow): `SMACK64EXEC` hard readback gate, `CANService`/`micom-send`/`dbus-monitor` helpers, live `/proc/<pid>/attr/current` check, `smack_*` fields in `/status` | WIP — mirrors the WiFi `_`-daemon pattern; `SmackProcessLabel` is unusable on this kernel |
-| Battery | Logging: wide-layout live console (Daemon/Install, 2 s refresh), header Save logs, `GET /logs` + `POST /logs/dump`, timestamped USB bundles with `state.txt`; error dumps on micom/preheat/door failures, persisted 10-minute throttle, newest 5 kept | WIP — bundle/console host- and VM-validated; on-car USB dump pending |
+| Battery | Logging and details: modal Details sheet with Daemon/Install live log, debug footer, countdown toggle, **Export drive statistics** (separate from **Save diagnostic logs**), `GET /logs` + `POST /logs/dump` + `POST /stats/export`, timestamped USB bundles/dirs; error dumps on micom/preheat/door failures, persisted 10-minute throttle, newest 5 kept | WIP — bundle/console/stats-export host- and VM-validated; on-car USB dump pending |
 | WiFi | WLAN client + AP modes on the onboard Broadcom radio; USB detection scans real mount points (no fstype whitelist — the car's exFAT reports as `texfat`, docs/02); ConnMan agent-flow client connect; command forms verified against the shipped binaries | WIP — VM-validated on the vendor kernel/Qt; on-car retest pending |
 | WiFi | SSH server (static dropbear, `car`/`electric`, port 2222) + `wifi.txt`/`authorized_keys` import; daemon/dropbear carry the SMACK floor label | WIP — VM-validated; on-car retest pending |
 | WiFi | Wireless CarPlay AP (ConnMan tether with `--appinfo 1` + CarPlay IE + iAP2/mdns); Home/Star closes the overlay via the session-bus `home_seq` watcher | VM-validated up to the radio; needs on-car iPhone validation |
-| Wifi1b | Standalone or side-by-side CarPlay AP/client app: static `wpa_supplicant`, own DHCP server/client, key-only dropbear on 2224, separate `/rw_data/wifi1b`, service and HTTP :8093; additive `Wifi1bPage`/`Wifi1bTile` on the canonical Battery/Tweaks/Reboot base | WIP — offline-tested; no car/iPhone validation |
+| Wifi1b | Standalone or side-by-side CarPlay AP/client app: static `wpa_supplicant`, own DHCP server/client, key-only dropbear on 2224, separate `/rw_data/wifi1b`, service and HTTP :8093; additive `Wifi1bPage`/`Wifi1bTile` on the canonical Battery/Tweaks/Reboot base | WIP — installed and key-only SSH path exercised on the car 2026-12-08; install/restore flow and CarPlay/iPhone still unvalidated |
 | Wifi1b | Wireless CarPlay research (C1–C3): bounded wire codec, bootstrap state machine, SPP RX hook and native/OEM auth probes | WIP — unit-tested source only; not activated by the installer, live ABI pending |
+| Scourge-shot | **Live car UI screenshots (devloop)**: schema-2 manager package; on-car `weston-screenshooter` CLI + `scourge-shot-put` desktop puller | Car-validated 2026-12-15 on 260128 for install/capture/pull and log_data storage/100 MiB rotation (v0.2.1; single package; CLI used the issue-#10 dev override); host tests pass; the manager apply path remains WIP — see `docs/32-car-devloop.md` |
+| Network tools | **SCP/SFTP/Wget**: legacy live installer (schema-2 is blocked because manager `files` may only write package-owned paths, not `/usr/bin` or `/usr/libexec`); `scp`/`dbclient` are the wifi core's dropbearmulti applets, with static OpenSSH `sftp`/`sftp-server`/`ssh` and GNU wget; no daemon, listener, account or service; rides the existing key-only SSH listener | WIP — offline-validated only (static-link gate, fake-root install/rerun/symlink+destination refusal/tamper refusal/uninstall, sftp client↔server, scp sink, HTTPS good/expired cert), car pending — `packages/net-tools/` |
 | All | Install/restore/diag through the failsafe, base detection, coexistence | Proven pattern (combo v4 flow: install order battery → wifi → tweaks, reverse restore; Wifi1b standalone is battery → tweaks → wifi1b) |
 | Java | **Headless Temurin 25 runtime** for JAR apps/daemons; `/rw_data/java`, app JARs in `/rw_data/java-apps`, no GUI, no `javac` default | WIP — VM-validated (vendor + compat kernel); car-pending — `packages/java/` |
+| AirPlay | **Experimental AirPlay mirroring receiver**: static-musl Rust daemon, vendor `mfxdecode`/`mfxsink`, AAC-ELD audio, `libdns_sd` mDNS and ivi foreground helper; default park-only, no PIN | WIP — offline/host validated, video mirror car-observed, audio car-observed silent (FAIL, isolation pending). WIP checkpoint on `main`, not car-validated; see `docs/27-airplay.md` |
 
 Per-package detail: `packages/<pkg>/README.md` + `SPEC.md` + `docs/`.
 
@@ -38,17 +46,19 @@ Per-package detail: `packages/<pkg>/README.md` + `SPEC.md` + `docs/`.
 
 | | Battery | WiFi | Tweaks |
 |---|---|---|---|
-| QML | `BatteryTile` + `BatteryPage` overlay (z 2000, y 90/h 630) + wide-layout live log console | `WifiTile` + `WifiPage` (4 tabs) | `TweaksTile` + `TweaksPage`; `RebootTile` + `RebootPage` modal (z 2000, y 90/h 630); AppStandbyClock disclaimer patches |
-| Daemon | `battery_daemon` (static; I-CAN `0x2FC`/`0x326`, micom D-Bus commands incl. the WiCAN preheat sequence; HTTP :8088 + `status.json` mirror; `home_seq` watcher for steering-wheel Home/Star; version + send-health in `/status`) | `wifi_daemon` (static; WLAN/AP state machine; HTTP :8090) | `tweaks_daemon` (static; gamma/projection/DST/OTA/reboot; HTTP :8091; `home_seq` watcher) + `tweaks_persist` (vendor-dynamic) + `wrandr` wrapper |
+| QML | `BatteryTile` + Sol-High `BatteryPage` overlay (z 2000, y 90/h 630) with charge curve, preheat ETA and Details sheet | `WifiTile` + `WifiPage` (4 tabs) | `TweaksTile` + `TweaksPage`; AppStandbyClock disclaimer patches. The legacy bundle also carries `RebootTile` + `RebootPage`; the managed split ships those in the independent `reboot` package |
+| Daemon | `battery_daemon` (static; I-CAN `0x2FC`/`0x326`, can1 `0x30E`, compact stats + on-device models, micom D-Bus commands incl. the WiCAN preheat sequence; HTTP :8088 + `status.json` mirror; `home_seq` watcher for steering-wheel Home/Star; version + send-health in `/status`) | `wifi_daemon` (static; WLAN/AP state machine; HTTP :8090) | `tweaks_daemon` (static; legacy gamma/projection/DST/OTA/reboot; HTTP :8091; `home_seq` watcher) + `tweaks_persist` (vendor-dynamic) + `wrandr` wrapper; managed split: `tweaks-core` on 8091 and the independent `reboot` daemon on 8092 |
 | Service | `battery-daemon.service` | `wifi-daemon.service` | `tweaks-daemon.service` |
 | Extras | icons (generated) | static `dropbearmulti`, `car` user (UID 0), firewall rule, `wifi.txt`/`authorized_keys` import | IANA tzdata (fetched at build), `zoneinfo` tree |
 
 Tiles are placed by the shared first-empty-slot allocator with a fixed
 install ordinal (Battery=1, WiFi=2, Tweaks=3, Reboot=4) so they never fight
 over a page; installers detect the current base (stock / each other's previous
-installs) and pick the matching QML variant. Reboot ships inside the Tweaks
-package rather than as a fourth package, so selecting Tweaks also installs
-the Reboot tile and daemon endpoint.
+installs) and pick the matching QML variant. That ordinal and the shared QML
+shape are the legacy installer path. The managed package split ships Reboot as
+the independent `reboot` package with its own tile/page and an 8092 daemon;
+the legacy build-5 Tweaks installer still bundles the old Reboot endpoint at
+8091 and is historical.
 
 The optional **Java** package is a base runtime, not a UI app. It installs
 `/rw_data/java/{runtime-25.0.5.1+2,current,env.sh}`, creates

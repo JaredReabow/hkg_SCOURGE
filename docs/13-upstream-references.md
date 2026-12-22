@@ -43,11 +43,26 @@ available firmware as the official Navigation Updater, no login).
 `.ver` checksums). Releases are SSH-signed; verify per the upstream
 instructions.
 
+## AirPlay references (experimental `docs/27`)
+
+| Resource | What |
+|---|---|
+| [rust-airplay/rust-airplay](https://github.com/rust-airplay/rust-airplay) | Pure-Rust AirPlay 1/2 receiver library used by `packages/airplay`; pinned at `e14c9dd...`, GPL-3.0-or-later. Its notices record the UxPlay/PlayFair provenance. |
+| [FDH2/UxPlay](https://github.com/FDH2/UxPlay) | Mature C++ AirPlay mirroring receiver; protocol reference and fallback comparison. |
+| [f-io/LIVI](https://github.com/f-io/LIVI) | Full Rust/Slint head unit with an AirPlay module; useful reference/fallback, not a drop-in receiver. GPL-3.0-or-later with its attribution term. |
+| [mitsuhiko/tvpipe](https://github.com/mitsuhiko/tvpipe) | Apache-2.0 AirPlay/Cast sender; optional test-only peer for repeatable mirror tests. Never installed on the unit. |
+| [EstebanKubata/playfair](https://github.com/EstebanKubata/playfair) | The PlayFair FairPlay-helper lineage recorded by `rust-airplay`; no code is committed here. |
+
+The OEM `libAirPlay.so`/`AppProjection` path is the CarPlay wireless transport,
+not a documented generic AirPlay mirroring API. The experiment does not drive
+or replace it.
+
 ## Ecosystem
 
 | Resource | What |
 |---|---|
 | [JaredReabow/ioniq-5-Reverse-Engineering](https://github.com/JaredReabow/ioniq-5-Reverse-Engineering) | Foundational Ioniq 5 RE work (credited by the TOCTOU repo) and the public authentic-boot VM notes: `esinit` → systemd, the 17-partition GPT projection, software-GL/pixman substitutions and the Weston input module. No license; SCOURGE reimplements concepts and does not copy code. |
+| [CloudPapi/ioniq5-gen5w_l-vm](https://github.com/CloudPapi/ioniq5-gen5w_l-vm) | Public stock-init VM: vendor `esinit` → systemd → Weston/apps under a mainline kernel, software GL, MCU emulator, CAN bridge, touch/keys. No license; local reference only, not vendored. |
 | [CloudPapi/gen5w-s5w_l-usb2root](https://github.com/CloudPapi/gen5w-s5w_l-usb2root) | Public `VarUpgrade`/TER root-path work and the `esinit` secure-console observation. Reference only; no license and no VM harness. |
 | [coopermarino/2022-cerato-au-jailbreak](https://github.com/coopermarino/2022-cerato-au-jailbreak) | Sibling Gen5W VM/RE notes (engineer-mode PINs, lms/ASF parser findings, QEMU launcher). Background reference only; no license. |
 | The Gen5W Discord | The community behind this work; SCOURGE has a channel there (see README) |

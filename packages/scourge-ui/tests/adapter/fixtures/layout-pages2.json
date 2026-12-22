@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "revision": 7,
+  "pages": 2,
+  "cells_per_page": 12,
+  "fallback_available": true,
+  "tiles": [
+    {
+      "tile_id": "alpha",
+      "package": "alpha",
+      "order": 10,
+      "page": 1,
+      "cell": 0,
+      "tile_qml": "component/scourge-packages/alpha/Tile.qml",
+      "page_qml": "HomeScreen/scourge-packages/alpha/Page.qml",
+      "icon": "component/scourge-packages/alpha/assets/alpha_n.png",
+      "allow_driving": false
+    },
+    {
+      "tile_id": "beta",
+      "package": "beta",
+      "order": 20,
+      "page": 1,
+      "cell": 7,
+      "tile_qml": "component/scourge-packages/beta/Tile.qml",
+      "page_qml": "HomeScreen/scourge-packages/beta/Page.qml",
+      "icon": "",
+      "allow_driving": true
+    },
+    {
+      "tile_id": "g",
+      "package": "gamma",
+      "order": 30,
+      "page": 2,
+      "cell": 3,
+      "tile_qml": "component/scourge-packages/gamma/tiles/g/Tile.qml",
+      "page_qml": "HomeScreen/scourge-packages/gamma/pages/g/Page.qml",
+      "icon": "",
+      "allow_driving": false
+    }
+  ],
+  "all_apps": []
+}

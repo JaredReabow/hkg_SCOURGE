@@ -1,0 +1,46 @@
+{
+  "schema": 2,
+  "packages": [
+    {
+      "legacy_id": "tweaks",
+      "package": "tweaks-legacy",
+      "version": "0.1.0",
+      "lineage": "scourge.tweaks",
+      "display_name": "Tweaks (legacy)",
+      "inventory_path": "/rw_data/tweaks",
+      "service": "tweaks-daemon.service",
+      "service_probe": null,
+      "sets": [
+        {
+          "set_id": "tweaks-a1",
+          "set_source": "legacy-installer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "capture_status": "captured",
+          "files": [
+            {
+              "path": "/rw_data/tweaks/tweaks_daemon",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "size": 1,
+              "mode": 493
+            },
+            {
+              "path": "/rw_data/tweaks/tweaks_persist",
+              "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "size": 1,
+              "mode": 493
+            }
+          ],
+          "external_files": [],
+          "owner_links": [],
+          "owner_data": [
+            "/rw_data/tweaks"
+          ],
+          "accounts": []
+        }
+      ],
+      "host_variants": [],
+      "restore_source": "/rw_data/tweaks/backup/latest",
+      "migration": {},
+      "provides": []
+    }
+  ]
+}

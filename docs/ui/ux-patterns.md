@@ -39,12 +39,19 @@ feedback. Toned-down stock tiles do no-beep-no-click — but they *look* disable
 - [ ] Watch `onDrivingRestrictionChanged` and abort in-progress flows (text entry, toggles) when it flips true
 - [ ] For a global, above-any-app warning use a SystemPopup (deployment-modes.md §E) instead
 
-**Documented exception:** the Tweaks **Reboot** app deliberately does not use
+**Documented exceptions:** the Tweaks **Reboot** app deliberately does not use
 `drivingRestriction`. It warns that navigation, media and camera views will be
 unavailable for about a minute, but allows the restart while driving or in
 gear so the owner can recover a misbehaving head unit without shutting the car
-down. Do not "fix" this into a parked gate without an explicit product
-decision; the update-process guard is separate and remains.
+down. The **Tweaks** control surface is also explicitly usable while moving by
+owner decision (all ten controls carry `allow_driving: true`); do not
+park-gate or silently disable it. The **Battery** page is a third owner-approved
+motion surface: its manifest tile carries `allow_driving: true` and the page
+declares `drivingPolicy: "allow"`, so the adapter opens it directly in motion
+with no per-open confirmation or dialog. Its preheat Start still requires
+READY and the charge-door daemon guardrail is unchanged; do not add a page
+lockout. The update-process interlock and the migration/adoption Park gates are
+separate and remain.
 
 ---
 

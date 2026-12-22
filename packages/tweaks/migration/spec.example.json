@@ -1,0 +1,128 @@
+{
+  "schema": 1,
+  "legacy_id": "tweaks",
+  "adopt_package": "tweaks-legacy",
+  "marker": "/rw_data/tweaks/.scourge-split-v1",
+  "stock_backup": "/rw_data/tweaks/backup",
+  "config": "/rw_data/tweaks/config.conf",
+  "legacy_service": "tweaks-daemon.service",
+  "unsigned": false,
+  "required_ids": ["tweaks-core", "tweaks", "reboot"],
+  "bundles": [
+    {"id": "tweaks-core", "path": "/path/to/tweaks-core.scpkg"},
+    {"id": "tweaks", "path": "/path/to/tweaks.scpkg"},
+    {"id": "tweaks-night-mode", "path": "/path/to/tweaks-night-mode.scpkg"},
+    {"id": "tweaks-deep-red", "path": "/path/to/tweaks-deep-red.scpkg"},
+    {"id": "tweaks-disclaimer", "path": "/path/to/tweaks-disclaimer.scpkg"},
+    {"id": "tweaks-auto-dst", "path": "/path/to/tweaks-auto-dst.scpkg"},
+    {"id": "tweaks-ota-block", "path": "/path/to/tweaks-ota-block.scpkg"},
+    {"id": "reboot", "path": "/path/to/reboot.scpkg"}
+  ],
+  "retire": [
+    {"path": "/rw_data/tweaks/tweaks_daemon", "remove": true},
+    {"path": "/rw_data/tweaks/tweaks_persist", "remove": true},
+
+    {"path": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/TweaksPage.qml", "remove": true},
+    {"path": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/RebootPage.qml", "remove": true},
+    {"path": "/app/share/AppHomeScreen/qml_eco3.0/component/TweaksTile.qml", "remove": true},
+    {"path": "/app/share/AppHomeScreen/qml_eco3.0/component/RebootTile.qml", "remove": true},
+    {"path": "/app/share/AppHomeScreen/qml_eco3.0/component/TweaksSwitch.qml", "remove": true},
+    {"path": "/app/share/AppHomeScreen/qml_eco3.0/component/TweaksButton.qml", "remove": true},
+    {"path": "/app/share/AppHomeScreen/qml_eco3.0/component/TweaksZonePicker.qml", "remove": true},
+    {"path": "/app/share/AppHomeScreen/tweaks", "remove": true},
+
+    {
+      "path": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml",
+      "restore": "latest/HomeScreen/QHMI_HomeScreenMain_Advanced.qml",
+      "sha256": "<sha256 of this stock backup file>"
+    },
+    {
+      "path": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Wide.qml",
+      "restore": "latest/HomeScreen/QHMI_HomeScreenMain_Wide.qml",
+      "sha256": "<sha256 of this stock backup file>"
+    },
+    {
+      "path": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/Screen_HomeScreen_AllMenus.qml",
+      "restore": "latest/HomeScreen/Screen_HomeScreen_AllMenus.qml",
+      "sha256": "<sha256 of this stock backup file>"
+    },
+    {
+      "path": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/Screen_HomeScreen_Submenu_Setup.qml",
+      "restore": "latest/HomeScreen/Screen_HomeScreen_Submenu_Setup.qml",
+      "sha256": "<sha256 of this stock backup file>"
+    },
+    {
+      "path": "/app/share/AppHomeScreen/qml_eco3.0/component/QCustomizedMenuListAllowEmpty.qml",
+      "restore": "latest/component/QCustomizedMenuListAllowEmpty.qml",
+      "sha256": "<sha256 of this stock backup file>"
+    },
+    {
+      "path": "/app/share/AppHomeScreen/qml_eco3.0/component/common/Q_ThemeImage.qml",
+      "restore": "latest/component/common/Q_ThemeImage.qml",
+      "sha256": "<sha256 of this stock backup file>"
+    },
+
+    {
+      "path": "/app/share/AppStandbyClock/qml_eco3.0/main.qml",
+      "restore": "latest/AppStandbyClock/qml_eco3.0/main.qml",
+      "sha256": "<sha256 of this stock backup file>",
+      "optional": true
+    },
+    {
+      "path": "/app/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm.qml",
+      "restore": "latest/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm.qml",
+      "sha256": "<sha256 of this stock backup file>",
+      "optional": true
+    },
+    {
+      "path": "/app/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm_Profile.qml",
+      "restore": "latest/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm_Profile.qml",
+      "sha256": "<sha256 of this stock backup file>",
+      "optional": true
+    },
+    {
+      "path": "/app/share/AppStandbyClock/new_qml/main.qml",
+      "restore": "latest/AppStandbyClock/new_qml/main.qml",
+      "sha256": "<sha256 of this stock backup file>",
+      "optional": true
+    },
+    {
+      "path": "/app/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm.qml",
+      "restore": "latest/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm.qml",
+      "sha256": "<sha256 of this stock backup file>",
+      "optional": true
+    },
+    {
+      "path": "/app/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm_Profile.qml",
+      "restore": "latest/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm_Profile.qml",
+      "sha256": "<sha256 of this stock backup file>",
+      "optional": true
+    },
+    {
+      "path": "/app/share/AppStandbyClock/qml_genesis/main.qml",
+      "restore": "latest/AppStandbyClock/qml_genesis/main.qml",
+      "sha256": "<sha256 of this stock backup file>",
+      "optional": true
+    },
+    {
+      "path": "/app/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm.qml",
+      "restore": "latest/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm.qml",
+      "sha256": "<sha256 of this stock backup file>",
+      "optional": true
+    },
+    {
+      "path": "/app/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm_Profile.qml",
+      "restore": "latest/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm_Profile.qml",
+      "sha256": "<sha256 of this stock backup file>",
+      "optional": true
+    },
+
+    {"path": "/etc/systemd/system/tweaks-daemon.service", "remove": true},
+    {
+      "path": "/usr/bin/wrandr",
+      "restore": "wrandr.orig",
+      "sha256": "<sha256 of the stock wrandr backup file>"
+    },
+    {"path": "/usr/bin/wrandr.real", "remove": true}
+  ]
+}

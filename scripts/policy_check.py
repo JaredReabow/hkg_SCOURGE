@@ -308,11 +308,14 @@ IGNORE_PROBES = (
     "packages/wifi/base/stock/probe.qml",
     "packages/tweaks/base/stock/probe.qml",
     "packages/battery/base/stock/probe.qml",
-    "input/mango-rootfs.tar.gz",
+    # Probe the root entries, not a child: a locally symlinked input/ or
+    # third_party/ is "beyond a symbolic link", which git check-ignore
+    # cannot resolve. Ignoring the root covers the whole tree/symlink.
+    "input",
     "work/rootfs/probe.img",
     "out/probe.img",
     "binroot/probe.img",
-    "third_party/upstream/probe.py",
+    "third_party",
     "tools/vm/runs/probe/result.json",
     "config/key.local",
     "config/paths.local.env",

@@ -1,0 +1,142 @@
+# AirPlay schema-2 package scaffolding (WIP, draft)
+
+**Status: offline-validated scaffolding. The Phase 1B schema-2 planner/apply
+and Park gate are on main (manager 0.7.0), and both bundles produce a
+successful `plan` (with the package-UI and unsigned-smoke hard warnings).
+Runtime service control (`POST /service`) and the adapter host are still
+missing, and nothing here is car-validated; do not deploy these bundles to a
+vehicle as a finished package.** The normal legacy USB lane
+remains `packages/airplay/scripts/build_payload.sh` until the package-platform
+workstream validates install/rollback/signing/UI hosting.
+
+This directory holds the source manifests, config examples, and variant-specific
+notices used by `scripts/build_scpkg.py`. The script produces
+two schema-2 `.scpkg` bundles:
+
+| Bundle | id | Policy | Safety |
+|---|---|---|---|
+| `airplay-<version>.scpkg` | `airplay` | `video_policy=park_only` | Default, fail-closed |
+| `airplay-owner-override-<version>.scpkg` | `airplay-owner-override` | `video_policy=always` | **UNSAFE** owner override |
+
+The normal package has lineage `scourge.airplay`; the unsafe variant has
+lineage `scourge.airplay.owner-override`, its own id, adapter paths, unit and
+`/rw_data/airplay-owner-override` data. They declare a hard conflict with each
+other, so only one can be installed at a time; the platform must also classify
+the owner override as a security-reduction H1 warning.
+
+## Schema note
+
+The manifests follow the schema-2 shape accepted by the manager on main:
+`lineage`, `class`, `scope`, `ui.tiles`, `relations`, `system_changes`,
+service activation, `data`, and validation facets. They intentionally do
+**not** carry draft-only keys such as `schema_status`/`_schema_note`, a
+schema-1 compatibility bridge, `install.sh`, or `manifest.md5`.
+
+If the Phase 1B planner needs a different encoding, update the two manifests
+and `tests/test_scpkg.py` together; do not add a bridge.
+
+## Install layout declared by both variants
+
+```
+/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay/Tile.qml
+/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/airplay/assets/airplay_icon_{n,d}.png
+/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/airplay/Page.qml
+/app/share/scourge/packages/airplay/bin/airplay-receiver
+/app/share/scourge/packages/airplay/bin/airplay-helper
+/app/share/scourge/packages/airplay/bin/airplay-audio          (optional until built)
+/app/share/scourge/packages/airplay/airplay.json.example
+/app/share/scourge/packages/airplay/licenses/THIRD_PARTY_NOTICES.md
+/etc/systemd/system/airplay-receiver.service
+
+# separate owner-override bundle
+/app/share/AppHomeScreen/qml_eco3.0/.../scourge-packages/airplay-owner-override/...
+/app/share/scourge/packages/airplay-owner-override/bin/...
+/app/share/scourge/packages/airplay-owner-override/airplay.json.example
+/etc/systemd/system/airplay-owner-override.service
+/rw_data/airplay-owner-override/
+```
+
+`/rw_data/airplay` is preserved and never removed by the package. The normal
+receiver seeds `/rw_data/airplay/config.json` on first start; the package
+installs a reference `airplay.json.example` and never overwrites an existing
+owner config.
+
+The owner-override service passes
+`--config /rw_data/airplay-owner-override/config.json`. On first start that
+variant seeds its own config with `video_policy=always`, its own helper paths
+and its own data directory; the installed marker, not editable JSON, selects
+the variant. It never reads the normal `/rw_data/airplay` tree.
+
+The adapter tile has no fixed geometry and exposes `activated()`/`clicked()`
+plus `qmlGeneration` (effective manifest generation 1, because the current
+schema-2 `UiTile` model has no explicit `qml_generation` member). The page is
+passive under the platform host (`qmlGeneration`, `entry`, `pageHost`,
+`closeRequested`) and keeps standalone `open()`/`close()` for the legacy
+bootstrap. It reads `http_bind` and `data_dir` from the installed
+`airplay.json.example`, so the QML does not embed port 8096 or a variant data
+path.
+
+The systemd unit has no `[Install]` section, no `Wants=carplay_mdnsd.service`,
+and no `Restart=always`. The manifest declares `enable:false`, omits `start`
+and currently sets `runtime_control:false`; default Off is therefore an
+install-without-start state. `POST /service` and `runtime_control:true` remain
+unimplemented in the Phase 1B planner checkpoint. The package does not patch
+the shared HomeScreen QML;
+the adapter host owns tile placement and the page Loader. The legacy USB
+installer keeps its own `artifacts/systemd/airplay-receiver.legacy.service`
+copy so its `/rw_data` layout and enable-at-boot behaviour are not changed by
+this package unit. The owner-override package uses its own package, adapter,
+unit and `/rw_data/airplay-owner-override` paths.
+
+## Build
+
+```sh
+# signed: owner-supplied Ed25519 private key, never committed
+SCOURGE_SIGNING_KEY=/path/to/owner-ed25519.pem \
+    python3 packages/airplay/scripts/build_scpkg.py
+
+# or explicitly; --key-id names the trust-store key (default airplay-local)
+python3 packages/airplay/scripts/build_scpkg.py \
+    --key /path/to/key.pem --key-id owner-airplay
+
+# local smoke only: no signature, bundle is marked unsigned and not installable
+python3 packages/airplay/scripts/build_scpkg.py --allow-unsigned --no-build
+```
+
+Outputs go to `packages/airplay/out/scpkg/` (gitignored):
+`<id>-<version>.scpkg` plus a `.sha256` sidecar. Each archive contains
+`manifest.json`, `payload/`, and, when signed, `manifest.sig`. The Ed25519
+signature covers the exact bytes of `manifest.json`; there is no committed key
+or trust root here.
+
+`--no-build` reuses existing `build/airplay-receiver`,
+`build/airplay-helper`, and (if present) `build/airplay-audio`. The
+`AIRPLAY_RECEIVER_BIN`, `AIRPLAY_HELPER_BIN`, and `AIRPLAY_AUDIO_BIN`
+environment variables override those paths for tests.
+
+## Test
+
+```sh
+python3 packages/airplay/tests/test_scpkg.py
+```
+
+The test builds both variants unsigned with fake binaries and checks the
+manifest shape, destination paths, service semantics, config policy, variant
+relations, absence of legacy installer files/references, archive layout, and
+an ephemeral Ed25519 signature round trip.
+
+## Known blockers
+
+- The Phase 1B planner is on main and plans the package; apply/rollback and
+  runtime Start/Stop are not exercised. `POST /service` runtime control and
+  trust-store key distribution remain platform deliverables.
+- The adapter spike is on main and the offline Qt 6 adapter-host test passes,
+  but the vendor Qt 5 adapter and car remain
+  unproven.
+- The owner override needs explicit platform high-severity classification; do
+  not install that bundle until the platform classifies it.
+- The page reads the receiver HTTP bind from the package config
+  (`http_bind`); it no longer embeds a port. The manager control endpoint is
+  still a separate platform deliverable.
+- No car evidence exists for the adapter tile/page, service runtime control, or
+  the owner override. Keep this work WIP.

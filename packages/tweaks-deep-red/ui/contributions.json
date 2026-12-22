@@ -1,0 +1,24 @@
+{
+  "contract": "ui.contributions@1",
+  "schema": 1,
+  "host": "tweaks",
+  "host_abi": "ui.host.tweaks@1",
+  "package": "tweaks-deep-red",
+  "type": "control",
+  "controls": [
+    {
+      "id": "deep-red.enabled",
+      "kind": "toggle",
+      "title": "Deep red night mode",
+      "description": "Deep red tint while the Blue Light Filter is on.",
+      "group": "Display",
+      "order": 10,
+      "default": false,
+      "allow_driving": true,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    }
+  ]
+}

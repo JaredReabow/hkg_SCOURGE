@@ -1,9 +1,10 @@
 # VM build scripts — fidelity and usable profiles
 
-Status: **WIP — unit-tested build path; full image builds need loop/root and
-are not yet VM- or car-validated.** These scripts build local, gitignored
-workspaces from the owner's own decrypted rootfs. They do not download, decrypt
-or redistribute firmware.
+Status: **WIP — unit-tested; the fidelity GPT image was built and booted
+locally on 2026-11-26 through `esinit` to systemd Multi-User. Evidence is
+local-only. Authentic Weston/AppHomeScreen remains WIP.** These scripts build
+local, gitignored workspaces from the owner's own decrypted rootfs. They do not
+download, decrypt or redistribute firmware.
 
 ## What each profile is
 
@@ -12,6 +13,21 @@ or redistribute firmware.
   kernel and `init=/lib/systemd/esinit`.
 - **usable** — flat ext4 rootfs for the compat kernel (Mode C). UI assets and
   QML come from the car-assets lane; this profile is not policy evidence.
+
+## Inputs
+
+| Input | Fidelity | Usable | External authentic UI |
+|---|---|---|---|
+| extracted `work/rootfs` tree | required | required | local `prepare_firmware.sh` uses the car rootfs tar |
+| vendor `bzImage-4.1.27-abl` | required | reference copy | mainline 6.1 build |
+| `navi` / `new_gui` | optional | optional assets | needed for themed UI |
+| `AppHomeScreen` + `images/hmc` | not used | optional assets | recommended current UI |
+| `micom-dbus-sim` helper | optional | not used | external MCU emulator |
+| compat kernel/initramfs | not used | required | not used |
+| `/navi2/Data` maps (car; `/navi/Data` in the VM) | no | no | optional; Navigation frame only |
+
+The full source/profile table is in `docs/22-vm-build.md`. Car pull details are
+in `docs/23-car-assets.md`; the external checkout is in `docs/24-reference-vm.md`.
 
 ## Build a fidelity workspace
 
@@ -76,6 +92,12 @@ initramfs bytes stay gitignored and pinned.
 
 ## Fidelity boot checks
 
+Local validation (2026-11-26): the built vendor-kernel GPT image reached
+`Local File Systems` and `Multi-User System` through `esinit` and passed
+`--level systemd`; the failed units were the non-emulated CarPlay iAP2 service
+and `check-mount.service` (vendor script not executable, 203/EXEC). Neither
+blocks the target. Logs are local-only.
+
 ```sh
 python3 -B tools/vm/launch.py run --profile conformance \
   --scenario vendor-esinit-spi \
@@ -83,13 +105,12 @@ python3 -B tools/vm/launch.py run --profile conformance \
   --root-partition /dev/mmcblk0p5 \
   --kernel-image work/vm/fidelity/bzImage --timeout 300
 python3 -B tools/vm/fidelity/check-stock-boot.py \
-  tools/vm/runs/<run-id> --level esinit
+  tools/vm/runs/<run-id> --level systemd
 ```
 
-Required at `--level esinit`: `mmcblk0p5`, `FDE SUPPORT: No`, and
-`use fstab for non FDE`. This is not a full Weston/HMI claim. For a Multi-User
-fixture use `vendor-esinit-fixture` with `--level systemd`; AppHomeScreen/Weston
-evidence remains WIP.
+Required at `--level systemd`: `mmcblk0p5`, `Reached target Local File
+Systems`, and `Reached target Multi-User System`. This is not a full
+Weston/HMI claim. AppHomeScreen/Weston evidence remains WIP.
 
 ## Usable boot
 
@@ -98,6 +119,21 @@ python3 -B tools/vm/launch.py run --kernel compat \
   --rootfs work/vm/usable/rootfs.img \
   --profile research --scenario ui-smoke --qmp-screenshot
 ```
+
+## External authentic UI
+
+Authentic Home/Settings/Radio and a real Weston/launcher stack are provided by
+the local-only external stock-init VM (no license, not vendored):
+
+```text
+~/ioniq/vm/cloudpapi/prepare_firmware.sh
+~/ioniq5-gen5w_l-vm/                      external checkout
+~/ioniq/vm/cloudpapi/run_and_capture.sh
+```
+
+It uses the mainline 6.1 VM kernel, software GL and the MCU/CAN emulator, so it
+is an authentic-userland oracle, not policy or hardware evidence. See
+`docs/24-reference-vm.md` and the local `~/ioniq/vm/cloudpapi/README.md`.
 
 ## Limits and status
 

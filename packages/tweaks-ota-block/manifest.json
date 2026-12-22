@@ -1,0 +1,105 @@
+{
+  "schema": 2,
+  "id": "tweaks-ota-block",
+  "version": "0.1.0",
+  "class": "mod",
+  "display_name": "Ota Block",
+  "description": "Tweaks contribution package (manager-plan validated).",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "default_install": false,
+  "payload": [
+    {
+      "path": "ui/contributions.json",
+      "sha256": "fa8e23188abb584498c363f820613d5c95610712695c7d12a3a8e4e601c6ca3c",
+      "size": 543
+    }
+  ],
+  "files": [
+    {
+      "payload": "ui/contributions.json",
+      "destination": "/rw_data/scourge/packages/tweaks-ota-block/ui/contributions.json",
+      "sha256": "fa8e23188abb584498c363f820613d5c95610712695c7d12a3a8e4e601c6ca3c",
+      "size": 543,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "operations": [],
+  "services": [],
+  "permissions": {
+    "micom": []
+  },
+  "data": [
+    {
+      "path": "/rw_data/scourge/packages/tweaks-ota-block",
+      "purge_on_remove": false
+    }
+  ],
+  "lineage": "scourge.tweaks-ota-block",
+  "scope": "system",
+  "relations": {
+    "provides": [],
+    "requires": [
+      {
+        "name": "ui.host.tweaks",
+        "version": 1
+      },
+      {
+        "name": "tweaks.core",
+        "version": 1
+      }
+    ],
+    "conflicts": [],
+    "replaces": []
+  },
+  "system_changes": [],
+  "adopt": [],
+  "validation": {
+    "level": "offline-only",
+    "facets": [
+      "manager-plan"
+    ]
+  },
+  "ui": {
+    "tiles": [],
+    "contributions": [
+      {
+        "contract": "ui.contributions@1",
+        "schema": 1,
+        "host": "tweaks",
+        "host_abi": "ui.host.tweaks@1",
+        "package": "tweaks-ota-block",
+        "type": "control",
+        "controls": [
+          {
+            "id": "ota-block.enabled",
+            "kind": "toggle",
+            "title": "Block Hyundai OTA",
+            "description": "Stops Hyundai OTA updates from replacing firmware.",
+            "group": "Updates",
+            "order": 10,
+            "default": false,
+            "allow_driving": true,
+            "apply": {
+              "kind": "http",
+              "service": "tweaks-core"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

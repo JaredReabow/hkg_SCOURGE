@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "revision": 7,
+  "pages": 4,
+  "cells_per_page": 12,
+  "fallback_available": true,
+  "tiles": [
+    {
+      "tile_id": "alpha",
+      "package": "alpha",
+      "order": 10,
+      "page": 1,
+      "cell": 0,
+      "tile_qml": "component/scourge-packages/alpha/Tile.qml",
+      "page_qml": "HomeScreen/scourge-packages/alpha/Page.qml",
+      "icon": "component/scourge-packages/alpha/assets/alpha_n.png",
+      "allow_driving": false
+    },
+    {
+      "tile_id": "delta",
+      "package": "delta",
+      "order": 40,
+      "page": 4,
+      "cell": 0,
+      "tile_qml": "component/scourge-packages/delta/Tile.qml",
+      "page_qml": "HomeScreen/scourge-packages/delta/Page.qml",
+      "icon": "",
+      "allow_driving": false
+    }
+  ],
+  "all_apps": []
+}

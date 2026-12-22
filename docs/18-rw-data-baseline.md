@@ -64,6 +64,15 @@ each entry separately, so a top-level mount may be reported as its own tree.
 `du` may differ
 from `df` due to deleted-but-open files, reserved blocks, metadata or mounts.
 
+The experimental AirPlay package (`docs/27`) installs its binaries under
+`/app/share/scourge/packages/airplay/` (the legacy USB lane uses
+`/rw_data/airplay/bin`). Its package data is `/rw_data/airplay/`: a small
+config/identity set, a `status.json` mirror and bounded child logs. The
+owner-override variant uses `/rw_data/airplay-owner-override/` instead and
+never shares the normal tree. Treat both as package data: preserve them on
+restore, and measure growth rather than assuming the initial size. They do not
+write OEM data.
+
 Investigate growth over time, not only one snapshot. Check both `/rw_data` and
 `/log_data`; the observed `dlt/log` symlink points at `/log_data`, so that
 target's contents are not established by this archive. The sample DLT config

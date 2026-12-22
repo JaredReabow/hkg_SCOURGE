@@ -15,11 +15,11 @@ def check(text, required=("battery", "wifi", "tweaks", "reboot")):
     assert 'SCOURGE_LAYOUT_V2' in text, 'missing reactive layout schema'
     assert 'property bool customLayoutReady: false' in text, 'layout must start hidden'
     REQUIRED = required
-    for tile in ("hello", "battery", "wifi", "tweaks", "reboot", "wifi1b"):
+    for tile in ("hello", "battery", "wifi", "tweaks", "reboot", "wifi1b", "scourge"):
         for page in (1, 2, 3):
             ids = re.findall(r"\bid:\s*" + tile + "Tile" + str(page) + r"\b", text)
             assert len(ids) <= 1, f"duplicate {tile}Tile{page}"
-            match = re.search(r"\b(?:Hello|Battery|Wifi|Tweaks|Reboot|Wifi1b)Tile\s*\{\s*id:\s*"
+            match = re.search(r"\b(?:Hello|Battery|Wifi|Tweaks|Reboot|Wifi1b|Scourge)Tile\s*\{\s*id:\s*"
                               + tile + "Tile" + str(page) + r"\b([^{}]*)", text)
             if not match:
                 assert not re.search(r"\bid:\s*" + tile + "Tile" + str(page) + r"\b", text), f"unrecognized {tile}Tile{page} block"

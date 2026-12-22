@@ -1,0 +1,74 @@
+# AirPlay car-validation round (structured)
+
+**Entry criteria:** owner present; vehicle parked and off-road; rooted head unit
+with SSH; an iPhone/iPad; the M1/M2 USB payload; `airplay_diag.txt` from a
+read-only probe. Every step needs explicit owner confirmation. No step here is
+to be performed while driving.
+
+## R0 — read-only inventory
+
+Run the package diagnostic script (or `run_stuff_diag.sh`) and record:
+`uname`, GStreamer version and the `mfxdecode`/`mfxsink`/`avdec_aac`/`alsasink`
+properties, `/proc/asound/cards`, `/etc/asound.conf`, `ip -4 addr`, the vendor
+mdnsd state, `/tmp/WindowManager.log` tail and the airplay service state.
+
+Stop if a required vendor element/library is missing or the display session is
+not the expected 1920×720/ivi configuration.
+
+## R1 — local pipeline and ivi
+
+1. Copy a short H.264 clip to `/tmp` (do not commit it).
+2. Run the vendor pipeline with surface 4020:
+   `gst-launch-1.0 -q -e filesrc location=/tmp/test.h264 ! h264parse
+   config-drain=1 ! mfxdecode live-mode=true ! mfxsink display=2
+   ivi-surface-id=4020 window-x-coord=0 window-y-coord=0
+   window-width=1920 window-height=720 force-aspect-ratio=true fullscreen=true
+   full-color-range=true sync=false`
+3. Confirm `app_surface_created`/`wm_window_created` in the WM log, then call
+   `airplay-helper fg 4020`. Expected: the clip is visible and Home returns.
+4. Stop if the WM wedges or the pipeline cannot create the ivi surface; reboot
+   rather than experimenting with weston.
+
+## R2 — iPhone mirror and audio
+
+1. Start the service with `video_policy=always` for the bench session (or keep
+   park_only while in Park; either is explicit).
+2. iPhone: Screen Mirroring > IONIQ5 AirPlay. Pair with no PIN (or the fixed
+   PIN if configured).
+3. Record: discovery time, pairing result, picture, audio, A/V sync, dropped
+   frames, latency, CPU/thermal.
+4. Stop the mirror, reconnect, and confirm the surface returns home.
+
+## R2.5 — audio isolation and always-fit video
+
+1. Play a known tone through the exact `media_mixer` route, then through
+   `default`/`main_mixer`/`hw:0,2`; record negotiated caps and audibility.
+2. Replay captured AAC-ELD frames through `airplay-audio --sink pcm` and check
+   PCM rate/channels/duration/signal; then `--sink alsa` and listen.
+3. Start a real mirror with sound; test silence-to-sound, flush, drift and
+   reconnect.
+4. Confirm surface 4020 is 1920x720, the content is letterboxed (not stretched),
+   and rotation/resolution changes do not leave the old size or steal focus.
+5. Record CPU/thermal/frame-drop budgets before accepting the always-fit path.
+
+## R3 — policy and lifecycle
+
+- Put the car in Park and verify video under `park_only`; change gear/leave
+  Park (parked test with the owner) and verify video stops.
+- Verify `always` is reported in `/status` and the config persists.
+- Steering-wheel Home closes/hides the stream; standby/display-off and camera
+  activation do not leave a wedged surface.
+- Ignition cycle and service restart; long-session soak.
+
+## R4 — fixes and re-run
+
+Record every gap in `TODO.md`, fix on the branch, re-run R0–R3 and update
+`STATUS.md`. The branch stays unmerged until the owner decides otherwise; no
+automatic merge to `main`.
+
+## Stop conditions
+
+- Any weston or ivi-window-manager crash/wedge.
+- Missing `mfxdecode`/`mfxsink`/`avdec_aac` or unexpected GLIBC/SMACK failure.
+- The service cannot be restored; keep the USB restore tree.
+- Anything requires interacting with the vehicle while moving.

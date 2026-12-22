@@ -256,6 +256,19 @@ class CheckerTests(unittest.TestCase):
             data = json.loads(rc.stdout)
             self.assertTrue(data["pass"])
 
+    def test_check_stock_boot_systemd_level(self):
+        with tempfile.TemporaryDirectory() as td:
+            run = Path(td)
+            (run / "serial.log").write_text(
+                "mmcblk0p5\nReached target Local File Systems\n"
+                "Reached target Multi-User System\n"
+            )
+            script = VM / "fidelity" / "check-stock-boot.py"
+            rc = subprocess.run([sys.executable, str(script), str(run),
+                                 "--level", "systemd"],
+                                capture_output=True, text=True)
+            self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+
     def test_check_stock_boot_ignores_result_json_markers(self):
         with tempfile.TemporaryDirectory() as td:
             run = Path(td)

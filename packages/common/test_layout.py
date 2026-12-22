@@ -12,7 +12,10 @@ from check_layout import check
 
 path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "tweaks/out/usb/payload/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.battery_tile_wifi.qml"
 text = path.read_text()
-assert check(text) == {"battery": 0, "wifi": 1, "tweaks": 2, "reboot": 3}
+ordinals = check(text)
+assert {k: ordinals[k] for k in ("battery", "wifi", "tweaks", "reboot")} == {
+    "battery": 0, "wifi": 1, "tweaks": 2, "reboot": 3
+}
 bad = re.sub(r"property var slot: root.firstEmptySlot\(0\)", "", text)
 try:
     check(bad)

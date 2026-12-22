@@ -1,0 +1,199 @@
+{
+  "schema": 1,
+  "firmware": "NE_E.EUR.S5W_L.001.001.260128",
+  "notes": "Known legacy Battery installer variants. Values are complete-file sha256/size pins with the provenance of every entry: the artifact rebuilt from the fec2db0 (S1) or 4ca7f8e (S2) installer payload commits, the owner-provided released daemon, or the in-tree build. A mixed set of files from different variants must still stop. Refresh with package/refresh_legacy_priors.py after the Battery App branch changes a tracked artifact; the refresh appends new values with their provenance and never removes old ones. The b16a... entry is the exact released legacy installer daemon prior; the d8ae... entry is provisional build-local evidence only and is never a production pin. The 17fc8b... page is the historical S1 prior and is recorded as evidence, not as the current payload pin. QML/unit/icon hashes are exact installer-payload artifacts. This file is read by legacy_assets.py, build_legacy_catalog.py and tests/legacy_payload_evidence.json; no OEM bytes are carried here, only hashes and repository-relative provenance.",
+  "files": {
+    "BatteryPage.qml": [
+      {
+        "sha256": "bb55832936fad7bc4f8cbdc719c6d41ee5b11b29f921100801b90072b41c0cc0",
+        "size": 93386,
+        "mode": "0644",
+        "provenance": {
+          "kind": "legacy-installer-artifact",
+          "commit": "4ca7f8e3459897dddb432547bababb2d36fab0ad",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml",
+          "evidence": "tests/legacy_payload_evidence.json"
+        }
+      },
+      {
+        "sha256": "17fc8bf24569a0bc0a5b6fd1c8adaf46ef72f0563c921b063d9b443486c5fb86",
+        "size": 44523,
+        "mode": "0644",
+        "historical": true,
+        "provenance": {
+          "kind": "legacy-installer-artifact",
+          "commit": "fec2db0fb11318a298d7ef8f8537ddca9d66cfcc",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml",
+          "evidence": "tests/legacy_payload_evidence.json"
+        }
+      },
+      {
+        "sha256": "ccfdc89490f0cf33fb744869cc43b0064cd071dc2b4b860dc8608e51a150731d",
+        "size": 102354,
+        "mode": "0644",
+        "provenance": {
+          "kind": "first-party-artifact",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml"
+        }
+      },
+      {
+        "sha256": "966e3d6c696c26f85cf66f7d4b2a69d7c9f724583515307b7ee667c917a6b888",
+        "size": 116638,
+        "mode": "0644",
+        "provenance": {
+          "kind": "first-party-artifact",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml"
+        }
+      }
+    ],
+    "BatteryTile.qml": [
+      {
+        "sha256": "d25fb2c18587d0415b88586bd75f2cbd7ca58b000527a8d343ed8e4d1a05253d",
+        "size": 1643,
+        "mode": "0644",
+        "provenance": {
+          "kind": "legacy-installer-artifact",
+          "commit": "4ca7f8e3459897dddb432547bababb2d36fab0ad",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/component/BatteryTile.qml",
+          "evidence": "tests/legacy_payload_evidence.json (identical in fec2db0 and 4ca7f8e)"
+        }
+      }
+    ],
+    "BatterySwitch.qml": [
+      {
+        "sha256": "8325c8b012eb3e5816c466749f3083483f0c005116bc03c27521baaa24168cc2",
+        "size": 1544,
+        "mode": "0644",
+        "provenance": {
+          "kind": "legacy-installer-artifact",
+          "commit": "4ca7f8e3459897dddb432547bababb2d36fab0ad",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/component/BatterySwitch.qml",
+          "evidence": "tests/legacy_payload_evidence.json (identical in fec2db0 and 4ca7f8e)"
+        }
+      },
+      {
+        "sha256": "11bd401aa7cb221c76122bb2d5f42351874f4157b622113db3692b93ae04472f",
+        "size": 2704,
+        "mode": "0644",
+        "provenance": {
+          "kind": "first-party-artifact",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/component/BatterySwitch.qml"
+        }
+      }
+    ],
+    "Advanced.qml": [
+      {
+        "sha256": "d8271348ea6d9beec67fa080ff9faefadeafa00a075b5dfca68fdc8158c994cf",
+        "size": 23700,
+        "mode": "0644",
+        "variant": "plain",
+        "provenance": {
+          "kind": "legacy-installer-artifact",
+          "commit": "fec2db0fb11318a298d7ef8f8537ddca9d66cfcc",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml",
+          "evidence": "tests/legacy_payload_evidence.json"
+        }
+      },
+      {
+        "sha256": "918b86a5b8c864904bf8d4d458c556c0b75fa4bd57e115b9c710b4ba5314ae88",
+        "size": 26012,
+        "mode": "0644",
+        "variant": "hello",
+        "provenance": {
+          "kind": "legacy-installer-artifact",
+          "commit": "fec2db0fb11318a298d7ef8f8537ddca9d66cfcc",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.hello.qml",
+          "evidence": "tests/legacy_payload_evidence.json"
+        }
+      },
+      {
+        "sha256": "6cadb98011e4d052fc2d72cb5fcd880d7d467fec38a7842e0c7f5d83a3894af8",
+        "size": 25970,
+        "mode": "0644",
+        "variant": "wifi",
+        "provenance": {
+          "kind": "legacy-installer-artifact",
+          "commit": "fec2db0fb11318a298d7ef8f8537ddca9d66cfcc",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.wifi.qml",
+          "evidence": "tests/legacy_payload_evidence.json"
+        }
+      },
+      {
+        "sha256": "a9583587de9f5b34d146397544fa2ea6f88394a3af8a797b5db4bf879f783963",
+        "size": 28146,
+        "mode": "0644",
+        "variant": "hello_wifi",
+        "provenance": {
+          "kind": "legacy-installer-artifact",
+          "commit": "fec2db0fb11318a298d7ef8f8537ddca9d66cfcc",
+          "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.hello_wifi.qml",
+          "evidence": "tests/legacy_payload_evidence.json"
+        }
+      }
+    ],
+    "battery_icon_n.png": [
+      {
+        "sha256": "f894b3b0a3effcec6082ac6e7756fc0fd6ff4fac842f13992c56fea8f88c0fd9",
+        "size": 529,
+        "mode": "0644",
+        "provenance": {
+          "kind": "legacy-installer-artifact",
+          "commit": "4ca7f8e3459897dddb432547bababb2d36fab0ad",
+          "artifact": "packages/battery/artifacts/assets/battery/battery_icon_n.png",
+          "evidence": "tests/legacy_payload_evidence.json; regenerated byte-identically by packages/battery/scripts/make_icons.py"
+        }
+      }
+    ],
+    "battery_icon_d.png": [
+      {
+        "sha256": "dd0c527e43cec2319dacd23b5f288c1c550b99d68501688ece6ce1acc3b880ee",
+        "size": 522,
+        "mode": "0644",
+        "provenance": {
+          "kind": "legacy-installer-artifact",
+          "commit": "4ca7f8e3459897dddb432547bababb2d36fab0ad",
+          "artifact": "packages/battery/artifacts/assets/battery/battery_icon_d.png",
+          "evidence": "tests/legacy_payload_evidence.json; regenerated byte-identically by packages/battery/scripts/make_icons.py"
+        }
+      }
+    ],
+    "battery_daemon": [
+      {
+        "sha256": "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b",
+        "size": 1165576,
+        "mode": "0755",
+        "source": "released legacy installer payload (owner-provided; exact prior)",
+        "provenance": {
+          "kind": "owner-asset",
+          "env": "BATTERY_LEGACY_DAEMON",
+          "evidence": "owner-supplied copy of the released legacy installer daemon; never committed, never reproducible from tracked source"
+        }
+      },
+      {
+        "sha256": "d8aeac69860dcdccc2c70879ad0b050bb4a59227428d79b45929652e25f561af",
+        "size": 1199192,
+        "mode": "0755",
+        "provisional": true,
+        "source": "in-tree static build; not a released legacy installer pin",
+        "provenance": {
+          "kind": "in-tree-build",
+          "artifact": "packages/battery/src/battery_daemon",
+          "evidence": "local static build of the current source; provisional, never a production pin"
+        }
+      }
+    ],
+    "battery-daemon.service": [
+      {
+        "sha256": "89a35bd4bd21d0e16ecb4f1404462f406a909c1d32126b9264c1a60d9304fd45",
+        "size": 1271,
+        "mode": "0644",
+        "provenance": {
+          "kind": "legacy-installer-artifact",
+          "commit": "4ca7f8e3459897dddb432547bababb2d36fab0ad",
+          "artifact": "packages/battery/artifacts/systemd/battery-daemon.service",
+          "evidence": "tests/legacy_payload_evidence.json; distinct from the packaged unit at package/systemd/battery-daemon.service"
+        }
+      }
+    ]
+  }
+}

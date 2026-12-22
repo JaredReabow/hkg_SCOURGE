@@ -10,6 +10,16 @@ We have a [Discord channel](https://discord.com/channels/1074629698379841567/127
 
 Research & implementation of SCOURGE and its addons on the Gen5W Ioniq 5 costs electricity, time, and tokens. If you want to donate money either via GitHub or directly, this is always appreciated. *(Donation links coming soon.)*
 
+## Status (2026-11-23)
+
+The supported installation runbook is still the **car-validated stage-1 build 5**
+path in `docs/03`–`docs/05`. **TOCTOU V0.7 is experimental and untested on a
+car.** It was built and preflight-verified on the documented 260128 EU
+package, and it booted in the VM lab (Mode V and Mode C), but it has no car
+validation and its baked SMACK labels are unmeasured. Vendor Qt 5 page
+rendering remains limited. Do not flash V0.7 expecting a supported install
+yet.
+
 ## Warning
 
 SCOURGE is subject to the GNU AGPL 3.0 License. You can read the full agreement [here](LICENSE). TL;DR: use it, study it, change it, share it — including commercially — but carry the license and attribution forward, and if you serve it over a network, share your source too. Improvements flow back to everyone.
@@ -59,6 +69,7 @@ This is likely readily adaptable to other cars & environments, but I am noting t
 | Rust apps/daemons (host-built static musl) | WIP — host build/package path offline-validated; sample `scourge-statusd` VM-validated on the vendor kernel; car pending. No Rust toolchain or runtime is installed on the unit; see `docs/19-rust-apps.md` |
 | Java 25 runtime (headless, JAR apps/daemons) | WIP — Temurin 25.0.5.1+2 jlink runtime VM-validated on the vendor and compat kernels; car pending. Installs under `/rw_data/java`, app JARs in `/rw_data/java-apps`; no GUI/X11 and no `javac` in the default build; see `docs/21-java-runtime.md` |
 | HUD Nav backend (`packages/hudnav`, WIP) | Car-proven only on the owner's AU Ioniq 5 `NE_E.AUS.S5W_L.001.001.260319` with factory HUD; every other firmware, region, trim and platform is untested. Host tests and VM loader/replay proofs pass; see `packages/hudnav/docs/STATUS.md` |
+| AirPlay mirroring receiver (experimental, WIP) | WIP — static-musl Rust receiver + vendor `mfxdecode`/`mfxsink` renderer; offline/host validated, video mirror car-observed, audio car-observed silent (FAIL, isolation pending). WIP checkpoint on `main`, not car-validated; see `docs/27-airplay.md` |
 | Tweaks: safety-disclaimer auto-accept | Working reliably |
 | Kia EV6 MY22–24 (EU, Gen5W_L), `CV_E.EUR.S5W_L.001.001.260128` | Fixture captured; payload byte-identical to the Ioniq 5 260128 package. Target wiring/build is WIP — not car-validated (docs/20) |
 | Any other firmware, region or vehicle | Untested — see the porting runbook before trying |
@@ -119,9 +130,30 @@ As a general rule of thumb:
 - A **headless Java 25 runtime** (Temurin, `jlink`-built) for JAR apps and
   daemons, installed under `/rw_data/java`; WIP — VM-validated on the vendor
   and compat kernels, car-pending — see `docs/21-java-runtime.md`
-- A QEMU/KVM **VM lab** for bench-testing packages, installers and patches against your own decrypted firmware before they go near the car, with a planned graphics mode for UI work — see `docs/14-vm-lab.md` (WIP: the harness runs today, but is not yet packaged in-repo). New WIP build scripts produce fidelity and usable workspaces from your own staged inputs (`docs/22-vm-build.md`, `scripts/22_build_vm.sh`).
-- **Car asset capture/extraction** for runtime UI/QML/theme/database/update data that is not in the nudl package or decompilation; read-only or USB-dump tools, local-only outputs — see `docs/23-car-assets.md`, `tools/car-assets/`, `scripts/23_capture_assets.sh` (WIP; car validation pending).
+- A QEMU/KVM **VM lab** for bench-testing packages, installers and patches against your own decrypted firmware before they go near the car — see `docs/14-vm-lab.md`. The first-party build lane produces fidelity and usable workspaces from your own staged inputs (`docs/22-vm-build.md`, `scripts/22_build_vm.sh`); the fidelity GPT boot has been locally validated to systemd Multi-User, while full stock/HMI fidelity remains WIP.
+- **Car asset capture/extraction** for runtime UI/QML/theme/database/update data that is not in the nudl package or decompilation; read-only or USB-dump tools, local-only outputs — see `docs/23-car-assets.md`, `tools/car-assets/`, `scripts/23_capture_assets.sh`. A read-only car SSH/UI pull was exercised 2026-12-08; the USB dump path remains WIP.
+- **Car UI devloop screenshots** — the schema-2 `scourge-shot` package captures the live Weston UI from an SSH session; screenshots go to `/log_data/scourge/screenshots` (pruned to 100 MiB, oldest first), and `scourge-shot-put` pulls single frames or timed bursts into gitignored `captures/`. Car-validated 2026-12-15 for install/capture/pull and rotation (v0.2.1; single package; the CLI used the issue-#10 `SCOURGE_ASSUME_PARKED` dev override) — see `docs/32-car-devloop.md` and `packages/scourge-shot/`.
+- **External stock-init VM** for authentic userland/Home UI evidence: the public CloudPapi reference boots the firmware's own `esinit`, systemd, Weston and applications under a mainline kernel and software GL. It is not vendored (no license) and its firmware/screenshots are local-only — see `docs/24-reference-vm.md`.
 - Separate-process custom apps: the platform's AppLauncher RSA-verifies the `.sign` section of startup-group/preload spawns (on-demand `request.launch` spawns already skip it), which blocks the "official app" route. A sigstub for those paths ships in stage-1 build 5 and is car-validated (`docs/07-packages.md`), and there is a second route (an own Wayland process outside AppLauncher) that needs no patch at all. See `docs/07-packages.md` and `docs/ui/deployment-modes.md`.
+
+## Package platform and releases (WIP)
+
+The Rust package manager (`packages/manager/`) provides hash-gated
+transactions, durable receipts, rollback/recovery, protected platform
+packages, a local root terminal backend, and the MICOM/log helper daemons.
+The first protected package is `sigfree` (Signatureless Updates + DeSMACK):
+it re-packages the already car-validated build-5 gates without shipping OEM
+bytes. The SCOURGE tile and utility page live in `packages/scourge-ui/`.
+
+Two release shapes are defined but not car-validated:
+
+- **TOCTOU V0.7** — the initial-root image with the manager, terminal, SCOURGE
+  UI, and image-baked `sigfree`.
+- **Unsigned V0.3** — the unsigned normal-USB firmware package carrying
+  `scourge-micomd` and `scourge-logd`.
+
+Build-5 remains the car-validated reference until V0.7 has its own hash
+table, preflight, and parked-car acceptance. See `docs/25-package-platform.md`.
 
 ## Rust apps and daemons (WIP)
 
@@ -147,11 +179,11 @@ If a markdown file in this repo is handwritten, I will highlight that. The READM
 
 | Path | What |
 |---|---|
-| `docs/01–23` | The runbooks: TOCTOU explainer, firmware format, stage-1 build, Pi rig, car install, failsafe/packages, post-root updates (confirmed), porting, Ghidra re-derivation, troubleshooting, safety/legal, upstream references, VM lab (WIP), MICOM research, unsigned normal-USB update confirmation, a tentative writable-data reference, host-built Rust apps/daemons (WIP), firmware fixtures, the headless Java 25 runtime (WIP), VM build scripts, and car asset capture/extraction (WIP) |
+| `docs/01–33` | The runbooks: TOCTOU explainer, firmware format, stage-1 build, Pi rig, car install, failsafe/packages, post-root updates (confirmed), porting, Ghidra re-derivation, troubleshooting, safety/legal, upstream references, VM lab, MICOM research, unsigned normal-USB update confirmation, a tentative writable-data reference, host-built Rust apps/daemons (WIP), firmware fixtures, the headless Java 25 runtime (WIP), VM build scripts (fidelity boot locally validated), car asset capture/extraction (read-only car pull exercised), the external authentic-UI reference VM (local-only), the package platform / TOCTOU V0.7 / Unsigned V0.3 release rules (WIP), the `ui.contributions@1` contract (TS0), the experimental AirPlay receiver (WIP), the daemon network policy (docs/28), package sources (docs/29), the recovery contract (docs/30), the V0.8/V0.9 car-online package validation runbook (docs/33, host-only preparation, WIP), day-2 operations (docs/31) and the car UI devloop screenshots (docs/32) |
 | `docs/ui/` | The Gen5W UI/UX research: styleguide, deployment modes (A–L), UX behavior patterns, design tokens, component library, glossary, and 15 evidence reports |
 | `scripts/` | The build pipeline (fetch → stage → decrypt → patch → repack → verify → package → image → preflight → Pi deploy), plus the VM build and car-asset capture dispatchers |
 | `payload/` | What gets baked into the rootfs: the failsafe, the eleven-stub patch tables, the sample run_stuff.sh |
-| `packages/` | Battery, WiFi (+CarPlay+SSH), Tweaks (incl. the Reboot overlay), HUD Nav (WIP backend for Projection+), Projection+ — sources, patchers, installers — plus `compose.sh` (the combo-stick builder) |
+| `packages/` | Battery, WiFi (+CarPlay+SSH), Tweaks (incl. the Reboot overlay), HUD Nav (WIP backend for Projection+), Projection+ (sources, patchers, installers), the Rust package manager, the protected `sigfree` platform package, the SCOURGE UI, and the schema-2 `scourge-shot` devloop utility — plus `compose.sh` (the combo-stick builder) |
 | `tools/` | First-party firmware-format tools, the update-debug (dmclient_gate/button_gate) tooling, the optional Ghidra/carve porting aids, `tools/micom/` (command/signal-table and MCU-image readers), the VM build/fidelity scripts, and `tools/car-assets/` (car runtime asset capture/extraction) |
 | `verify/` | Offline package verification |
 | `config/` | `firmware_locks.env` (the compatibility pins), `third_party.lock` (fetch pins), paths/key examples |

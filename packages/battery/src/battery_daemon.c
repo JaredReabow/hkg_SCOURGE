@@ -18,16 +18,18 @@
  * M-CAN (via com.lge.car.micom /Can SetCANMicomRecv), sequence fully mimics
  * the WiCAN "i-precondition" firmware (L1Z3/wicant-i-precondition):
  *   0x0C7  TX  BMU control start/stop burst (3+3 frames, 40 ms apart)
- *   0x4E8  TX  cluster distance/flag countdown display (WiCAN layout)
+ *   0x4ED  TX  nav-precondition status override while requested (5 Hz)
+ *   0x4E8  TX  optional cluster distance/flag countdown display
  *   0x4CC  TX  cluster icon request, data[0] = 0x02
  *   0x4A2  TX  charge door open (factory TmsRemoteApp frames: all-FF, then DF)
  *   0x4A2  TX  charge door close (factory TmsRemoteApp frames: all-FF, then EF)
  *
- * M-CAN receive frames (0x036 gear, 0x038 READY, 0x152 temperature, 0x2AD
- * precondition state, 0x2AE utility, 0x3AA charge door) are not always
- * visible on can0.  The QML page reads those from AppPHEVModel /
- * AppNModeModel instead.  The daemon still decodes them if they appear
- * (bench tests, other variants).
+ * M-CAN status frames (0x036 gear, 0x038 READY, 0x152 temperature, 0x2AD
+ * precondition state, 0x25D battery conditioning, 0x2AE utility, 0x326
+ * charge connector, 0x3AA charge door) are not reliably broadcast on can0.
+ * The daemon polls cached copies with AskCANMMCANMicomReq so its state ages
+ * are bounded; the QML still reads READY/gear from AppPHEVModel /
+ * AppNModeModel.  It decodes the frames when they appear.
  *
  * Logging: daemon.log/status.json live in /rw_data/battery.  The live console
  * reads GET /logs, and --dump-logs / POST /logs/dump writes a timestamped
@@ -46,6 +48,7 @@
 #include <fcntl.h>
 #include <linux/can.h>
 #include <linux/can/raw.h>
+#include <math.h>
 #include <net/if.h>
 #include <poll.h>
 #include <signal.h>
@@ -64,13 +67,16 @@
 #include <time.h>
 #include <unistd.h>
 
-#define BATTERY_DAEMON_VERSION "2026-11-15.1"
+#include "battery_stats.h"
+
+#define BATTERY_DAEMON_VERSION "2026-12-14.2"
 
 #define IFACE_DEFAULT "can0"
 #define HTTP_PORT 8088
 #define STATUS_PATH "/rw_data/battery/status.json"
 
 #define ID_BMU 0x0C7
+#define ID_NAV 0x4ED            /* nav preconditioning status override */
 #define ID_CLUSTER 0x4E8        /* cluster distance/flag display */
 #define ID_CLUSTER_ICON 0x4CC   /* cluster icon request, data[0] = 0x02 */
 #define ID_BATT_COND 0x25D
@@ -81,6 +87,7 @@
 #define ID_GEAR 0x036
 #define ID_CHARGE 0x326
 #define ID_CHARGEDOOR 0x3AA
+#define ID_CHARGE_POWER 0x30E
 
 /* WiCAN cluster display encoding for 0x4E8:
  *   data[0] = (distance_tenths & 0xF) << 4 | (unit & 0xF)
@@ -114,9 +121,17 @@
 #define START_PHASE2 3
 #define STOP_PHASE1 3
 #define STOP_PHASE2 3
+#define MODE_ENABLE_PHASE1 3
+#define MODE_ENABLE_PHASE2 3
 #define BURST_TICKS (START_PHASE1 + START_PHASE2)
+#define MODE_ENABLE_TICKS (MODE_ENABLE_PHASE1 + MODE_ENABLE_PHASE2)
 #define BURST_INTERVAL_MS 40          /* WiCAN: one frame per 40 ms tick */
-#define START_RETRY_MS 10000
+#define MODE_CONFIRM_TIMEOUT_MS 2000  /* WiCAN conditioning-mode fallback */
+#define MODE_SETTLE_MS 3000           /* WiCAN post-enable settle */
+#define NAV_INTERVAL_MS 200           /* WiCAN 0x4ED injection period */
+#define CACHE_POLL_INTERVAL_MS 300    /* micom cached-frame refresh period */
+#define CACHE_CHILD_TIMEOUT_MS 2000   /* kill a hung cached-frame child */
+#define START_RETRY_MS 70000          /* wait the full countdown before retrying */
 #define STARTED_TIMEOUT_MS 70000      /* WiCAN started timeout (Ioniq 5) */
 #define STOP_RETRY_MS 10000
 #define MAX_RETRIES 4
@@ -127,6 +142,7 @@
 
 typedef enum {
     ST_IDLE = 0,
+    ST_ENABLING,
     ST_STARTING,
     ST_PREPARING,
     ST_ACTIVE,
@@ -134,7 +150,12 @@ typedef enum {
     ST_TIMEOUT
 } state_t;
 
-typedef enum { BURST_NONE = 0, BURST_START, BURST_STOP } burst_t;
+typedef enum {
+    BURST_NONE = 0,
+    BURST_MODE_ENABLE,
+    BURST_START,
+    BURST_STOP
+} burst_t;
 
 static volatile sig_atomic_t g_stop = 0;
 static int g_can_fd = -1;
@@ -183,9 +204,57 @@ static bool g_utility = false;
 static bool g_factory_nav = false;
 static int64_t g_factory_nav_ms = 0;
 
-/* Manual "cluster display test" toggle (independent of preheat). */
+/* Manual "Show preheat countdown" toggle: idle-only standalone test. */
 static bool g_dash_override = false;
 static int64_t g_display_next_ms = 0;
+
+/* WiCAN MITM-equivalent: 0x4ED is the head unit's nav-preconditioning
+ * status.  While a preheat request is active we inject the override frame
+ * with data[5..7] = 10 A0 00, because the head unit's own frame says "no
+ * nav preconditioning" and the BMS refuses the 0x0C7 start otherwise. */
+static bool g_nav_override = false;
+static int64_t g_nav_next_ms = 0;
+
+/* Conditioning-mode enable/settle.  The car reports 0x25D = 1 when the
+ * latched mode is off; a start command sent in that state is refused. */
+static int64_t g_mode_wait_ms = 0;
+static int64_t g_mode_confirmed_ms = 0;
+
+/* One cached-frame request at a time: the micom replays the requested
+ * frame onto the virtual CAN interface, and the normal RX path consumes it. */
+static pid_t g_cache_pid = -1;
+static int64_t g_cache_next_ms = 0;
+static int64_t g_cache_started_ms = 0;
+static unsigned g_cache_idx = 0;
+
+/* Children we deliberately killed (a timed-out cache probe or the session
+ * monitor) must never be counted as a failed micom send when reaped. */
+#define IGNORE_PID_SLOTS 8
+static pid_t g_ignore_pids[IGNORE_PID_SLOTS];
+static int g_ignore_pid_n;
+
+static void ignore_child_pid(pid_t pid)
+{
+    if (pid <= 0) return;
+    if (g_ignore_pid_n >= IGNORE_PID_SLOTS) {
+        memmove(&g_ignore_pids[0], &g_ignore_pids[1],
+                sizeof(g_ignore_pids[0]) * (IGNORE_PID_SLOTS - 1));
+        g_ignore_pid_n = IGNORE_PID_SLOTS - 1;
+    }
+    g_ignore_pids[g_ignore_pid_n++] = pid;
+}
+
+static bool take_ignored_pid(pid_t pid)
+{
+    for (int i = 0; i < g_ignore_pid_n; i++) {
+        if (g_ignore_pids[i] != pid) continue;
+        memmove(&g_ignore_pids[i], &g_ignore_pids[i + 1],
+                sizeof(g_ignore_pids[0]) * (g_ignore_pid_n - i - 1));
+        g_ignore_pid_n--;
+        return true;
+    }
+    return false;
+}
 
 /* Cleanup stop: start retries exhausted -> one stop burst, no stop retries
  * (the WiCAN "retries exhausted in once mode" path). */
@@ -215,6 +284,18 @@ static bool g_cable = false;
 static bool g_cable_known = false;
 static bool g_charging = false;
 static int64_t g_cable_ms = 0;
+static bool g_charge_kw_valid = false;
+static double g_charge_kw = 0.0;
+static int64_t g_charge_kw_ms = 0;
+static bool g_env_ambient_valid = false;
+static double g_env_ambient_c = 0.0;
+static bool g_env_heat_valid = false;
+static double g_env_heat_w = 0.0;
+static int64_t g_env_ms = 0;
+static int g_stats_fd = -1;
+static const char *g_stats_iface = "can1";
+static const char *g_stats_dir = "/rw_data/battery/stats";
+static const char *g_curve_dir = "/log_data/scourge/battery";
 static int g_door_state = DOOR_STATE_UNKNOWN;
 static bool g_door_known = false;
 static int g_door_warn = 0;
@@ -232,8 +313,10 @@ static char g_door_msg[64] = "unknown";
  * (see docs/MICOM_WHITELIST.md).  The installer ships this helper as
  * "CANService"; it stays alive briefly so the micom's /proc/<pid>/exe check
  * can resolve it. */
-static const char *g_micom_send = "/rw_data/battery/bin/micom-send";
-static const char *g_micom_bin = "/rw_data/battery/bin/CANService";
+static const char *g_micom_send =
+    "/app/share/scourge/packages/battery/bin/micom-send";
+static const char *g_micom_bin =
+    "/app/share/scourge/packages/battery/bin/CANService";
 static char g_micom_name[64] = "CANService";
 /* The charge-door feedback tracks the exit status of its OWN micom helper
  * child.  A single shared status would be clobbered by the burst and dash
@@ -302,11 +385,20 @@ static char g_dump_dir[512] = "";
 static pid_t g_dump_pid = -1;
 static int64_t g_last_error_dump_ms = 0;
 
+static char g_stats_export_state[16] = "idle";
+static char g_stats_export_message[192] = "";
+static char g_stats_export_dir[512] = "";
+static char g_stats_export_usb[512] = "";
+static char g_stats_export_result[600] = "";
+static pid_t g_stats_export_pid = -1;
+
 static void request_error_dump(const char *reason);
 static void request_dump(const char *reason, bool manual);
 static bool dump_logs_to_usb(const char *usb_override, const char *reason);
 static void dump_child_reaped(int status);
-static bool write_atomic_file(const char *path, const char *data, size_t len);
+static void stats_export_child_reaped(int status);
+static bool write_atomic_file(const char *path, const char *data, size_t len,
+                              bool sync);
 
 static int64_t now_ms(void)
 {
@@ -434,7 +526,7 @@ static int can_open(const char *iface, bool filtered)
         return -1;
     }
 
-    struct can_filter filter[9];
+    struct can_filter filter[10];
     filter[0].can_id = ID_BATT_COND; filter[0].can_mask = CAN_SFF_MASK;
     filter[1].can_id = ID_SOC;       filter[1].can_mask = CAN_SFF_MASK;
     filter[2].can_id = ID_PRECOND;   filter[2].can_mask = CAN_SFF_MASK;
@@ -444,6 +536,7 @@ static int can_open(const char *iface, bool filtered)
     filter[6].can_id = ID_GEAR;      filter[6].can_mask = CAN_SFF_MASK;
     filter[7].can_id = ID_CHARGE;    filter[7].can_mask = CAN_SFF_MASK;
     filter[8].can_id = ID_CHARGEDOOR;filter[8].can_mask = CAN_SFF_MASK;
+    filter[9].can_id = ID_CHARGE_POWER; filter[9].can_mask = CAN_SFF_MASK;
     if (filtered &&
         setsockopt(fd, SOL_CAN_RAW, CAN_RAW_FILTER, filter, sizeof(filter)) < 0) {
         perror("setsockopt(CAN_RAW_FILTER)");
@@ -478,7 +571,8 @@ static int send_micom_frame(uint16_t can_id, const uint8_t data[8])
              data[4], data[5], data[6], data[7]);
     snprintf(g_last_send_cmd, sizeof(g_last_send_cmd), "%03X",
              can_id);
-    if (can_id != ID_CLUSTER && can_id != ID_CLUSTER_ICON) {
+    if (can_id != ID_CLUSTER && can_id != ID_CLUSTER_ICON &&
+        can_id != ID_NAV) {
         fprintf(stderr, "battery_daemon: tx %s\n", g_last_tx);
         fflush(stderr);
     }
@@ -516,6 +610,51 @@ static void send_cluster_display(uint16_t distance_int, uint8_t tenths,
 
     uint8_t c[8] = {0x02, 0, 0, 0, 0, 0, 0, 0};
     send_micom_frame(ID_CLUSTER_ICON, c);
+}
+
+/* The WiCAN firmware rewrites the head unit's 0x4ED nav frame to
+ * 00 00 00 00 00 10 A0 00 while preconditioning is requested.  The head
+ * unit's own frame says "no nav preconditioning"; without this override the
+ * BMS ignores the 0x0C7 start burst even when the car is READY and cold. */
+static void send_nav_override(void)
+{
+    uint8_t d[8] = {0, 0, 0, 0, 0, 0x10, 0xA0, 0x00};
+    send_micom_frame(ID_NAV, d);
+}
+
+/* Ask the micom to replay its cached copy of an M-CAN frame.  The reply is
+ * pushed onto can0, so the normal RX path updates the state.  This is what
+ * makes 0x2AD/0x25D/0x326/0x036 visible on a car where they are not
+ * broadcast periodically on the virtual interface. */
+static void request_cached_frame(uint16_t can_id)
+{
+    if (!g_micom_bin[0] || access(g_micom_bin, X_OK) != 0)
+        return;
+
+    char arg[96];
+    int n = snprintf(arg, sizeof(arg),
+                     "array:byte:0x%02x,0x%02x,0x08,0,0,0,0,0,0,0,0",
+                     (can_id >> 8) & 0xFF, can_id & 0xFF);
+    if (n < 0 || (size_t)n >= sizeof(arg))
+        return;
+
+    pid_t pid = fork();
+    if (pid < 0)
+        return;
+    if (pid == 0) {
+        int fd = open("/dev/null", O_WRONLY);
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            if (fd > STDERR_FILENO) close(fd);
+        }
+        execl(g_micom_bin, "CANService",
+              "--system", "--type=method_call", "--print-reply",
+              "--reply-timeout=300", "--dest=com.lge.car.micom", "/Can",
+              "com.lge.car.micom.can.AskCANMMCANMicomReq", arg, (char *)NULL);
+        _exit(127);
+    }
+    g_cache_pid = pid;
 }
 
 /* ---------------- charge door ---------------- */
@@ -619,9 +758,18 @@ static void reap_children(void)
     pid_t p;
     while ((p = waitpid(-1, &status, WNOHANG)) > 0) {
         int st = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+        if (take_ignored_pid(p)) {
+            /* A cache probe or monitor killed on purpose. */
+            continue;
+        }
         if (p == g_dump_pid) {
             g_dump_pid = -1;
             dump_child_reaped(st);
+            continue;
+        }
+        if (p == g_stats_export_pid) {
+            g_stats_export_pid = -1;
+            stats_export_child_reaped(st);
             continue;
         }
         if (p == g_mon_pid) {
@@ -629,6 +777,12 @@ static void reap_children(void)
              * kills a recycled one, and never treat its exit as a command
              * result. */
             g_mon_pid = -1;
+            continue;
+        }
+        if (p == g_cache_pid) {
+            /* Cached-state probes are read-only and must not affect the
+             * micom send-health counters. */
+            g_cache_pid = -1;
             continue;
         }
         uint16_t door_cmd = 0;
@@ -679,6 +833,7 @@ static void monitor_cleanup(void)
 {
     if (g_mon_fd >= 0) { close(g_mon_fd); g_mon_fd = -1; }
     if (g_mon_pid > 0) {
+        ignore_child_pid(g_mon_pid);
         kill(g_mon_pid, SIGTERM);
         g_mon_pid = -1;
     }
@@ -885,6 +1040,18 @@ static void tick_chargedoor(int64_t now)
 {
     if (!g_door_busy) return;
 
+    /* Re-check the daemon's veto before every retry, not just the initial
+     * request: the cable can be plugged in while a sequence is in flight. */
+    const char *why = door_block_reason();
+    if (why[0]) {
+        g_door_busy = false;
+        g_door_attempts = 0;
+        snprintf(g_door_msg, sizeof(g_door_msg), "%s", why);
+        fprintf(stderr, "battery_daemon: door cancelled: %s\n", why);
+        fflush(stderr);
+        return;
+    }
+
     bool can_fresh = g_door_known && now - g_door_ms <= DOOR_SIGNAL_STALE_MS;
     if (can_fresh) {
         if (g_door_state == g_door_target) {
@@ -952,7 +1119,21 @@ static void enter_idle(const char *msg)
     g_state = ST_IDLE;
     g_burst = BURST_NONE;
     g_retries = 0;
+    g_nav_override = false;
+    g_mode_wait_ms = 0;
+    g_mode_confirmed_ms = 0;
     set_message(msg);
+}
+
+static void start_mode_enable(void)
+{
+    g_burst = BURST_MODE_ENABLE;
+    g_burst_tick = 0;
+    g_burst_next_ms = now_ms();
+    g_attempt_ms = now_ms();
+    g_mode_wait_ms = 0;
+    g_mode_confirmed_ms = 0;
+    g_state = ST_ENABLING;
 }
 
 static void start_burst(void)
@@ -961,6 +1142,8 @@ static void start_burst(void)
     g_burst_tick = 0;
     g_burst_next_ms = now_ms();
     g_attempt_ms = now_ms();
+    g_mode_wait_ms = 0;
+    g_mode_confirmed_ms = 0;
     g_state = ST_STARTING;
 }
 
@@ -975,7 +1158,8 @@ static void stop_burst(void)
 
 static int request_start(void)
 {
-    if (precond_active() || g_state == ST_STARTING) {
+    if (precond_active() || g_state == ST_STARTING ||
+        g_state == ST_ENABLING) {
         return 0;
     }
     if (g_state == ST_STOPPING) {
@@ -989,8 +1173,18 @@ static int request_start(void)
     }
     g_retries = 0;
     g_timeout_origin = false;
-    start_burst();
-    set_message("starting");
+    g_nav_override = true;
+    g_nav_next_ms = 0;
+    if (g_batt_cond_known && g_batt_cond == 1) {
+        /* The latched conditioning mode is off.  The BMS refuses a start
+         * burst in that state, so enable the mode first and let
+         * tick_state() wait for 0x25D and the settle period. */
+        start_mode_enable();
+        set_message("enabling conditioning");
+    } else {
+        start_burst();
+        set_message("starting");
+    }
     fprintf(stderr, "battery_daemon: start request\n");
     fflush(stderr);
     return 0;
@@ -1006,6 +1200,9 @@ static int request_stop(void)
     g_retries = 0;
     g_stop_cleanup = false;
     g_timeout_origin = false;
+    g_nav_override = false;
+    g_mode_wait_ms = 0;
+    g_mode_confirmed_ms = 0;
     stop_burst();
     set_message("stopping");
     fprintf(stderr, "battery_daemon: stop request\n");
@@ -1017,7 +1214,10 @@ static void tick_burst(int64_t now)
 {
     if (g_burst == BURST_NONE || now < g_burst_next_ms) return;
 
-    if (g_burst == BURST_START) {
+    if (g_burst == BURST_MODE_ENABLE) {
+        if (g_burst_tick < MODE_ENABLE_PHASE1) send_bmu(0xF0, 0x07);
+        else send_bmu(0xE0, 0x07);
+    } else if (g_burst == BURST_START) {
         if (g_burst_tick < START_PHASE1) send_bmu(0x40, 0x03);
         else send_bmu(0xE0, 0x07);
     } else {
@@ -1027,10 +1227,15 @@ static void tick_burst(int64_t now)
 
     g_burst_tick++;
     g_burst_next_ms = now + BURST_INTERVAL_MS;
-    if (g_burst_tick >= BURST_TICKS) {
+    int ticks = (g_burst == BURST_MODE_ENABLE) ? MODE_ENABLE_TICKS
+                                               : BURST_TICKS;
+    if (g_burst_tick >= ticks) {
         g_burst = BURST_NONE;
         g_attempt_ms = now;
-        if (g_state == ST_STARTING) {
+        if (g_state == ST_ENABLING) {
+            g_mode_wait_ms = now;
+            set_message("enabling conditioning");
+        } else if (g_state == ST_STARTING) {
             /* wait for 0x2AD */
         } else if (g_state == ST_STOPPING) {
             if (g_precond_raw == 0x01) enter_idle("idle");
@@ -1042,8 +1247,10 @@ static void tick_state(int64_t now)
 {
     /* Follow the BMS if it reports a newer state than we tracked. This also
      * recovers from a local timeout when the car eventually starts heating. */
-    if (g_state != ST_IDLE && g_state != ST_STOPPING) {
-        if (g_precond_raw == 0x15 && g_state != ST_ACTIVE) {
+    if (g_state != ST_IDLE && g_state != ST_STOPPING &&
+        g_state != ST_ENABLING) {
+        if ((g_precond_raw == 0x15 || g_precond_raw == 0x10) &&
+            g_state != ST_ACTIVE) {
             g_state = ST_ACTIVE;
             set_message("active");
         } else if (g_precond_raw == 0x05 &&
@@ -1071,7 +1278,7 @@ static void tick_state(int64_t now)
     /* A timeout-origin idle keeps watching the BMS: the heater can engage
      * after the unconfirmed window.  Normal idle does not. */
     if (g_state == ST_IDLE && g_timeout_origin) {
-        if (g_precond_raw == 0x15) {
+        if (g_precond_raw == 0x15 || g_precond_raw == 0x10) {
             g_timeout_origin = false;
             g_state = ST_ACTIVE;
             set_message("active");
@@ -1082,7 +1289,23 @@ static void tick_state(int64_t now)
         }
     }
 
-    if (g_state == ST_STARTING) {
+    if (g_state == ST_ENABLING) {
+        if (g_burst == BURST_NONE) {
+            if (g_batt_cond_known && g_batt_cond == 2) {
+                if (g_mode_confirmed_ms == 0)
+                    g_mode_confirmed_ms = now;
+                if (now - g_mode_confirmed_ms >= MODE_SETTLE_MS) {
+                    start_burst();
+                    set_message("starting");
+                }
+            } else if (now - g_mode_wait_ms >= MODE_CONFIRM_TIMEOUT_MS) {
+                /* The car did not report the mode (or ignored the enable).
+                 * Fall back to the start burst exactly like WiCAN. */
+                start_burst();
+                set_message("starting");
+            }
+        }
+    } else if (g_state == ST_STARTING) {
         if (!g_precond_known) {
             /* WiCAN: without status frames there is nothing to confirm.
              * Do NOT assume the heater started: report an unconfirmed
@@ -1095,6 +1318,9 @@ static void tick_state(int64_t now)
         } else if (g_precond_raw == 0x05) {
             g_state = ST_PREPARING;
             set_message("preparing");
+        } else if (g_precond_raw == 0x10) {
+            g_state = ST_ACTIVE;
+            set_message("active");
         } else if (g_precond_raw == 0x15) {
             g_state = ST_ACTIVE;
             set_message("active");
@@ -1114,7 +1340,7 @@ static void tick_state(int64_t now)
             }
         }
     } else if (g_state == ST_PREPARING) {
-        if (g_precond_raw == 0x15) {
+        if (g_precond_raw == 0x15 || g_precond_raw == 0x10) {
             g_state = ST_ACTIVE;
             set_message("active");
         } else if (now - g_attempt_ms > g_started_timeout_ms) {
@@ -1175,7 +1401,8 @@ static void tick_display(int64_t now)
     /* If the head unit streams its own 0x4E8 (route display), back off. */
     if (g_factory_nav && now - g_factory_nav_ms < 3000) return;
 
-    if (g_state == ST_STARTING || g_state == ST_PREPARING) {
+    if (g_dash_override &&
+        (g_state == ST_STARTING || g_state == ST_PREPARING)) {
         /* Start-phase countdown: seconds remaining of the started timeout,
          * retry count in the tenths digit (WiCAN starting_display_fwd). */
         int64_t elapsed = now - g_attempt_ms;
@@ -1192,7 +1419,7 @@ static void tick_display(int64_t now)
         }
         send_cluster_display((uint16_t)remain, (uint8_t)(g_retries % 10),
                              unit, flag);
-    } else if (g_state == ST_STOPPING && g_precond_known &&
+    } else if (g_dash_override && g_state == ST_STOPPING && g_precond_known &&
                g_retries < MAX_RETRIES) {
         /* Stop-phase retry countdown (WiCAN stopping_display_fwd). */
         int64_t elapsed = now - g_attempt_ms;
@@ -1202,14 +1429,40 @@ static void tick_display(int64_t now)
         send_cluster_display((uint16_t)remain, (uint8_t)(g_retries % 10),
                              (g_retries == 0) ? DIST_UNIT_FT : DIST_UNIT_MI,
                              FLAG_NONE);
-    } else if (g_dash_override) {
-        /* Manual toggle: standalone start-style display, independent of
-         * preheat state. */
+    } else if (g_dash_override && g_state == ST_IDLE) {
+        /* Manual standalone countdown test, idle only.  It must not paint
+         * over the head unit's destination display while heating is active. */
         uint8_t unit = g_precond_known ? DIST_UNIT_YD : DIST_UNIT_M;
         uint8_t flag = g_precond_known ? FLAG_BLUE_1 : FLAG_BLUE_4;
         send_cluster_display((uint16_t)(g_started_timeout_ms / 1000), 0,
                              unit, flag);
     }
+}
+
+static void tick_nav_override(int64_t now)
+{
+    if (!g_nav_override || now < g_nav_next_ms) return;
+    g_nav_next_ms = now + NAV_INTERVAL_MS;
+    send_nav_override();
+}
+
+static void tick_cache(int64_t now)
+{
+    static const uint16_t ids[] = {
+        ID_PRECOND, ID_BATT_COND, ID_SOC, ID_CHARGE, ID_GEAR, ID_CHARGE_POWER
+    };
+    if (now < g_cache_next_ms) return;
+    g_cache_next_ms = now + CACHE_POLL_INTERVAL_MS;
+    if (g_cache_pid > 0) {
+        if (now - g_cache_started_ms > CACHE_CHILD_TIMEOUT_MS) {
+            ignore_child_pid(g_cache_pid);
+            kill(g_cache_pid, SIGTERM);
+            g_cache_pid = -1;
+        }
+        return;
+    }
+    request_cached_frame(ids[g_cache_idx++ % (sizeof(ids) / sizeof(ids[0]))]);
+    g_cache_started_ms = now;
 }
 
 /* ---------------- RX ---------------- */
@@ -1219,8 +1472,9 @@ static void handle_frame(const struct can_frame *f)
     int64_t now = now_ms();
     switch (f->can_id & CAN_SFF_MASK) {
     case ID_SOC: {
-        g_soc_raw = f->data[7];
-        g_soc_valid = true;
+        int soc_raw = f->data[7];
+        g_soc_raw = soc_raw;
+        g_soc_valid = soc_raw <= 200;    /* 0..100 % in half-percent units */
         g_soc_ms = now;
         memcpy(g_soc_frame, f->data, 8);
         g_soc_frame_valid = true;
@@ -1232,6 +1486,11 @@ static void handle_frame(const struct can_frame *f)
         g_temp_b2 = f->data[2];
         g_temp_b4 = f->data[4];
         int raw = (int)(int8_t)((g_temp_byte == 4) ? g_temp_b4 : g_temp_b2);
+        if (raw < -40 || raw > 60) {
+            g_batt_valid = false;
+            g_temp_source = (g_temp_byte == 4) ? "0x2FC b4(out)" : "0x2FC b2(out)";
+            break;
+        }
         int chosen = raw;
         const char *source = (g_temp_byte == 4) ? "0x2FC b4" : "0x2FC b2";
         if (raw == 0 && g_temp_hold_valid &&
@@ -1267,6 +1526,17 @@ static void handle_frame(const struct can_frame *f)
     case ID_UTIL:
         /* Heuristic: byte 4 is 0x01 normally and 0x06 in utility mode. */
         g_utility = (f->data[4] == 0x06);
+        break;
+    case ID_CHARGE_POWER:
+        /* 0x30E byte 6 is the reported DC charge power in kW on this
+         * platform (WiCAN profile decode).  The stats socket reads it from
+         * can1; the cached-frame fallback can also replay it on can0.
+         * 0xFF is an unavailable marker, not 255 kW. */
+        if (f->data[6] <= 250) {
+            g_charge_kw = (double)f->data[6];
+            g_charge_kw_valid = true;
+            g_charge_kw_ms = now;
+        }
         break;
     case ID_BATT_COND: {
         /* BMS_04 (0x25D): EV_BatteryConditioning = (data[5] >> 6) & 3,
@@ -1346,6 +1616,7 @@ static void json_escape(char *dst, size_t dstsz, const char *src)
 static const char *state_name(void)
 {
     switch (g_state) {
+    case ST_ENABLING: return "starting";
     case ST_STARTING: return "starting";
     case ST_PREPARING: return "preparing";
     case ST_ACTIVE: return "active";
@@ -1353,6 +1624,18 @@ static const char *state_name(void)
     case ST_TIMEOUT: return "timeout";
     default: return "idle";
     }
+}
+
+static bool charging_effective_at(int64_t now)
+{
+    bool cable_fresh = g_cable_known &&
+                       now - g_cable_ms <= DOOR_SIGNAL_STALE_MS;
+    bool charging_fresh = cable_fresh && g_charging;
+    bool charge_fresh = g_charge_kw_valid && g_charge_kw_ms > 0 &&
+                        now - g_charge_kw_ms <= 10000;
+    bool power_charging = charge_fresh && g_charge_kw >= 5.0 &&
+                          (!cable_fresh || charging_fresh);
+    return charging_fresh || power_charging;
 }
 
 static size_t build_status(char *buf, size_t sz)
@@ -1368,17 +1651,23 @@ static size_t build_status(char *buf, size_t sz)
     }
     int blocked = blocked_reason()[0] ? 1 : 0;
     bool precond_confirmed = g_precond_known &&
-                             (g_precond_raw == 0x05 || g_precond_raw == 0x15);
+                             (g_precond_raw == 0x05 || g_precond_raw == 0x10 ||
+                              g_precond_raw == 0x15);
     const char *door_reason = door_block_reason();
     bool park_fresh = g_park_known && now_ms() - g_gear_ms <= DOOR_SIGNAL_STALE_MS;
     bool cable_fresh = g_cable_known && now_ms() - g_cable_ms <= DOOR_SIGNAL_STALE_MS;
+    bool charging_effective = charging_effective_at(now_ms());
+    bool batt_fresh = g_batt_valid && now_ms() - g_batt_ms <= TEMP_STALE_MS;
+    bool soc_fresh = g_soc_valid && now_ms() - g_soc_ms <= TEMP_STALE_MS;
     bool door_fresh = door_state_fresh();
     int door_state = door_fresh ? g_door_state : DOOR_STATE_UNKNOWN;
     char raw[32] = "";
     char gear_raw[32] = "";
     char sm[64], se[64], ss[64], smon[64];
     char ds[16], dm[192], dd[512];
+    char sxs[16], sxm[192], sxd[512];
     char mn[64], mp[512];
+    char sj[1024];
     json_escape(sm, sizeof(sm), g_smack);
     json_escape(se, sizeof(se), g_smack_expected);
     json_escape(ss, sizeof(ss), g_smack_send);
@@ -1386,6 +1675,9 @@ static size_t build_status(char *buf, size_t sz)
     json_escape(ds, sizeof(ds), g_dump_state);
     json_escape(dm, sizeof(dm), g_dump_message);
     json_escape(dd, sizeof(dd), g_dump_dir);
+    json_escape(sxs, sizeof(sxs), g_stats_export_state);
+    json_escape(sxm, sizeof(sxm), g_stats_export_message);
+    json_escape(sxd, sizeof(sxd), g_stats_export_dir);
     json_escape(mn, sizeof(mn), g_micom_name);
     json_escape(mp, sizeof(mp), g_micom_send);
     if (g_soc_frame_valid) {
@@ -1398,6 +1690,7 @@ static size_t build_status(char *buf, size_t sz)
                  g_gear_frame[0], g_gear_frame[1], g_gear_frame[2], g_gear_frame[3],
                  g_gear_frame[4], g_gear_frame[5], g_gear_frame[6], g_gear_frame[7]);
     }
+    stats_status_json(sj, sizeof(sj));
     return (size_t)snprintf(
         buf, sz,
         "{\"ok\":true,\"state\":\"%s\",\"precond_raw\":%d,"
@@ -1406,6 +1699,8 @@ static size_t build_status(char *buf, size_t sz)
         "\"batt_raw\":\"%s\","
         "\"temp_source\":\"%s\","
         "\"batt_b2\":%d,\"batt_b4\":%d,\"batt_age_ms\":%lld,"
+        "\"precond_age_ms\":%lld,\"batt_cond_age_ms\":%lld,"
+        "\"cable_age_ms\":%lld,\"gear_age_ms\":%lld,"
         "\"temp_byte\":%d,"
         "\"soc_pct\":%.1f,\"soc_valid\":%s,"
         "\"ready\":%s,\"utility\":%s,\"blocked\":%s,\"blocked_reason\":\"%s\","
@@ -1426,17 +1721,23 @@ static size_t build_status(char *buf, size_t sz)
         "\"smack_send\":\"%s\",\"smack_monitor\":\"%s\","
         "\"micom_name\":\"%s\",\"micom_path\":\"%s\","
         "\"dump_state\":\"%s\",\"dump_message\":\"%s\",\"dump_dir\":\"%s\","
+        "\"stats_export_state\":\"%s\",\"stats_export_message\":\"%s\","
+        "\"stats_export_dir\":\"%s\","
         "\"home_seq\":%d,\"home_source\":\"%s\",\"last_app_key\":%d,"
-        "\"home_monitor\":%s}\n",
+        "\"home_monitor\":%s,\"stats\":%s}\n",
         state_name(), g_precond_raw,
         precond_confirmed ? "true" : "false",
-        g_batt_min_c, g_batt_valid ? "true" : "false",
+        g_batt_min_c, batt_fresh ? "true" : "false",
         raw,
         g_temp_source,
         g_temp_b2, g_temp_b4,
         (long long)(g_batt_valid ? now_ms() - g_batt_ms : -1),
+        (long long)(g_precond_known ? now_ms() - g_last_rx_precond_ms : -1),
+        (long long)(g_batt_cond_known ? now_ms() - g_batt_cond_ms : -1),
+        (long long)(g_cable_known ? now_ms() - g_cable_ms : -1),
+        (long long)(g_park_known ? now_ms() - g_gear_ms : -1),
         g_temp_byte,
-        g_soc_raw / 2.0, g_soc_valid ? "true" : "false",
+        g_soc_raw / 2.0, soc_fresh ? "true" : "false",
         g_ready ? "true" : "false", g_utility ? "true" : "false",
         blocked ? "true" : "false", blocked_reason(),
         g_dash_override ? "true" : "false",
@@ -1449,7 +1750,7 @@ static size_t build_status(char *buf, size_t sz)
         park_fresh ? g_gear : -1,
         (cable_fresh && g_cable) ? "true" : "false",
         cable_fresh ? "true" : "false",
-        (cable_fresh && g_charging) ? "true" : "false",
+        charging_effective ? "true" : "false",
         door_state, door_state_name(), door_fresh ? "true" : "false",
         door_source(),
         door_fresh ? g_door_warn : 0, door_fresh ? g_door_opt : 0,
@@ -1463,15 +1764,62 @@ static size_t build_status(char *buf, size_t sz)
         sm, se, g_smack_ok ? "true" : "false", ss, smon,
         mn, mp,
         ds, dm, dd,
+        sxs, sxm, sxd,
         g_home_seq, g_home_source, g_last_app_key,
-        g_home_monitor ? "true" : "false");
+        g_home_monitor ? "true" : "false", sj);
 }
 
 static void write_status_file(void)
 {
-    char buf[3072];
+    char buf[8192];
     build_status(buf, sizeof(buf));
-    (void)write_atomic_file(g_status_path, buf, strlen(buf));
+    (void)write_atomic_file(g_status_path, buf, strlen(buf), false);
+}
+
+/* Stable part of /status used to decide when the on-disk mirror needs an
+ * immediate update.  Volatile age fields intentionally do not trigger it. */
+static void status_signature(char *out, size_t sz)
+{
+    int64_t now = now_ms();
+    bool park_fresh = g_park_known &&
+                      now - g_gear_ms <= DOOR_SIGNAL_STALE_MS;
+    bool cable_fresh = g_cable_known &&
+                       now - g_cable_ms <= DOOR_SIGNAL_STALE_MS;
+    bool batt_fresh = g_batt_valid && now - g_batt_ms <= TEMP_STALE_MS;
+    bool soc_fresh = g_soc_valid && now - g_soc_ms <= TEMP_STALE_MS;
+    bool door_fresh = door_state_fresh();
+    bool charging_effective = charging_effective_at(now);
+    char sj[1024];
+    stats_status_json(sj, sizeof(sj));
+    size_t off = 0;
+#define SIG_APPEND(...) do { \
+    if (off < sz) { \
+        int _n = snprintf(out + off, sz - off, __VA_ARGS__); \
+        if (_n > 0) off = ((size_t)_n >= sz - off) ? sz : off + (size_t)_n; \
+    } \
+} while (0)
+    SIG_APPEND("%d|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|",
+               (int)g_state, g_message, g_precond_raw,
+               g_precond_known ? 1 : 0, batt_fresh ? 1 : 0, g_batt_min_c,
+               soc_fresh ? 1 : 0, g_soc_raw, g_ready ? 1 : 0,
+               g_utility ? 1 : 0, g_factory_nav ? 1 : 0,
+               g_dash_override ? 1 : 0, park_fresh ? 1 : 0,
+               (park_fresh && g_park) ? 1 : 0, park_fresh ? g_gear : -1,
+               (cable_fresh && g_cable) ? 1 : 0, cable_fresh ? 1 : 0,
+               charging_effective ? 1 : 0);
+    SIG_APPEND("%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|",
+               door_fresh ? g_door_state : DOOR_STATE_UNKNOWN,
+               door_fresh ? 1 : 0, door_fresh ? g_door_warn : 0,
+               door_fresh ? g_door_opt : 0, g_door_busy ? 1 : 0,
+               g_batt_cond, g_batt_cond_known ? 1 : 0, g_home_seq,
+               g_last_app_key, g_dump_pid > 0 ? 1 : 0,
+               g_stats_export_pid > 0 ? 1 : 0, g_smack_ok ? 1 : 0);
+    SIG_APPEND("|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+               g_dump_state, g_stats_export_state, g_door_msg,
+               door_block_reason(), blocked_reason(), door_source(),
+               g_dump_message, g_stats_export_message, sj);
+#undef SIG_APPEND
+    out[off < sz ? off : sz - 1] = '\0';
 }
 
 /* ---------------- log dump to USB ---------------- */
@@ -1514,7 +1862,8 @@ static void log_cap(void)
     if (fd >= 0) close(fd);
 }
 
-static bool write_atomic_file(const char *path, const char *data, size_t len)
+static bool write_atomic_file(const char *path, const char *data, size_t len,
+                              bool sync)
 {
     char tmp[800];
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
@@ -1530,7 +1879,7 @@ static bool write_atomic_file(const char *path, const char *data, size_t len)
         }
         off += (size_t)n;
     }
-    (void)fsync(fd);
+    if (sync) (void)fsync(fd);
     close(fd);
     return rename(tmp, path) == 0;
 }
@@ -1714,6 +2063,39 @@ static void snap_cmd(FILE *f, const char *fmt, ...)
     free(out);
 }
 
+static void copy_curve_logs(const char *src_root, const char *dir)
+{
+    static const char *kinds[] = {"preheat", "charge"};
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
+        char sdir[600], ddir[800];
+        snprintf(sdir, sizeof(sdir), "%s/%s", src_root, kinds[k]);
+        DIR *d = opendir(sdir);
+        if (!d) continue;
+        snprintf(ddir, sizeof(ddir), "%s/%s", dir, kinds[k]);
+        if (mkdir(ddir, 0700) < 0 && errno != EEXIST) { closedir(d); continue; }
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            size_t nl = strlen(de->d_name);
+            if (nl < 4 || strcmp(de->d_name + nl - 4, ".sbc") != 0) continue;
+            char src[900], dst[1100];
+            snprintf(src, sizeof(src), "%s/%s", sdir, de->d_name);
+            snprintf(dst, sizeof(dst), "%s/%s", ddir, de->d_name);
+            FILE *in = fopen(src, "rb");
+            if (!in) continue;
+            FILE *out = fopen(dst, "wb");
+            if (out) {
+                char buf[4096];
+                size_t n;
+                while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
+                    if (fwrite(buf, 1, n, out) != n) break;
+                fclose(out);
+            }
+            fclose(in);
+        }
+        closedir(d);
+    }
+}
+
 static void copy_tail(const char *dir, const char *src, const char *name, long max)
 {
     FILE *in = fopen(src, "rb");
@@ -1816,7 +2198,7 @@ static void write_dump_result(const char *state, const char *dir,
              dir ? dir : "",
              message ? message : "",
              reason ? reason : "");
-    (void)write_atomic_file(path, buf, strlen(buf));
+    (void)write_atomic_file(path, buf, strlen(buf), true);
 }
 
 static void read_dump_result(char *state, size_t ssz, char *dir, size_t dsz,
@@ -1930,6 +2312,7 @@ static bool dump_logs_to_usb(const char *usb_override, const char *reason)
     copy_tail(dir, g_status_path, "status.json", 1024 * 1024);
     snprintf(src, sizeof(src), "%s/smack_expected", sd);
     copy_tail(dir, src, "smack_expected", 4096);
+    copy_curve_logs(g_curve_dir, dir);
 
     char state[800];
     snprintf(state, sizeof(state), "%s/state.txt", dir);
@@ -2012,7 +2395,7 @@ static void write_error_dump_stamp(void)
     snprintf(path, sizeof(path), "%s/last_error_dump", sd);
     char buf[32];
     snprintf(buf, sizeof(buf), "%lld\n", (long long)time(NULL));
-    (void)write_atomic_file(path, buf, strlen(buf));
+    (void)write_atomic_file(path, buf, strlen(buf), true);
 }
 
 static void request_dump(const char *reason, bool manual)
@@ -2054,6 +2437,7 @@ static void request_dump(const char *reason, bool manual)
     if (pid == 0) {
         execl("/proc/self/exe", "battery_daemon", "--dump-logs",
               "--status-file", g_status_path, "--usb", usb,
+              "--curve-dir", g_curve_dir,
               "--reason", reason ? reason : "manual", (char *)NULL);
         _exit(127);
     }
@@ -2136,6 +2520,98 @@ static bool query_get(const char *query, const char *name, char *out, size_t n)
     return false;
 }
 
+/* Stats export runs in a child: a slow or failing stick must not block the
+ * HTTP loop, Stop handling or status writes.  The child leaves a small result
+ * file on the stick for the parent to read when it is reaped. */
+static void stats_export_result_path(char *out, size_t n)
+{
+    snprintf(out, n, "%s", g_stats_export_result);
+}
+
+static void trim_result_line(char *s)
+{
+    size_t n = strlen(s);
+    while (n > 0 && (s[n-1] == '\n' || s[n-1] == '\r' ||
+                     s[n-1] == ' ' || s[n-1] == '\t'))
+        s[--n] = '\0';
+}
+
+static void stats_export_child_reaped(int status)
+{
+    char path[700], state[16] = "error", message[192] = "stats export failed";
+    stats_export_result_path(path, sizeof(path));
+    FILE *f = fopen(path, "r");
+    if (f) {
+        if (fgets(state, sizeof(state), f)) trim_result_line(state);
+        if (fgets(message, sizeof(message), f)) trim_result_line(message);
+        fclose(f);
+        unlink(path);
+    }
+    if (status != 0 && strcmp(state, "ok") != 0)
+        snprintf(state, sizeof(state), "error");
+    if (strcmp(state, "ok") != 0 && strcmp(state, "error") != 0)
+        snprintf(state, sizeof(state), "error");
+    snprintf(g_stats_export_state, sizeof(g_stats_export_state), "%s", state);
+    snprintf(g_stats_export_message, sizeof(g_stats_export_message), "%s",
+             message);
+    if (!strcmp(state, "ok")) {
+        char *to = strstr(message, " to ");
+        if (to) snprintf(g_stats_export_dir, sizeof(g_stats_export_dir),
+                         "%s", to + 4);
+    } else {
+        g_stats_export_dir[0] = '\0';
+    }
+    fprintf(stderr, "battery_daemon: stats export %s: %s%s%s\n",
+            state, message, g_stats_export_dir[0] ? " -> " : "",
+            g_stats_export_dir[0] ? g_stats_export_dir : "");
+    fflush(stderr);
+}
+
+static void stats_export_child(const char *usb, int http_fd)
+{
+    close(http_fd);
+    char usbq[2200], cmd[2400];
+    shq(usbq, sizeof(usbq), usb);
+    snprintf(cmd, sizeof(cmd), "mount -o remount,rw %s 2>/dev/null", usbq);
+    (void)system(cmd);
+
+    char message[512];
+    bool ok = stats_export_to(usb, message, sizeof(message));
+    char path[700], tmp[720];
+    stats_export_result_path(path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+    if (fd >= 0) {
+        dprintf(fd, "%s\n%s\n", ok ? "ok" : "error", message);
+        fsync(fd);
+        close(fd);
+        if (rename(tmp, path) < 0) unlink(tmp);
+    }
+    _exit(ok ? 0 : 1);
+}
+
+static int start_stats_export(const char *usb, int http_fd)
+{
+    snprintf(g_stats_export_usb, sizeof(g_stats_export_usb), "%s", usb);
+    snprintf(g_stats_export_result, sizeof(g_stats_export_result),
+             "%s/export_result", g_stats_dir);
+    snprintf(g_stats_export_state, sizeof(g_stats_export_state), "saving");
+    g_stats_export_message[0] = '\0';
+    g_stats_export_dir[0] = '\0';
+    pid_t pid = fork();
+    if (pid == 0) stats_export_child(usb, http_fd);
+    if (pid < 0) {
+        snprintf(g_stats_export_state, sizeof(g_stats_export_state), "error");
+        snprintf(g_stats_export_message, sizeof(g_stats_export_message),
+                 "stats export fork failed");
+        return -1;
+    }
+    g_stats_export_pid = pid;
+    fprintf(stderr, "battery_daemon: stats export started pid=%d\n", (int)pid);
+    fflush(stderr);
+    return 0;
+}
+
 static void http_handle(int fd)
 {
     char req[2048];
@@ -2158,7 +2634,7 @@ static void http_handle(int fd)
         query = q + 1;
     }
 
-    char body[3072];
+    char body[16384];
     const char *reply_body = body;
     int code = 200;
 
@@ -2166,6 +2642,49 @@ static void http_handle(int fd)
         snprintf(body, sizeof(body), "{\"ok\":true}\n");
     } else if (!strcmp(method, "GET") && !strcmp(path, "/status")) {
         build_status(body, sizeof(body));
+    } else if (!strcmp(method, "GET") && !strcmp(path, "/model")) {
+        stats_model_json(body, sizeof(body));
+    } else if (!strcmp(method, "GET") && !strcmp(path, "/stats")) {
+        stats_status_json(body, sizeof(body));
+    } else if (!strcmp(method, "POST") && !strcmp(path, "/env")) {
+        char v[64];
+        bool av = query_get(query, "ambient_c", v, sizeof(v));
+        double ac = av ? strtod(v, NULL) : 0.0;
+        bool hv = query_get(query, "heat_w", v, sizeof(v));
+        double hw = hv ? strtod(v, NULL) : 0.0;
+        if (av && (!isfinite(ac) || ac < -50 || ac > 60)) av = false;
+        if (hv && (!isfinite(hw) || hw < -1000 || hw > 20000)) hv = false;
+        g_env_ambient_valid = av;
+        g_env_ambient_c = ac;
+        g_env_heat_valid = hv;
+        g_env_heat_w = hw;
+        g_env_ms = now_ms();
+        stats_set_env(ac, av, hw, hv, g_env_ms);
+        snprintf(body, sizeof(body), "{\"ok\":true}\n");
+    } else if (!strcmp(method, "POST") && !strcmp(path, "/stats/export")) {
+        if (g_stats_export_pid > 0) {
+            snprintf(body, sizeof(body),
+                     "{\"ok\":true,\"state\":\"saving\"}\n");
+        } else {
+            char usb[512];
+            if (!find_usb_dir(usb, sizeof(usb))) {
+                code = 409;
+                snprintf(g_stats_export_state, sizeof(g_stats_export_state),
+                         "error");
+                snprintf(g_stats_export_message,
+                         sizeof(g_stats_export_message), "no USB mount");
+                snprintf(body, sizeof(body),
+                         "{\"ok\":false,\"error\":\"no USB mount\"}\n");
+            } else if (start_stats_export(usb, fd) < 0) {
+                code = 500;
+                snprintf(body, sizeof(body),
+                         "{\"ok\":false,\"error\":\"%s\"}\n",
+                         g_stats_export_message);
+            } else {
+                snprintf(body, sizeof(body),
+                         "{\"ok\":true,\"state\":\"saving\"}\n");
+            }
+        }
     } else if (!strcmp(method, "GET") && !strcmp(path, "/logs")) {
         char src[64] = "";
         char sd[512];
@@ -2372,7 +2891,8 @@ static void usage(const char *argv0)
             "       %s [--temp-byte 2|4] [--temp-hold-ms N]"
             " [--session-bus-file PATH]\n"
             "       %s [--dbus-monitor PATH] [--no-session-monitor]"
-            " [--retry-ms N] [--started-timeout-ms N]\n"
+            " [--retry-ms N] [--started-timeout-ms N]"
+            " [--stats-iface IFACE] [--stats-dir DIR] [--curve-dir DIR]\n"
             "       %s [--smack] [--micom-check] [--micom-test] [--version]\n"
             "       %s --dump-logs [--usb DIR] [--reason TEXT]"
             " [--status-file PATH]\n"
@@ -2410,6 +2930,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--micom-test")) micom_test_mode = true;
         else if (!strcmp(argv[i], "--session-bus-file") && i + 1 < argc) g_session_bus_file = argv[++i];
         else if (!strcmp(argv[i], "--dbus-monitor") && i + 1 < argc) g_dbus_monitor = argv[++i];
+        else if (!strcmp(argv[i], "--stats-iface") && i + 1 < argc) g_stats_iface = argv[++i];
+        else if (!strcmp(argv[i], "--stats-dir") && i + 1 < argc) g_stats_dir = argv[++i];
+        else if (!strcmp(argv[i], "--curve-dir") && i + 1 < argc) g_curve_dir = argv[++i];
         else if (!strcmp(argv[i], "--no-session-monitor")) g_session_bus_file = "";
         else if (!strcmp(argv[i], "--retry-ms") && i + 1 < argc) {
             g_start_retry_ms = atoll(argv[++i]);
@@ -2512,11 +3035,14 @@ int main(int argc, char **argv)
                 if (read(g_can_fd, &f, sizeof(f)) == (ssize_t)sizeof(f)) handle_frame(&f);
             }
             reap_children();
-            tick_burst(now_ms());
-            tick_state(now_ms());
-            tick_chargedoor(now_ms());
+            int64_t tick_now = now_ms();
+            tick_burst(tick_now);
+            tick_state(tick_now);
+            tick_chargedoor(tick_now);
+            tick_nav_override(tick_now);
+            tick_cache(tick_now);
         }
-        char buf[3072];
+        char buf[8192];
         build_status(buf, sizeof(buf));
         fputs(buf, stdout);
         close(g_can_fd);
@@ -2546,25 +3072,57 @@ int main(int argc, char **argv)
 
     mkdir("/rw_data", 0755);
     mkdir("/rw_data/battery", 0755);
+    if (g_stats_iface[0] && strcmp(g_stats_iface, g_iface) != 0) {
+        g_stats_fd = can_open(g_stats_iface, true);
+        if (g_stats_fd < 0)
+            fprintf(stderr, "battery_daemon: stats iface %s unavailable\n",
+                    g_stats_iface);
+        else {
+            /* On the stats interface only charge power is needed; keeping
+             * the filter narrow avoids mixing another bus's 0x2FC/0x2AD
+             * copies into the main state. */
+            struct can_filter sf = {ID_CHARGE_POWER, CAN_SFF_MASK};
+            if (setsockopt(g_stats_fd, SOL_CAN_RAW, CAN_RAW_FILTER, &sf,
+                           sizeof(sf)) < 0) {
+                perror("setsockopt(stats CAN_RAW_FILTER)");
+                close(g_stats_fd);
+                g_stats_fd = -1;
+            }
+        }
+    }
+    stats_set_curve_dir(g_curve_dir);
+    stats_init(g_stats_dir);
 
     fprintf(stderr, "battery_daemon: v%s, %s, http 127.0.0.1:%d\n",
             BATTERY_DAEMON_VERSION, g_iface, port);
     fflush(stderr);
 
     int64_t last_status_write = 0;
+    int64_t last_log_cap = 0;
+    char last_status_sig[2048] = "";
     while (!g_stop) {
-        struct pollfd pfd[3] = {
+        struct pollfd pfd[4] = {
             {.fd = g_can_fd, .events = POLLIN},
             {.fd = srv, .events = POLLIN},
             {.fd = g_mon_fd, .events = POLLIN},
+            {.fd = g_stats_fd, .events = POLLIN},
         };
-        int pr = poll(pfd, g_mon_fd >= 0 ? 3 : 2, 50);
+        int nfds = 2;
+        if (g_mon_fd >= 0) nfds = 3;
+        if (g_stats_fd >= 0) nfds = 4;
+        int pr = poll(pfd, nfds, 50);
         int64_t now = now_ms();
 
         if (pr > 0) {
             if (pfd[0].revents & POLLIN) {
                 struct can_frame f;
                 while (read(g_can_fd, &f, sizeof(f)) == (ssize_t)sizeof(f)) {
+                    handle_frame(&f);
+                }
+            }
+            if (g_stats_fd >= 0 && (pfd[3].revents & POLLIN)) {
+                struct can_frame f;
+                while (read(g_stats_fd, &f, sizeof(f)) == (ssize_t)sizeof(f)) {
                     handle_frame(&f);
                 }
             }
@@ -2584,17 +3142,66 @@ int main(int argc, char **argv)
         tick_burst(now);
         tick_state(now);
         tick_display(now);
+        tick_nav_override(now);
+        tick_cache(now);
         tick_chargedoor(now);
 
-        if (now - last_status_write > 1000) {
+        bool env_fresh = g_env_ms > 0 && (now - g_env_ms) <= 30000;
+        bool charge_fresh = g_charge_kw_valid && g_charge_kw_ms > 0 &&
+                            (now - g_charge_kw_ms) <= 10000;
+        bool batt_fresh = g_batt_valid && (now - g_batt_ms) <= TEMP_STALE_MS;
+        bool soc_fresh = g_soc_valid && (now - g_soc_ms) <= TEMP_STALE_MS;
+        bool cable_fresh = g_cable_known &&
+                           (now - g_cable_ms) <= DOOR_SIGNAL_STALE_MS;
+        bool charging_fresh = g_charging && cable_fresh;
+        /* Power alone is the fallback only when 0x326 is invisible/stale.
+         * A fresh cable frame that says "not charging" (or a stale one
+         * without fresh power) must not keep a charge session alive. */
+        bool power_charging = charge_fresh && g_charge_kw >= 5.0 &&
+                              (!cable_fresh || charging_fresh);
+        bool pre_active = g_precond_raw == 0x05 || g_precond_raw == 0x10 ||
+                          g_precond_raw == 0x15;
+        stats_input_t si;
+        memset(&si, 0, sizeof(si));
+        si.now_ms = now;
+        si.batt_valid = batt_fresh;
+        si.batt_min_c = g_batt_min_c;
+        si.soc_valid = soc_fresh;
+        si.soc_pct = g_soc_raw / 2.0;
+        si.charging = charging_fresh || power_charging;
+        si.charge_kw_valid = charge_fresh;
+        si.charge_kw = g_charge_kw;
+        si.precond_raw = g_precond_raw;
+        si.ambient_valid = env_fresh && g_env_ambient_valid;
+        si.ambient_c = g_env_ambient_c;
+        si.heat_w_valid = env_fresh && g_env_heat_valid;
+        si.heat_w = g_env_heat_w;
+        si.heat_trusted = si.heat_w_valid && pre_active && batt_fresh &&
+                          g_batt_min_c <= 21;
+        stats_tick(&si);
+
+        char status_sig[2048];
+        status_signature(status_sig, sizeof(status_sig));
+        bool status_changed = strcmp(status_sig, last_status_sig) != 0;
+        /* The HTTP endpoint is the live source.  The on-disk mirror only
+         * needs immediate updates on state transitions and a slow heartbeat;
+         * this removes the old 1 Hz fsync+rename wear on /rw_data. */
+        if (last_status_write == 0 || status_changed ||
+            now - last_status_write >= 300000) {
             write_status_file();
             last_status_write = now;
+            snprintf(last_status_sig, sizeof(last_status_sig), "%s", status_sig);
+        }
+        if (now - last_log_cap >= 1000) {
             log_cap();
+            last_log_cap = now;
         }
     }
 
     monitor_cleanup();
+    stats_shutdown();
     close(srv);
     close(g_can_fd);
+    if (g_stats_fd >= 0) close(g_stats_fd);
     return 0;
 }

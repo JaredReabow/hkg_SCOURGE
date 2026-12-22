@@ -1,0 +1,252 @@
+{
+  "schema": 1,
+  "status": "offline-validated",
+  "firmware": "NE_E.EUR.S5W_L.001.001.260128",
+  "notes": "Owner-provided legacy Battery asset intake. Every entry is a legacy payload member with the logical relative target `path`, the environment variable the owner uses to supply their own copy (`env`), the pinned `sha256`/`size`/`mode`, the `capture_status` and the `set_source`. Only `battery_daemon` (b16a...) is an owner-provided asset so far; the installer sets S1/S2 stay capture-pending and are never promoted by inference. No car access, no SSH, no network: `legacy_assets.py` only reads files the owner names locally and writes one report into a caller-supplied directory. Target-device paths are recorded relative (no leading slash) so this file can never carry a host path. `build_legacy_catalog.py` cross-checks every pin here against `adopt_inventory.json` and `legacy_priors.json`: a pending set is written to the schema-2 catalog with the contract's `legacy-installer:<sha256 of adopt_inventory.json>` evidence pin and `capture_status: capture-pending`, so it is never adoptable by inference.",
+  "policy": {
+    "car_access": "none",
+    "host_paths": "environment variables only; this file records logical relative names",
+    "output": "the intake tool writes a single report into a caller-supplied local directory and refuses any directory inside the repository",
+    "captured_set_source_forms": [
+      "owner-asset:<sha256>",
+      "legacy-installer:<sha256>"
+    ],
+    "pending_set_source": "capture-pending",
+    "pending_catalog_set_source": "legacy-installer:<sha256 of adopt_inventory.json>",
+    "capture_status_values": [
+      "owner-provided",
+      "installer-prior",
+      "vendor-pin",
+      "capture-pending",
+      "lab-only"
+    ]
+  },
+  "assets": [
+    {
+      "id": "battery_daemon",
+      "path": "rw_data/battery/battery_daemon",
+      "env": "BATTERY_LEGACY_DAEMON",
+      "sha256": "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b",
+      "size": 1165576,
+      "mode": "0755",
+      "pin_source": "legacy_priors:battery_daemon",
+      "capture_status": "owner-provided",
+      "set_source": "owner-asset:b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b",
+      "required": true,
+      "notes": "Released legacy installer daemon. Never committed: supply your own copy with BATTERY_LEGACY_DAEMON. The d8ae... build-local and f169... lab variants in lab_only are never a production set_source."
+    },
+    {
+      "id": "BatteryPage.qml",
+      "path": "app/share/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml",
+      "env": "BATTERY_LEGACY_PAGE_QML",
+      "sha256": "bb55832936fad7bc4f8cbdc719c6d41ee5b11b29f921100801b90072b41c0cc0",
+      "size": 93386,
+      "mode": "0644",
+      "pin_source": "legacy_priors:BatteryPage.qml",
+      "capture_status": "installer-prior",
+      "set_source": "capture-pending",
+      "required": false,
+      "notes": "Current app/installer page prior. The earlier S1 page 17fc8b.../44523 is recorded in tests/legacy_payload_evidence.json and as a historical prior in legacy_priors.json, but this asset stays pinned to the current page: a historical variant never replaces the pin the owner is asked to supply."
+    },
+    {
+      "id": "BatteryTile.qml",
+      "path": "app/share/AppHomeScreen/qml_eco3.0/component/BatteryTile.qml",
+      "env": "BATTERY_LEGACY_TILE_QML",
+      "sha256": "d25fb2c18587d0415b88586bd75f2cbd7ca58b000527a8d343ed8e4d1a05253d",
+      "size": 1643,
+      "mode": "0644",
+      "pin_source": "legacy_priors:BatteryTile.qml",
+      "capture_status": "installer-prior",
+      "set_source": "capture-pending",
+      "required": false,
+      "notes": "Identical in the 4ca7f8e and fec2db0 installer payloads."
+    },
+    {
+      "id": "BatterySwitch.qml",
+      "path": "app/share/AppHomeScreen/qml_eco3.0/component/BatterySwitch.qml",
+      "env": "BATTERY_LEGACY_SWITCH_QML",
+      "sha256": "8325c8b012eb3e5816c466749f3083483f0c005116bc03c27521baaa24168cc2",
+      "size": 1544,
+      "mode": "0644",
+      "pin_source": "legacy_priors:BatterySwitch.qml",
+      "capture_status": "installer-prior",
+      "set_source": "capture-pending",
+      "required": false,
+      "notes": "Identical in the 4ca7f8e and fec2db0 installer payloads."
+    },
+    {
+      "id": "Advanced.qml",
+      "path": "app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml",
+      "env": "BATTERY_LEGACY_ADVANCED_QML",
+      "sha256": "d8271348ea6d9beec67fa080ff9faefadeafa00a075b5dfca68fdc8158c994cf",
+      "size": 23700,
+      "mode": "0644",
+      "pin_source": "legacy_priors:Advanced.qml",
+      "capture_status": "installer-prior",
+      "set_source": "capture-pending",
+      "required": false,
+      "notes": "The four recorded patched variants (plain, hello, wifi, hello_wifi) are the accepted exact pins; anything else stops intake."
+    },
+    {
+      "id": "battery_icon_n.png",
+      "path": "app/share/AppHomeScreen/battery/battery_icon_n.png",
+      "env": "BATTERY_LEGACY_ICON_N",
+      "sha256": "f894b3b0a3effcec6082ac6e7756fc0fd6ff4fac842f13992c56fea8f88c0fd9",
+      "size": 529,
+      "mode": "0644",
+      "pin_source": "legacy_priors:battery_icon_n.png",
+      "capture_status": "installer-prior",
+      "set_source": "capture-pending",
+      "required": false,
+      "notes": "First-party icon artifact copied by the legacy installer."
+    },
+    {
+      "id": "battery_icon_d.png",
+      "path": "app/share/AppHomeScreen/battery/battery_icon_d.png",
+      "env": "BATTERY_LEGACY_ICON_D",
+      "sha256": "dd0c527e43cec2319dacd23b5f288c1c550b99d68501688ece6ce1acc3b880ee",
+      "size": 522,
+      "mode": "0644",
+      "pin_source": "legacy_priors:battery_icon_d.png",
+      "capture_status": "installer-prior",
+      "set_source": "capture-pending",
+      "required": false,
+      "notes": "First-party icon artifact copied by the legacy installer."
+    },
+    {
+      "id": "battery-daemon.service",
+      "path": "etc/systemd/system/battery-daemon.service",
+      "env": "BATTERY_LEGACY_UNIT",
+      "sha256": "89a35bd4bd21d0e16ecb4f1404462f406a909c1d32126b9264c1a60d9304fd45",
+      "size": 1271,
+      "mode": "0644",
+      "pin_source": "legacy_priors:battery-daemon.service",
+      "capture_status": "installer-prior",
+      "set_source": "capture-pending",
+      "required": false,
+      "notes": "Legacy unit installed by the USB payload at /etc/systemd/system/battery-daemon.service."
+    },
+    {
+      "id": "CANService",
+      "path": "rw_data/battery/bin/CANService",
+      "env": "BATTERY_LEGACY_CAN_SERVICE",
+      "sha256": "a7f3eb2b5cde36105b00b4237a5a138824c24c201bea2ab2fedc86a54d1fbebb",
+      "size": 22480,
+      "mode": "0755",
+      "pin_source": "vendor_pins:/usr/bin/dbus-send",
+      "capture_status": "vendor-pin",
+      "set_source": "capture-pending",
+      "required": false,
+      "notes": "The unit's own /usr/bin/dbus-send copied under the whitelisted name. Vendor bytes are never committed; the pin lives in vendor_pins.json."
+    },
+    {
+      "id": "micom-send",
+      "path": "rw_data/battery/bin/micom-send",
+      "env": "BATTERY_LEGACY_MICOM_SEND",
+      "sha256": null,
+      "size": null,
+      "mode": null,
+      "pin_source": "none",
+      "capture_status": "capture-pending",
+      "set_source": "capture-pending",
+      "required": false,
+      "notes": "Installer-generated wrapper (heredoc in run_stuff.sh); its hash follows the installer revision and stays capture-pending."
+    },
+    {
+      "id": "dbus-monitor",
+      "path": "rw_data/battery/bin/dbus-monitor",
+      "env": "BATTERY_LEGACY_DBUS_MONITOR",
+      "sha256": null,
+      "size": null,
+      "mode": null,
+      "pin_source": "none",
+      "capture_status": "capture-pending",
+      "set_source": "capture-pending",
+      "required": false,
+      "notes": "Copied from the unit's own /usr/bin/dbus-monitor; no owner-captured bytes yet, so capture-pending."
+    },
+    {
+      "id": "installer-manifest",
+      "path": "manifest.md5",
+      "env": "BATTERY_LEGACY_INSTALLER_MANIFEST",
+      "sha256": null,
+      "size": null,
+      "mode": null,
+      "pin_source": "none",
+      "capture_status": "capture-pending",
+      "set_source": "capture-pending",
+      "required": false,
+      "notes": "The legacy installer's own payload manifest from the stick root. A captured set requires it; it is not yet recorded."
+    }
+  ],
+  "historical_priors": [
+    {
+      "id": "BatteryPage.qml",
+      "commit": "fec2db0fb11318a298d7ef8f8537ddca9d66cfcc",
+      "artifact": "packages/battery/artifacts/qml/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml",
+      "sha256": "17fc8bf24569a0bc0a5b6fd1c8adaf46ef72f0563c921b063d9b443486c5fb86",
+      "size": 44523,
+      "mode": "0644",
+      "evidence": "tests/legacy_payload_evidence.json",
+      "notes": "S1 page prior rebuilt from the historical commit. Reconstructed evidence only: it never promotes a set by itself. It is also recorded as a historical prior in `legacy_priors.json`; the BatteryPage.qml asset above stays pinned to the current payload page."
+    }
+  ],
+  "sets": [
+    {
+      "set_id": "S1",
+      "catalog_set_id": "s1",
+      "label": "earlier 260128-era payload (fec2db0 installer artifacts)",
+      "capture_status": "capture-pending",
+      "set_source": "capture-pending",
+      "production": false,
+      "members": {
+        "BatteryPage.qml": {
+          "sha256": "17fc8bf24569a0bc0a5b6fd1c8adaf46ef72f0563c921b063d9b443486c5fb86",
+          "size": 44523
+        }
+      },
+      "blocked_by": [
+        "installer manifest.md5 not captured",
+        "battery_daemon payload hash not recorded beyond the f1698951 prefix",
+        "helper bytes (micom-send, dbus-monitor) not captured"
+      ],
+      "notes": "Explicit members only. No cross-product of known hashes: the daemon, helper and installer-manifest members are unresolved, so this set cannot be promoted."
+    },
+    {
+      "set_id": "S2",
+      "catalog_set_id": "s2",
+      "label": "current app/daemon refresh (4ca7f8e installer artifacts)",
+      "capture_status": "capture-pending",
+      "set_source": "capture-pending",
+      "production": false,
+      "members": {
+        "BatteryPage.qml": {
+          "sha256": "bb55832936fad7bc4f8cbdc719c6d41ee5b11b29f921100801b90072b41c0cc0",
+          "size": 93386
+        }
+      },
+      "blocked_by": [
+        "installer manifest.md5 not captured",
+        "helper bytes (micom-send, dbus-monitor) not captured",
+        "owner-captured daemon-to-set membership not evidenced"
+      ],
+      "notes": "The owner-provided b16a... daemon is a released prior but its set membership is not evidenced by a captured installer manifest, so S2 stays capture-pending."
+    }
+  ],
+  "lab_only": [
+    {
+      "component": "battery_daemon",
+      "sha256_prefix": "f1698951",
+      "size": 1166104,
+      "evidence": "S1-era lab capture; the full hash was never recorded, so this is a size/prefix hint only and is never a set_source.",
+      "production": false
+    },
+    {
+      "component": "battery_daemon",
+      "sha256": "d8aeac69860dcdccc2c70879ad0b050bb4a59227428d79b45929652e25f561af",
+      "size": 1199192,
+      "evidence": "in-tree static build of the current source; not a released legacy installer pin and never a set_source.",
+      "production": false
+    }
+  ]
+}

@@ -49,7 +49,6 @@ THEME="component/common/Q_ThemeImage.qml"
 
 mkdir -p "$RW_DIR" 2>/dev/null
 mkdir -p "$RW_DIR/backup" 2>/dev/null
-: > "$LOG" 2>/dev/null
 
 log() {
     echo "$(date -u 2>/dev/null) $*" >> "$LOG" 2>/dev/null
@@ -72,6 +71,14 @@ fail() {
     result "status=FAIL" "error=$*"
     exit 1
 }
+
+# Once the schema-2 split has committed, the legacy installer/restore must
+# not touch /rw_data/tweaks or the shared QML again. Older sticks cannot be
+# assumed to honor this marker; the runbook says not to reuse them.
+if [ -f "$RW_DIR/.scourge-split-v1" ]; then
+    fail "split marker present; use the package manager migration/rollback"
+fi
+: > "$LOG" 2>/dev/null
 
 smack_init() {
     if [ -n "${TWEAKS_SMACK_SELF:-}" ]; then

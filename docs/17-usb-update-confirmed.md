@@ -12,7 +12,8 @@ TARGET: Ioniq 5 Gen5W_L (Linux), firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
 Stage-1 **build 5**: the four patched binaries with **eleven stubs**, plus
 the persistent SMACK permissive flag and the hardened failsafe.
 
-> **Build 6 (all-language boot message) is WIP.** Changing the message `.qm`
+> **Build 6 (all-language boot message) is WIP; the package-platform image
+> is TOCTOU V0.7, currently experimental; VM-booted, not car-validated (docs/25).** Changing the message `.qm`
 > files does not alter the eleven stubs or the security model, but it changes
 > every rootfs-derived hash. The artifacts below are the car-validated build 5;
 > a build-6 image needs its own table and car validation. An already-rooted car

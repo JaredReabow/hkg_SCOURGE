@@ -1,0 +1,740 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# TARGET: Ioniq 5 Gen5W_L, firmware NE_E.EUR.S5W_L.001.001.260128 (EU).
+#
+# scourge-shot - capture the running Weston UI to PNG from the car shell.
+#
+# Read-only capture: this starts the stock weston-screenshooter client against
+# the live compositor. It never restarts, kills or reconfigures weston. It
+# writes to a private /tmp scratch directory and saves screenshots under the
+# log_data partition (default /log_data/scourge/screenshots), pruning oldest
+# package-owned PNGs when the directory exceeds 100 MiB.
+set -u
+
+PROG=scourge-shot
+VERSION=0.2.1
+SHOTS=1
+INTERVAL=0.5
+TIMEOUT=15
+MODE=file
+OUTPUT=
+FORCE=0
+JSON=0
+SAVE=1
+SAVE_DIR=${SCOURGE_SHOT_DIR:-/log_data/scourge/screenshots}
+MAX_BYTES=104857600
+SAVE_STREAM=0
+RUNTIME_DIR=
+DISPLAY=
+SCREENSHOOTER=
+W=
+H=
+SIZE=
+FRAME_SRC=
+FRAMES_JSON=
+FRAMES_SEP=0
+TMP_RUN=
+_ACTIVE_CHILD=
+_ACTIVE_TMP=
+
+usage() {
+    cat <<'EOF'
+Usage: scourge-shot [options]
+
+Capture the live Weston UI to PNG over SSH.
+
+Options:
+  --check                 report weston/socket/screenshooter/save-dir state, do not capture
+  --output PATH           write the PNG to PATH (default: <save-dir>/scourge-shot-<utc>-<pid>.png)
+  --save-dir DIR          screenshot directory on the log_data partition
+                          (default: /log_data/scourge/screenshots)
+  --max-bytes N           prune oldest scourge-shot-*.png above N bytes
+                          (default: 104857600 = 100 MiB; 0 disables pruning)
+  --no-save               stream only (--stdout/--frames); do not save to --save-dir
+  --stdout                write one raw PNG to stdout
+  --frames                write framed PNGs to stdout:
+                          SCOURGE_SHOT <index> <size>\n<bytes>
+  --shots N               capture N frames (1-120, default 1)
+  --interval SEC          delay between frames (default 0.5)
+  --timeout SEC           per-frame screenshooter timeout (1-60, default 15)
+  --runtime-dir DIR       override XDG_RUNTIME_DIR
+  --display NAME          override WAYLAND_DISPLAY (default: wayland-0)
+  --screenshooter PATH    override /usr/libexec/weston-screenshooter
+  --force                 replace regular output files (never symlinks)
+  --json                  JSON metadata (local output or --check)
+  --version               print the version
+  -h, --help              show this help
+
+File capture saves directly to --output (default: the log_data directory).
+--stdout/--frames still save each frame to --save-dir unless --no-save is given.
+After every save, oldest scourge-shot-*.png files in --save-dir are deleted
+until the total is at or below --max-bytes.
+
+Exit codes: 0 ok, 2 usage, 3 capture/check failure, 4 invalid PNG/output.
+EOF
+}
+
+err() {
+    printf '%s: %s\n' "$PROG" "$*" >&2
+}
+
+die() {
+    _code=$1
+    shift
+    err "$*"
+    exit "$_code"
+}
+
+json_escape() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g'
+}
+
+need_value() {
+    [ "$#" -ge 2 ] || die 2 "$1 needs a value"
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --check)
+            [ "$MODE" = file ] || [ "$MODE" = check ] || die 2 "--check cannot be combined with --stdout/--frames"
+            MODE=check
+            ;;
+        --output)
+            need_value "$@"
+            OUTPUT=$2
+            shift
+            ;;
+        --output=*)
+            OUTPUT=${1#*=}
+            ;;
+        --save-dir)
+            need_value "$@"
+            SAVE_DIR=$2
+            shift
+            ;;
+        --save-dir=*)
+            SAVE_DIR=${1#*=}
+            ;;
+        --max-bytes)
+            need_value "$@"
+            MAX_BYTES=$2
+            shift
+            ;;
+        --max-bytes=*)
+            MAX_BYTES=${1#*=}
+            ;;
+        --no-save)
+            SAVE=0
+            ;;
+        --stdout)
+            [ "$MODE" = file ] || [ "$MODE" = stdout ] || die 2 "--stdout cannot be combined with --frames/--check"
+            MODE=stdout
+            ;;
+        --frames)
+            [ "$MODE" = file ] || [ "$MODE" = frames ] || die 2 "--frames cannot be combined with --stdout/--check"
+            MODE=frames
+            ;;
+        --shots)
+            need_value "$@"
+            SHOTS=$2
+            shift
+            ;;
+        --shots=*)
+            SHOTS=${1#*=}
+            ;;
+        --interval)
+            need_value "$@"
+            INTERVAL=$2
+            shift
+            ;;
+        --interval=*)
+            INTERVAL=${1#*=}
+            ;;
+        --timeout)
+            need_value "$@"
+            TIMEOUT=$2
+            shift
+            ;;
+        --timeout=*)
+            TIMEOUT=${1#*=}
+            ;;
+        --runtime-dir)
+            need_value "$@"
+            RUNTIME_DIR=$2
+            shift
+            ;;
+        --runtime-dir=*)
+            RUNTIME_DIR=${1#*=}
+            ;;
+        --display)
+            need_value "$@"
+            DISPLAY=$2
+            shift
+            ;;
+        --display=*)
+            DISPLAY=${1#*=}
+            ;;
+        --screenshooter)
+            need_value "$@"
+            SCREENSHOOTER=$2
+            shift
+            ;;
+        --screenshooter=*)
+            SCREENSHOOTER=${1#*=}
+            ;;
+        --force)
+            FORCE=1
+            ;;
+        --json)
+            JSON=1
+            ;;
+        --version)
+            printf '%s %s\n' "$PROG" "$VERSION"
+            exit 0
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            die 2 "unknown option: $1 (try --help)"
+            ;;
+    esac
+    shift
+done
+
+case "$SHOTS" in
+    ''|*[!0-9]*) die 2 "--shots must be an integer" ;;
+esac
+[ "$SHOTS" -ge 1 ] && [ "$SHOTS" -le 120 ] || die 2 "--shots must be 1-120"
+
+case "$INTERVAL" in
+    ''|*[!0-9.]*|*.*.*|.*|*.) die 2 "--interval must be a non-negative number" ;;
+esac
+# BusyBox 1.23 awk crashes on `-v`; feed the value on stdin instead.
+printf '%s\n' "$INTERVAL" | awk '{ exit ($1 < 0 || $1 > 60) }' || \
+    die 2 "--interval must be 0-60"
+
+case "$TIMEOUT" in
+    ''|*[!0-9]*) die 2 "--timeout must be an integer" ;;
+esac
+[ "$TIMEOUT" -ge 1 ] && [ "$TIMEOUT" -le 60 ] || die 2 "--timeout must be 1-60"
+
+if [ "$MODE" = stdout ] && [ "$SHOTS" -ne 1 ]; then
+    die 2 "--stdout requires --shots 1 (use --frames for sequences)"
+fi
+if [ "$MODE" = frames ] && [ -n "$OUTPUT" ]; then
+    die 2 "--frames writes to stdout and cannot use --output"
+fi
+if { [ "$MODE" = stdout ] || [ "$MODE" = check ]; } && [ -n "$OUTPUT" ]; then
+    die 2 "--output is only valid for file capture"
+fi
+if [ "$JSON" = 1 ] && { [ "$MODE" = frames ] || [ "$MODE" = stdout ]; }; then
+    die 2 "--json cannot be combined with --frames/--stdout"
+fi
+if [ "$MODE" = check ] && [ "$SHOTS" -ne 1 ]; then
+    die 2 "--check cannot use --shots"
+fi
+if [ -n "$OUTPUT" ]; then
+    _nl=$(printf '\nX')
+    _nl=${_nl%X}
+    _cr=$(printf '\rX')
+    _cr=${_cr%X}
+    case "$OUTPUT" in
+        *"$_nl"*|*"$_cr"*)
+            die 2 "output path contains a newline or carriage return"
+            ;;
+    esac
+fi
+if [ "$SAVE" -eq 0 ] && [ "$MODE" = file ]; then
+    die 2 "--no-save is only valid with --stdout/--frames"
+fi
+case "$SAVE_DIR" in
+    /*) ;;
+    *) die 2 "--save-dir must be an absolute path: $SAVE_DIR" ;;
+esac
+_save_nospace=$(printf '%s' "$SAVE_DIR" | tr -d '[:space:]')
+[ "$_save_nospace" = "$SAVE_DIR" ] || \
+    die 2 "--save-dir must not contain whitespace"
+case "$MAX_BYTES" in
+    ''|*[!0-9]*) die 2 "--max-bytes must be a non-negative integer" ;;
+esac
+[ "$MAX_BYTES" -le 1073741824 ] || die 2 "--max-bytes must be <= 1 GiB"
+
+weston_pid() {
+    if command -v pidof >/dev/null 2>&1; then
+        pidof weston 2>/dev/null | awk '{print $1; exit}'
+        return 0
+    fi
+    for _p in /proc/[0-9]*; do
+        [ -r "$_p/comm" ] || continue
+        if [ "$(cat "$_p/comm" 2>/dev/null)" = weston ]; then
+            printf '%s\n' "${_p##*/}"
+            return 0
+        fi
+    done
+    return 0
+}
+
+if [ -z "$DISPLAY" ]; then
+    DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+fi
+
+discover_screenshooter() {
+    if [ -n "$SCREENSHOOTER" ]; then
+        return 0
+    fi
+    if [ -n "${SCOURGE_SCREENSHOOTER:-}" ]; then
+        SCREENSHOOTER=$SCOURGE_SCREENSHOOTER
+        return 0
+    fi
+    if [ -f /usr/libexec/weston-screenshooter ] && [ -x /usr/libexec/weston-screenshooter ]; then
+        SCREENSHOOTER=/usr/libexec/weston-screenshooter
+        return 0
+    fi
+    if command -v weston-screenshooter >/dev/null 2>&1; then
+        SCREENSHOOTER=$(command -v weston-screenshooter)
+        return 0
+    fi
+    return 0
+}
+
+discover_runtime() {
+    if [ -n "$RUNTIME_DIR" ]; then
+        return 0
+    fi
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/$DISPLAY" ]; then
+        RUNTIME_DIR=$XDG_RUNTIME_DIR
+        return 0
+    fi
+    _pid=$(weston_pid)
+    if [ -n "$_pid" ] && [ -r "/proc/$_pid/environ" ]; then
+        RUNTIME_DIR=$(tr '\0' '\n' < "/proc/$_pid/environ" 2>/dev/null |
+            sed -n 's/^XDG_RUNTIME_DIR=//p' | head -1)
+    fi
+    if [ -z "$RUNTIME_DIR" ] || [ ! -S "$RUNTIME_DIR/$DISPLAY" ]; then
+        for _cand in /run/user/root /var/run/user/root; do
+            if [ -S "$_cand/$DISPLAY" ]; then
+                RUNTIME_DIR=$_cand
+                break
+            fi
+        done
+    fi
+    return 0
+}
+
+dir_bytes() {
+    _dir=$1
+    _total=0
+    [ -d "$_dir" ] || { printf '0\n'; return 0; }
+    for _f in "$_dir"/scourge-shot-*.png; do
+        [ -f "$_f" ] || continue
+        _size=$(wc -c < "$_f" 2>/dev/null) || continue
+        _total=$((_total + _size))
+    done
+    printf '%s\n' "$_total"
+}
+
+WESTON_PID=$(weston_pid)
+discover_screenshooter
+discover_runtime
+
+if [ -n "$SCREENSHOOTER" ]; then
+    case "$SCREENSHOOTER" in
+        /*) ;;
+        *) die 3 "--screenshooter must be an absolute path: $SCREENSHOOTER" ;;
+    esac
+fi
+if [ -n "$RUNTIME_DIR" ]; then
+    case "$RUNTIME_DIR" in
+        /*) ;;
+        *) die 3 "--runtime-dir must be an absolute path: $RUNTIME_DIR" ;;
+    esac
+fi
+
+SOCKET_STATE=missing
+if [ -n "$RUNTIME_DIR" ] && [ -S "$RUNTIME_DIR/$DISPLAY" ]; then
+    SOCKET_STATE=present
+fi
+SHOOTER_STATE=missing
+if [ -n "$SCREENSHOOTER" ] && [ -f "$SCREENSHOOTER" ] && [ -x "$SCREENSHOOTER" ]; then
+    SHOOTER_STATE=present
+fi
+
+CHECK_OK=1
+[ -n "$WESTON_PID" ] || CHECK_OK=0
+[ "$SOCKET_STATE" = present ] || CHECK_OK=0
+[ "$SHOOTER_STATE" = present ] || CHECK_OK=0
+
+SAVE_DIR_PRESENT=no
+[ -d "$SAVE_DIR" ] && SAVE_DIR_PRESENT=yes
+SAVE_BYTES=0
+[ "$SAVE_DIR_PRESENT" = yes ] && SAVE_BYTES=$(dir_bytes "$SAVE_DIR")
+
+if [ "$MODE" = check ]; then
+    if [ "$JSON" = 1 ]; then
+        printf '{"version":"%s","ok":%s,"weston_pid":"%s","runtime_dir":"%s","display":"%s","socket":"%s","screenshooter":"%s","save_enabled":%s,"save_dir":"%s","save_dir_present":%s,"save_bytes":%s,"max_bytes":%s}\n' \
+            "$VERSION" \
+            "$([ "$CHECK_OK" = 1 ] && echo true || echo false)" \
+            "$(json_escape "$WESTON_PID")" \
+            "$(json_escape "$RUNTIME_DIR")" \
+            "$(json_escape "$DISPLAY")" \
+            "$SOCKET_STATE" \
+            "$(json_escape "$SCREENSHOOTER")" \
+            "$([ "$SAVE" = 1 ] && echo true || echo false)" \
+            "$(json_escape "$SAVE_DIR")" \
+            "$([ "$SAVE_DIR_PRESENT" = yes ] && echo true || echo false)" \
+            "$SAVE_BYTES" \
+            "$MAX_BYTES"
+    else
+        printf 'version=%s\n' "$VERSION"
+        printf 'weston_pid=%s\n' "${WESTON_PID:-missing}"
+        printf 'runtime_dir=%s\n' "${RUNTIME_DIR:-missing}"
+        printf 'display=%s\n' "$DISPLAY"
+        printf 'socket=%s\n' "$SOCKET_STATE"
+        printf 'screenshooter=%s (%s)\n' "${SCREENSHOOTER:-missing}" "$SHOOTER_STATE"
+        printf 'save_enabled=%s\n' "$([ "$SAVE" = 1 ] && echo yes || echo no)"
+        printf 'save_dir=%s\n' "$SAVE_DIR"
+        printf 'save_dir_present=%s\n' "$SAVE_DIR_PRESENT"
+        printf 'save_bytes=%s\n' "$SAVE_BYTES"
+        printf 'max_bytes=%s\n' "$MAX_BYTES"
+        printf 'status=%s\n' "$([ "$CHECK_OK" = 1 ] && echo ok || echo error)"
+    fi
+    [ "$CHECK_OK" = 1 ] || exit 3
+    exit 0
+fi
+
+[ "$SOCKET_STATE" = present ] || die 3 "weston Wayland socket not found (runtime_dir=${RUNTIME_DIR:-none}, display=$DISPLAY)"
+[ "$SHOOTER_STATE" = present ] || die 3 "weston-screenshooter not found (use --screenshooter PATH)"
+
+umask 077
+TMP_RUN=$(mktemp -d "${TMPDIR:-/tmp}/scourge-shot.XXXXXX") || die 3 "cannot create a temporary directory"
+
+child_alive() {
+    _child=$1
+    [ -n "$_child" ] || return 1
+    kill -0 "$_child" 2>/dev/null || return 1
+    if [ -r "/proc/$_child/stat" ]; then
+        [ "$(awk '{print $3}' "/proc/$_child/stat" 2>/dev/null)" = Z ] && return 1
+    fi
+    return 0
+}
+
+cleanup() {
+    if [ -n "$_ACTIVE_CHILD" ]; then
+        kill "$_ACTIVE_CHILD" 2>/dev/null || true
+        _grace=0
+        while child_alive "$_ACTIVE_CHILD" && [ "$_grace" -lt 20 ]; do
+            sleep 0.1
+            _grace=$((_grace + 1))
+        done
+        kill -9 "$_ACTIVE_CHILD" 2>/dev/null || true
+        wait "$_ACTIVE_CHILD" 2>/dev/null || true
+        _ACTIVE_CHILD=
+    fi
+    [ -n "$_ACTIVE_TMP" ] && rm -f "$_ACTIVE_TMP"
+    [ -n "$TMP_RUN" ] && rm -rf "$TMP_RUN"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+png_meta() {
+    _file=$1
+    [ -f "$_file" ] && [ -s "$_file" ] || return 1
+    set -- $(od -An -tu1 -N24 "$_file" 2>/dev/null)
+    [ "$#" -eq 24 ] || return 1
+    [ "$1 $2 $3 $4 $5 $6 $7 $8" = "137 80 78 71 13 10 26 10" ] || return 1
+    shift 12
+    [ "$1 $2 $3 $4" = "73 72 68 82" ] || return 1
+    W=$(( ($5 << 24) | ($6 << 16) | ($7 << 8) | $8 ))
+    H=$(( ($9 << 24) | (${10} << 16) | (${11} << 8) | ${12} ))
+    [ "$W" -gt 0 ] && [ "$H" -gt 0 ] || return 1
+    [ "$W" -le 32768 ] && [ "$H" -le 32768 ] || return 1
+    return 0
+}
+
+capture_one() {
+    _idx=$1
+    _shot="$TMP_RUN/frame-$_idx.png"
+    _err="$TMP_RUN/frame-$_idx.err"
+    _out="$TMP_RUN/frame-$_idx.out"
+    rm -f "$_shot" "$_err" "$_out" "$TMP_RUN/wayland-screenshot.png"
+    (
+        cd "$TMP_RUN" || exit 3
+        exec env XDG_RUNTIME_DIR="$RUNTIME_DIR" WAYLAND_DISPLAY="$DISPLAY" \
+            "$SCREENSHOOTER" "$_shot"
+    ) >"$_out" 2>"$_err" &
+    _pid=$!
+    _ACTIVE_CHILD=$_pid
+    _waited=0
+    _limit=$((TIMEOUT * 10))
+    while child_alive "$_pid"; do
+        if [ "$_waited" -ge "$_limit" ]; then
+            err "screenshooter timed out after ${TIMEOUT}s"
+            kill "$_pid" 2>/dev/null || true
+            _grace=0
+            while child_alive "$_pid" && [ "$_grace" -lt 20 ]; do
+                sleep 0.1
+                _grace=$((_grace + 1))
+            done
+            kill -9 "$_pid" 2>/dev/null || true
+            wait "$_pid" 2>/dev/null || true
+            _ACTIVE_CHILD=
+            return 3
+        fi
+        sleep 0.1
+        _waited=$((_waited + 1))
+    done
+    wait "$_pid"
+    _rc=$?
+    _ACTIVE_CHILD=
+    # A reaped job can report 127 from wait on some shells; trust a valid file.
+    if [ "$_rc" -eq 127 ] && [ -s "$_shot" ]; then
+        _rc=0
+    fi
+    if [ "$_rc" -ne 0 ]; then
+        err "screenshooter failed (rc=$_rc)"
+        [ -s "$_err" ] && sed -n '1,20p' "$_err" >&2
+        return 3
+    fi
+    if [ ! -s "$_shot" ] && [ -s "$TMP_RUN/wayland-screenshot.png" ]; then
+        _shot="$TMP_RUN/wayland-screenshot.png"
+    fi
+    if ! png_meta "$_shot"; then
+        err "screenshooter did not produce a valid PNG"
+        [ -s "$_err" ] && sed -n '1,20p' "$_err" >&2
+        return 4
+    fi
+    SIZE=$(wc -c < "$_shot")
+    FRAME_SRC=$_shot
+    return 0
+}
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null || echo unknown)
+OUTPUT_DEFAULT=0
+if [ -z "$OUTPUT" ] && [ "$MODE" = file ]; then
+    OUTPUT="$SAVE_DIR/scourge-shot-$stamp-$$.png"
+    OUTPUT_DEFAULT=1
+fi
+
+ensure_save_dir() {
+    [ -d "$SAVE_DIR" ] || mkdir -p "$SAVE_DIR" 2>/dev/null || return 1
+    [ -d "$SAVE_DIR" ] && [ -w "$SAVE_DIR" ] || return 1
+    return 0
+}
+
+prune_shots() {
+    _dir=$1
+    _max=$2
+    _keep=${3:-}
+    [ "$_max" -gt 0 ] || return 0
+    [ -d "$_dir" ] || return 0
+    _total=0
+    for _f in "$_dir"/scourge-shot-*.png; do
+        [ -f "$_f" ] || continue
+        _size=$(wc -c < "$_f" 2>/dev/null) || continue
+        _total=$((_total + _size))
+    done
+    [ "$_total" -le "$_max" ] && return 0
+    for _f in $(ls -1tr "$_dir"/scourge-shot-*.png 2>/dev/null); do
+        [ -f "$_f" ] || continue
+        if [ -n "$_keep" ] && [ "$_f" = "$_keep" ]; then
+            continue
+        fi
+        _size=$(wc -c < "$_f" 2>/dev/null) || continue
+        rm -f "$_f" || return 1
+        _total=$((_total - _size))
+        [ "$_total" -le "$_max" ] && break
+    done
+    return 0
+}
+
+save_frame_dest() {
+    _i=$1
+    _base="$SAVE_DIR/scourge-shot-$stamp-$$"
+    if [ "$SHOTS" -eq 1 ]; then
+        printf '%s.png\n' "$_base"
+    else
+        printf '%s-%03d.png\n' "$_base" "$_i"
+    fi
+}
+
+frame_dest() {
+    _i=$1
+    if [ "$MODE" != file ]; then
+        return 1
+    fi
+    if [ "$SHOTS" -eq 1 ]; then
+        printf '%s\n' "$OUTPUT"
+        return 0
+    fi
+    case "$OUTPUT" in
+        *.png) _stem=${OUTPUT%.png} ;;
+        *) _stem=$OUTPUT ;;
+    esac
+    printf '%s-%03d.png\n' "$_stem" "$_i"
+}
+
+write_frame() {
+    _src=$1
+    _dest=$2
+    [ -n "$_dest" ] || { err "empty output path"; return 4; }
+    if [ -d "$_dest" ]; then
+        err "output is a directory: $_dest"
+        return 4
+    fi
+    if [ -L "$_dest" ]; then
+        err "refusing to write through a symlink: $_dest"
+        return 4
+    fi
+    if [ -e "$_dest" ]; then
+        if [ ! -f "$_dest" ]; then
+            err "output is not a regular file: $_dest"
+            return 4
+        fi
+        if [ "$FORCE" != 1 ]; then
+            err "output exists (use --force to replace): $_dest"
+            return 4
+        fi
+    fi
+    _dir=$(dirname "$_dest")
+    [ -d "$_dir" ] || { err "output directory does not exist: $_dir"; return 4; }
+    _tmp=$(mktemp "${_dest}.tmp.XXXXXX") || {
+        err "cannot create a temporary output next to $_dest"
+        return 4
+    }
+    _ACTIVE_TMP=$_tmp
+    if ! cp "$_src" "$_tmp"; then
+        rm -f "$_tmp"
+        _ACTIVE_TMP=
+        err "cannot write $_dest"
+        return 4
+    fi
+    chmod 600 "$_tmp" 2>/dev/null || true
+    if [ "$FORCE" = 1 ]; then
+        if ! mv -f "$_tmp" "$_dest"; then
+            rm -f "$_tmp"
+            _ACTIVE_TMP=
+            err "cannot replace $_dest"
+            return 4
+        fi
+    else
+        # Atomic no-clobber publish: link fails if a concurrent writer created
+        # the destination after the advisory check above.
+        if ! ln -- "$_tmp" "$_dest"; then
+            rm -f "$_tmp"
+            _ACTIVE_TMP=
+            err "output exists or cannot be created atomically: $_dest"
+            return 4
+        fi
+        rm -f "$_tmp"
+    fi
+    _ACTIVE_TMP=
+    return 0
+}
+
+if [ "$SAVE" = 1 ] && { [ "$MODE" = stdout ] || [ "$MODE" = frames ]; }; then
+    SAVE_STREAM=1
+fi
+if [ "$SAVE_STREAM" = 1 ] || { [ "$MODE" = file ] && [ "$OUTPUT_DEFAULT" = 1 ]; }; then
+    ensure_save_dir || die 4 "cannot create or write save directory: $SAVE_DIR"
+fi
+
+overall=0
+i=1
+while [ "$i" -le "$SHOTS" ]; do
+    capture_one "$i"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        overall=$rc
+        if [ "$MODE" = frames ]; then
+            printf 'SCOURGE_SHOT_FAIL %s %s\n' "$i" "$rc"
+        fi
+        i=$((i + 1))
+        [ "$i" -le "$SHOTS" ] && sleep "$INTERVAL"
+        continue
+    fi
+    STREAM_SRC=$FRAME_SRC
+    if [ "$SAVE_STREAM" = 1 ]; then
+        save_dest=$(save_frame_dest "$i") || save_dest=
+        if ! write_frame "$FRAME_SRC" "$save_dest"; then
+            overall=4
+            if [ "$MODE" = frames ]; then
+                printf 'SCOURGE_SHOT_FAIL %s 4\n' "$i"
+            fi
+            rm -f "$FRAME_SRC"
+            FRAME_SRC=
+            i=$((i + 1))
+            [ "$i" -le "$SHOTS" ] && sleep "$INTERVAL"
+            continue
+        fi
+        if ! prune_shots "$SAVE_DIR" "$MAX_BYTES" "$save_dest"; then
+            err "warning: failed to prune $SAVE_DIR"
+            overall=4
+        fi
+        STREAM_SRC=$save_dest
+    fi
+    case "$MODE" in
+        stdout)
+            if ! cat "$STREAM_SRC"; then
+                err "failed to write the PNG stream"
+                overall=3
+                break
+            fi
+            ;;
+        frames)
+            if ! printf 'SCOURGE_SHOT %s %s\n' "$i" "$SIZE"; then
+                err "failed to write the frame header"
+                overall=3
+                break
+            fi
+            if ! cat "$STREAM_SRC"; then
+                err "failed to write the PNG stream"
+                overall=3
+                break
+            fi
+            ;;
+        file)
+            dest=$(frame_dest "$i") || dest=
+            if ! write_frame "$FRAME_SRC" "$dest"; then
+                overall=4
+            else
+                _dest_dir=$(dirname "$dest")
+                if [ "$_dest_dir" = "$SAVE_DIR" ] && [ "$MAX_BYTES" -gt 0 ]; then
+                    if ! prune_shots "$SAVE_DIR" "$MAX_BYTES" "$dest"; then
+                        err "warning: failed to prune $SAVE_DIR"
+                        overall=4
+                    fi
+                fi
+                if [ "$JSON" = 1 ]; then
+                    _frag=$(printf '{"path":"%s","size":%s,"width":%s,"height":%s}' \
+                        "$(json_escape "$dest")" "$SIZE" "$W" "$H")
+                    if [ "$FRAMES_SEP" = 0 ]; then
+                        FRAMES_JSON=$_frag
+                        FRAMES_SEP=1
+                    else
+                        FRAMES_JSON="$FRAMES_JSON,$_frag"
+                    fi
+                else
+                    printf '%s\n' "$dest"
+                fi
+            fi
+            ;;
+    esac
+    rm -f "$FRAME_SRC"
+    FRAME_SRC=
+    i=$((i + 1))
+    [ "$i" -le "$SHOTS" ] && sleep "$INTERVAL"
+done
+
+if [ "$JSON" = 1 ] && [ "$MODE" = file ]; then
+    if [ "$overall" = 0 ]; then
+        printf '{"version":"%s","ok":true,"frames":[%s]}\n' "$VERSION" "$FRAMES_JSON"
+    else
+        printf '{"version":"%s","ok":false,"frames":[%s]}\n' "$VERSION" "$FRAMES_JSON"
+    fi
+fi
+
+exit "$overall"

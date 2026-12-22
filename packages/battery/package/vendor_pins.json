@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "firmware": "NE_E.EUR.S5W_L.001.001.260128",
+  "notes": "Vendor bytes are never committed. The manager copies the unit's own /usr/bin/dbus-send through the vendor-copy system change after checking this pin. Re-derive from your own staged 260128 rootfs (scripts/01_stage_inputs.sh) and update only with the same firmware identity.",
+  "files": {
+    "/usr/bin/dbus-send": {
+      "sha256": "a7f3eb2b5cde36105b00b4237a5a138824c24c201bea2ab2fedc86a54d1fbebb",
+      "size": 22480,
+      "mode": 493
+    }
+  }
+}

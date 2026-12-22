@@ -1,0 +1,46 @@
+{
+  "id": "wifi",
+  "display_name": "WiFi",
+  "version": "0.9.0",
+  "lineage": "scourge.wifi",
+  "package_generation": 1,
+  "description": "WiFi client, CarPlay access point and SSH for the owner's Gen5W head unit.",
+  "ports": {
+    "http": 8093,
+    "ssh": 2224
+  },
+  "source": {
+    "legacy_package": "wifi1b",
+    "legacy_root": "..",
+    "legacy_adopter": "rw_data/wifi1b"
+  },
+  "validation": {
+    "level": "offline-validated",
+    "facets": [
+      {
+        "name": "manifest-build",
+        "level": "offline-validated"
+      },
+      {
+        "name": "daemon-rename-status",
+        "level": "offline-validated"
+      },
+      {
+        "name": "adapter-qml-contract",
+        "level": "offline-validated"
+      },
+      {
+        "name": "legacy-migration",
+        "level": "offline-validated"
+      },
+      {
+        "name": "vendor-qt5-adapter",
+        "level": "wip"
+      },
+      {
+        "name": "car",
+        "level": "unvalidated"
+      }
+    ]
+  }
+}

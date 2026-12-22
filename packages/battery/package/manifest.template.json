@@ -1,0 +1,194 @@
+{
+  "schema": 2,
+  "id": "battery",
+  "version": "1.0.2",
+  "lineage": "scourge.battery",
+  "display_name": "Battery",
+  "description": "Battery care, DC charge estimate, manual preconditioning and charge-door controls for the Ioniq 5 Gen5W.",
+  "class": "app",
+  "scope": "package",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.8.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "ui": {
+    "tiles": [
+      {
+        "tile_id": "battery",
+        "order": 20,
+        "display_name": "Battery",
+        "allow_driving": true,
+        "tile_qml": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/Tile.qml",
+        "page_qml": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/battery/Page.qml",
+        "icon": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/assets/battery_icon_n.png"
+      }
+    ]
+  },
+  "relations": {
+    "provides": [
+      {
+        "name": "battery.preconditioning",
+        "version": 1
+      }
+    ],
+    "requires": [],
+    "conflicts": [
+      {
+        "name": "scourge.legacy.battery",
+        "version": 1,
+        "severity": "hard"
+      }
+    ],
+    "replaces": []
+  },
+  "system_changes": [
+    {
+      "kind": "vendor-copy",
+      "source": "{{VENDOR_DBUS_SEND_SOURCE}}",
+      "destination": "/app/share/scourge/packages/battery/bin/CANService",
+      "sha256": "{{VENDOR_DBUS_SEND_SHA256}}",
+      "mode": 493
+    }
+  ],
+  "payload": [],
+  "files": [
+    {
+      "payload": "bin/battery_daemon",
+      "destination": "/app/share/scourge/packages/battery/bin/battery_daemon",
+      "sha256": "{{SHA256:bin/battery_daemon}}",
+      "size": "{{SIZE:bin/battery_daemon}}",
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": "{{PRIOR:/app/share/scourge/packages/battery/bin/battery_daemon}}"
+    },
+    {
+      "payload": "bin/micom-send",
+      "destination": "/app/share/scourge/packages/battery/bin/micom-send",
+      "sha256": "{{SHA256:bin/micom-send}}",
+      "size": "{{SIZE:bin/micom-send}}",
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": "{{PRIOR:/app/share/scourge/packages/battery/bin/micom-send}}"
+    },
+    {
+      "payload": "qml/component/scourge-packages/battery/Tile.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/Tile.qml",
+      "sha256": "{{SHA256:qml/component/scourge-packages/battery/Tile.qml}}",
+      "size": "{{SIZE:qml/component/scourge-packages/battery/Tile.qml}}",
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": "{{PRIOR:/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/Tile.qml}}"
+    },
+    {
+      "payload": "qml/component/scourge-packages/battery/BatterySwitch.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/BatterySwitch.qml",
+      "sha256": "{{SHA256:qml/component/scourge-packages/battery/BatterySwitch.qml}}",
+      "size": "{{SIZE:qml/component/scourge-packages/battery/BatterySwitch.qml}}",
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": "{{PRIOR:/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/BatterySwitch.qml}}"
+    },
+    {
+      "payload": "qml/component/scourge-packages/battery/assets/battery_icon_n.png",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/assets/battery_icon_n.png",
+      "sha256": "{{SHA256:qml/component/scourge-packages/battery/assets/battery_icon_n.png}}",
+      "size": "{{SIZE:qml/component/scourge-packages/battery/assets/battery_icon_n.png}}",
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": "{{PRIOR:/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/assets/battery_icon_n.png}}"
+    },
+    {
+      "payload": "qml/component/scourge-packages/battery/assets/battery_icon_d.png",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/assets/battery_icon_d.png",
+      "sha256": "{{SHA256:qml/component/scourge-packages/battery/assets/battery_icon_d.png}}",
+      "size": "{{SIZE:qml/component/scourge-packages/battery/assets/battery_icon_d.png}}",
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": "{{PRIOR:/app/share/AppHomeScreen/qml_eco3.0/component/scourge-packages/battery/assets/battery_icon_d.png}}"
+    },
+    {
+      "payload": "qml/HomeScreen/scourge-packages/battery/Page.qml",
+      "destination": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/battery/Page.qml",
+      "sha256": "{{SHA256:qml/HomeScreen/scourge-packages/battery/Page.qml}}",
+      "size": "{{SIZE:qml/HomeScreen/scourge-packages/battery/Page.qml}}",
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": "{{PRIOR:/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/scourge-packages/battery/Page.qml}}"
+    },
+    {
+      "payload": "systemd/battery-daemon.service",
+      "destination": "/etc/systemd/system/battery-daemon.service",
+      "sha256": "{{SHA256:systemd/battery-daemon.service}}",
+      "size": "{{SIZE:systemd/battery-daemon.service}}",
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "prior": "{{PRIOR:/etc/systemd/system/battery-daemon.service}}"
+    }
+  ],
+  "permissions": {
+    "micom": []
+  },
+  "services": [
+    {
+      "unit": "battery-daemon.service",
+      "enable": true,
+      "start": "try",
+      "runtime_control": false
+    }
+  ],
+  "data": [
+    {
+      "path": "/rw_data/battery",
+      "purge_on_remove": false
+    }
+  ],
+  "validation": {
+    "level": "wip",
+    "facets": [
+      {
+        "name": "manifest-shape",
+        "level": "offline-validated",
+        "note": "Generated schema-2 manifest; validated against the integrated manager parser when available."
+      },
+      {
+        "name": "bundle-signature",
+        "level": "offline-validated",
+        "note": "Built with a stub/real payload and Ed25519 signature verification."
+      },
+      {
+        "name": "adapter-qml",
+        "level": "offline-validated",
+        "note": "Qt 6 offscreen host contract/render; vendor Qt 5.4 not run."
+      },
+      {
+        "name": "battery-daemon",
+        "level": "vm-validated",
+        "note": "Host tests plus a compat-kernel VM with synthetic vcan frames and /env posts; synthetic VM evidence only, not car-validated."
+      },
+      {
+        "name": "car-install",
+        "level": "wip",
+        "note": "No package-manager path is car-validated."
+      },
+      {
+        "name": "legacy-adoption",
+        "level": "wip",
+        "note": "Schema-2 catalog generated offline from tracked evidence (set s2 capture-pending: installer manifest and helper bytes not captured; s1 withheld). No car snapshot; adoption is never car-validated in this package."
+      }
+    ]
+  }
+}

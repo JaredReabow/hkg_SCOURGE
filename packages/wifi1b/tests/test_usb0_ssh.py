@@ -13,9 +13,38 @@ with tempfile.TemporaryDirectory(prefix="wifi1b-usb0-", dir="/tmp/opencode") as 
     app = tmp / "app"
     (app / "bin").mkdir(parents=True)
     fake_c = tmp / "fake.c"
+    # The daemon may invoke the multi-call binary as
+    # `dropbearmulti dropbearkey ...` or `dropbearmulti dropbear ...`, so the
+    # fake must handle both applets instead of sleeping on key generation.
     fake_c.write_text(
+        "#include <fcntl.h>\n"
+        "#include <stdio.h>\n"
+        "#include <string.h>\n"
         "#include <unistd.h>\n"
-        "int main(void) { for (;;) sleep(60); }\n")
+        f'#define APP_DIR "{app}"\n'
+        "static void note(const char *name) {\n"
+        "    char path[512];\n"
+        "    snprintf(path, sizeof(path), \"%s/bin/dropbear_calls\", APP_DIR);\n"
+        "    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);\n"
+        "    if (fd >= 0) {\n"
+        "        write(fd, name, strlen(name));\n"
+        "        write(fd, \"\\n\", 1);\n"
+        "        close(fd);\n"
+        "    }\n"
+        "}\n"
+        "int main(int argc, char **argv) {\n"
+        "    if (argc > 1 && strcmp(argv[1], \"dropbearkey\") == 0) {\n"
+        "        note(\"dropbearkey\");\n"
+        "        for (int i = 2; i + 1 < argc; i++)\n"
+        "            if (strcmp(argv[i], \"-f\") == 0) {\n"
+        "                int fd = open(argv[i + 1], O_WRONLY | O_CREAT | O_TRUNC, 0600);\n"
+        "                if (fd >= 0) close(fd);\n"
+        "            }\n"
+        "        return 0;\n"
+        "    }\n"
+        "    if (argc > 1 && strcmp(argv[1], \"dropbear\") == 0) note(\"dropbear\");\n"
+        "    for (;;) sleep(60);\n"
+        "}\n")
     subprocess.run(["gcc", "-O2", "-static", "-o",
                     str(app / "bin/dropbearmulti"), str(fake_c)],
                    check=True, timeout=60)
@@ -33,6 +62,12 @@ with tempfile.TemporaryDirectory(prefix="wifi1b-usb0-", dir="/tmp/opencode") as 
         '-DWIFI_BUILD_ID="test"', "-static", "-o", str(test),
         str(ROOT / "tests/test_usb0_ssh.c")], check=True, timeout=90)
     subprocess.run([str(test)], check=True, timeout=30)
+
+    calls = (app / "bin/dropbear_calls").read_text(encoding="utf-8").splitlines()
+    assert "dropbearkey" in calls, calls
+    assert "dropbear" in calls, calls
+    assert (app / "ssh/dropbear_ed25519_host_key").is_file()
+    assert (app / "ssh/dropbear_rsa_host_key").is_file()
 
     helper = app / "bin/opi-usb0-up.sh"
     rule = tmp / "99-opi-usb0.rules"

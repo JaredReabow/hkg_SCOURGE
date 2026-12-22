@@ -1,8 +1,9 @@
 # 23 — Car asset capture and extraction
 
 TARGET: Ioniq 5 Gen5W_L, firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
-Status: **WIP — offline checks only; car validation pending.** This lane is for
-the owner's own parked, off-road car.
+Status: **read-only car SSH pull exercised 2026-12-08; the packaged USB dump
+and import path remain WIP/offline-tested.** This lane is for the owner's own
+parked, off-road car.
 
 Some runtime assets are not in the nudl package, decrypted rootfs or Ghidra
 export: the materialised `new_gui`/theme/QML trees, settings databases, update
@@ -13,7 +14,9 @@ local and gitignored.
 
 Use an owner-approved root channel:
 
-1. SCOURGE WiFi/SSH package (`packages/wifi`) — host-tested; on-car retest pending.
+1. SCOURGE WiFi/SSH package (`packages/wifi` / `wifi1b`) — the wifi1b key-only
+   path was exercised for the 2026-12-08 pull; package-specific retests remain
+   separate.
 2. CloudPapi Owner Tools/dev-loader concept — reference only, not shipped.
 3. Serial console/root — physical-access fallback.
 
@@ -25,6 +28,30 @@ explicit approval:
 SCOURGE_CAR_CONFIRM=1
 SCOURGE_CAPTURE_CONFIRM=1
 ```
+
+## Read-only pull exercised (2026-12-08)
+
+A targeted read-only pull was run through the owner's Pi USB/SSH path:
+
+```sh
+ssh -J <pi-user>@<pi-host>:<pi-ssh-port> -p <car-ssh-port> \
+  -i <car-key> <car-user>@<car-usb-host>
+```
+
+It pulled the current `/app/share/AppHomeScreen` QML tree (22 MB, including the
+installed `battery`, `tweaks` and `wifi1b` overlays) and
+`/app/share/images/hmc` (65 MB, 4,012 files), plus a read-only identity /
+systemd / CAN / Smack / UI probe. The current car screen was captured through
+`weston-screenshooter`. All of it stays local; SSIDs, PSKs and other secrets
+were redacted from the retained probe output. Live UI screenshots through the
+installed `scourge-shot` package and its desktop puller are documented in
+`docs/32-car-devloop.md`.
+
+The existing `new_gui` tree (2.9 GB) was reused from the earlier capture;
+`/navi2/Data` maps (tens of GB) were deliberately not pulled. The packaged
+`capture_dump.sh` USB-dump path and the `capture_inventory.sh` wrapper were not
+run in this pass; the manual read-only probe is the evidence that the SSH path
+works.
 
 ## Inventory over SSH
 
@@ -113,8 +140,10 @@ OEM-derived and not committed.
 
 ## Status and limits
 
-- `WIP`: offline checks only; no car run has validated the full path.
-- `car-validated`: only after the owner runs it on the car and records evidence.
+- `car-validated (read-only)`: targeted SSH probe and UI/theme pull exercised
+  2026-12-08; exact hosts and keys stay local.
+- `WIP`: `capture_dump.sh` USB dump, `capture_inventory.sh` wrapper and the full
+  import/extract/install path have only offline tests.
 - `WIP`: full map capture, runtime-state reconstruction, and AppHomeScreen
   stock-boot fidelity.
 - Raw captures may contain personal/OEM/credential data. Never publish, commit

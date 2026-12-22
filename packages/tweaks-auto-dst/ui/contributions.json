@@ -1,0 +1,40 @@
+{
+  "contract": "ui.contributions@1",
+  "schema": 1,
+  "host": "tweaks",
+  "host_abi": "ui.host.tweaks@1",
+  "package": "tweaks-auto-dst",
+  "type": "control",
+  "controls": [
+    {
+      "id": "auto-dst.enabled",
+      "kind": "toggle",
+      "title": "Automatic DST",
+      "description": "Moves the clock when daylight saving changes.",
+      "group": "Clock",
+      "order": 10,
+      "default": true,
+      "allow_driving": true,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      }
+    },
+    {
+      "id": "auto-dst.zone",
+      "kind": "timezone",
+      "title": "DST timezone",
+      "description": "Timezone used for the daylight-saving change.",
+      "group": "Clock",
+      "order": 20,
+      "default": "Europe/Amsterdam",
+      "options_file": "zones.json",
+      "allow_driving": true,
+      "apply": {
+        "kind": "http",
+        "service": "tweaks-core"
+      },
+      "options_sha256": "fc6c14f3f21fb75ee1cee35c0cee71d0888206564123fe26a08ce4a9d4f18e40"
+    }
+  ]
+}

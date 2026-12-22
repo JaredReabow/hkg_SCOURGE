@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "scourged"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "scourge_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "scourged"
+path = "src/bin/scourged.rs"
+
+[[bin]]
+name = "scourge-pkg"
+path = "src/bin/scourge-pkg.rs"
+
+[[bin]]
+name = "scourge-launch"
+path = "src/bin/scourge-launch.rs"
+
+[dependencies]
+anyhow.workspace = true
+scourge-core = { path = "../scourge-core" }
+serde.workspace = true
+serde_json.workspace = true

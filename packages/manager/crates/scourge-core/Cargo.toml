@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "scourge-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+# The metadata test writes a real `security.SMACK64` label when it can, so the
+# restore is exercised with a declared label instead of only its plan.
+libc.workspace = true
+
+[features]
+default = []
+# Test-only crash hook (`SCOURGE_TEST_CRASH_AT`). Never enabled by a release
+# build: `src/failpoint.rs` also requires `debug_assertions`, so an unarmed
+# build has no arm of the hook to reach.
+test-hooks = []

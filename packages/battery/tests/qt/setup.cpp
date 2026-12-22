@@ -3,6 +3,7 @@
 #include <QtQuickTest/quicktest.h>
 #include <QQmlEngine>
 #include <QQmlContext>
+#include <QVariant>
 #include <qqml.h>
 
 class Model : public QObject {
@@ -13,12 +14,19 @@ class Model : public QObject {
     Q_PROPERTY(bool requestHomeByPP MEMBER home NOTIFY requestHomeByPPChanged)
     Q_PROPERTY(int currentScreen MEMBER screen NOTIFY currentScreenChanged)
     Q_PROPERTY(int currentHomeAdvancedPageIdx MEMBER page NOTIFY currentHomeAdvancedPageIdxChanged)
+    Q_PROPERTY(QString dayLightSuffix MEMBER suffix NOTIFY dayLightSuffixChanged)
 public:
     bool wide = true, other = false, popup = false, home = false;
     int screen = 0, page = 0;
+    QString suffix = "#GUI_NIGHT";
+    Q_INVOKABLE void setDay(bool day) {
+        suffix = day ? "#GUI_DAY" : "#GUI_NIGHT";
+        emit dayLightSuffixChanged();
+    }
 signals:
     void isWideScrChanged(); void isAtOtherAppChanged(); void sysPopupShowingChanged();
     void requestHomeByPPChanged(); void currentScreenChanged(); void currentHomeAdvancedPageIdxChanged();
+    void dayLightSuffixChanged();
     void buttonBackClicked(); void switchToOtherApp();
 };
 
@@ -33,17 +41,21 @@ class Constants : public QObject {
     Q_PROPERTY(int FONT_SIZE_21 MEMBER f21 CONSTANT)
     Q_PROPERTY(int FONT_SIZE_24 MEMBER f24 CONSTANT)
     Q_PROPERTY(int FONT_SIZE_27 MEMBER f27 CONSTANT)
+    Q_PROPERTY(int FONT_SIZE_33 MEMBER f33 CONSTANT)
     Q_PROPERTY(int FONT_SIZE_42 MEMBER f42 CONSTANT)
     Q_PROPERTY(int FONT_SIZE_44 MEMBER f44 CONSTANT)
+    Q_PROPERTY(int FONT_SIZE_60 MEMBER f60 CONSTANT)
+    Q_PROPERTY(int FONT_SIZE_80 MEMBER f80 CONSTANT)
 public:
     int width = 1280, top = 90;
     QString buttonGrey = "#222222", focusGrey = "#555555";
-    int f15 = 15, f18 = 18, f21 = 21, f24 = 24, f27 = 27, f42 = 42, f44 = 44;
+    int f15 = 15, f18 = 18, f21 = 21, f24 = 24, f27 = 27, f33 = 33,
+        f42 = 42, f44 = 44, f60 = 60, f80 = 80;
 };
 
 class Phev : public QObject {
     Q_OBJECT
-    Q_PROPERTY(bool vcuEvReady MEMBER ready CONSTANT)
+    Q_PROPERTY(QVariant vcuEvReady MEMBER ready NOTIFY readyChanged)
     Q_PROPERTY(int utilityMode MEMBER utility CONSTANT)
     Q_PROPERTY(double batLevel MEMBER level CONSTANT)
     Q_PROPERTY(int heatBatteryPercent MEMBER heat NOTIFY heatPercentChanged)
@@ -51,7 +63,7 @@ class Phev : public QObject {
     Q_PROPERTY(int pwrInstantBattery MEMBER batteryW NOTIFY instantPowerChanged)
     Q_PROPERTY(int batteryConditionMode MEMBER cond CONSTANT)
 public:
-    bool ready = true;
+    QVariant ready = true;
     int utility = 0;
     double level = 78.5;
     int heat = -1;
@@ -59,6 +71,11 @@ public:
     int batteryW = -1;
     int cond = 0;
 
+    Q_INVOKABLE void setReady(QVariant value)
+    {
+        ready = value;
+        emit readyChanged();
+    }
     Q_INVOKABLE void setInstantPower(int heat, int battery)
     {
         heatW = heat;
@@ -71,6 +88,7 @@ public:
         emit heatPercentChanged();
     }
 signals:
+    void readyChanged();
     void instantPowerChanged();
     void heatPercentChanged();
 };
@@ -94,10 +112,22 @@ public:
 
 class Theme : public QObject {
     Q_OBJECT
-    Q_PROPERTY(QString normalTextColor MEMBER normal CONSTANT)
-    Q_PROPERTY(QString disableTextColor MEMBER disabled CONSTANT)
+    Q_PROPERTY(QString normalTextColor MEMBER normal NOTIFY themeChanged)
+    Q_PROPERTY(QString disableTextColor MEMBER disabled NOTIFY themeChanged)
+    Q_PROPERTY(QString pressTextColor MEMBER press NOTIFY themeChanged)
+    Q_PROPERTY(QString normalContentTextColor MEMBER content NOTIFY themeChanged)
 public:
-    QString normal = "#FFFFFF", disabled = "#888888";
+    QString normal = "#B6C1C8", disabled = "#62797F", press = "#17BEB0",
+            content = "#8AA0AC";
+    Q_INVOKABLE void setDay(bool day) {
+        normal = day ? "#62797F" : "#B6C1C8";
+        disabled = "#62797F";
+        press = day ? "#07A8DF" : "#17BEB0";
+        content = day ? "#4D626B" : "#8AA0AC";
+        emit themeChanged();
+    }
+signals:
+    void themeChanged();
 };
 
 class Define : public QObject {

@@ -19,10 +19,13 @@ printf 'install line\n' > "$RW/install.log"
 printf 'restore line\n' > "$RW/restore.log"
 printf 'result=OK\n' > "$RW/result.txt"
 printf '_\n' > "$RW/smack_expected"
+mkdir -p "$TMP/curves/preheat" "$TMP/curves/charge"
+printf 'preheat-curve-marker\n' > "$TMP/curves/preheat/test.sbc"
+printf 'charge-curve-marker\n' > "$TMP/curves/charge/test.sbc"
 
 echo "== dump bundle =="
 "$DAEMON" --dump-logs --usb "$USB" --status-file "$RW/status.json" \
-    --reason test >/dev/null 2>&1
+    --curve-dir "$TMP/curves" --reason test >/dev/null 2>&1
 BUNDLE=$(ls -d "$USB"/battery_logs_* 2>/dev/null | head -n 1)
 [ -n "$BUNDLE" ] || { echo "no bundle created" >&2; exit 1; }
 test -f "$BUNDLE/state.txt"
@@ -32,6 +35,10 @@ test -f "$BUNDLE/install.log"
 test -f "$BUNDLE/restore.log"
 test -f "$BUNDLE/result.txt"
 test -f "$BUNDLE/smack_expected"
+test -f "$BUNDLE/preheat/test.sbc"
+test -f "$BUNDLE/charge/test.sbc"
+grep -q 'preheat-curve-marker' "$BUNDLE/preheat/test.sbc"
+grep -q 'charge-curve-marker' "$BUNDLE/charge/test.sbc"
 grep -q 'battery log dump' "$BUNDLE/state.txt"
 grep -q 'reason=test' "$BUNDLE/state.txt"
 grep -q 'line two' "$BUNDLE/daemon.log"

@@ -43,7 +43,14 @@ SCENARIO_NAMES = ('boot', 'usb-discovery', 'dbus-ready', 'dmclient-events',
                   'device-model',
                   'dmclient-fota-events',
                   'recovery-repeat-update',
-                  'rust-app')
+                  'rust-app',
+                  'package-netpolicy', 'package-manager-install',
+                  'package-source', 'package-recovery',
+                  'package-manager-selfupdate',
+                  'package-manager-lifecycle', 'adapter-package',
+                  'package-manager-health', 'clean-image-boot',
+                  'clean-image-lifecycle', 'clean-image-recovery',
+                  'clean-image-selfupdate')
 
 
 def load_profile(name: str) -> dict:
@@ -93,6 +100,10 @@ def scenario_command(scenario: dict, profile: dict, graphics: str = 'patched-off
         return (VM / 'probes' / 'wifi-ui.sh').read_text()
     if name == 'rust-app':
         return (VM / 'probes' / 'rust-app.sh').read_text()
+    if name == 'package-manager-lifecycle':
+        return (VM / 'probes' / 'package-manager-lifecycle.sh').read_text()
+    if name == 'adapter-package':
+        return (VM / 'probes' / 'adapter-package.sh').read_text()
     if name == 'can-smoke':
         return (VM / 'probes' / 'can-smoke.sh').read_text()
     if name == 'java-runtime':

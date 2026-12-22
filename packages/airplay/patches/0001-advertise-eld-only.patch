@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The vendored rust-airplay advertisement derives the RAOP `cn` record from
+# AudioCodec::ALL. This backend deliberately supports only AAC-ELD for mirror
+# audio; ALAC/audio-only AirPlay is not implemented. Advertise `cn=3` so a
+# client is never offered a coding this receiver will reject.
+#
+# Apply from the vendored crate root:
+#   patch -p1 < 0001-advertise-eld-only.patch
+--- a/src/discovery/advertisement.rs
++++ b/src/discovery/advertisement.rs
+@@ -173,11 +173,9 @@
+ /// four; this crate decodes two, and offering the other two would be a promise no part of
+ /// the receiver keeps.
+ pub(super) fn codecs_string() -> String {
+-    crate::render::AudioCodec::ALL
+-        .iter()
+-        .map(|codec| codec.codec_number().to_string())
+-        .collect::<Vec<_>>()
+-        .join(",")
++    // SCOURGE: this backend decodes AAC-ELD for mirroring. ALAC/audio-only
++    // AirPlay is deliberately unsupported and must not be advertised.
++    "3".to_owned()
+ }
+
+ /// Encodes properties in the text record wire format: a sequence of entries,

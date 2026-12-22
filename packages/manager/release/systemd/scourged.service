@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=SCOURGE package manager
+After=local-fs.target
+Before=multi-user.target
+# WS1a §2: the unit execs the selector, never a generation path. scourge-launch
+# resolves state/versions/current and falls back to the factory tree, so a
+# generation change is one symlink rename and this file never changes.
+ConditionPathExists=/app/share/scourge/bin/scourge-launch
+
+# docs/28: loopback-only control plane. The daemon refuses any --bind that
+# is not a loopback address; the scourge_net nft table and the bind audit are
+# the runtime layer. netpolicy.conf.example adds IPAddressDeny= on
+# systemd >= 235 only (verify with scripts/netpolicy_probe.sh).
+[Service]
+Type=simple
+Environment=SCOURGE_GATES=/app/share/scourge/update_gates.json
+ExecStart=/app/share/scourge/bin/scourge-launch scourged serve --bind 127.0.0.1:8094
+Restart=on-failure
+RestartSec=2
+# WS1a: this stays on-failure even though a handoff is journalled. A handoff is
+# made durable by the fence and the boot-attempt counter, not by a restart
+# policy; `Restart=no` here would turn one daemon crash into a car without a
+# manager until the next boot, and the probe (scourge-manager-healthcheck) is
+# what decides whether the *generation* is healthy. The switch restarts this
+# unit deliberately; it never rewrites this file.
+RuntimeDirectory=scourge
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

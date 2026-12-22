@@ -46,6 +46,20 @@ license   = MIT-like (fetched at package build time, never committed)
 version   = DROPBEAR_2024.86   # pin at build; record the built binary sha256
 used_for  = packages/wifi static-musl SSH server (build_dropbear.sh)
 
+[openssh]
+url       = https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-9.7p1.tar.gz
+license   = OpenSSH BSD-style (fetched at package build time, never committed)
+version   = 9.7p1
+files.openssh-9.7p1.tar.gz.sha256 = 490426f766d82a2763fcacd8d83ea3d70798750c7bd2aff2e57dc5660f773ffd
+used_for  = packages/net-tools static sftp client, sftp-server and ssh transport
+
+[gnu-wget]
+url       = https://ftp.gnu.org/gnu/wget/wget-1.24.5.tar.gz
+license   = GPL-3.0-or-later (fetched at package build time, never committed)
+version   = 1.24.5
+files.wget-1.24.5.tar.gz.sha256 = fa2dc35bab5184ecbc46a9ef83def2aaaa3f4c9f3c97d4bd19dcb07d4da637de
+used_for  = packages/net-tools static wget front-end
+
 [tzdata]
 url       = https://data.iana.org/time-zones/
 license   = public domain
@@ -77,3 +91,11 @@ license   = GPL-2.0-only WITH Classpath-exception-2.0
 version   = 25.0.5.1+2
 sha256    = 760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0
 used_for  = packages/java jlink headless runtime (fetched at package build; never committed)
+
+[rust-airplay]
+url       = https://github.com/rust-airplay/rust-airplay
+license   = GPL-3.0-or-later
+commit    = e14c9ddac9266d8d995eab57e88975e8790be6f3
+version   = 0.3.2 (git, ahead of the crates.io release)
+used_for  = packages/airplay AirPlay protocol, pairing, FairPlay, mirror/HLS framing
+files.Cargo.toml.sha256 = 2858365d574c5cbac6324018535b8b9ef17e2e82e00667e698010b50aeb895d0

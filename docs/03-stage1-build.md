@@ -1,3 +1,7 @@
+> **Status:** this runbook builds the car-validated **stage-1 build 5**.
+> **TOCTOU V0.7 is experimental; it booted in the VM lab but is not car-validated**; see `docs/25` and
+> `config/v0.7.lock`. Do not use V0.7 as the default flashing path yet.
+
 # 03 — Stage-1 firmware build (agent runbook)
 
 TARGET: Ioniq 5 Gen5W_L (Linux), firmware `NE_E.EUR.S5W_L.001.001.260128` (EU).
@@ -140,7 +144,18 @@ the SMACK flag).
 
 `09_preflight.sh` additionally runs `verify/verify_package.py` over both
 package variants (stock diff, `.ver` rows 341174/341142, signed XML, class
-`0xf5` wrapper, manifests).
+`0xf5` wrapper, manifests). It is fail-closed: a missing `stage1.te2`,
+`package_second/`, `package_wrapper/`, `usb.img` (unless
+`SCOURGE_SKIP_USB_IMAGE=1`) or `OUT_DIR/clean.json` stops the run before
+`PREFLIGHT: OK` and names the missing path.
+
+`OUT_DIR/clean.json` is the release inventory the build writes after the
+packages and the USB image exist: every shipped file with its sha256 and
+size. Preflight verifies it against the tree, so a deleted, changed or
+extra file under a shipped root fails. `21_sbom.py --check` then requires
+every inventory artifact to be accounted for in `release/clean.sbom.json`
+by a component or by an exemption with a reason; a new shipped artifact
+needs an SBOM entry.
 
 ## Pitfalls (all hit at least once during development)
 

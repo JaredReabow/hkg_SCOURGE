@@ -1,0 +1,53 @@
+{
+  "schema": 2,
+  "id": "scourge-shot",
+  "version": "0.2.1",
+  "lineage": "scourge.shot",
+  "display_name": "Car UI screenshot (devloop)",
+  "description": "Capture the running Weston UI to PNG from the car shell.",
+  "class": "task",
+  "scope": "package",
+  "firmware": [
+    "NE_E.EUR.S5W_L.001.001.260128"
+  ],
+  "arch": [
+    "x86_64"
+  ],
+  "manager_min": "0.7.0",
+  "protected": false,
+  "removable": true,
+  "requires_reboot": false,
+  "payload": [
+    {
+      "path": "bin/scourge-shot",
+      "sha256": "da7ba9c239d7b83062ddf31c3c650fb6b6f8bfc1bd112df94e58dfc18b0cba1f",
+      "size": 22069
+    }
+  ],
+  "files": [
+    {
+      "payload": "bin/scourge-shot",
+      "destination": "/app/share/scourge/packages/scourge-shot/bin/scourge-shot",
+      "sha256": "da7ba9c239d7b83062ddf31c3c650fb6b6f8bfc1bd112df94e58dfc18b0cba1f",
+      "size": 22069,
+      "mode": 493,
+      "uid": 0,
+      "gid": 0,
+      "prior": {
+        "kind": "absent"
+      }
+    }
+  ],
+  "permissions": {
+    "micom": []
+  },
+  "services": [],
+  "data": [],
+  "validation": {
+    "level": "offline-only",
+    "facets": [
+      "host shell tests",
+      "manifest hash gate"
+    ]
+  }
+}

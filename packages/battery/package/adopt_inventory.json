@@ -1,0 +1,234 @@
+{
+  "schema": 2,
+  "status": "offline-validated",
+  "firmware": "NE_E.EUR.S5W_L.001.001.260128",
+  "notes": "Schema-2 A1 adoption inventory for the Battery legacy install; the primary input of build_legacy_catalog.py, which also reads legacy_priors.json, vendor_pins.json, legacy_assets.json and the adoption-catalog contract. Every pin here is copied from tracked evidence: legacy_priors.json (exact artifact and installer-prior hashes rebuilt from the fec2db0/4ca7f8e commits in tests/legacy_payload_evidence.json), vendor_pins.json (the unit's own /usr/bin/dbus-send) and the owner-provided released daemon (b16a..., never committed). No hash, size or mode is invented: an unresolved row carries no pin, and a pinless row can never join a captured set. Absolute paths are target-device paths (/rw_data, /app, /etc) only; this file is offline evidence and no car, VM or host was read to produce it. Status is offline-validated, never car-validated.",
+  "legacy_id": "battery.legacy",
+  "package": "battery",
+  "lineage": "scourge.legacy.battery",
+  "display_name": "Battery (legacy installer)",
+  "inventory_path": "/rw_data/battery",
+  "service": "battery-daemon.service",
+  "service_probe": {
+    "port": 8088,
+    "process": "battery_daemon"
+  },
+  "restore_source": "/rw_data/battery/backup/latest",
+  "provides": [
+    {
+      "name": "scourge.legacy.battery",
+      "version": 1
+    }
+  ],
+  "migration": {},
+  "owner_data": [
+    "/rw_data/battery"
+  ],
+  "host_component": "Advanced.qml",
+  "components": [
+    {
+      "name": "battery_daemon",
+      "path": "/rw_data/battery/battery_daemon",
+      "adoption": "files",
+      "pin_source": "legacy_priors:battery_daemon",
+      "mode": "0755",
+      "provenance": "owner-provided released legacy installer payload (b16a...); the d8ae... in-tree build stays provisional in legacy_priors.json and is never a production pin",
+      "notes": "Legacy installer copies it to /rw_data/battery/battery_daemon and chmods 755. Never committed: supply your own copy with BATTERY_LEGACY_DAEMON."
+    },
+    {
+      "name": "CANService",
+      "path": "/rw_data/battery/bin/CANService",
+      "adoption": "files",
+      "pin_source": "vendor_pins:/usr/bin/dbus-send",
+      "mode": "0755",
+      "provenance": "vendor pin in vendor_pins.json; the legacy installer copies the unit's own /usr/bin/dbus-send under the whitelisted name",
+      "notes": "Vendor bytes are never committed or bundled. A different firmware build produces a different pin and therefore a different set; that is a stop, not a fallback."
+    },
+    {
+      "name": "battery-daemon.service",
+      "path": "/etc/systemd/system/battery-daemon.service",
+      "adoption": "external",
+      "pin_source": "legacy_priors:battery-daemon.service",
+      "mode": "0644",
+      "provenance": "legacy installer unit prior (89a3...), rebuilt from the installer payload commits",
+      "notes": "The one external file A1 adoption takes, and it is the legacy installer's unit prior: the catalog service is battery-daemon.service. The managed unit that ships in package/systemd/ is a different file."
+    },
+    {
+      "name": "micom-send",
+      "path": "/rw_data/battery/bin/micom-send",
+      "adoption": "unresolved",
+      "pin_source": "none",
+      "mode": "0755",
+      "reason": "installer-generated wrapper (heredoc in run_stuff.sh); no captured bytes, so capture-pending",
+      "notes": "Blocks a captured set until the owner's own bytes are recorded."
+    },
+    {
+      "name": "dbus-monitor",
+      "path": "/rw_data/battery/bin/dbus-monitor",
+      "adoption": "unresolved",
+      "pin_source": "none",
+      "mode": "0755",
+      "reason": "copied from the unit's own /usr/bin/dbus-monitor; no owner-captured bytes yet",
+      "notes": "Blocks a captured set until the owner's own bytes are recorded."
+    },
+    {
+      "name": "BatteryPage.qml",
+      "path": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/BatteryPage.qml",
+      "adoption": "a2",
+      "pin_source": "legacy_priors:BatteryPage.qml",
+      "mode": "0644",
+      "reason": "host QML under /app is A2 `migrate`, never A1 adoption",
+      "notes": "Current S2 page (bb55...) and the earlier S1 page (17fc..., historical prior)."
+    },
+    {
+      "name": "BatteryTile.qml",
+      "path": "/app/share/AppHomeScreen/qml_eco3.0/component/BatteryTile.qml",
+      "adoption": "a2",
+      "pin_source": "legacy_priors:BatteryTile.qml",
+      "mode": "0644",
+      "reason": "host QML under /app is A2 `migrate`, never A1 adoption",
+      "notes": "Identical in the fec2db0 and 4ca7f8e installer payloads."
+    },
+    {
+      "name": "BatterySwitch.qml",
+      "path": "/app/share/AppHomeScreen/qml_eco3.0/component/BatterySwitch.qml",
+      "adoption": "a2",
+      "pin_source": "legacy_priors:BatterySwitch.qml",
+      "mode": "0644",
+      "reason": "host QML under /app is A2 `migrate`, never A1 adoption",
+      "notes": "Identical in the fec2db0 and 4ca7f8e installer payloads."
+    },
+    {
+      "name": "Advanced.qml",
+      "path": "/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml",
+      "adoption": "a2",
+      "pin_source": "legacy_priors:Advanced.qml",
+      "mode": "0644",
+      "reason": "host QML under /app is A2 `migrate`, never A1 adoption",
+      "notes": "Four recorded patched variants; they are the host_variants below, not A1 inventory rows."
+    },
+    {
+      "name": "battery_icon_n.png",
+      "path": "/app/share/AppHomeScreen/battery/battery_icon_n.png",
+      "adoption": "a2",
+      "pin_source": "legacy_priors:battery_icon_n.png",
+      "mode": "0644",
+      "reason": "first-party icon copied by the legacy installer; the adapter carries its own copy",
+      "notes": "Not an A1 inventory row."
+    },
+    {
+      "name": "battery_icon_d.png",
+      "path": "/app/share/AppHomeScreen/battery/battery_icon_d.png",
+      "adoption": "a2",
+      "pin_source": "legacy_priors:battery_icon_d.png",
+      "mode": "0644",
+      "reason": "first-party icon copied by the legacy installer; the adapter carries its own copy",
+      "notes": "Not an A1 inventory row."
+    }
+  ],
+  "sets": [
+    {
+      "set_id": "s1",
+      "intake_set_id": "S1",
+      "label": "earlier 260128-era payload (fec2db0 installer artifacts)",
+      "capture_status": "capture-pending",
+      "set_source": "capture-pending",
+      "production": false,
+      "members": [
+        {
+          "component": "BatteryPage.qml",
+          "sha256": "17fc8bf24569a0bc0a5b6fd1c8adaf46ef72f0563c921b063d9b443486c5fb86"
+        }
+      ],
+      "blocked_by": [
+        "no /rw_data/battery file is pinned for this set: the only recorded S1 member is host QML under /app (A2 `migrate`)",
+        "installer manifest.md5 not captured",
+        "battery_daemon payload hash not recorded beyond the f1698951 prefix (lab-only)",
+        "helper bytes (micom-send, dbus-monitor) not captured"
+      ],
+      "notes": "Explicit members only. The set is not representable as an A1 file list, so the generator withholds it from the catalog instead of writing a set that only looks adoptable."
+    },
+    {
+      "set_id": "s2",
+      "intake_set_id": "S2",
+      "label": "current app/daemon refresh (4ca7f8e installer artifacts)",
+      "capture_status": "capture-pending",
+      "set_source": "capture-pending",
+      "production": false,
+      "members": [
+        {
+          "component": "battery_daemon",
+          "sha256": "b16ad049cbc277d823ef9e7ae989f634b605623cba9cf824c1cda9d6c0082b0b"
+        },
+        {
+          "component": "CANService",
+          "sha256": "a7f3eb2b5cde36105b00b4237a5a138824c24c201bea2ab2fedc86a54d1fbebb"
+        },
+        {
+          "component": "battery-daemon.service",
+          "sha256": "89a35bd4bd21d0e16ecb4f1404462f406a909c1d32126b9264c1a60d9304fd45"
+        },
+        {
+          "component": "BatteryPage.qml",
+          "sha256": "bb55832936fad7bc4f8cbdc719c6d41ee5b11b29f921100801b90072b41c0cc0"
+        }
+      ],
+      "blocked_by": [
+        "installer manifest.md5 not captured",
+        "helper bytes (micom-send, dbus-monitor) not captured",
+        "owner-captured daemon-to-set membership not evidenced",
+        "backup/latest owner-link target (stamp directory) not captured"
+      ],
+      "notes": "The owner-provided b16a... daemon, the vendor CANService copy and the exact unit are pinned, but membership is not evidenced by a captured installer manifest and two helper rows are unpinned, so the set stays capture-pending and the catalog records it as unadoptable."
+    }
+  ],
+  "host_variants": [
+    {
+      "variant": "plain",
+      "patched_sha256": "d8271348ea6d9beec67fa080ff9faefadeafa00a075b5dfca68fdc8158c994cf",
+      "restore": "stock-advanced",
+      "evidence": "legacy_priors.json Advanced.qml plain prior; rebuilt from the installer payload commits"
+    },
+    {
+      "variant": "hello",
+      "patched_sha256": "918b86a5b8c864904bf8d4d458c556c0b75fa4bd57e115b9c710b4ba5314ae88",
+      "restore": "stock-advanced",
+      "evidence": "legacy_priors.json Advanced.qml hello prior"
+    },
+    {
+      "variant": "wifi",
+      "patched_sha256": "6cadb98011e4d052fc2d72cb5fcd880d7d467fec38a7842e0c7f5d83a3894af8",
+      "restore": "stock-advanced",
+      "evidence": "legacy_priors.json Advanced.qml wifi prior"
+    },
+    {
+      "variant": "hello_wifi",
+      "patched_sha256": "a9583587de9f5b34d146397544fa2ea6f88394a3af8a797b5db4bf879f783963",
+      "restore": "stock-advanced",
+      "evidence": "legacy_priors.json Advanced.qml hello_wifi prior"
+    }
+  ],
+  "restore_variants": [
+    {
+      "id": "stock-advanced",
+      "kind": "stock-backup",
+      "sha256": "6ae95ac5a8b0361e3eb22c8f4f147277efd8f79da21fa6cdf03750cb250e7b9a",
+      "size": 20258,
+      "mode": "0755",
+      "source": "/rw_data/battery/backup/latest/QHMI_HomeScreenMain_Advanced.qml",
+      "explicit_restore_candidate": true,
+      "artifact": "packages/battery/backup/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml",
+      "notes": "Repo stock backup layer: OEM-derived bytes that the managed package never carries. The legacy installer saves the pre-install file to /rw_data/battery/backup/<stamp>/ and repoints backup/latest on a first install, so this is the restore the owner's own backup/latest should hold. It is emitted only because this inventory names it explicitly; when your backup/latest holds different bytes, regenerate with --restore-sha256/--restore-source/--restore-size. The mode is the tracked backup artifact's mode (0755); it is not re-verified on device in this offline round."
+    }
+  ],
+  "layer_backups": [
+    {
+      "id": "hello-layer",
+      "sha256": "48415e94180430fd09bca374019cbd4befb0df408eceb5d084f508839c8aedbe",
+      "size": 23849,
+      "mode": "0755",
+      "artifact": "packages/battery/backup/hello/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml",
+      "notes": "Hello-layer backup artifact (HELLO_PAYLOAD marker). Recorded for provenance only; it is not a restore candidate and no host variant maps to it."
+    }
+  ]
+}

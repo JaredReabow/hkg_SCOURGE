@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The SCOURGE Project contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=Battery preconditioning daemon (Ioniq 5 Gen5W)
+# Dbuslaunch.service writes the session-bus address the Home/Star monitor
+# needs, so start after it when both are in the boot transaction.
+After=multi-user.target Dbuslaunch.service
+ConditionPathExists=/app/share/scourge/packages/battery/bin/battery_daemon
+
+[Service]
+Type=simple
+Environment=PATH=/bin:/sbin:/usr/bin:/usr/sbin
+Environment=BATTERY_CAN_SERVICE=/app/share/scourge/packages/battery/bin/CANService
+# The package manager's vendor-copy system change installs the vendor
+# dbus-send as CANService. The daemon and the wrapper run in the context the
+# package manager installs them under; SmackProcessLabel is deliberately not
+# used because the vendor 4.1.27 kernel only implements /proc/attr/current and
+# systemd 225 fails with status 237/SMACK_PROCESS_LABEL.
+ExecStart=/bin/sh -c 'exec /app/share/scourge/packages/battery/bin/battery_daemon --iface can0 --port 8088 --status-file /rw_data/battery/status.json --stats-iface can1 --stats-dir /rw_data/battery/stats --curve-dir /log_data/scourge/battery --micom-send /app/share/scourge/packages/battery/bin/micom-send --micom-bin /app/share/scourge/packages/battery/bin/CANService --dbus-monitor /usr/bin/dbus-monitor >> /rw_data/battery/daemon.log 2>&1'
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

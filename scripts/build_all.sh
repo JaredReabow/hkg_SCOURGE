@@ -30,11 +30,23 @@ bash "$HERE/07_build_patched_usb_appupgrade.sh"
 echo "########## 5. normal-USB packages"
 bash "$HERE/06_build_package.sh"
 
-echo "########## 6. vanilla TOCTOU image + regions (needs sudo/loop)"
-bash "$HERE/08_build_usb_image.sh"
+if [ "${SCOURGE_SKIP_USB_IMAGE:-0}" = 1 ]; then
+    echo "########## 6. vanilla TOCTOU image skipped (SCOURGE_SKIP_USB_IMAGE=1)"
+else
+    echo "########## 6. vanilla TOCTOU image + regions (needs sudo/loop)"
+    bash "$HERE/08_build_usb_image.sh"
+fi
 
-echo "########## 7. preflight"
-bash "$HERE/09_preflight.sh"
+echo "########## 7. release inventory"
+INVENTORY_ARGS=(--write --out-dir "$OUT_DIR" --release "${SCOURGE_RELEASE:-clean}")
+if [ "${SCOURGE_SKIP_USB_IMAGE:-0}" = 1 ]; then
+    INVENTORY_ARGS+=(--skip-usb)
+fi
+"$PYTHON" "$HERE/build_release_inventory.py" "${INVENTORY_ARGS[@]}"
+
+echo "########## 8. preflight"
+OUT_DIR="$OUT_DIR" SCOURGE_SKIP_USB_IMAGE="${SCOURGE_SKIP_USB_IMAGE:-0}" \
+    bash "$HERE/09_preflight.sh"
 
 echo
 echo "Compare every artifact against the known-good hash table in"
