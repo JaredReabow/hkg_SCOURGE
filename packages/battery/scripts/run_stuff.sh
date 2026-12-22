@@ -147,6 +147,15 @@ if ! ( cd "$USB_DIR" && md5sum -c manifest.md5 ) > "$RW_DIR/manifest-check.log" 
 fi
 log "manifest OK"
 
+# Manager-owned units belong to the package-manager lane: a unit that
+# references /app/share/scourge/packages is fenced off (docs/30).  Refuse
+# the install rather than clobber such a unit with the legacy one.
+for unit in "$SERVICE" "$POWER_SERVICE"; do
+    if [ -f "$unit" ] && grep -q '/app/share/scourge/packages/' "$unit" 2>/dev/null; then
+        fail "manager-owned unit preserved: $unit (use scourge-pkg, not the legacy USB installer)"
+    fi
+done
+
 # Pick the Advanced variant that matches what is on the car.
 cur="$QML_DIR/$ADV"
 ref="$BACKUP/AppHomeScreen/qml_eco3.0/$ADV"
@@ -597,6 +606,22 @@ sync
 
 final_status=OK
 [ "$smack_check" = "mismatch" ] && final_status=FAIL
+# Required start failures: a daemon systemd could not enable or restart is a
+# failed install even when the detached fallback runs it, because the unit
+# will not come back on the next boot.  With no systemctl at all, only a
+# fallback-confirmed process ("not-started+manual") passes.
+case "$daemon_status" in
+    *failed*|*STALE-DAEMON-RUNNING*|not-started) final_status=FAIL ;;
+esac
+case "$power_status" in
+    *failed*|*STALE-DAEMON-RUNNING*|not-started) final_status=FAIL ;;
+esac
+# Require a fresh running process for both required daemons: systemd
+# returning zero without a live payload-matched process is not success.
+[ "$daemon_fresh" = "yes" ] || final_status=FAIL
+[ "$power_fresh" = "yes" ] || final_status=FAIL
+# Required UI failure: AppHomeScreen must relaunch onto the new QML.
+[ "$restart" = "dbus-ok" ] || final_status=FAIL
 result "status=$final_status" "already_patched=$already" "variant=$variant" \
        "hello_mismatch=$hello_mismatch" \
        "backup=$BACKUP_HU" "installed=$installed" "daemon=$daemon_status" \

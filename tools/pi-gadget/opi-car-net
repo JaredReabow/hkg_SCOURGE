@@ -14,6 +14,7 @@ set -u
 
 RESOLV=${OPI_CAR_RESOLV:-/etc/resolv.conf}
 BACKUP=${OPI_CAR_RESOLV_BACKUP:-/run/opi-car-net.resolv.orig}
+STATE="$BACKUP.state"
 PI_IP=10.55.0.1
 IFACE=usb0
 FALLBACK_METRIC=400
@@ -195,10 +196,53 @@ resolve_path() {
     printf '%s\n' "$p"
 }
 
+# True when the file still carries our managed marker.
+resolv_managed() {
+    [ -f "$1" ] && grep -q '^# Managed by opi-car-net' "$1" 2>/dev/null
+}
+
+write_state() {
+    _tmp="$STATE.tmp.$$"
+    rm -f "$_tmp" 2>/dev/null || true
+    printf '%s\n' "$1" > "$_tmp" 2>/dev/null || {
+        rm -f "$_tmp" 2>/dev/null || true
+        return 1
+    }
+    mv -f "$_tmp" "$STATE" 2>/dev/null || {
+        rm -f "$_tmp" 2>/dev/null || true
+        return 1
+    }
+    return 0
+}
+
 write_resolv() {
     target=$(resolve_path "$RESOLV")
-    if [ ! -e "$BACKUP" ] && [ -r "$target" ]; then
-        cp "$target" "$BACKUP" 2>/dev/null || true
+    # Record the absent-vs-present backup state once per takeover so restore
+    # can tell "no original existed" from "backup missing".  Never clobber an
+    # existing backup or state file, and never overwrite an unreadable target.
+    if [ ! -e "$BACKUP" ] && [ ! -e "$STATE" ]; then
+        if [ -e "$target" ]; then
+            if [ -r "$target" ] && [ -f "$target" ]; then
+                if cp "$target" "$BACKUP" 2>/dev/null; then
+                    if ! write_state present; then
+                        rm -f "$BACKUP" 2>/dev/null || true
+                        log "cannot record backup state for $target"
+                        return 1
+                    fi
+                else
+                    log "cannot back up $target; refusing to overwrite it"
+                    return 1
+                fi
+            else
+                log "existing $target is not readable; refusing to overwrite it"
+                return 1
+            fi
+        else
+            if ! write_state absent; then
+                log "cannot record absent state for $target"
+                return 1
+            fi
+        fi
     fi
     tmp="${target}.opi-car-net.tmp"
     {
@@ -222,10 +266,42 @@ write_resolv() {
 }
 
 restore_resolv() {
-    if [ -r "$BACKUP" ]; then
-        cat "$BACKUP" > "$RESOLV" 2>/dev/null || true
-        rm -f "$BACKUP"
+    target=$(resolve_path "$RESOLV")
+    state=""
+    [ -r "$STATE" ] && state=$(cat "$STATE" 2>/dev/null)
+    if [ "$state" = "absent" ]; then
+        # No original existed at apply time: remove only the file we created,
+        # and only while it still carries our marker.  The symlink itself is
+        # never touched.  A failed removal leaves state for retry.
+        if [ -e "$target" ] && ! resolv_managed "$target"; then
+            log "conflict: $target is not opi-car-net managed; leaving it in place"
+        elif [ -e "$target" ]; then
+            rm -f "$target" 2>/dev/null || {
+                log "cannot remove $target"
+                return 1
+            }
+        fi
+        rm -f "$STATE" 2>/dev/null || {
+            log "cannot clear state $STATE"
+            return 1
+        }
+        return 0
     fi
+    if [ -r "$BACKUP" ]; then
+        # Present state (recorded now, or a backup left by an older version):
+        # restore the original, but never clobber a live file that is not
+        # ours; keep the backup so a later restore can retry.
+        if [ -e "$target" ] && ! resolv_managed "$target"; then
+            log "conflict: $target changed since apply; keeping backup $BACKUP"
+            return 0
+        fi
+        cat "$BACKUP" > "$target" 2>/dev/null || {
+            log "cannot restore $target"
+            return 1
+        }
+        rm -f "$BACKUP" "$STATE" 2>/dev/null || true
+    fi
+    return 0
 }
 
 apply_all() {

@@ -3,11 +3,54 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Offline installer/restore test. Uses a fake root tree and stub system tools.
 set -eu
+# Ownership/service checks need root semantics and a vcan interface; re-exec
+# in a private user+net namespace when invoked as an unprivileged developer.
+if [ "$(id -u)" != 0 ] && [ "${SCOURGE_INSTALLER_TEST_USERNS:-0}" != 1 ]; then
+    if ! command -v unshare >/dev/null 2>&1; then
+        echo "installer tests require root or unshare -Urn" >&2
+        exit 1
+    fi
+    export SCOURGE_INSTALLER_TEST_USERNS=1
+    exec unshare -Urn sh -c '
+        set -e
+        ip link set lo up
+        ip link add dev vcan0 type vcan
+        ip link set vcan0 up
+        exec sh "$0" "$@"
+    ' "$0" "$@"
+fi
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 USB=${1:-/tmp/battery_usb}
 FAKE=$(mktemp -d /tmp/battery_fake.XXXXXX)
 STUB=$(mktemp -d /tmp/battery_stub.XXXXXX)
-trap 'rm -rf "$FAKE" "$STUB"' EXIT
+stop_test_daemons() {
+    for pf in "$FAKE/rw_data/battery/power.pid" "$FAKE/rw_data/battery/battery.pid"; do
+        if [ -f "$pf" ]; then
+            pid=$(cat "$pf" 2>/dev/null || true)
+            if [ -n "$pid" ]; then
+                kill "$pid" 2>/dev/null || true
+                i=0
+                while [ "$i" -lt 20 ] && [ -e "/proc/$pid" ]; do
+                    sleep 0.05
+                    i=$((i + 1))
+                done
+            fi
+            rm -f "$pf"
+        fi
+    done
+    for p in /proc/[0-9]*; do
+        [ -r "$p/exe" ] || continue
+        case "$(readlink "$p/exe" 2>/dev/null || true)" in
+            "$FAKE/rw_data/battery/battery_daemon"|"$FAKE/rw_data/battery/battery_daemon (deleted)"|"$FAKE/rw_data/battery/power-telemetryd"|"$FAKE/rw_data/battery/power-telemetryd (deleted)")
+                kill "${p#/proc/}" 2>/dev/null || true ;;
+        esac
+    done
+}
+cleanup() {
+    stop_test_daemons
+    rm -rf "$FAKE" "$STUB"
+}
+trap cleanup EXIT
 
 QML="$FAKE/app/share/AppHomeScreen/qml_eco3.0"
 RW="$FAKE/rw_data/battery"
@@ -19,10 +62,49 @@ export INSTALL_IO_ROOT="$FAKE" INSTALL_IO_MOUNTS="$FAKE/mounts"
 cp "$HERE/backup/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" \
    "$QML/HomeScreen/"
 
-for t in systemctl dbus-send dbus-monitor pidof; do
+for t in dbus-send dbus-monitor pidof; do
     printf '#!/bin/sh\nexit 0\n' > "$STUB/$t"
     chmod +x "$STUB/$t"
 done
+cat > "$STUB/systemctl" <<'SYSTEMCTL'
+#!/bin/sh
+[ "${SYSTEMCTL_FAIL:-0}" = 1 ] && exit 1
+rw=${BATTERY_RW_DIR:?}
+case "$*" in
+  "restart power-telemetryd.service")
+    [ -f "$rw/power.pid" ] && kill "$(cat "$rw/power.pid" 2>/dev/null)" 2>/dev/null || true
+    mkdir -p "$rw/run"
+    "$rw/power-telemetryd" --iface vcan0 --aux-iface '' --no-gps --port 0 \
+      --socket "$rw/run/feed.sock" \
+      --micom-bin "$rw/bin/CANService" --dbus-monitor "$rw/bin/dbus-monitor" \
+      >/dev/null 2>&1 &
+    echo $! > "$rw/power.pid"
+    ;;
+  "restart battery-daemon.service")
+    [ -f "$rw/battery.pid" ] && kill "$(cat "$rw/battery.pid" 2>/dev/null)" 2>/dev/null || true
+    "$rw/battery_daemon" --feed-socket "$rw/run/feed.sock" --port 0 \
+      --status-file "$rw/status.json" \
+      --micom-send "$rw/bin/micom-send" --micom-bin "$rw/bin/CANService" \
+      --dbus-monitor "$rw/bin/dbus-monitor" >/dev/null 2>&1 &
+    echo $! > "$rw/battery.pid"
+    ;;
+  "disable --now battery-daemon.service"|"stop battery-daemon.service")
+    if [ -f "$rw/battery.pid" ]; then
+        kill "$(cat "$rw/battery.pid" 2>/dev/null)" 2>/dev/null || true
+        rm -f "$rw/battery.pid"
+    fi
+    ;;
+  "disable --now power-telemetryd.service"|"stop power-telemetryd.service")
+    if [ -f "$rw/power.pid" ]; then
+        kill "$(cat "$rw/power.pid" 2>/dev/null)" 2>/dev/null || true
+        rm -f "$rw/power.pid"
+    fi
+    ;;
+esac
+exit 0
+SYSTEMCTL
+chmod +x "$STUB/systemctl"
+cp "$STUB/systemctl" "$STUB/systemctl.ok"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$CHSMACK_LOG"\nexit 0\n' > "$STUB/chsmack"
 printf '#!/bin/sh\nif [ "${BAD_LABEL:-0}" = 1 ]; then echo Privileged; else echo _; fi\n' > "$STUB/getfattr"
 chmod +x "$STUB/chsmack" "$STUB/getfattr"
@@ -118,6 +200,7 @@ grep -q 'already_patched=1' "$USB/run_stuff_result.txt"
 echo "reinstall OK"
 
 echo "== restore =="
+stop_test_daemons
 # Restore must signal the legacy copy (even with a 16-char name whose comm is
 # truncated) while leaving a managed package binary of the same name alone.
 mkdir -p "$FAKE/app/share/scourge/packages/power-telemetry/bin"
@@ -223,5 +306,126 @@ fi
 grep -q 'status=FAIL' "$USB/run_stuff_result.txt"
 grep -q 'smack_check=mismatch' "$USB/run_stuff_result.txt"
 echo "smack runtime gate OK"
+
+echo "== manager-owned unit guard (installer) =="
+# A manager-lane unit at the legacy path must be preserved and refuse the
+# install with a non-OK status instead of being clobbered.
+cat > "$POWER_SVC" <<'EOF'
+[Unit]
+Description=SCOURGE Power Telemetry feed (manager lane)
+ConditionPathExists=/app/share/scourge/packages/power-telemetry/bin/power-telemetryd
+[Service]
+ExecStart=/app/share/scourge/packages/power-telemetry/bin/power-telemetryd
+EOF
+cp "$POWER_SVC" "$STUB/mgr-power.orig"
+if run "$USB/run_stuff.sh"; then
+    echo "installer ran over a manager-owned unit" >&2
+    exit 1
+fi
+grep -q 'status=FAIL' "$USB/run_stuff_result.txt"
+grep -q 'manager-owned unit preserved' "$USB/run_stuff_result.txt"
+cmp -s "$POWER_SVC" "$STUB/mgr-power.orig" || {
+    echo "installer modified a manager-owned unit" >&2
+    exit 1
+}
+rm -f "$POWER_SVC"
+echo "manager-owned installer guard OK"
+
+echo "== systemctl failure propagates to status =="
+printf '#!/bin/sh\nexit 1\n' > "$STUB/systemctl"
+chmod +x "$STUB/systemctl"
+if run "$USB/run_stuff.sh"; then
+    echo "installer reported OK despite a failing systemctl" >&2
+    exit 1
+fi
+grep -q 'status=FAIL' "$USB/run_stuff_result.txt"
+cp "$STUB/systemctl.ok" "$STUB/systemctl"
+chmod +x "$STUB/systemctl"
+# The detached fallback runs the real daemon binaries on the host; stop any
+# it left running so later cases see a clean process table.
+for p in /proc/[0-9]*; do
+    [ -r "$p/exe" ] || continue
+    case "$(readlink "$p/exe" 2>/dev/null || true)" in
+        "$RW/battery_daemon"|"$RW/battery_daemon (deleted)"|"$RW/power-telemetryd"|"$RW/power-telemetryd (deleted)")
+            kill "${p#/proc/}" 2>/dev/null || true ;;
+    esac
+done
+echo "systemctl failure gate OK"
+
+echo "== missing daemon processes fail the install =="
+for p in /proc/[0-9]*; do
+    [ -r "$p/exe" ] || continue
+    case "$(readlink "$p/exe" 2>/dev/null || true)" in
+        "$RW/battery_daemon"|"$RW/battery_daemon (deleted)"|"$RW/power-telemetryd"|"$RW/power-telemetryd (deleted)")
+            kill "${p#/proc/}" 2>/dev/null || true ;;
+    esac
+done
+rm -f "$RW/power.pid" "$RW/battery.pid"
+printf '#!/bin/sh\nexit 0\n' > "$STUB/systemctl"
+chmod +x "$STUB/systemctl"
+if run "$USB/run_stuff.sh"; then
+    echo "installer reported OK without live daemons" >&2
+    exit 1
+fi
+grep -q 'status=FAIL' "$USB/run_stuff_result.txt"
+grep -Eq 'daemon_fresh=no-daemon|power_telemetry_fresh=no-daemon' "$USB/run_stuff_result.txt"
+cp "$STUB/systemctl.ok" "$STUB/systemctl"
+chmod +x "$STUB/systemctl"
+echo "no-daemon freshness gate OK"
+
+echo "== manager-owned unit guard (restore) =="
+# Re-establish a legacy install, then fence manager-owned units at both
+# legacy unit paths: restore must preserve them and report the conflict.
+run "$USB/run_stuff.sh"
+grep -q 'status=OK' "$USB/run_stuff_result.txt"
+cat > "$SVC" <<'EOF'
+[Unit]
+Description=Battery preconditioning daemon (manager lane)
+ConditionPathExists=/app/share/scourge/packages/battery/bin/battery_daemon
+[Service]
+ExecStart=/app/share/scourge/packages/battery/bin/battery_daemon
+EOF
+cat > "$POWER_SVC" <<'EOF'
+[Unit]
+Description=SCOURGE Power Telemetry feed (manager lane)
+ConditionPathExists=/app/share/scourge/packages/power-telemetry/bin/power-telemetryd
+[Service]
+ExecStart=/app/share/scourge/packages/power-telemetry/bin/power-telemetryd
+EOF
+cp "$SVC" "$STUB/mgr-svc.orig"
+cp "$POWER_SVC" "$STUB/mgr-power.orig"
+run "$USB/run_stuff_restore.sh"
+cat "$USB/run_stuff_result.txt"
+grep -q 'status=CONFLICT' "$USB/run_stuff_result.txt"
+grep -q 'preserved_manager=.*battery-daemon.service' "$USB/run_stuff_result.txt"
+grep -q 'preserved_manager=.*power-telemetryd.service' "$USB/run_stuff_result.txt"
+cmp -s "$SVC" "$STUB/mgr-svc.orig" || {
+    echo "restore removed a manager-owned battery unit" >&2
+    exit 1
+}
+cmp -s "$POWER_SVC" "$STUB/mgr-power.orig" || {
+    echo "restore removed a manager-owned power unit" >&2
+    exit 1
+}
+if grep -q 'BATTERY_PAYLOAD_260128' "$QML/HomeScreen/QHMI_HomeScreenMain_Advanced.qml"; then
+    echo "restore left the legacy QML marker behind" >&2
+    exit 1
+fi
+rm -f "$SVC" "$POWER_SVC"
+echo "manager-owned restore guard OK"
+
+echo "== restore service failure propagates to status =="
+run "$USB/run_stuff.sh"
+grep -q 'status=OK' "$USB/run_stuff_result.txt"
+SYSTEMCTL_FAIL=1
+export SYSTEMCTL_FAIL
+if run "$USB/run_stuff_restore.sh"; then
+    echo "restore reported OK despite failing systemctl cleanup" >&2
+    exit 1
+fi
+unset SYSTEMCTL_FAIL
+grep -q 'status=FAIL' "$USB/run_stuff_result.txt"
+grep -q 'services=FAIL' "$USB/run_stuff_result.txt"
+echo "restore service failure gate OK"
 
 echo "ALL INSTALLER TESTS PASSED"

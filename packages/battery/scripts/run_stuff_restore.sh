@@ -54,12 +54,37 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 io_settle_root || fail "root filesystem is not stably writable"
 
+# Manager-owned units (package-manager lane) are fenced off: a unit that
+# references /app/share/scourge/packages is never disabled or removed here,
+# and the preservation is reported in the result status.
+service_manager_owned=0
+power_manager_owned=0
+if [ -f "$SERVICE" ] && grep -q '/app/share/scourge/packages/' "$SERVICE" 2>/dev/null; then
+    service_manager_owned=1
+fi
+if [ -f "$POWER_SERVICE" ] && grep -q '/app/share/scourge/packages/' "$POWER_SERVICE" 2>/dev/null; then
+    power_manager_owned=1
+fi
+preserved_manager=""
+[ "$service_manager_owned" = 1 ] && preserved_manager="$preserved_manager $SERVICE"
+[ "$power_manager_owned" = 1 ] && preserved_manager="$preserved_manager $POWER_SERVICE"
+preserved_manager=${preserved_manager# }
+
 # Stop and disable the daemons.  Only remove power-telemetryd.service when it
 # is the legacy USB unit (managed packages install their own `/app/...` unit).
+service_restore_status=OK
 if command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now battery-daemon.service >> "$LOG" 2>&1 || true
-    if [ -f "$POWER_SERVICE" ] && grep -q '/rw_data/battery/power-telemetryd' "$POWER_SERVICE" 2>/dev/null; then
-        systemctl disable --now power-telemetryd.service >> "$LOG" 2>&1 || true
+    if [ "$service_manager_owned" = 0 ] && [ -f "$SERVICE" ]; then
+        systemctl disable --now battery-daemon.service >> "$LOG" 2>&1 || {
+            log "ERROR: battery-daemon disable failed during restore"
+            service_restore_status=FAIL
+        }
+    fi
+    if [ "$power_manager_owned" = 0 ] && [ -f "$POWER_SERVICE" ] && grep -q '/rw_data/battery/power-telemetryd' "$POWER_SERVICE" 2>/dev/null; then
+        systemctl disable --now power-telemetryd.service >> "$LOG" 2>&1 || {
+            log "ERROR: power-telemetryd disable failed during restore"
+            service_restore_status=FAIL
+        }
     fi
 fi
 # Signal only this legacy installer's copies under $RW_DIR; a managed
@@ -74,11 +99,24 @@ for p in /proc/[0-9]*; do
             ;;
     esac
 done
-rm -f "$SERVICE" 2>/dev/null || true
-if [ -f "$POWER_SERVICE" ] && grep -q '/rw_data/battery/power-telemetryd' "$POWER_SERVICE" 2>/dev/null; then
-    rm -f "$POWER_SERVICE" 2>/dev/null || true
+if [ "$service_manager_owned" = 0 ] && [ -f "$SERVICE" ]; then
+    rm -f "$SERVICE" 2>/dev/null || {
+        log "ERROR: cannot remove $SERVICE during restore"
+        service_restore_status=FAIL
+    }
 fi
-command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >> "$LOG" 2>&1 || true
+if [ "$power_manager_owned" = 0 ] && [ -f "$POWER_SERVICE" ] && grep -q '/rw_data/battery/power-telemetryd' "$POWER_SERVICE" 2>/dev/null; then
+    rm -f "$POWER_SERVICE" 2>/dev/null || {
+        log "ERROR: cannot remove $POWER_SERVICE during restore"
+        service_restore_status=FAIL
+    }
+fi
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >> "$LOG" 2>&1 || {
+        log "ERROR: daemon-reload failed during restore"
+        service_restore_status=FAIL
+    }
+fi
 
 # Restore the Advanced QML from the pre-install backup, else the 260128 ref.
 restored=""
@@ -147,6 +185,21 @@ if command -v dbus-send >/dev/null 2>&1; then
     done
 fi
 
-log "restored=$restored restart=$restart"
-result "status=OK" "restored=$restored" "restart=$restart" "log=$LOG"
+restore_status=OK
+[ -n "$preserved_manager" ] && restore_status=CONFLICT
+# Required service cleanup failure overrides a conflict/OK status.
+[ "$service_restore_status" = "OK" ] || restore_status=FAIL
+# Required UI failure: AppHomeScreen must relaunch onto the restored QML.
+[ "$restart" = "dbus-ok" ] || restore_status=FAIL
+if [ "$restore_status" != "OK" ]; then
+    log "restored=$restored restart=$restart services=$service_restore_status status=$restore_status preserved_manager=$preserved_manager"
+    result "status=$restore_status" "restored=$restored" "restart=$restart" \
+        "services=$service_restore_status" \
+        "preserved_manager=$preserved_manager" "log=$LOG"
+    [ "$restore_status" = "CONFLICT" ] && exit 0
+    exit 1
+fi
+log "restored=$restored restart=$restart services=$service_restore_status"
+result "status=OK" "restored=$restored" "restart=$restart" \
+    "services=$service_restore_status" "log=$LOG"
 exit 0

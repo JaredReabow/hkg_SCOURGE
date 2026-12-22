@@ -493,6 +493,30 @@ static int resolv_target(char *out, size_t n)
     return -1;
 }
 
+/* The exact resolv.conf text netbridge writes.  restore_resolv() uses it to
+ * recognise a live target that is still byte-identical to what we wrote. */
+static const char resolv_wanted[] =
+    "# Managed by netbridge (Pi first, public DNS fallbacks)\n"
+    "nameserver 10.55.0.1\n"
+    "nameserver 1.1.1.1\n"
+    "nameserver 8.8.8.8\n";
+
+static int read_resolv_if_present(const char *path, char *out, size_t n,
+                                  int *had)
+{
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        if (errno == ENOENT) {
+            *had = 0;
+            return 0;
+        }
+        return -1;
+    }
+    if (read_text_file(path, out, n) != 0) return -1;
+    *had = 1;
+    return 0;
+}
+
 static void write_resolv(void)
 {
     char target[PATH_MAX];
@@ -502,13 +526,13 @@ static void write_resolv(void)
     }
     char backup[PATH_MAX];
     snprintf(backup, sizeof(backup), "%s", g_resolv_backup);
-    static const char wanted[] =
-        "# Managed by netbridge (Pi first, public DNS fallbacks)\n"
-        "nameserver 10.55.0.1\n"
-        "nameserver 1.1.1.1\n"
-        "nameserver 8.8.8.8\n";
     char cur[4096];
-    int had_cur = read_text_file(target, cur, sizeof(cur)) == 0;
+    int had_cur = 0;
+    if (read_resolv_if_present(target, cur, sizeof(cur), &had_cur) != 0) {
+        snprintf(g_last_error, sizeof(g_last_error),
+                 "cannot read resolv.conf");
+        return;
+    }
     int managed = had_cur && resolv_is_managed(cur);
 
     struct stat st;
@@ -522,9 +546,9 @@ static void write_resolv(void)
         /* Preserve the pre-managed file once per boot; /run is tmpfs. */
         (void)write_text_atomic(backup, cur, 0644);
     }
-    if (had_cur && !strcmp(cur, wanted))
+    if (had_cur && !strcmp(cur, resolv_wanted))
         return;
-    if (write_text_atomic(target, wanted, 0644) != 0) {
+    if (write_text_atomic(target, resolv_wanted, 0644) != 0) {
         snprintf(g_last_error, sizeof(g_last_error), "cannot write resolv.conf");
     }
 }
@@ -539,8 +563,16 @@ static int restore_resolv(void)
         return -1;
     }
     char cur[4096];
-    int managed = read_text_file(target, cur, sizeof(cur)) == 0 &&
-                  resolv_is_managed(cur);
+    int had_cur = 0;
+    if (read_resolv_if_present(target, cur, sizeof(cur), &had_cur) != 0) {
+        snprintf(g_last_error, sizeof(g_last_error),
+                 "cannot read resolv.conf");
+        return -1;
+    }
+    int managed = had_cur && resolv_is_managed(cur);
+    /* The live target still counts as ours when it carries our marker or is
+     * byte-identical to the text write_resolv() installs. */
+    int ours = managed || (had_cur && strcmp(cur, resolv_wanted) == 0);
     struct stat st;
     if (stat(backup, &st) == 0) {
         char orig[4096];
@@ -550,6 +582,14 @@ static int restore_resolv(void)
             return -1;
         }
         if (!resolv_is_managed(orig)) {
+            /* Restore the pre-managed file only while the live target is
+             * still ours or gone.  A newer unmanaged live file wins: keep
+             * it and the backup, and report the conflict. */
+            if (had_cur && !ours) {
+                snprintf(g_last_error, sizeof(g_last_error),
+                         "resolv.conf conflict: live file not managed by netbridge; backup kept");
+                return -1;
+            }
             if (write_text_atomic(target, orig, 0644) != 0) {
                 snprintf(g_last_error, sizeof(g_last_error),
                          "cannot restore resolv.conf");

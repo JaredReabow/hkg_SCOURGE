@@ -21,8 +21,8 @@
   "payload": [
     {
       "path": "bin/netbridge_daemon",
-      "sha256": "96bae16e1b739336e207f9c136007dae2e5ad2ec1618b97f05d2cf4b84dcb7b2",
-      "size": 1107496
+      "sha256": "5daf3e6946e7165f2b1724351e28ccd6620fbfdd91deb571781651ed5723e1c9",
+      "size": 1107504
     },
     {
       "path": "systemd/netbridge-daemon.service",
@@ -39,8 +39,8 @@
     {
       "payload": "bin/netbridge_daemon",
       "destination": "/app/share/scourge/packages/netbridge/bin/netbridge_daemon",
-      "sha256": "96bae16e1b739336e207f9c136007dae2e5ad2ec1618b97f05d2cf4b84dcb7b2",
-      "size": 1107496,
+      "sha256": "5daf3e6946e7165f2b1724351e28ccd6620fbfdd91deb571781651ed5723e1c9",
+      "size": 1107504,
       "mode": 493,
       "uid": 0,
       "gid": 0,
