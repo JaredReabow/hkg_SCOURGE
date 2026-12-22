@@ -96,8 +96,25 @@ sources for ABRP fields not currently sent:
 | `hvac_setpoint`, `cabin_temp` | `AppClimateModel`/`AppPHEVModel` carry setpoint display signals (`DATC_DrvTempDispC/F`, `CF_DATC_TempDisp_Sts`, `CR_EV_DepartSet1_TempSet`); no live cabin-temperature property found on the head unit D-Bus. External OBD HVAC PID `220100` (0x7B3) exposes `HVAC_IAT` `B11/2-40` °C and `HVAC_AAT` `B12/2-40` °C. | **Setpoint model exists internally; cabin temp likely OBD-only**; needs dashboard/HVAC correlation. |
 | `capacity`, `soe` | Known pack capacity 72.6 kWh for the 2022 long-range RWD pack; `soe = SoC/100 × capacity`. | **Derivable now** without new head-unit polling; confirm whether ABRP should receive nominal vs usable capacity. |
 | `soh` | No head-unit source found; OBD `220105` `[B34:B35]/10` %. | External OBD/WiCAN only. |
-| `voltage`, `current`, `power` | No head-unit source; confirmed earlier BMU `0x7E4/0x7EC` unreachable and no other CAN/D-Bus source found; OBD `220101` still the source. | External OBD/WiCAN only. |
+| `voltage`, `current`, `power` | No head-unit pack source; confirmed earlier BMU `0x7E4/0x7EC` unreachable and no other CAN/D-Bus source found; OBD `220101` still the source. The head unit does expose drivetrain motor power (note below), but that is not pack-terminal power. | External OBD/WiCAN only. |
 | `kwh_charged` / energy added | OBD `220101` has `KWH_CHARGED` (`B49:B52` /10) and `HV_AH_CHARGED`; no head-unit cumulative energy counter found. | External OBD/WiCAN only. |
+
+Head-unit drivetrain power is not HV pack power.  A 25 s raw CAN capture
+while driving on 2026-12-19 decoded `can0`/`can1` `0x253` (~5 Hz,
+`MCU_MG1PowerAvnKwValue` / `AppPHEVModel::pwrInstantDrivingKw`):
+
+- field `raw = d5 | ((d6 & 3) << 8)` is signed 10-bit little-endian
+  (two's complement, `0x1ff` invalid), **1 kW per count**;
+- observed **+1..+12 kW** accelerating 20→30.5 km/h and **−1..−12 kW**
+  regenerating while decelerating 30→11 km/h, with 0 at coasting
+  (positive = motoring/discharge, negative = regen);
+- cross-check `can1` `0x397` bytes 2–3 (signed 16-bit little-endian,
+  `MCU_Mg1MotPower_Wh`) rose 149→163 Wh during the acceleration and fell
+  to 154 Wh during regen.
+
+This is motor/drivetrain power only (it excludes HVAC, DC-DC/auxiliary loads
+and conversion losses), so `power-telemetryd` does not expose it as HV pack
+power and ABRP does not send it.
 
 ## 3. WiCAN / OBD reference (external source)
 

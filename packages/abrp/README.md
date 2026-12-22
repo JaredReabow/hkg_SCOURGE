@@ -21,9 +21,10 @@ Credentials are never committed or printed.
 
 WIP / offline-validated and deployed to the owner's car as 0.1.1.  0.1.0
 was live-verified against the real ABRP endpoint; 0.1.1's storage/version
-and boot-fix service checks are on-car smoke evidence only, with full
-car-validation sign-off pending.  The package is not installed by this
-document.  See [`docs/36-abrp-forwarder.md`](../../docs/36-abrp-forwarder.md)
+and boot-fix service checks are on-car evidence, with the owner confirming
+on 2026-12-22 that the deployed forwarder works properly after boot; full
+car-validation sign-off is still pending.  The package is not installed by
+this document.  See [`docs/36-abrp-forwarder.md`](../../docs/36-abrp-forwarder.md)
 for the API contract, buffer state machine, coverage definition, security and
 validation status.
 

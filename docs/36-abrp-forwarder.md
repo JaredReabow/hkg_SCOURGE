@@ -8,8 +8,9 @@ was live-verified against the real ABRP endpoint on 2026-12-16, and 0.1.1
 power-telemetryd) was deployed and live-checked on 2026-12-16.  The unit's
 `After=multi-user.target power-telemetryd.service` ordering and missing
 `ConditionPathExists` fix the systemd 225 boot cycle; the reordered service
-was reinstalled and verified active/enabled on 2026-12-18.  It consumes the
-`power-telemetry` feed documented in docs/35.
+was reinstalled and verified active/enabled on 2026-12-18, and the owner
+confirmed on 2026-12-22 that the deployed forwarder works properly after
+boot.  It consumes the `power-telemetry` feed documented in docs/35.
 
 ## 1. What it sends
 
@@ -34,8 +35,12 @@ Content-Type: application/json
 - `voltage`, `current` and signed net `power` are only present if a feed
   producer provides HV data (`PT_VALID_HV`).  The head-unit
   `power-telemetryd` never sets that bit, so this forwarder does **not**
-  fabricate them or send `0x30E` DC charge power as net pack power.  Those
-  fields require an OBD2/WiCAN source as described in docs/35 §3.
+  fabricate them or send `0x30E` DC charge power as net pack power.  ABRP
+  `power` is signed HV pack-terminal power (positive discharge, negative
+  regen/charging), not motor/drivetrain power: the head-unit motor-power
+  signal (`0x253`, docs/35 §2.2) is deliberately not sent because it excludes
+  HVAC/DC-DC/auxiliary loads and conversion losses.  These fields require an
+  OBD2/WiCAN source as described in docs/35 §3.
 - `batt_temp` currently uses the minimum cell temperature (`batt_min_c`);
   maximum cell temperature is exposed in the feed/status for a future
   consumer but is not sent by the head-unit-only path.
@@ -172,3 +177,4 @@ Validation matrix:
 | On-car feed + ABRP account | live-verified 2026-12-16 on the owner's car: 100% driving coverage, 0 failed points, real ABRP `/1/tlm/bulk` accepted |
 | TLS with real ABRP endpoint | pass on the car (`openssl s_client` + CA verification); last successful send observed 2026-12-16T20:42:40Z |
 | 0.1.1 /log_data spool + 25 MiB cap | deployed to the car 2026-12-16; `/status` reports `/log_data/scourge/abrp/{spool,metrics.json}` and `spool_max_bytes=26214400`; metrics migrated and `/rw_data/abrp` holds only `config.json` |
+| 0.1.1 boot ordering / on-car operation | active/enabled after boot verified 2026-12-18; owner-confirmed working properly 2026-12-22 |
