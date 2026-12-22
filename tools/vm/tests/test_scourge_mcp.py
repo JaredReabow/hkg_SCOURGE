@@ -51,6 +51,8 @@ class FakeTransport:
         self.fingerprint = fingerprint
         self.fingerprints = fingerprints
         self.calls: list[tuple[str, str, bytes | None]] = []
+        self.jumps: list[str | None] = []
+        self.current_jump: str | None = None
 
     def local(self, argv, timeout=60, cwd=None, env=None, input_text=None,
               limit=None):
@@ -61,6 +63,8 @@ class FakeTransport:
     def ssh(self, host, port, user, command, jump=None, key=None, timeout=30,
             input_bytes=None, binary=False, limit=None):
         self.calls.append((host, command, input_bytes))
+        self.jumps.append(jump)
+        self.current_jump = jump
         if self.handler:
             return self.handler("ssh", command, None, input_bytes)
         return result()
@@ -105,7 +109,63 @@ class ConfigTests(unittest.TestCase):
             config = load_config(Path(tmp) / "missing.env", environ={})
             self.assertFalse(config.exists)
             self.assertEqual(config.car_host, "10.55.0.2")
+            self.assertEqual(config.car_ssh_routes, (None,))
+            self.assertEqual(config.public()["car_ssh_routes"], ["direct"])
             self.assertFalse(config.writes_enabled)
+
+    def test_pi_config_builds_primary_and_fallback_routes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mcp.local.env"
+            path.write_text(
+                "SCOURGE_PI_HOST=pi.example\nSCOURGE_PI_USER=owner\n",
+                encoding="utf-8",
+            )
+            config = load_config(path, environ={})
+            self.assertEqual(
+                config.car_ssh_routes,
+                ("owner@pi.example:2222", "owner@127.0.0.1:2222"),
+            )
+
+    def test_explicit_jump_and_route_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mcp.local.env"
+            path.write_text("SCOURGE_CAR_JUMP=ops@bastion:2200\n", encoding="utf-8")
+            config = load_config(path, environ={})
+            self.assertEqual(config.car_jump, "ops@bastion:2200")
+            self.assertEqual(config.car_ssh_routes, ("ops@bastion:2200",))
+            config = load_config(path, environ={
+                "SCOURGE_CAR_SSH_ROUTES": "direct; ops@bastion:2200; direct",
+            })
+            self.assertEqual(config.car_ssh_routes, (None, "ops@bastion:2200"))
+
+    def test_rejects_option_like_jump_spec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mcp.local.env"
+            for bad in ("-oProxyCommand=sh", "user@host name", "a,,b",
+                        "owner@-bad:2222"):
+                path.write_text(f"SCOURGE_CAR_JUMP={bad}\n", encoding="utf-8")
+                with self.assertRaises(ConfigError):
+                    load_config(path, environ={})
+            path.write_text(
+                "SCOURGE_CAR_SSH_ROUTES=direct;-bad\n", encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                load_config(path, environ={})
+
+    def test_ipv6_pi_routes_are_bracketed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mcp.local.env"
+            path.write_text(
+                "SCOURGE_PI_HOST=2001:db8::1\n"
+                "SCOURGE_PI_PORT=2222\n"
+                "SCOURGE_PI_USER=owner\n"
+                "SCOURGE_PI_FALLBACK=[2001:db8::2]:2222\n",
+                encoding="utf-8",
+            )
+            config = load_config(path, environ={})
+            self.assertEqual(
+                config.car_ssh_routes,
+                ("owner@[2001:db8::1]:2222", "owner@[2001:db8::2]:2222"),
+            )
 
     def test_evidence_dir_must_be_outside_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -295,6 +355,17 @@ class TransportTests(unittest.TestCase):
         self.assertIn("ClearAllForwardings=yes", joined)
         self.assertIn("PermitLocalCommand=no", joined)
 
+    def test_jump_spec_brackets_ipv6(self):
+        self.assertEqual(
+            jump_spec("owner", "2001:db8::1", 2222),
+            "owner@[2001:db8::1]:2222",
+        )
+        self.assertEqual(jump_spec("", "2001:db8::1", 22), "[2001:db8::1]")
+        self.assertEqual(
+            jump_spec("owner", "[2001:db8::1]", 2222),
+            "owner@[2001:db8::1]:2222",
+        )
+
     def test_pq_warning_filtered(self):
         text = ("** WARNING: connection is not using a post-quantum key exchange algorithm.\n"
                 "real error")
@@ -470,6 +541,139 @@ class CarTests(unittest.TestCase):
             car = Car(config, transport, Evidence(config.evidence_dir))
             car.preflight()
             self.assertTrue(any("10.55.0.9/2225" in call[1] for call in transport.calls))
+
+    def test_direct_route_preflight_and_car_use_no_jump(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self._config(tmp, mode="read-only")
+            config.pi_host = ""
+            config.pi_user = ""
+            config.car_ssh_routes = (None,)
+            config.car_host = "192.0.2.10"
+            config.car_port = 2200
+
+            def handler(kind, command, input_text, input_bytes):
+                if command.startswith("printf '@@ROUTE_OK"):
+                    return result(out="@@ROUTE_OK\nheadunit\n")
+                return result()
+
+            transport = FakeTransport(handler)
+            car = Car(config, transport, Evidence(config.evidence_dir))
+            pre = car.preflight()
+            self.assertEqual(pre["route"], "direct")
+            self.assertIsNone(pre["pi"])
+            self.assertTrue(pre["car_port_open"])
+            self.assertEqual(pre["hostname"], "headunit")
+            self.assertEqual(transport.jumps, [None])
+
+    def test_pi_port_closed_falls_back_to_remaining_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self._config(tmp, mode="read-only")
+            config.pi_host = "pi.example"
+            config.pi_user = "owner"
+            config.car_ssh_routes = ("owner@pi.example:2222", None)
+
+            def handler(kind, command, input_text, input_bytes):
+                if "@@HOST" in command:
+                    return result(out=(
+                        "@@HOST\npi\n@@USB\nusb0 UP 10.55.0.1/24\n"
+                        "@@UDC\nconfigured\n"
+                        "@@NEIGH\n10.55.0.2 lladdr x REACHABLE\n"
+                        "@@PORT\nCAR_PORT_CLOSED\n"))
+                if command.startswith("printf '@@ROUTE_OK"):
+                    return result(out="@@ROUTE_OK\nheadunit\n")
+                return result()
+
+            transport = FakeTransport(handler)
+            car = Car(config, transport, Evidence(config.evidence_dir))
+            pre = car.preflight()
+            self.assertEqual(pre["route"], "direct")
+            self.assertIsNone(pre["pi"])
+            self.assertTrue(pre["car_port_open"])
+            self.assertTrue(any(call[0] == config.car_host
+                                for call in transport.calls))
+
+    def test_state_changing_helpers_do_not_fail_over_after_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self._config(tmp, mode="apply")
+            config.pi_host = ""
+            config.pi_user = ""
+            config.car_ssh_routes = (None, "ops@bastion:2200")
+
+            def handler(kind, command, input_text, input_bytes):
+                if transport.current_jump is None:
+                    return result(rc=255, err=(
+                        "client_loop: send disconnect: "
+                        "Connection reset by peer\n"))
+                return result(out="ok\n")
+
+            transport = FakeTransport(handler)
+            car = Car(config, transport, Evidence(config.evidence_dir))
+            car._active_route = None
+            car._active_route_known = True
+            with self.assertRaises(ToolError) as ctx:
+                car._remote_ok("scourge-pkg self recover", timeout=10)
+            self.assertIn("refusing to retry", str(ctx.exception))
+            with self.assertRaises(ToolError) as ctx:
+                car._mktemp_stage()
+            self.assertIn("refusing to retry", str(ctx.exception))
+            self.assertEqual(transport.jumps, [None, None])
+
+    def test_custom_jump_route_is_passed_to_ssh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self._config(tmp, mode="read-only")
+            config.pi_host = ""
+            config.pi_user = ""
+            config.car_ssh_routes = ("ops@bastion:2200",)
+            transport = FakeTransport(self._handler())
+            car = Car(config, transport, Evidence(config.evidence_dir))
+            car.read("/etc/version.txt")
+            self.assertTrue(transport.jumps)
+            self.assertTrue(all(jump == "ops@bastion:2200"
+                                for jump in transport.jumps))
+
+    def test_ordered_routes_fail_over_on_connection_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self._config(tmp, mode="read-only")
+            config.pi_host = ""
+            config.pi_user = ""
+            config.car_ssh_routes = ("ops@bastion:2200", None)
+            transport = None
+
+            def handler(kind, command, input_text, input_bytes):
+                if transport.current_jump == "ops@bastion:2200":
+                    return result(rc=255, err=(
+                        "ssh: connect to host bastion port 2200: "
+                        "Connection refused\n"))
+                if command.startswith("readlink -f"):
+                    return result(out=command.split()[2] + "\n")
+                if command.startswith("head -c"):
+                    return result(out=b"ok\n")
+                return result(out="ok\n")
+
+            transport = FakeTransport(handler)
+            car = Car(config, transport, Evidence(config.evidence_dir))
+            self.assertEqual(car.read("/etc/version.txt")["text"], "ok\n")
+            self.assertEqual(transport.jumps[0], "ops@bastion:2200")
+            self.assertTrue(all(jump is None for jump in transport.jumps[1:]))
+            transport.jumps.clear()
+            car.read("/etc/version.txt")
+            self.assertTrue(transport.jumps)
+            self.assertTrue(all(jump is None for jump in transport.jumps))
+
+    def test_all_routes_connection_error_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self._config(tmp, mode="read-only")
+            config.pi_host = ""
+            config.pi_user = ""
+            config.car_ssh_routes = ("ops@bastion:2200", None)
+
+            def handler(kind, command, input_text, input_bytes):
+                return result(rc=255, err="ssh: connect to host x: Connection refused\n")
+
+            car = Car(config, FakeTransport(handler), Evidence(config.evidence_dir))
+            with self.assertRaises(ToolError) as ctx:
+                car.read("/etc/version.txt")
+            self.assertIn("all configured routes", str(ctx.exception))
 
     def test_read_and_reject(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -299,8 +299,29 @@ class Transport:
         return fingerprints[0] if fingerprints else None
 
 
+def parse_host_port(text: str, default_port: int) -> tuple[str, int]:
+    """Parse ``host`` or ``host:port`` (with optional IPv6 brackets)."""
+    text = (text or "").strip()
+    if not text:
+        return "", default_port
+    if text.startswith("["):
+        host, _, rest = text[1:].partition("]")
+        port = rest.lstrip(":") or str(default_port)
+        return host, int(port)
+    if ":" in text:
+        host, _, port = text.rpartition(":")
+        if port.isdigit():
+            return host, int(port)
+    return text, default_port
+
+
 def jump_spec(user: str, host: str, port: int) -> str:
     """Return an OpenSSH ``-J`` value with an explicit port."""
+    host = (host or "").strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if ":" in host:
+        host = f"[{host}]"
     target = f"{host}:{port}" if port != 22 else host
     return f"{user}@{target}" if user else target
 

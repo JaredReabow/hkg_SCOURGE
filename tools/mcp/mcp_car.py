@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Car backend for the SCOURGE agent MCP server.
 
-Topology (owner-local configuration, never committed):
+Default owner-local topology (configurable, never committed):
 
     desktop -> Pi tailscale:2222 (key auth)
             -> Pi usb0 10.55.0.1/24
             -> head unit 10.55.0.2:2224 (root user)
 
-The Pi's port 22 is Tailscale identity auth and is deliberately not used.
+The car can also be reached directly or through any OpenSSH ``-J`` jump
+spec (``SCOURGE_CAR_JUMP`` or ordered ``SCOURGE_CAR_SSH_ROUTES``).  On the
+owner's Pi the port 22 Tailscale identity-auth path is deliberately not used.
 The car's SSH stack is old: it has no sftp-server, so pulls use ``ssh cat``
 and a tar stream rather than ``scp``.  It also has no ``timeout``; the SSH
 subprocess deadline is therefore the only local guard.
@@ -42,7 +44,13 @@ from mcp_safety import (
     sha256_bytes,
     sha256_text,
 )
-from mcp_transport import Transport, jump_spec, quote_remote
+from mcp_transport import (
+    CommandResult,
+    Transport,
+    jump_spec,
+    parse_host_port,
+    quote_remote,
+)
 
 PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 APP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -62,21 +70,6 @@ class _BoundedBuffer(io.BytesIO):
         return super().write(data)
 
 
-def parse_host_port(text: str, default_port: int) -> tuple[str, int]:
-    text = (text or "").strip()
-    if not text:
-        return "", default_port
-    if text.startswith("["):
-        host, _, rest = text[1:].partition("]")
-        port = rest.lstrip(":") or str(default_port)
-        return host, int(port)
-    if ":" in text:
-        host, _, port = text.rpartition(":")
-        if port.isdigit():
-            return host, int(port)
-    return text, default_port
-
-
 class Car:
     """Read-only car control plus prepared, token-gated writes."""
 
@@ -86,6 +79,8 @@ class Car:
         self.evidence = evidence
         self.confirm = ConfirmStore(ttl=120)
         self._pi_active: tuple[str, int] | None = None
+        self._active_route: str | None = None
+        self._active_route_known = False
 
     # -- endpoints -----------------------------------------------------
     def pi_endpoints(self) -> list[tuple[str, int]]:
@@ -97,9 +92,30 @@ class Car:
             out.append(fallback)
         return out
 
-    def _pi(self, command: str, timeout: int = 10) -> tuple[str, int, str]:
-        errors = []
+    @staticmethod
+    def route_label(route: str | None) -> str:
+        return "direct" if route is None else f"jump {route}"
+
+    def routes(self) -> list[str | None]:
+        routes = list(self.config.car_routes())
+        if self._active_route_known and self._active_route in routes:
+            routes.remove(self._active_route)
+            routes.insert(0, self._active_route)
+        return routes
+
+    def _pi_route_specs(self) -> dict[str, tuple[str, int]]:
+        mapping: dict[str, tuple[str, int]] = {}
         for host, port in self.pi_endpoints():
+            spec = jump_spec(self.config.pi_user, host, port)
+            mapping.setdefault(spec, (host, port))
+        return mapping
+
+    def _pi(self, command: str, timeout: int = 10,
+            endpoints: list[tuple[str, int]] | None = None
+            ) -> tuple[str, int, str]:
+        errors = []
+        targets = self.pi_endpoints() if endpoints is None else endpoints
+        for host, port in targets:
             result = self.transport.ssh(
                 host, port, self.config.pi_user, command, timeout=timeout)
             if result.ok:
@@ -109,21 +125,22 @@ class Car:
                 f"{host}:{port}: {(result.err or result.out).strip()[-300:]}")
         raise ToolError(
             "Pi jumpbox unreachable: " + " | ".join(errors),
-            "check Tailscale, then ssh -p 2222 <pi> and the usb0 preflight",
+            "check the configured jump host and its car network/USB link",
         )
 
-    def _jump(self) -> str:
-        if self._pi_active:
-            host, port = self._pi_active
-        else:
-            endpoints = self.pi_endpoints()
-            if not endpoints:
-                raise ToolError(
-                    "no Pi jumpbox configured",
-                    "set SCOURGE_PI_HOST/SCOURGE_PI_PORT (or the fallback)",
-                )
-            host, port = endpoints[0]
-        return jump_spec(self.config.pi_user, host, port)
+    @staticmethod
+    def _ssh_connection_failed(result: CommandResult) -> bool:
+        if result.rc != 255 or result.timed_out or result.out:
+            return False
+        low = (result.err or "").lower()
+        return any(marker in low for marker in (
+            "ssh: connect to host", "connection refused",
+            "connection timed out", "operation timed out",
+            "no route to host", "could not resolve hostname",
+            "no such host", "network is unreachable",
+            "kex_exchange_identification", "connection closed",
+            "connection reset", "permission denied",
+        ))
 
     def _car(
         self,
@@ -132,19 +149,61 @@ class Car:
         input_bytes: bytes | None = None,
         binary: bool = False,
         limit: int | None = None,
+        allow_failover: bool = True,
+        routes: list[str | None] | None = None,
     ):
         self.verify_host_key(require=False)
-        return self.transport.ssh(
-            self.config.car_host,
-            self.config.car_port,
-            self.config.car_user,
-            command,
-            jump=self._jump(),
-            key=self.config.car_key or None,
-            timeout=timeout or self.config.ssh_timeout,
-            input_bytes=input_bytes,
-            binary=binary,
-            limit=limit,
+        if not allow_failover and not self._active_route_known:
+            probe = self._car(
+                "printf '@@ROUTE_OK\\n'",
+                timeout=min(15, timeout or self.config.ssh_timeout),
+                allow_failover=True,
+            )
+            if not probe.ok:
+                raise ToolError(
+                    "cannot select a car SSH route: "
+                    + (probe.err or probe.out).strip()[-1000:],
+                    "check the configured route(s) and the car link",
+                )
+        candidates = list(routes) if routes is not None else self.routes()
+        if not allow_failover:
+            candidates = candidates[:1]
+        errors = []
+        for route in candidates:
+            result = self.transport.ssh(
+                self.config.car_host,
+                self.config.car_port,
+                self.config.car_user,
+                command,
+                jump=route,
+                key=self.config.car_key or None,
+                timeout=timeout or self.config.ssh_timeout,
+                input_bytes=input_bytes,
+                binary=binary,
+                limit=limit,
+            )
+            if not allow_failover:
+                if self._ssh_connection_failed(result):
+                    detail = (result.err or "").strip()[-300:]
+                    raise ToolError(
+                        "car SSH connection failed on "
+                        f"{self.route_label(route)}; refusing to retry a "
+                        "state-changing command",
+                        "check the route/car and prepare a fresh operation "
+                        f"if state is unknown: {detail or 'ssh rc=255'}",
+                    )
+                self._active_route = route
+                self._active_route_known = True
+                return result
+            if not self._ssh_connection_failed(result):
+                self._active_route = route
+                self._active_route_known = True
+                return result
+            detail = (result.err or "").strip()[-300:]
+            errors.append(f"{self.route_label(route)}: {detail or 'ssh rc=255'}")
+        raise ToolError(
+            "car SSH unreachable on all configured routes: " + " | ".join(errors),
+            "check the configured route(s) and the car link; run scourge_doctor",
         )
 
     def verify_host_key(self, require: bool = True) -> dict:
@@ -168,13 +227,14 @@ class Car:
         if require and not expected:
             raise ToolError(
                 "car writes require a pinned SCOURGE_CAR_HOSTKEY",
-                "copy the SHA256 pin from the local agent-access notes",
+                "pin the SHA256 for SCOURGE_CAR_HOST:SCOURGE_CAR_PORT in "
+                "known_hosts (ssh-keygen -F)",
             )
         return {"expected": expected or None, "actual": actual,
                 "pinned": bool(expected and listed == [expected])}
 
     # -- preflight and status -----------------------------------------
-    def preflight(self) -> dict:
+    def _pi_preflight(self, endpoints: list[tuple[str, int]]) -> dict:
         host = self.config.car_host
         port = self.config.car_port
         command = (
@@ -185,7 +245,8 @@ class Car:
             f"echo @@PORT; timeout 2 bash -c '</dev/tcp/{host}/{port}' "
             "2>/dev/null && echo CAR_PORT_OPEN || echo CAR_PORT_CLOSED"
         )
-        host, port, out = self._pi(command, timeout=20)
+        pi_host, pi_port, out = self._pi(
+            command, timeout=20, endpoints=endpoints)
         sections: dict[str, str] = {}
         current = ""
         for line in out.splitlines():
@@ -197,8 +258,16 @@ class Car:
         usb = sections.get("usb", "").strip()
         udc = sections.get("udc", "").strip()
         neigh = sections.get("neigh", "").strip()
+        car_port_open = "CAR_PORT_OPEN" in sections.get("port", "")
+        spec = jump_spec(self.config.pi_user, pi_host, pi_port)
+        if car_port_open and spec in self.config.car_routes():
+            self._active_route = spec
+            self._active_route_known = True
         return {
-            "pi": f"{host}:{port}",
+            "route": "jump",
+            "route_label": self.route_label(spec),
+            "jump": spec,
+            "pi": f"{pi_host}:{pi_port}",
             "hostname": sections.get("host", "").strip(),
             "usb0": usb,
             "usb0_up": " UP " in f" {usb} " or usb.split()[1:2] == ["UP"],
@@ -206,8 +275,65 @@ class Car:
             "udc_configured": "configured" in udc,
             "neighbor": neigh,
             "neighbor_reachable": "REACHABLE" in neigh,
-            "car_port_open": "CAR_PORT_OPEN" in sections.get("port", ""),
+            "car_port_open": car_port_open,
         }
+
+    def _route_preflight(self, routes: list[str | None] | None = None) -> dict:
+        probe = self._car(
+            "printf '@@ROUTE_OK\\n'; hostname", timeout=20, routes=routes)
+        if not probe.ok:
+            raise ToolError(
+                "car route probe failed: "
+                + (probe.err or probe.out).strip()[-1000:],
+                "check the configured SSH route and the car link",
+            )
+        lines = [line.strip() for line in probe.out.splitlines() if line.strip()]
+        hostname = next((line for line in lines if line != "@@ROUTE_OK"), "")
+        route = self._active_route if self._active_route_known else None
+        return {
+            "route": "direct" if route is None else "jump",
+            "route_label": self.route_label(route),
+            "jump": route,
+            "pi": None,
+            "hostname": hostname,
+            "usb0": "",
+            "usb0_up": None,
+            "udc": "",
+            "udc_configured": None,
+            "neighbor": "",
+            "neighbor_reachable": None,
+            "car_port_open": True,
+        }
+
+    def preflight(self) -> dict:
+        routes = self.routes()
+        pi_routes = self._pi_route_specs()
+        if routes and routes[0] in pi_routes:
+            endpoints = [pi_routes[routes[0]]]
+            for route in routes[1:]:
+                endpoint = pi_routes.get(route)
+                if endpoint and endpoint not in endpoints:
+                    endpoints.append(endpoint)
+            try:
+                pre = self._pi_preflight(endpoints)
+            except ToolError as pi_exc:
+                try:
+                    return self._route_preflight()
+                except ToolError as route_exc:
+                    raise ToolError(
+                        f"{pi_exc}\n{route_exc}",
+                        route_exc.hint,
+                    ) from route_exc
+            if pre["car_port_open"]:
+                return pre
+            remaining = [route for route in routes if route not in pi_routes]
+            if remaining:
+                try:
+                    return self._route_preflight(remaining)
+                except ToolError as route_exc:
+                    pre["fallback_error"] = redact(str(route_exc))
+            return pre
+        return self._route_preflight()
 
     def _car_probe(self) -> dict:
         pkg = shlex.quote(self.config.car_pkg)
@@ -226,7 +352,7 @@ printf '@@PKGPATH\\n'; command -v scourge-pkg 2>/dev/null || echo {pkg}
         if not result.ok:
             raise ToolError(
                 f"car probe failed: {(result.err or result.out).strip()[-3000:]}",
-                "wait 30-60 s after boot and retry; check usb0/UDC/ARP on the Pi",
+                "wait 30-60 s after boot and retry; check the configured SSH route and the car link",
             )
         sections: dict[str, str] = {}
         current = ""
@@ -299,10 +425,12 @@ printf '@@PKGPATH\\n'; command -v scourge-pkg 2>/dev/null || echo {pkg}
 
         status.update({
             "ok": True,
+            "route": pre.get("route_label") or pre.get("route"),
             "car": {
                 "host": self.config.car_host,
                 "port": self.config.car_port,
                 "user": self.config.car_user,
+                "route": pre.get("route_label") or pre.get("route"),
                 "id": section("id"),
                 "uname": section("uname"),
                 "version": section("version"),
@@ -480,7 +608,8 @@ printf '@@PKGPATH\\n'; command -v scourge-pkg 2>/dev/null || echo {pkg}
         data = b""
         last_error = ""
         while True:
-            result = self._car(remote, timeout=40)
+            result = self._car(
+                remote, timeout=40, allow_failover=False)
             if not result.ok or "rc=0" not in result.out:
                 last_error = redact(result.err or result.out)
             else:
@@ -498,7 +627,7 @@ printf '@@PKGPATH\\n'; command -v scourge-pkg 2>/dev/null || echo {pkg}
                 f"car screenshot failed: {last_error[-2000:]}",
                 "check AppHomeScreen/Weston and /usr/libexec/weston-screenshooter",
             )
-        self._car(f"rm -rf {quoted}", timeout=15)
+        self._car(f"rm -rf {quoted}", timeout=15, allow_failover=False)
         session = self.evidence.session("car", "screenshot")
         target = self.evidence.save_bytes(session, "car-screen.png", data)
         blank = len(data) < 20_000
@@ -638,7 +767,9 @@ printf '@@PKGPATH\\n'; command -v scourge-pkg 2>/dev/null || echo {pkg}
 
     def _mktemp_stage(self) -> str:
         """Create and verify a real private car /tmp stage directory."""
-        result = self._car("mktemp -d /tmp/scourge-mcp-XXXXXX", timeout=15)
+        result = self._car(
+            "mktemp -d /tmp/scourge-mcp-XXXXXX", timeout=15,
+            allow_failover=False)
         lines = [line.strip() for line in result.text(200).splitlines()
                  if line.strip()] if result.ok else []
         stage = lines[0] if len(lines) == 1 else ""
@@ -694,7 +825,7 @@ printf '@@PKGPATH\\n'; command -v scourge-pkg 2>/dev/null || echo {pkg}
                 raise ToolError(f"pull member {member!r} -> {target}: {reason}")
 
     def _remote_ok(self, command: str, timeout: int = 60) -> str:
-        result = self._car(command, timeout=timeout)
+        result = self._car(command, timeout=timeout, allow_failover=False)
         if not result.ok:
             raise ToolError(
                 f"car write failed: {redact(result.err or result.out)[-3000:]}")
@@ -864,7 +995,7 @@ printf '@@PKGPATH\\n'; command -v scourge-pkg 2>/dev/null || echo {pkg}
                 raise
             result = self._car(
                 f"tar -xf - -C {quote_remote(stage)}",
-                timeout=120, input_bytes=tar_data)
+                timeout=120, input_bytes=tar_data, allow_failover=False)
             if not result.ok:
                 self._remove_stage(stage)
                 raise ToolError(
@@ -872,7 +1003,7 @@ printf '@@PKGPATH\\n'; command -v scourge-pkg 2>/dev/null || echo {pkg}
             plan_result = self._car(
                 f"{quote_remote(self._pkg_path())} plan {quote_remote(stage)} --json"
                 + (" --allow-unsigned" if allow_unsigned else ""),
-                timeout=90)
+                timeout=90, allow_failover=False)
             if not plan_result.ok:
                 self._remove_stage(stage)
                 raise ToolError(
@@ -982,7 +1113,9 @@ printf '@@PKGPATH\\n'; command -v scourge-pkg 2>/dev/null || echo {pkg}
         if not re.fullmatch(r"/tmp/scourge-mcp-[A-Za-z0-9]{6,}", stage):
             return
         try:
-            self._car(f"rm -rf {quote_remote(stage)}", timeout=15)
+            self._car(
+                f"rm -rf {quote_remote(stage)}", timeout=15,
+                allow_failover=False)
         except ToolError:
             pass
 
@@ -1071,7 +1204,8 @@ printf '@@PKGPATH\\n'; command -v scourge-pkg 2>/dev/null || echo {pkg}
                     for member in payload["members"])
                 command += f" && chsmack -r -a _ {targets}"
             result = self._car(
-                command, timeout=180, input_bytes=payload["tar"])
+                command, timeout=180, input_bytes=payload["tar"],
+                allow_failover=False)
             if not result.ok:
                 raise ToolError(
                     f"push failed: {redact(result.err or result.out)[-3000:]}")
@@ -1124,7 +1258,7 @@ printf '@@PKGPATH\\n'; command -v scourge-pkg 2>/dev/null || echo {pkg}
             result = self._car(
                 f"{quote_remote(pkg)} apply {quote_remote(stage)} "
                 + " ".join(shlex.quote(flag) for flag in flags),
-                timeout=300)
+                timeout=300, allow_failover=False)
             if not result.ok:
                 if result.timed_out:
                     raise ToolError(

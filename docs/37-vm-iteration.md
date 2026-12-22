@@ -1,4 +1,4 @@
-# 34 — VM iteration playbook (agents)
+# 37 — VM iteration playbook (agents)
 
 Status: **operating instruction**. Scope: any Ioniq/Gen5W work that can be
 bench-tested before the car. This is the front door; the deep references stay
@@ -82,7 +82,8 @@ If the controller is missing, ask the owner to run
 `NOPASSWD` entry for `/usr/local/sbin/gen5w-vm-ctl`. Never hand-roll sudoers
 or run the whole bench as root.
 
-Car (read-only, through the Pi USB-SSH jumpbox):
+Car (read-only, through the configured SSH route; the owner default is the Pi
+USB-SSH jumpbox):
 
 ```sh
 ssh -p 2222 <pi-user>@<pi-host> 'hostname; ip -br addr show usb0; \
@@ -91,9 +92,12 @@ ssh -p 2222 <pi-user>@<pi-host> 'hostname; ip -br addr show usb0; \
 ```
 
 Expect `usb0` UP, UDC `configured`, neighbour `REACHABLE`, port open. The
-head unit can take 30–60 s after boot; retry before declaring it down. Use the
-Pi's **port 2222 key-auth** path for automation, never its port 22 Tailscale
-identity-auth path.
+head unit can take 30–60 s after boot; retry before declaring it down. On the
+owner's Pi use its **port 2222 key-auth** path for automation, never its port
+22 Tailscale identity-auth path. Other setups can connect directly or through
+their own OpenSSH `-J` jump host (`SCOURGE_CAR_SSH_ROUTES`,
+`SCOURGE_CAR_JUMP`; see `tools/mcp/README.md`); the `usb0`/UDC/ARP check is
+specific to the Pi jumpbox route.
 
 ## 3. The eight-step loop
 
@@ -287,7 +291,7 @@ The MCP is one stdio server with three namespaces:
 |---|---|---|
 | `vm_*` | stock-init bench | start/stop, screenshot, tap/swipe/hwkey, exec, push/pull, logs, checkpoint |
 | `scourge_*` | first-party `tools/vm` | `scourge_policy_doctor`, run a Mode V/C scenario, check a result, list runs |
-| `car_*` | head unit via Pi jumpbox | status, screenshot, logs, read/list/pull, inventory (`confirm="CAR"`), `scourge-pkg` read-only, prepared writes |
+| `car_*` | head unit via configured SSH route | status, screenshot, logs, read/list/pull, inventory (`confirm="CAR"`), `scourge-pkg` read-only, prepared writes |
 
 Start with `scourge_status`, then `scourge_doctor`. The VM defaults are the
 car variant (`unece=0`, `profile=car`). The car tools **do not commit state by
@@ -299,8 +303,11 @@ two-step `car_prepare` → owner approval → `car_apply` token.
 
 Car transport facts the MCP encodes:
 
-- desktop → Pi **2222** (key auth) → `usb0` **10.55.0.1/24** → car
-  **10.55.0.2:2224** (`wifi1b`, UID 0).
+- Owner default: desktop → Pi **2222** (key auth) → `usb0`
+  **10.55.0.1/24** → car **10.55.0.2:2224** (`wifi1b`, UID 0). A direct
+  connection or another jump host is configured via `SCOURGE_CAR_SSH_ROUTES`
+  / `SCOURGE_CAR_JUMP`; ordered routes fail over on SSH connection errors for
+  read-only calls, never for state-changing commands.
 - no `scp`/sftp on the car: pulls use `ssh cat` / a `tar` stream.
 - no `timeout` on the car: the SSH subprocess deadline is the guard.
 - `scourge-pkg` is at `/app/share/scourge/bin/scourge-pkg`, not in `PATH`.
@@ -316,11 +323,12 @@ race a symlink; the MCP is not a security sandbox.
 
 Setup and the full tool table live in `tools/mcp/README.md`. The local config
 is `config/mcp.local.env` (gitignored); copy
-`config/mcp.local.env.example` and fill it from the owner’s local
-`agent-access.local` notes. Do not commit either the filled config or the
-evidence. During development the OpenCode entry may point at a worktree; after
-merge, point it at the main checkout and restart the agent session so the
-renamed/updated tools load.
+`config/mcp.local.env.example` and fill it from your own SSH/known_hosts
+settings. The owner default is the Pi jumpbox; direct and custom jump routes
+are configured with `SCOURGE_CAR_SSH_ROUTES` / `SCOURGE_CAR_JUMP`. Do not
+commit either the filled config or the evidence. During development the
+OpenCode entry may point at a worktree; after merge, point it at the main
+checkout and restart the agent session so the renamed/updated tools load.
 
 ## 8. Evidence standard
 
@@ -364,7 +372,8 @@ WIP, and the handoff says so.
 5. Never run `LayerManagerControl get scene`.
 6. Never push an unlabeled file under enforcing Smack; `chsmack -a _`.
 7. Never run two VMs against the same run/state directory; use the lock.
-8. Never use the Pi’s port 22 identity-auth path for automation; use 2222.
+8. Never use the owner Pi’s port 22 identity-auth path for automation; use
+   2222 on that jumpbox.
 9. Never delete `known_hosts` or disable host-key checking.
 10. Never run a car write without the prepare/approve/apply sequence and a
     free-space check; unknown free space is a stop.
@@ -386,9 +395,9 @@ WIP, and the handoff says so.
 | `sudo: a password is required` | stop; ask the owner to run the controller install or start the unit; never hand-roll sudoers |
 | `profile car` not found | `carlog.py profile <dltlog-dir> --name car`, or pass `--profile ""` |
 | UNECE mismatch | the owner’s car is 0; 1 is a different variant (enforcing/LUKS) |
-| Pi unreachable | `tailscale status`, then `ssh -p 2222 <pi> hostname`; the reverse-tunnel fallback is not independent |
-| car port closed | on the Pi check `usb0`, UDC `configured`, ARP `REACHABLE`, port 2224; wait 30–60 s |
-| car host-key mismatch | stop; verify the SHA256 on the Pi; never delete known_hosts |
+| configured car route unreachable | check the configured direct/jump path; on the owner Pi route run `tailscale status`, then `ssh -p 2222 <pi> hostname`; the reverse-tunnel fallback is not independent |
+| car port closed | on the Pi route check `usb0`, UDC `configured`, ARP `REACHABLE`, port 2224; wait 30–60 s |
+| car host-key mismatch | stop; verify the SHA256 for `SCOURGE_CAR_HOST:SCOURGE_CAR_PORT`; never delete known_hosts |
 | car screenshot is black | the unit may be asleep, dimmed or still booting; ask the owner to wake it and retry `car_screenshot(wait=60)` |
 | `scp` fails on the car | no sftp-server; use `ssh cat` or a tar stream |
 | `/rw_data` full | `car_status` pressure; free space before package writes; do not auto-delete |

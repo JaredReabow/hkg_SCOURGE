@@ -133,8 +133,64 @@ As a general rule of thumb:
 - **Car asset capture/extraction** for runtime UI/QML/theme/database/update data that is not in the nudl package or decompilation; read-only or USB-dump tools, local-only outputs — see `docs/23-car-assets.md`, `tools/car-assets/`, `scripts/23_capture_assets.sh`. A read-only car SSH/UI pull was exercised 2026-12-08; the USB dump path remains WIP.
 - **Car UI devloop screenshots** — the schema-2 `scourge-shot` package captures the live Weston UI from an SSH session; screenshots go to `/log_data/scourge/screenshots` (pruned to 100 MiB, oldest first), and `scourge-shot-put` pulls single frames or timed bursts into gitignored `captures/`. Car-validated 2026-12-15 for install/capture/pull and rotation (v0.2.1; single package; the CLI used the issue-#10 `SCOURGE_ASSUME_PARKED` dev override) — see `docs/32-car-devloop.md` and `packages/scourge-shot/`.
 - **External stock-init VM** for authentic userland/Home UI evidence: the public CloudPapi reference boots the firmware's own `esinit`, systemd, Weston and applications under a mainline kernel and software GL. It is not vendored (no license) and its firmware/screenshots are local-only — see `docs/24-reference-vm.md`.
-- **Agent MCP control plane** (`tools/mcp/`) with one `scourge` server for the VM lanes and the owner's car through the Pi USB-SSH jumpbox. Car reads are allowlisted and read-only by default; writes use a prepared, single-use confirmation token. See `docs/37-vm-iteration.md` §7 and `tools/mcp/README.md`.
+- **Agent MCP control plane** (`tools/mcp/`) with one `scourge` server for the VM lanes and the car through a configurable SSH route (owner default: the Pi USB-SSH jumpbox; direct and custom jump hosts work too). Car reads are allowlisted and read-only by default; writes use a prepared, single-use confirmation token. See `docs/37-vm-iteration.md` §7 and `tools/mcp/README.md`.
 - Separate-process custom apps: the platform's AppLauncher RSA-verifies the `.sign` section of startup-group/preload spawns (on-demand `request.launch` spawns already skip it), which blocks the "official app" route. A sigstub for those paths ships in stage-1 build 5 and is car-validated (`docs/07-packages.md`), and there is a second route (an own Wayland process outside AppLauncher) that needs no patch at all. See `docs/07-packages.md` and `docs/ui/deployment-modes.md`.
+
+## Agent MCP (VM + car)
+
+The first-party `scourge` MCP server (`tools/mcp/`) gives an agent one local
+stdio control plane for the VM lanes and the car: `vm_*` (stock-init bench),
+`scourge_*` (`tools/vm` policy harness) and `car_*` (head unit). Car reads are
+allowlisted and read-only by default; writes use `car_prepare` → owner
+approval → `car_apply` with a single-use token. The MCP is a convenience
+layer, not evidence; see `docs/37-vm-iteration.md` §7 and
+`tools/mcp/README.md` for the full tool table and safety model.
+
+1. Create the local, gitignored config (never commit it):
+
+   ```sh
+   cp config/mcp.local.env.example config/mcp.local.env
+   chmod 600 config/mcp.local.env
+   ```
+
+2. Fill in `config/mcp.local.env`:
+   - **VM lanes:** `SCOURGE_BENCH_DIR`, `SCOURGE_VM_CONTROLLER`, and optionally
+     `SCOURGE_REPO_DIR`.
+   - **Car SSH path:** any OpenSSH route works. The template shows the owner's
+     Pi USB-SSH jumpbox (`SCOURGE_PI_HOST`/`PORT`/`USER`, Tailscale port
+     2222). For a direct connection leave the Pi fields empty and set
+     `SCOURGE_CAR_HOST`/`PORT`/`USER`. For another jump host set
+     `SCOURGE_CAR_JUMP=<user>@<host>:<port>` (an OpenSSH `-J` spec), or list
+     ordered fallbacks in
+     `SCOURGE_CAR_SSH_ROUTES=direct;<user>@<host>:<port>`.
+   - **Car identity:** `SCOURGE_CAR_HOSTKEY=SHA256:<pin>` for your own
+     `SCOURGE_CAR_HOST:SCOURGE_CAR_PORT` entry in `known_hosts` (or
+     `ssh-keygen -F`), `SCOURGE_CAR_KEY` if needed, and
+     `SCOURGE_CAR_PKG=/app/share/scourge/bin/scourge-pkg`.
+3. Register the server in your agent config (OpenCode shown; use your real
+   absolute paths):
+
+   ```json
+   {
+     "mcp": {
+       "servers": {
+         "scourge": {
+           "type": "local",
+           "command": ["python3", "/absolute/path/to/<repo>/tools/mcp/scourge_mcp.py"],
+           "environment": {
+             "SCOURGE_MCP_CONFIG": "/absolute/path/to/<repo>/config/mcp.local.env"
+           },
+           "enabled": true
+         }
+       }
+     }
+   }
+   ```
+
+   Restart the agent session so it loads the tools.
+4. First calls: `scourge_status` then `scourge_doctor`. Car writes stay off
+   until `SCOURGE_CAR_MODE=apply` (or `recovery`) and an explicit
+   prepare/approve/apply cycle.
 
 ## Package platform and releases (WIP)
 
@@ -184,7 +240,7 @@ If a markdown file in this repo is handwritten, I will highlight that. The READM
 | `scripts/` | The build pipeline (fetch → stage → decrypt → patch → repack → verify → package → image → preflight → Pi deploy), plus the VM build and car-asset capture dispatchers |
 | `payload/` | What gets baked into the rootfs: the failsafe, the eleven-stub patch tables, the sample run_stuff.sh |
 | `packages/` | Battery, Power Telemetry, ABRP forwarder, WiFi (+CarPlay+SSH), Tweaks (incl. the Reboot overlay), the Rust package manager, the protected `sigfree` platform package, the SCOURGE UI, the schema-2 `scourge-shot` devloop utility and the `netbridge` Pi Netbridge provider plugin — plus `compose.sh` (the combo-stick builder) |
-| `tools/` | First-party firmware-format tools, the update-debug (dmclient_gate/button_gate) tooling, the optional Ghidra/carve porting aids, `tools/micom/` (command/signal-table and MCU-image readers), the VM build/fidelity scripts, and `tools/car-assets/` (car runtime asset capture/extraction) |
+| `tools/` | First-party firmware-format tools, the update-debug (dmclient_gate/button_gate) tooling, the optional Ghidra/carve porting aids, `tools/micom/` (command/signal-table and MCU-image readers), the VM build/fidelity scripts, `tools/car-assets/` (car runtime asset capture/extraction) and `tools/mcp/` (the `scourge` agent MCP server) |
 | `verify/` | Offline package verification |
 | `config/` | `firmware_locks.env` (the compatibility pins), `third_party.lock` (fetch pins), paths/key examples |
 

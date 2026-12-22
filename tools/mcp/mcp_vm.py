@@ -68,7 +68,7 @@ class VM:
         if not helper.is_file():
             raise ToolError(
                 f"bench helper not found: {helper}",
-                "install the bench checkout (docs/34, Lane C) or set "
+                "install the bench checkout (docs/37, Lane C) or set "
                 "SCOURGE_BENCH_DIR",
             )
         result = self.transport.local(

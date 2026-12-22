@@ -105,19 +105,19 @@ repo.
 | A mutation is refused (exit 17/18) or a manager handoff is fenced | docs/30 → `scourge-pkg recover`, then `self status` / `self healthcheck` |
 | To run day-2 operations (audit trail, support bundle, logs, health) | docs/31 |
 | To investigate writable-data usage | docs/18 for the tentative reference and read-only report |
-| To bench-test something in the VM lab before the car | docs/34 (route by claim) → docs/14 → docs/22; `tools/vm/RUNBOOK.md` |
+| To bench-test something in the VM lab before the car | docs/37 (route by claim) → docs/14 → docs/22; `tools/vm/RUNBOOK.md` |
 | To build a fidelity or usable VM from your own firmware | docs/22 → `scripts/22_build_vm.sh` → `tools/vm/build_vm.py` |
 | To capture runtime assets from your own car | docs/23 → `tools/car-assets/` (read-only inventory or USB dump) |
 | To provision the Orange Pi USB gadget, recovery volume or Pi NAT | docs/34 → `tools/pi-gadget/` |
 | To screenshot or debug the live car UI (devloop) | docs/32 → `packages/scourge-shot/` |
 | To see authentic userland/Home UI evidence in the external stock-init VM | docs/24 (local-only checkout; no code is vendored) |
-| To drive the VM and the car from an agent control plane | docs/34 §7 → `tools/mcp/README.md`; read-only car by default |
+| To drive the VM and the car from an agent control plane | docs/37 §7 → `tools/mcp/README.md`; read-only car by default |
 | To understand the exploit | docs/01 (no mitigation content in ours; upstream's is linked via docs/13) |
 | Legal/safety framing | docs/12 |
 
 ## VM iteration router
 
-Read `docs/34-vm-iteration.md` before any bench work. Route by the **claim**,
+Read `docs/37-vm-iteration.md` before any bench work. Route by the **claim**,
 not by the tool:
 
 | Claim is about… | Lane |
@@ -205,7 +205,7 @@ not by the tool:
     material never gets our header.
 - Package installers follow the docs/06 house rules (manifest, stock-hash
   guards, backups, idempotency, explicit status lines).
-- Docs are numbered `docs/01–36` (open-ended); UI research lives in `docs/ui/`.
+- Docs are numbered `docs/01–37` (open-ended); UI research lives in `docs/ui/`.
 - `tools/car-assets/` is a first-party capture/extraction lane. Its outputs
   (`captures/`, `car-assets/`) are local-only and gitignored; tests live under
   `tools/vm/tests/` so the VM gate covers them.

@@ -11,11 +11,13 @@ Targets:
 
 * ``vm_*``      — the authentic-userland stock-init VM (bench checkout).
 * ``scourge_*`` — the first-party ``tools/vm`` policy harness.
-* ``car_*``     — the owner's head unit through the Pi USB-SSH jumpbox.
+* ``car_*``     — the head unit through the configured SSH route (default
+  owner setup: the Pi USB-SSH jumpbox; direct or any OpenSSH ``-J`` jump
+  host is also supported).
 
 Read-only car operations are allowlisted.  Car writes are prepared as an exact
 operation and redeemed with a short-lived, single-use token; see
-``docs/34-vm-iteration.md`` and ``tools/mcp/README.md``.
+``docs/37-vm-iteration.md`` and ``tools/mcp/README.md``.
 """
 
 from __future__ import annotations
@@ -141,7 +143,7 @@ def h_doctor(rt: dict, args: dict) -> dict:
         "copy config/mcp.local.env.example to config/mcp.local.env")
     add("repo dir", config.repo_dir.is_dir(), str(config.repo_dir))
     add("bench dir", config.bench_dir.is_dir(), str(config.bench_dir),
-        "install the stock-init bench (docs/34, Lane C)")
+        "install the stock-init bench (docs/37, Lane C)")
     add("bench helper", (config.bench_dir / "tools" / "mcp_helper.py").is_file(),
         str(config.bench_dir / "tools" / "mcp_helper.py"))
     add("VM controller", config.controller.is_file(), str(config.controller),
@@ -152,27 +154,32 @@ def h_doctor(rt: dict, args: dict) -> dict:
         str(config.evidence_dir))
     add("car mode", config.car_mode in ("read-only", "apply", "recovery"),
         config.car_mode)
-    if config.pi_host:
-        try:
-            pre = rt["car"].preflight()
+    routes = config.car_routes()
+    add("car SSH routes", bool(routes),
+        ", ".join("direct" if route is None else route for route in routes),
+        "set SCOURGE_CAR_SSH_ROUTES / SCOURGE_CAR_JUMP / SCOURGE_PI_HOST or "
+        "connect directly with SCOURGE_CAR_HOST")
+    try:
+        pre = rt["car"].preflight()
+        add("car SSH route", True, pre.get("route_label") or pre.get("route") or "ok")
+        if pre.get("pi"):
             add("Pi jumpbox", True, pre["pi"])
-            add("usb0", pre["usb0_up"], pre["usb0"])
-            add("UDC", pre["udc_configured"], pre["udc"])
-            add("car neighbour", pre["neighbor_reachable"] or pre["car_port_open"],
-                pre["neighbor"] or "ARP entry absent; port answers")
-            add("car SSH port", pre["car_port_open"], f"{config.car_host}:{config.car_port}")
-        except Exception as exc:
-            add("Pi jumpbox", False, redact(str(exc)),
-                redact(getattr(exc, "hint", "")))
-    else:
-        add("Pi jumpbox", False, "SCOURGE_PI_HOST is empty",
-            "set it in config/mcp.local.env")
+            add("usb0", bool(pre.get("usb0_up")), pre.get("usb0") or "")
+            add("UDC", bool(pre.get("udc_configured")), pre.get("udc") or "")
+            add("car neighbour",
+                bool(pre.get("neighbor_reachable") or pre.get("car_port_open")),
+                pre.get("neighbor") or "ARP entry absent; port answers")
+        add("car SSH port", bool(pre.get("car_port_open")),
+            f"{config.car_host}:{config.car_port}")
+    except Exception as exc:
+        add("car SSH route", False, redact(str(exc)),
+            redact(getattr(exc, "hint", "")))
     if config.car_hostkey:
         try:
             hk = rt["car"].verify_host_key(require=False)
             add("car host key", hk.get("pinned", False),
                 hk.get("actual") or "not in known_hosts",
-                "pin the SHA256 from the owner's local agent-access notes")
+                "pin the SHA256 for SCOURGE_CAR_HOST:SCOURGE_CAR_PORT from known_hosts (ssh-keygen -F)")
         except Exception as exc:
             add("car host key", False, redact(str(exc)))
     else:
@@ -425,7 +432,7 @@ TOOLS = [
     {
         "name": "scourge_status",
         "description": ("First call. Reports the configured VM bench, the "
-                        "tools/vm policy lane and the car/Pi reachability, "
+                        "tools/vm policy lane and the car/configured SSH route reachability, "
                         "plus recent MCP audit entries."),
         "inputSchema": _obj({}),
         "handler": h_status,
@@ -433,7 +440,7 @@ TOOLS = [
     {
         "name": "scourge_doctor",
         "description": ("Capability checklist: config, bench, controller, "
-                        "policy harness, Pi usb0/UDC/ARP, car port and host key."),
+                        "policy harness, configured car SSH route, car port and host key."),
         "inputSchema": _obj({}),
         "handler": h_doctor,
     },
@@ -614,8 +621,9 @@ TOOLS = [
     },
     {
         "name": "car_status",
-        "description": ("Car + Pi jumpbox status: usb0/UDC/ARP/port, identity, "
-                        "version, failed units, disk pressure, manager and packages."),
+        "description": ("Car status over the configured SSH route (Pi usb0/UDC/ARP/port "
+                        "when using the Pi jumpbox): identity, version, failed units, "
+                        "disk pressure, manager and packages."),
         "inputSchema": _obj({"wait": {"type": "integer", "minimum": 0, "maximum": 120}}),
         "handler": h_car_status,
     },

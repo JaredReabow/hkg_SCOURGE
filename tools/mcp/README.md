@@ -4,7 +4,9 @@ One local stdio MCP server for the two places Ioniq work happens:
 
 - **VM** — the stock-init authentic-UI bench (`vm_*`) and the first-party
   `tools/vm` policy harness (`scourge_*`).
-- **Car** — the owner's head unit through the Pi USB-SSH jumpbox (`car_*`).
+- **Car** — the owner's head unit through the configured SSH route (`car_*`).
+  The default owner setup is the Pi USB-SSH jumpbox; direct connections and
+  any OpenSSH `-J` jump host (or ordered fallback routes) are supported too.
 
 The server is first-party, AGPL-3.0 and dependency-free (Python standard
 library only). It does **not** vendor the stock-init/CloudPapi checkout or its
@@ -26,11 +28,11 @@ car-validated.** Be honest about that in any report.
 tools/mcp/
   scourge_mcp.py     # stdio JSON-RPC server + tool registry
   mcp_config.py      # config/mcp.local.env loader
-  mcp_transport.py   # local subprocess + SSH jumpbox transport
+  mcp_transport.py   # local subprocess + SSH (direct/jump) transport
   mcp_safety.py      # allowlists, path policy, redaction, confirm tokens
   mcp_evidence.py    # local evidence + audit
   mcp_vm.py          # bench + tools/vm backends
-  mcp_car.py         # Pi/car read-only + prepared writes
+  mcp_car.py         # car read-only + prepared writes over SSH routes
   README.md
 config/mcp.local.env.example
 ```
@@ -43,11 +45,11 @@ cp config/mcp.local.env.example config/mcp.local.env
 chmod 600 config/mcp.local.env
 ```
 
-Fill the placeholders from the owner's local agent-access notes. The file is
-gitignored by `*.local.env`; never commit it. It contains no private keys, but
-it does name the Pi and the car path, so keep it local.
+Fill the placeholders from your own SSH/known_hosts and local notes. The
+file is gitignored by `*.local.env`; never commit it. It contains no private
+keys, but it does name the jump host/car path, so keep it local.
 
-Minimum to use the car:
+Minimum to use the car (owner default: Pi USB-SSH jumpbox):
 
 ```ini
 SCOURGE_PI_HOST=<pi-tailscale-host>
@@ -59,6 +61,20 @@ SCOURGE_CAR_USER=<car-user>
 SCOURGE_CAR_HOSTKEY=SHA256:<pin>
 SCOURGE_CAR_PKG=/app/share/scourge/bin/scourge-pkg
 ```
+
+Other SSH paths to the car work without code changes:
+
+- **Direct:** leave `SCOURGE_PI_HOST`/`SCOURGE_CAR_JUMP` empty and set
+  `SCOURGE_CAR_HOST`/`SCOURGE_CAR_PORT`/`SCOURGE_CAR_USER` to your own
+  reachable unit. A `ProxyJump` in `~/.ssh/config` for that host also works.
+- **Any jump host:** `SCOURGE_CAR_JUMP=<user>@<host>:<port>` (an OpenSSH
+  `-J` spec; comma-separated hops and `~/.ssh/config` aliases work).
+- **Ordered candidates:** `SCOURGE_CAR_SSH_ROUTES=direct;<user>@<host>:<port>`
+  tries each entry in order until the car answers. Each entry is `direct` or
+  an OpenSSH `-J` spec. This setting wins over the Pi and single-jump fields.
+- The host-key pin is still checked against
+  `SCOURGE_CAR_HOST:SCOURGE_CAR_PORT` in `SCOURGE_SSH_KNOWN_HOSTS`, whatever
+  route reaches it. `SCOURGE_CAR_KEY` selects an identity file if needed.
 
 Minimum to use the VM bench:
 
@@ -103,8 +119,9 @@ scourge_doctor
 ```
 
 `scourge_status` reports both targets and the recent audit. `scourge_doctor`
-is the capability checklist: config, bench, controller, policy harness, Pi
-`usb0`/UDC/ARP, car port and host-key pin.
+is the capability checklist: config, bench, controller, policy harness, the
+configured car SSH route/port and host-key pin. When the route is the Pi
+jumpbox it also reports `usb0`/UDC/ARP.
 
 The VM defaults match the owner's car: `unece=0`, `profile=car`. `UNECE=1` is
 a different variant (enforcing Smack, LUKS `/rw_data`); label it as such.
@@ -152,7 +169,7 @@ helper:
 
 | Tool | What it does |
 |---|---|
-| `car_status` | Pi preflight + identity/version/uptime, failed units, disk/mem, manager, package count |
+| `car_status` | configured route preflight (Pi checks when on the Pi route) + identity/version/uptime, failed units, disk/mem, manager, package count |
 | `car_screenshot` | live 1920×720 PNG via `weston-screenshooter`; `wait` retries while the frame is blank |
 | `car_logs` | system journal, dmesg, `scourged`, `scourge-pkg audit`, manager selection (`scourge-pkg self`) |
 | `car_read` / `car_list` | allowlisted path read/list |
@@ -206,11 +223,20 @@ bundle under the car's `/tmp` (tmpfs) until reboot; nothing is applied without
 
 ## 6. Car/Pi transport facts
 
+Owner default topology:
+
 - Desktop → Pi **2222** (key auth) → `usb0` **10.55.0.1/24** →
   car **10.55.0.2:2224** (`wifi1b`, UID 0).
-- The Pi's port **22** is Tailscale identity auth; automation uses **2222**.
-- Before the car SSH: `usb0` UP, UDC `configured`, neighbour `REACHABLE`,
-  port 2224 open. The unit may need 30–60 s after boot.
+- On the owner's Pi, port **22** is Tailscale identity auth; automation uses
+  **2222**.
+- Before the car SSH on that route: `usb0` UP, UDC `configured`, neighbour
+  `REACHABLE`, port 2224 open. The unit may need 30–60 s after boot.
+
+Other setups configure their own route (`SCOURGE_CAR_SSH_ROUTES`,
+`SCOURGE_CAR_JUMP`, or direct `SCOURGE_CAR_HOST`); the Pi `usb0`/UDC/ARP
+preflight only applies to the Pi jumpbox route. The car-side facts below hold
+regardless of how SSH reaches it:
+
 - The car has **no sftp-server**: `scp` fails. Pulls use `ssh cat` or a tar
   stream.
 - The car has **no `timeout`**: the SSH subprocess deadline is the only local
@@ -232,7 +258,11 @@ bundle under the car's `/tmp` (tmpfs) until reboot; nothing is applied without
 - Host-key checking is always on. A missing pin is reported by
   `car_status`/`scourge_doctor` and blocks writes; reads proceed without a
   pin. A mismatch always stops. Do not delete `known_hosts` or disable
-  checking.
+  checking. The pin is tied to `SCOURGE_CAR_HOST:SCOURGE_CAR_PORT`, so any
+  configured route must reach that same host identity. Ordered routes fail
+  over on SSH connection errors for read-only calls; state-changing commands
+  are never re-dispatched on another route (an ambiguous disconnect stops and
+  needs a fresh prepare/approval).
 - `car_exec` rejects shell metacharacters; commands must be bare allowlisted
   names, `mount` is list-only, `ip` is query-only (`show`/`get`), and journal/
   dmesg mutations/file inputs are rejected.
@@ -276,7 +306,7 @@ printf '%s\n' \
 | python3 tools/mcp/scourge_mcp.py
 ```
 
-Live read-only car smoke (when the Pi/car are up):
+Live read-only car smoke (when the configured route and car are up):
 
 ```text
 scourge_status
@@ -289,13 +319,14 @@ car_pkg("list")
 
 | Symptom | Action |
 |---|---|
+| `car SSH unreachable on all configured routes` | check each configured route (`direct` or jump host); on the Pi route run `tailscale status` and `ssh -p 2222 <pi> hostname`; the reverse-tunnel fallback also needs Tailscale |
 | `Pi jumpbox unreachable` | `tailscale status`; `ssh -p 2222 <pi> hostname`; the reverse-tunnel fallback also needs Tailscale |
-| `car SSH port is closed` | on the Pi check `usb0`, UDC `configured`, ARP, port 2224; wait 30–60 s |
-| `car host key mismatch` | stop; verify the SHA256 on the Pi; never delete `known_hosts` |
+| `car SSH port is closed` | on the Pi route check `usb0`, UDC `configured`, ARP, port 2224; wait 30–60 s |
+| `car host key mismatch` | stop; verify the SHA256 for `SCOURGE_CAR_HOST:SCOURGE_CAR_PORT`; never delete `known_hosts` |
 | `car writes are disabled` | set `SCOURGE_CAR_MODE=apply` for the session; reads stay safe |
 | `destination has only N MiB free` | use `/tmp`/`/log_data` or free `/rw_data`; no auto-delete |
 | `package plan failed` | inspect the plan output; the bundle may be unsigned or malformed |
-| `bench helper not found` | set `SCOURGE_BENCH_DIR`; install the bench (docs/34, Lane C) |
+| `bench helper not found` | set `SCOURGE_BENCH_DIR`; install the bench (docs/37, Lane C) |
 | `bench ... controller missing` | ask the owner to run `host/install-host.sh` once |
 | `profile car` missing | `carlog.py profile <dltlog-dir> --name car`, or pass `profile=""` |
 | MCP tools missing in the agent | check the OpenCode `mcp.servers.scourge` entry and restart the session |

@@ -16,12 +16,15 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mcp_transport import jump_spec, parse_host_port
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = REPO_ROOT / "config" / "mcp.local.env"
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+_JUMP_RE = re.compile(r"^[A-Za-z0-9._@:,\[\]%-]+$")
 
 
 class ConfigError(RuntimeError):
@@ -83,6 +86,58 @@ def _as_bool(values: dict[str, str], key: str, default: bool) -> bool:
     raise ConfigError(f"{key} must be a boolean, got {raw!r}")
 
 
+def _jump_spec(value: str, label: str) -> str:
+    """Validate one OpenSSH ``-J`` jump spec (optionally comma-chained)."""
+    spec = value.strip()
+    if not spec:
+        return ""
+    if not _JUMP_RE.fullmatch(spec):
+        raise ConfigError(f"{label} contains unsupported characters")
+    for hop in spec.split(","):
+        if not hop or hop.startswith("-") or "@-" in hop:
+            raise ConfigError(f"{label} has an invalid jump hop: {hop!r}")
+    return spec
+
+
+def _car_routes(
+    raw_routes: str,
+    car_jump: str,
+    pi_host: str,
+    pi_port: int,
+    pi_user: str,
+    pi_fallback: str,
+) -> tuple[str | None, ...]:
+    """Resolve ordered car SSH routes: None is direct, a string is ``-J``."""
+    if raw_routes.strip():
+        routes: list[str | None] = []
+        for token in raw_routes.split(";"):
+            token = token.strip()
+            if not token:
+                continue
+            route: str | None = None if token.lower() == "direct" else _jump_spec(
+                token, "SCOURGE_CAR_SSH_ROUTES")
+            if route not in routes:
+                routes.append(route)
+        if not routes:
+            raise ConfigError(
+                "SCOURGE_CAR_SSH_ROUTES must name at least one route")
+        return tuple(routes)
+    if car_jump:
+        return (_jump_spec(car_jump, "SCOURGE_CAR_JUMP"),)
+    if pi_host:
+        routes = [_jump_spec(
+            jump_spec(pi_user, pi_host, pi_port), "SCOURGE_PI_HOST")]
+        fallback_host, fallback_port = parse_host_port(pi_fallback, pi_port)
+        if fallback_host:
+            fallback = _jump_spec(
+                jump_spec(pi_user, fallback_host, fallback_port),
+                "SCOURGE_PI_FALLBACK")
+            if fallback not in routes:
+                routes.append(fallback)
+        return tuple(routes)
+    return (None,)
+
+
 @dataclass
 class Config:
     """Resolved local configuration."""
@@ -99,6 +154,8 @@ class Config:
     pi_port: int = 2222
     pi_user: str = ""
     pi_fallback: str = "127.0.0.1:2222"
+    car_jump: str = ""
+    car_ssh_routes: tuple[str | None, ...] = ()
 
     car_host: str = "10.55.0.2"
     car_port: int = 2224
@@ -126,6 +183,27 @@ class Config:
     def recovery_enabled(self) -> bool:
         return self.car_mode == "recovery"
 
+    def car_routes(self) -> tuple[str | None, ...]:
+        """Ordered SSH routes; None is direct, a string is an OpenSSH ``-J``."""
+        if self.car_ssh_routes:
+            return self.car_ssh_routes
+        if self.car_jump:
+            return (_jump_spec(self.car_jump, "SCOURGE_CAR_JUMP"),)
+        if self.pi_host:
+            routes: list[str | None] = [_jump_spec(
+                jump_spec(self.pi_user, self.pi_host, self.pi_port),
+                "SCOURGE_PI_HOST")]
+            fallback_host, fallback_port = parse_host_port(
+                self.pi_fallback, self.pi_port)
+            if fallback_host:
+                fallback = _jump_spec(
+                    jump_spec(self.pi_user, fallback_host, fallback_port),
+                    "SCOURGE_PI_FALLBACK")
+                if fallback not in routes:
+                    routes.append(fallback)
+            return tuple(routes)
+        return (None,)
+
     def public(self) -> dict:
         """Configuration safe to show in a tool result (no key material)."""
         return {
@@ -138,6 +216,11 @@ class Config:
             "pi_port": self.pi_port,
             "pi_user": self.pi_user or None,
             "pi_fallback": self.pi_fallback or None,
+            "car_jump": self.car_jump or None,
+            "car_ssh_routes": [
+                "direct" if route is None else route
+                for route in self.car_routes()
+            ],
             "car_host": self.car_host,
             "car_port": self.car_port,
             "car_user": self.car_user,
@@ -158,7 +241,8 @@ def load_config(path: str | Path | None = None, environ: dict | None = None) -> 
 
     ``SCOURGE_MCP_CONFIG`` selects the file.  Environment variables override
     file values.  The server remains usable with an empty configuration for
-    read-only VM work; car tools report the missing Pi/car settings instead.
+    read-only VM work; car tools use a direct SSH route unless a Pi or jump
+    host is configured.
     """
     env = dict(os.environ if environ is None else environ)
     selected = path or env.get("SCOURGE_MCP_CONFIG") or DEFAULT_CONFIG
@@ -183,6 +267,15 @@ def load_config(path: str | Path | None = None, environ: dict | None = None) -> 
             f"got {car_mode!r}"
         )
 
+    pi_host = value("SCOURGE_PI_HOST")
+    pi_port = _as_int(values, "SCOURGE_PI_PORT", 2222, 1, 65535)
+    pi_user = value("SCOURGE_PI_USER")
+    pi_fallback = value("SCOURGE_PI_FALLBACK", "127.0.0.1:2222")
+    car_jump = _jump_spec(value("SCOURGE_CAR_JUMP"), "SCOURGE_CAR_JUMP")
+    car_ssh_routes = _car_routes(
+        value("SCOURGE_CAR_SSH_ROUTES"), car_jump,
+        pi_host, pi_port, pi_user, pi_fallback)
+
     config = Config(
         path=config_path,
         exists=exists,
@@ -191,10 +284,12 @@ def load_config(path: str | Path | None = None, environ: dict | None = None) -> 
         bench_dir=Path(_expand(value("SCOURGE_BENCH_DIR", "~/gen5w-vm-bench"))).resolve(),
         controller=Path(_expand(value(
             "SCOURGE_VM_CONTROLLER", "/usr/local/sbin/gen5w-vm-ctl"))),
-        pi_host=value("SCOURGE_PI_HOST"),
-        pi_port=_as_int(values, "SCOURGE_PI_PORT", 2222, 1, 65535),
-        pi_user=value("SCOURGE_PI_USER"),
-        pi_fallback=value("SCOURGE_PI_FALLBACK", "127.0.0.1:2222"),
+        pi_host=pi_host,
+        pi_port=pi_port,
+        pi_user=pi_user,
+        pi_fallback=pi_fallback,
+        car_jump=car_jump,
+        car_ssh_routes=car_ssh_routes,
         car_host=value("SCOURGE_CAR_HOST", "10.55.0.2") or "10.55.0.2",
         car_port=_as_int(values, "SCOURGE_CAR_PORT", 2224, 1, 65535),
         car_user=value("SCOURGE_CAR_USER", "wifi1b") or "wifi1b",
@@ -227,6 +322,9 @@ def load_config(path: str | Path | None = None, environ: dict | None = None) -> 
                         ("SCOURGE_CAR_USER", config.car_user)):
         if user and not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]*", user):
             raise ConfigError(f"{label} contains unsupported characters")
+    if config.pi_host and not re.fullmatch(
+            r"[A-Za-z0-9.:][A-Za-z0-9.:_-]*", config.pi_host):
+        raise ConfigError("SCOURGE_PI_HOST contains unsupported characters")
     if config.car_key and not config.car_key.startswith("/"):
         raise ConfigError("SCOURGE_CAR_KEY must be an absolute path")
     evidence = config.evidence_dir.resolve()
