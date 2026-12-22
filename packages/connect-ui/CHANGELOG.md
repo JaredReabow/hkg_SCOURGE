@@ -1,4 +1,4 @@
 # Changelog
 
-## 1.0.0 — 2026-12-18
-- Added source-only Connect page interface.
+## 0.1.0 — WIP (unreleased)
+- Added source-only Connect page shell and WIP schema-2 package skeleton.
