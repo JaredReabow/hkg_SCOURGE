@@ -5,8 +5,9 @@ import Qt.labs.settings 1.0
 
 Item {
     id: root
-    width: 1920
-    height: 720
+    width: parent !== null ? parent.width : 1920
+    height: parent !== null ? parent.height : 630
+    clip: true
     visible: false
     focus: visible
 
@@ -31,7 +32,7 @@ Item {
     property var activeRequest: null
     property var current: ({ temperatureC: null, humidityPct: null, weatherCode: null, windKmh: null, observationTime: "" })
     property var days: []
-    readonly property string uiVersion: "0.1.7"
+    readonly property string uiVersion: "0.2.3"
 
     // The selection survives closing the page and restarting Home. Keep the
     // setting as an index into the fixed public city list; invalid old values
@@ -71,7 +72,10 @@ Item {
         return (serviceHost === "127.0.0.1" || serviceHost === "localhost" || serviceHost === "::1")
                 && servicePort >= 1 && servicePort <= 65535
     }
-    function open() { requested = true; visible = true; firstHttpRetryUsed = false; retryPending = false; retryTimer.stop(); refresh(true) }
+    function open() {
+        if (requested && visible) return
+        requested = true; visible = true; firstHttpRetryUsed = false; retryPending = false; retryTimer.stop(); refresh(true)
+    }
     function close() {
         if (!requested && !visible) return
         requested = false; visible = false; requestSerial++; cancelRequest(); retryTimer.stop(); retryPending = false; closed()
@@ -149,6 +153,19 @@ Item {
                         }
                     } catch (e) {}
                 }
+                try {
+                    var errorPayload = JSON.parse(xhr.responseText)
+                    if (errorPayload && errorPayload.stale === true && errorPayload.current
+                            && Object.prototype.toString.call(errorPayload.daily) === "[object Array]"
+                            && errorPayload.daily.length > 0) {
+                        var staleResult = parsePayload(errorPayload)
+                        current = staleResult.current; days = staleResult.daily; sourceName = staleResult.source
+                        fetchedAt = staleResult.fetchedAt; hasResponse = true; stale = true
+                        retryPending = false; retryTimer.stop()
+                        message = "Weather refresh unavailable. Showing expired data."
+                        return
+                    }
+                } catch (e) {}
                 if (!firstHttpRetryUsed && root.requested && root.visible) {
                     firstHttpRetryUsed = true; retryPending = true
                     message = "Weather service not ready. Retrying once…"
@@ -160,7 +177,7 @@ Item {
                 var result = parsePayload(JSON.parse(xhr.responseText))
                 current = result.current; days = result.daily; sourceName = result.source
                 fetchedAt = result.fetchedAt; hasResponse = true; stale = result.stale
-                message = stale ? "Forecast is marked stale by the service." : "Forecast updated for " + locationLabel + "."
+                message = stale ? "Weather refresh unavailable. Showing expired data." : "Forecast updated for " + locationLabel + "."
             } catch (e) { stale = true; message = "Weather service response could not be read." }
         }
         var path = useGPS ? "/weather?location=gps"

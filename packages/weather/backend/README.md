@@ -2,25 +2,25 @@
 
 First-party Go HTTP service for a separately labelled SCOURGE weather view. It
 fetches independent public Open-Meteo forecast data and accepts approximate
-coordinates. A standalone first-party Qt Quick page is in
-`../ui/WeatherPage.qml`; managed package and Home adapter integration remain
-pending.
+coordinates. The first-party Qt Quick page is in `../ui/WeatherPage.qml` and
+is bundled with the generation-1 Home adapter; offline and research-VM
+validation is documented in the package README, while head-unit installation
+remains pending.
 
 Run and test from this directory with `go run .` and `go test ./...`. The
 service binds only to the fixed IPv4 loopback listener `127.0.0.1:48768` and
 serves `/health` and `/weather`. The `/control/` endpoints are not part of this
 package.
 
-Outbound Open-Meteo HTTP and DNS sockets are bound with `SO_BINDTODEVICE` to
-the interfaces in `WEATHER_EGRESS_INTERFACES` (default `wlan0`). The parser
-refuses `rmnet*`, `wwan*`, and `ncm*` cellular/modem interfaces; the HTTP
-transport disables proxies and has no default-route fallback. An explicit
-comma-separated override can name another non-modem interface, such as an
-operator's separately validated USB or Ethernet path. If no allowed interface
-has a usable route, the forecast remains unavailable or stale. The service
-does not use Bluelink/native Hyundai APIs or cellular egress. The service unit
-runs as root so `SO_BINDTODEVICE` is available; a future privilege drop must
-preserve that capability or fail closed.
+Outbound Open-Meteo HTTP requests use the explicit loopback `scourge-proxy`
+HTTP CONNECT listener at `127.0.0.1:18080`. Ambient proxy settings and
+redirects are refused, and there is no direct-connection fallback when the
+proxy is unavailable. The proxy package provides `scourge.proxy@1`, owns the
+shared default interface order (`usb0,wlan0`, preferring an active route), and
+binds upstream DNS and TCP sockets with `SO_BINDTODEVICE`. Weather does not
+read `WEATHER_EGRESS_INTERFACES` or bind interfaces itself, and it does not use
+Bluelink/native Hyundai APIs. If the proxy is unavailable, the forecast is
+unavailable or stale.
 
 `GET /weather?location=gps` reads the stock LocationManager on the system
 D-Bus via `/usr/bin/busctl`. It checks `GetGPSDiag` for a 3D fix no more

@@ -13,7 +13,7 @@ import (
 const listenAddress = "127.0.0.1:48768"
 
 func main() {
-	egress, err := weatherEgressInterfaces()
+	client, err := newWeatherHTTPClient(proxyAddress)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func main() {
 	}
 	log.Printf("SCOURGE live weather %s listening on %s", version, listenAddress)
 	server := &http.Server{
-		Handler:           weatherHandler(newWeatherService(newWeatherHTTPClient(egress))),
+		Handler:           weatherHandler(newWeatherService(client)),
 		ReadHeaderTimeout: 2 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      fetchTimeout + 3*time.Second,

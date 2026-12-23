@@ -52,6 +52,19 @@ class WeatherPageTest(unittest.TestCase):
         self.assertIn("readonly property int rowHeight: 52", popup)
         self.assertEqual(popup.count("height: cityPopup.rowHeight"), 2)
 
+    def test_stale_error_payload_remains_displayable(self):
+        handler = PAGE.split("if (xhr.status !== 200)", 1)[1].split("var path =", 1)[0]
+        self.assertIn("errorPayload.stale === true", handler)
+        self.assertIn("errorPayload.daily.length > 0", handler)
+        self.assertIn("var staleResult = parsePayload(errorPayload)", handler)
+        self.assertIn("hasResponse = true", handler)
+        self.assertIn('message = "Weather refresh unavailable. Showing expired data."', handler)
+
+    def test_page_tracks_the_adapter_viewport(self):
+        self.assertIn("width: parent !== null ? parent.width : 1920", PAGE)
+        self.assertIn("height: parent !== null ? parent.height : 630", PAGE)
+        self.assertIn("clip: true", PAGE)
+
 
 if __name__ == "__main__":
     unittest.main()

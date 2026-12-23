@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	version         = "0.1.8"
+	version         = "0.2.3"
 	forecastURL     = "https://api.open-meteo.com/v1/forecast"
 	maxBodyBytes    = 64 << 10
 	maxCacheEntries = 32
@@ -59,11 +59,11 @@ type healthResponse struct {
 type openMeteoResponse struct {
 	UTCOffsetSeconds *int `json:"utc_offset_seconds"`
 	Current          struct {
-		Time               string  `json:"time"`
-		Temperature2m      float64 `json:"temperature_2m"`
-		RelativeHumidity2m int     `json:"relative_humidity_2m"`
-		WeatherCode        int     `json:"weather_code"`
-		WindSpeed10m       float64 `json:"wind_speed_10m"`
+		Time               string   `json:"time"`
+		Temperature2m      *float64 `json:"temperature_2m"`
+		RelativeHumidity2m *int     `json:"relative_humidity_2m"`
+		WeatherCode        *int     `json:"weather_code"`
+		WindSpeed10m       *float64 `json:"wind_speed_10m"`
 	} `json:"current"`
 	Daily struct {
 		Time                     []string  `json:"time"`
@@ -92,7 +92,7 @@ type weatherService struct {
 
 func newWeatherService(client *http.Client) *weatherService {
 	if client == nil {
-		client = newWeatherHTTPClient(defaultWeatherEgressInterfaces())
+		panic("weather service requires an explicit HTTP client")
 	}
 	return &weatherService{client: client, now: time.Now, endpoint: forecastURL, cache: make(map[string]cacheEntry), gps: vehicleForecastPosition, gpsSlot: make(chan struct{}, 1)}
 }
@@ -173,7 +173,9 @@ func (s *weatherService) fetch(parent context.Context, lat, lon float64) (weathe
 	// A successful HTTP response is not a usable forecast unless the requested
 	// current reading and all three daily rows are present. Reject partial
 	// upstream payloads instead of presenting zero values as live weather.
-	if raw.Current.Time == "" || len(raw.Daily.Time) != 3 ||
+	if raw.Current.Time == "" || raw.Current.Temperature2m == nil ||
+		raw.Current.RelativeHumidity2m == nil || raw.Current.WeatherCode == nil ||
+		raw.Current.WindSpeed10m == nil || len(raw.Daily.Time) != 3 ||
 		len(raw.Daily.Temperature2mMin) != 3 || len(raw.Daily.Temperature2mMax) != 3 ||
 		len(raw.Daily.PrecipitationProbability) != 3 {
 		return weatherResponse{}, errors.New("forecast missing requested conditions")
@@ -193,7 +195,7 @@ func mapForecast(raw openMeteoResponse, fetched time.Time) weatherResponse {
 		daily = append(daily, dailyWeather{Date: raw.Daily.Time[i], MinC: raw.Daily.Temperature2mMin[i], MaxC: raw.Daily.Temperature2mMax[i], RainChancePct: raw.Daily.PrecipitationProbability[i]})
 	}
 	return weatherResponse{Source: sourceLabel, FetchedAt: fetched.UTC().Format(time.RFC3339), Stale: false,
-		Current: &currentWeather{TemperatureC: raw.Current.Temperature2m, HumidityPct: raw.Current.RelativeHumidity2m, WeatherCode: raw.Current.WeatherCode, WindKmh: raw.Current.WindSpeed10m, ObservationTime: observation}, Daily: daily}
+		Current: &currentWeather{TemperatureC: *raw.Current.Temperature2m, HumidityPct: *raw.Current.RelativeHumidity2m, WeatherCode: *raw.Current.WeatherCode, WindKmh: *raw.Current.WindSpeed10m, ObservationTime: observation}, Daily: daily}
 }
 
 // observationTime converts Open-Meteo's timezone-local timestamp using the
@@ -281,7 +283,7 @@ func weatherHandler(s *weatherService) http.Handler {
 		}
 		response, fresh := s.weather(r.Context(), lat, lon)
 		status := http.StatusOK
-		if !fresh {
+		if !fresh && response.Current == nil {
 			status = http.StatusServiceUnavailable
 		}
 		writeJSON(w, status, response)

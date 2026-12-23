@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -139,6 +140,74 @@ func TestPartialUpstreamPayloadIsUnavailable(t *testing.T) {
 	response, fresh := svc.weather(context.Background(), -33.8, 151.2)
 	if fresh || !response.Stale || response.Current != nil {
 		t.Fatalf("partial payload presented as fresh: %+v", response)
+	}
+}
+
+func TestCurrentFieldsMustBePresentAndNonNull(t *testing.T) {
+	fields := []string{"temperature_2m", "relative_humidity_2m", "weather_code", "wind_speed_10m"}
+	for _, field := range fields {
+		for _, mode := range []string{"missing", "null"} {
+			t.Run(field+"/"+mode, func(t *testing.T) {
+				var payload map[string]any
+				if err := json.Unmarshal([]byte(forecastFixture), &payload); err != nil {
+					t.Fatal(err)
+				}
+				current := payload["current"].(map[string]any)
+				if mode == "missing" {
+					delete(current, field)
+				} else {
+					current[field] = nil
+				}
+				body, err := json.Marshal(payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				svc, _ := testService(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, string(body))
+				}))
+				response, fresh := svc.weather(context.Background(), -33.8, 151.2)
+				if fresh || !response.Stale || response.Current != nil {
+					t.Fatalf("incomplete current payload accepted: %+v fresh=%v", response, fresh)
+				}
+			})
+		}
+	}
+}
+
+func TestStaleHTTPResponseReturnsReadableForecast(t *testing.T) {
+	fail := false
+	svc, _ := testService(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail {
+			http.Error(w, "offline", http.StatusBadGateway)
+			return
+		}
+		fmt.Fprint(w, forecastFixture)
+	}))
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+	h := weatherHandler(svc)
+	first := httptest.NewRecorder()
+	h.ServeHTTP(first, httptest.NewRequest("GET", "/weather?lat=-33.8&lon=151.2", nil))
+	if first.Code != http.StatusOK {
+		t.Fatalf("initial request failed: %d %s", first.Code, first.Body.String())
+	}
+	fail, now = true, now.Add(cacheTTL)
+	stale := httptest.NewRecorder()
+	h.ServeHTTP(stale, httptest.NewRequest("GET", "/weather?lat=-33.8&lon=151.2", nil))
+	if stale.Code != http.StatusOK {
+		t.Fatalf("stale status = %d, want 200 for vendor Qt 5.4 XHR readability", stale.Code)
+	}
+	var response weatherResponse
+	if err := json.Unmarshal(stale.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.Stale || response.Current == nil || len(response.Daily) != 3 || response.Error == "" {
+		t.Fatalf("stale HTTP body lost the forecast: %+v", response)
+	}
+	missing := httptest.NewRecorder()
+	h.ServeHTTP(missing, httptest.NewRequest("GET", "/weather?lat=-34&lon=150", nil))
+	if missing.Code != http.StatusServiceUnavailable {
+		t.Fatalf("uncached failure status = %d, want 503", missing.Code)
 	}
 }
 
