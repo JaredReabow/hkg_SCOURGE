@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	version          = "0.3.2"
+	version          = "0.3.3"
 	defaultSourceURL = "https://data.livetraffic.com/traffic/hazards/incident-open.json"
 	tflSourceURL     = "https://api.tfl.gov.uk/Road/all/Disruption?stripContent=true"
 	nswSourceHost    = "data.livetraffic.com"
@@ -56,11 +56,13 @@ type incidentsResponse struct {
 }
 
 type healthResponse struct {
-	Version         string `json:"version"`
-	FeedFresh       bool   `json:"feedFresh"`
-	LastPublished   string `json:"lastPublished,omitempty"`
-	EgressInterface string `json:"egressInterface,omitempty"`
-	EgressReady     bool   `json:"egressReady"`
+	Version          string `json:"version"`
+	FeedFresh        bool   `json:"feedFresh"`
+	LastPublished    string `json:"lastPublished,omitempty"`
+	EgressProxy      string `json:"egressProxy"`
+	EgressInterface  string `json:"egressInterface,omitempty"`
+	EgressReady      bool   `json:"egressReady"`
+	EgressRouteReady bool   `json:"egressRouteReady"`
 }
 
 type trafficFeed struct {
@@ -96,7 +98,7 @@ type cachedFeed struct {
 type trafficService struct {
 	sourceURL     string
 	client        *http.Client
-	egress        *egressPolicy
+	egress        *egressProxy
 	now           func() time.Time
 	parse         func([]byte) (incidentsResponse, error)
 	retryInterval time.Duration
@@ -111,25 +113,25 @@ type trafficService struct {
 type trafficSourceCheck func(*url.URL) error
 
 func newTrafficService(source string) (*trafficService, error) {
-	egress, err := newEgressPolicy("")
+	egress, err := newEgressProxy("", "")
 	if err != nil {
 		return nil, err
 	}
 	return newTrafficServiceWithEgress(source, egress)
 }
 
-func newTrafficServiceWithEgress(source string, egress *egressPolicy) (*trafficService, error) {
+func newTrafficServiceWithEgress(source string, egress *egressProxy) (*trafficService, error) {
 	return newTrafficServiceWithSourceCheck(source, defaultSourceURL, egress, requireTrafficSourceHost(nswSourceHost))
 }
 
-func newLondonTrafficServiceWithEgress(source string, egress *egressPolicy) (*trafficService, error) {
+func newLondonTrafficServiceWithEgress(source string, egress *egressProxy) (*trafficService, error) {
 	return newTrafficServiceWithSourceCheck(source, tflSourceURL, egress, requireTrafficSourceHost(tflSourceHost))
 }
 
 // newTrafficServiceWithSourceCheck applies the shared URL checks before the
 // caller-supplied host policy. Fixture tests pass a permissive check from
 // _test.go so loopback servers cannot become an installed configuration path.
-func newTrafficServiceWithSourceCheck(source, fallback string, egress *egressPolicy,
+func newTrafficServiceWithSourceCheck(source, fallback string, egress *egressProxy,
 	check trafficSourceCheck) (*trafficService, error) {
 	if strings.TrimSpace(source) == "" {
 		source = fallback
@@ -145,7 +147,7 @@ func newTrafficServiceWithSourceCheck(source, fallback string, egress *egressPol
 		return nil, err
 	}
 	if egress == nil {
-		return nil, errors.New("traffic egress policy is required")
+		return nil, errors.New("traffic egress proxy is required")
 	}
 	return &trafficService{
 		sourceURL:     u.String(),
@@ -263,26 +265,21 @@ func (s *trafficService) staleResponse() incidentsResponse {
 	return stale
 }
 
-func (s *trafficService) health() healthResponse {
-	egressReady := false
-	if s.egress != nil && s.egress.ready() == nil {
-		egressReady = true
-	}
-	if c, ok := s.freshCache(s.now()); ok {
-		return healthResponse{
-			Version:         version,
-			FeedFresh:       true,
-			LastPublished:   c.Response.LastPublished,
-			EgressInterface: s.egress.Interface(),
-			EgressReady:     egressReady,
+func (s *trafficService) health(ctx context.Context) healthResponse {
+	result := healthResponse{Version: version, FeedFresh: false}
+	if s.egress != nil {
+		result.EgressProxy = s.egress.Addr()
+		if status, err := s.egress.status(ctx); err == nil {
+			result.EgressInterface = status.SelectedInterface
+			result.EgressReady = status.Ready
+			result.EgressRouteReady = status.RouteReady
 		}
 	}
-	return healthResponse{
-		Version:         version,
-		FeedFresh:       false,
-		EgressInterface: s.egress.Interface(),
-		EgressReady:     egressReady,
+	if c, ok := s.freshCache(s.now()); ok {
+		result.FeedFresh = true
+		result.LastPublished = c.Response.LastPublished
 	}
+	return result
 }
 
 func parseFeed(body []byte) (incidentsResponse, error) {

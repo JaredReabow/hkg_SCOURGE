@@ -13,7 +13,7 @@ import (
 )
 
 func main() {
-	egress, err := newEgressPolicy(os.Getenv("TRAFFIC_EGRESS_IFACE"))
+	egress, err := newEgressProxy(os.Getenv("TRAFFIC_PROXY_ADDR"), os.Getenv("TRAFFIC_PROXY_STATUS_ADDR"))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -44,14 +44,14 @@ func main() {
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	log.Printf("SCOURGE live traffic %s listening on %s (egress interface %s)", version, addr, egress.Interface())
+	log.Printf("SCOURGE live traffic %s listening on %s (egress proxy %s)", version, addr, egress.Addr())
 	log.Fatal(server.ListenAndServe())
 }
 
 func trafficMux(nsw, london *trafficService) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, nsw.health())
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, nsw.health(r.Context()))
 	})
 	mux.HandleFunc("GET /location", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, readVehicleLocation(r.Context(), runBusctl, time.Now()))

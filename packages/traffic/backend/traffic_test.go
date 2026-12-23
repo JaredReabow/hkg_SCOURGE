@@ -118,13 +118,10 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 
 // newFixtureTrafficService is the test-only source path for loopback TLS
 // servers. Production entry points still require a per-feed host check.
-func newFixtureTrafficService(t *testing.T, source string) *trafficService {
+func newFixtureTrafficService(t *testing.T, upstream *httptest.Server, path string) *trafficService {
 	t.Helper()
-	policy, err := newEgressPolicy(defaultEgressInterface)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := newTrafficServiceWithSourceCheck(source, "", policy, func(*url.URL) error { return nil })
+	proxy, _ := newFixtureEgressProxy(t, upstream, http.StatusOK)
+	service, err := newTrafficServiceWithSourceCheck(upstream.URL+path, "", proxy, func(*url.URL) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,12 +129,15 @@ func newFixtureTrafficService(t *testing.T, source string) *trafficService {
 }
 
 func TestTrafficSourceHostAllowlist(t *testing.T) {
-	policy := &egressPolicy{iface: defaultEgressInterface}
+	proxy, err := newEgressProxy("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, source := range []string{
 		defaultSourceURL,
 		"https://DATA.LIVETRAFFIC.COM/traffic/alternate?fixture=1",
 	} {
-		if _, err := newTrafficServiceWithEgress(source, policy); err != nil {
+		if _, err := newTrafficServiceWithEgress(source, proxy); err != nil {
 			t.Errorf("NSW source %q rejected: %v", source, err)
 		}
 	}
@@ -145,7 +145,7 @@ func TestTrafficSourceHostAllowlist(t *testing.T) {
 		tflSourceURL,
 		"https://API.TFL.GOV.UK/Road/alternate?fixture=1",
 	} {
-		if _, err := newLondonTrafficServiceWithEgress(source, policy); err != nil {
+		if _, err := newLondonTrafficServiceWithEgress(source, proxy); err != nil {
 			t.Errorf("London source %q rejected: %v", source, err)
 		}
 	}
@@ -160,17 +160,17 @@ func TestTrafficSourceHostAllowlist(t *testing.T) {
 		"http://data.livetraffic.com/feed",
 		"https://user@data.livetraffic.com/feed",
 	} {
-		if _, err := newTrafficServiceWithEgress(source, policy); err == nil {
+		if _, err := newTrafficServiceWithEgress(source, proxy); err == nil {
 			t.Errorf("NSW feed accepted non-allowlisted source %q", source)
 		}
-		if _, err := newLondonTrafficServiceWithEgress(source, policy); err == nil {
+		if _, err := newLondonTrafficServiceWithEgress(source, proxy); err == nil {
 			t.Errorf("London feed accepted non-allowlisted source %q", source)
 		}
 	}
-	if _, err := newTrafficServiceWithEgress(tflSourceURL, policy); err == nil {
+	if _, err := newTrafficServiceWithEgress(tflSourceURL, proxy); err == nil {
 		t.Fatal("NSW feed accepted the TfL host")
 	}
-	if _, err := newLondonTrafficServiceWithEgress(defaultSourceURL, policy); err == nil {
+	if _, err := newLondonTrafficServiceWithEgress(defaultSourceURL, proxy); err == nil {
 		t.Fatal("London feed accepted the NSW host")
 	}
 }
@@ -255,8 +255,7 @@ func TestServiceFreshCacheAndStaleFailure(t *testing.T) {
 	}))
 	defer server.Close()
 
-	svc := newFixtureTrafficService(t, server.URL)
-	svc.client = server.Client()
+	svc := newFixtureTrafficService(t, server, "")
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
 	svc.now = func() time.Time { return now }
 	first, fresh, err := svc.incidents(context.Background())
@@ -267,7 +266,7 @@ func TestServiceFreshCacheAndStaleFailure(t *testing.T) {
 	if err != nil || !fresh {
 		t.Fatalf("cache should be fresh: fresh=%v err=%v", fresh, err)
 	}
-	if got := svc.health(); !got.FeedFresh {
+	if got := svc.health(context.Background()); !got.FeedFresh {
 		t.Fatal("fresh cache should report a fresh feed")
 	}
 	fail.Store(true)
@@ -280,7 +279,7 @@ func TestServiceFreshCacheAndStaleFailure(t *testing.T) {
 	if _, fresh, err = svc.incidents(context.Background()); err != nil || fresh || calls.Load() != callsAfterFailure {
 		t.Fatalf("retry gate should throttle immediate NSW retry: fresh=%v calls=%d/%d err=%v", fresh, calls.Load(), callsAfterFailure, err)
 	}
-	if got := svc.health(); got.FeedFresh {
+	if got := svc.health(context.Background()); got.FeedFresh {
 		t.Fatal("expired cache must not report a fresh feed")
 	}
 }
@@ -371,8 +370,7 @@ func TestLocationRoutesIsolateCachesAndBoundLondonFailures(t *testing.T) {
 	now := time.Now()
 	newService := func(path string) *trafficService {
 		t.Helper()
-		service := newFixtureTrafficService(t, upstream.URL+path)
-		service.client = upstream.Client()
+		service := newFixtureTrafficService(t, upstream, path)
 		service.now = func() time.Time { return now }
 		return service
 	}
@@ -399,89 +397,5 @@ func TestLocationRoutesIsolateCachesAndBoundLondonFailures(t *testing.T) {
 	check("", 200, "Transport for NSW Live Traffic")
 	if got := londonCalls.Load(); got != 2 {
 		t.Fatalf("expected one successful and one failed TfL request, got %d", got)
-	}
-}
-
-func TestEgressPolicyValidation(t *testing.T) {
-	defaultPolicy, err := newEgressPolicy("")
-	if err != nil || defaultPolicy.Interface() != defaultEgressInterface {
-		t.Fatalf("default egress policy = %+v, %v", defaultPolicy, err)
-	}
-	for _, name := range []string{"rmnet_usb0", "rmnet0", "wwan0", "ppp0", "lo", "eth0", "br0", "USB0", "Wlan0", "BNEP0", "bnep", "bnepX", "bad name", "interface-name-too-long"} {
-		if _, err := newEgressPolicy(name); err == nil {
-			t.Errorf("accepted disallowed egress interface %q", name)
-		}
-	}
-	for _, name := range []string{"usb0", "wlan0", "wlan1", "bnep0", "bnep12"} {
-		if _, err := newEgressPolicy(name); err != nil {
-			t.Errorf("rejected approved interface %q: %v", name, err)
-		}
-	}
-}
-
-func TestEgressPolicyMissingInterfaceFailsClosed(t *testing.T) {
-	policy := &egressPolicy{iface: "scoNoSuch0"}
-	if err := policy.ready(); !errors.Is(err, errEgressUnavailable) {
-		t.Fatalf("missing interface should fail with errEgressUnavailable, got %v", err)
-	}
-	svc, err := newTrafficServiceWithEgress(defaultSourceURL, policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	london, err := newLondonTrafficServiceWithEgress(tflSourceURL, policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	london.parse = parseLondonFeed
-	mux := trafficMux(svc, london)
-	for attempt := 0; attempt < 2; attempt++ {
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/incidents", nil))
-		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), egressUnavailableMessage) {
-			t.Fatalf("missing egress interface should return 503 with policy message on attempt %d: %d %s", attempt+1, rec.Code, rec.Body.String())
-		}
-	}
-}
-
-func TestEgressPolicyInstallsSocketBinding(t *testing.T) {
-	policy, err := newEgressPolicy("usb0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if policy.dialer().Control == nil {
-		t.Fatal("egress dialer does not install the interface-binding control hook")
-	}
-}
-
-func TestEgressClientDisablesProxyAndRestrictsRedirects(t *testing.T) {
-	policy, err := newEgressPolicy("usb0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := policy.client()
-	transport, ok := client.Transport.(*http.Transport)
-	if !ok || transport.Proxy != nil {
-		t.Fatal("egress client must use a transport with Proxy disabled")
-	}
-	first, _ := http.NewRequest(http.MethodGet, "https://data.livetraffic.com/feed", nil)
-	sameHost, _ := http.NewRequest(http.MethodGet, "https://data.livetraffic.com/other", nil)
-	if err := client.CheckRedirect(sameHost, []*http.Request{first}); err != nil {
-		t.Fatalf("same-host HTTPS redirect rejected: %v", err)
-	}
-	crossHost, _ := http.NewRequest(http.MethodGet, "https://example.com/other", nil)
-	if err := client.CheckRedirect(crossHost, []*http.Request{first}); err == nil {
-		t.Fatal("cross-host redirect was not rejected")
-	}
-	downgrade, _ := http.NewRequest(http.MethodGet, "http://data.livetraffic.com/other", nil)
-	if err := client.CheckRedirect(downgrade, []*http.Request{first}); err == nil {
-		t.Fatal("HTTP downgrade redirect was not rejected")
-	}
-	otherPort, _ := http.NewRequest(http.MethodGet, "https://data.livetraffic.com:8443/other", nil)
-	if err := client.CheckRedirect(otherPort, []*http.Request{first}); err == nil {
-		t.Fatal("same-host different-port redirect was not rejected")
-	}
-	withUser, _ := http.NewRequest(http.MethodGet, "https://user@data.livetraffic.com/other", nil)
-	if err := client.CheckRedirect(withUser, []*http.Request{first}); err == nil {
-		t.Fatal("redirect with userinfo was not rejected")
 	}
 }

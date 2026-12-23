@@ -1,5 +1,10 @@
 # Traffic backend changelog
 
+## 0.3.3 — 2026-12-23
+
+- Adopt the standard `scourge-proxy` loopback HTTP CONNECT transport for upstream HTTPS and proxy-side DNS. Remove package-specific interface binding and every direct-dial fallback while preserving the production host allowlist, TLS verification, and redirect restrictions.
+- Report loopback proxy health and selected-interface/route readiness, and add real loopback CONNECT+TLS integration tests plus proxy-refusal, environment-proxy, malformed-response, and direct-dial refusal coverage.
+
 ## 0.3.2 — 2026-12-22
 
 - Allowlist production feed hosts to `data.livetraffic.com` for NSW and `api.tfl.gov.uk` for London. Reject other hosts, explicit ports, non-HTTPS schemes, and userinfo before starting the service. Keep loopback fixture sources behind an internal test-only constructor.

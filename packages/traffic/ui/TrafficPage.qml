@@ -31,7 +31,7 @@ Item {
     property var gpsRequest: null
     property var incidents: []
     property int refreshMinimumMs: 10000
-    readonly property string uiVersion: "0.3.1"
+    readonly property string uiVersion: "0.3.3"
 
     readonly property string locationLabel: location === "london" ? "London" : location === "nsw" ? "NSW" : ""
     readonly property string defaultSource: location === "london" ? "Transport for London" : location === "nsw" ? "Transport for NSW Live Traffic" : ""
